@@ -1,0 +1,385 @@
+{
+  "schema_version": "0.1.0",
+  "document_type": "project_goals",
+  "project": "Personal AI Organization",
+  "evidence_rule": "configured != implemented != exercised != verified",
+  "mission": "为个人开发者提供由个人掌控、以可替换 AI Agent 分工协作的智能工作组织；以本地项目为基础，首版通过讨论、实施与独立审核完成可审阅、可追溯的软件开发任务。",
+  "human_review_views": [
+    "docs/GOVERNANCE_REVIEW.zh-CN.md",
+    "TRACEABILITY_MATRIX.md"
+  ],
+  "protected_surfaces": [
+    "two-agent-development/**",
+    "credentials_and_secrets",
+    "user_original_changes",
+    "historical_packages_reports_and_evidence"
+  ],
+  "assumptions": [
+    "首版单用户、单工作区单活动实施任务；技术栈建议采用 TypeScript/React、SQLite 与 Python 治理工具。",
+    "单 Steward 连续工作采用按变化验证与可恢复检查点；流程要求见 docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md，自动化尚未实现。",
+    "后续存储实现按MVP_WORKFLOW_AND_PERSISTENCE的S01–S08冻结；现有跨轮共享对象解析与安全迁移未验证，规则更新不计作实现或节省空间。"
+  ],
+  "risks": [
+    "三家真实接口、Windows 权限与进程收尾尚未验证。",
+    "候选目录和路径检查不构成 OS 安全隔离。",
+    "跨文件发布须恢复协议，不能假装与 SQLite 同一原子事务。"
+  ],
+  "goals": [
+    {
+      "id": "G01",
+      "name_zh": "项目工作区与角色",
+      "status": "planned",
+      "acceptance_criteria": [
+        {
+          "id": "G01-AC01",
+          "description": "重新打开项目恢复正确身份；Git/非 Git、中文/空格路径、脏工作区均保留用户原始改动。",
+          "status": "planned",
+          "evidence": []
+        },
+        {
+          "id": "G01-AC02",
+          "description": "手动选择三方、讨论方可为空、同 Agent 双角色独立会话；角色绑定不产生编码授权。",
+          "status": "planned",
+          "evidence": []
+        }
+      ],
+      "planned_components": [
+        "workspace"
+      ],
+      "limitations": [
+        "尚无本项目实现和独立验收证据。"
+      ],
+      "implementation": {
+        "status": "planned",
+        "components": [],
+        "evidence": []
+      },
+      "exercise": {
+        "status": "planned",
+        "paths": [],
+        "evidence": []
+      },
+      "verification": {
+        "status": "planned",
+        "protocol": "审核方在固定候选上独立验证；按任务冻结具体计划。",
+        "evidence": []
+      }
+    },
+    {
+      "id": "G02",
+      "name_zh": "Agent 与模型 API 执行",
+      "status": "planned",
+      "acceptance_criteria": [
+        {
+          "id": "G02-AC01",
+          "description": "Codex、DSH、Antigravity 分别完成真实最小任务，准确处理流、拒绝、取消和恢复；目录存在或模拟输出不能代替真实接入。",
+          "status": "planned",
+          "evidence": []
+        },
+        {
+          "id": "G02-AC02",
+          "description": "OpenAI 与 DeepSeek API 分别完成受控工具循环；参数错误、凭据失效、重复工具调用及中止有明确结果。",
+          "status": "planned",
+          "evidence": []
+        }
+      ],
+      "planned_components": [
+        "execution"
+      ],
+      "limitations": [
+        "尚无本项目实现和独立验收证据。"
+      ],
+      "implementation": {
+        "status": "planned",
+        "components": [],
+        "evidence": []
+      },
+      "exercise": {
+        "status": "planned",
+        "paths": [],
+        "evidence": []
+      },
+      "verification": {
+        "status": "planned",
+        "protocol": "审核方在固定候选上独立验证；按任务冻结具体计划。",
+        "evidence": []
+      }
+    },
+    {
+      "id": "G03",
+      "name_zh": "三方协作与独立验收",
+      "status": "planned",
+      "acceptance_criteria": [
+        {
+          "id": "G03-AC01",
+          "description": "方案版本与真实用户决定绑定；讨论方缺席仍完成确认；模型不能代填同意或绕过下发。",
+          "status": "planned",
+          "evidence": []
+        },
+        {
+          "id": "G03-AC02",
+          "description": "实施声明不直接推进verified；提交后暂停实施写权限，独立裁决后关闭；失败修正仅在有效范围/预算/续轮授权内新建round，同范围有效同意不重复索取。原件保留到排查/复用结束，之后唯一摘要保留原失败事实。",
+          "status": "planned",
+          "evidence": []
+        },
+        {
+          "id": "G03-AC03",
+          "description": "准备/下发/验收分路；按冻结影响范围执行并复用已证明覆盖，真实记录检查次数、失效原因与总耗时；下发不演练验收，收尾不重跑未变业务。",
+          "status": "planned",
+          "evidence": []
+        }
+      ],
+      "planned_components": [
+        "collaboration"
+      ],
+      "limitations": [
+        "尚无本项目实现和独立验收证据。"
+      ],
+      "implementation": {
+        "status": "planned",
+        "components": [],
+        "evidence": []
+      },
+      "exercise": {
+        "status": "planned",
+        "paths": [],
+        "evidence": []
+      },
+      "verification": {
+        "status": "planned",
+        "protocol": "审核方在固定候选上独立验证；按任务冻结具体计划。",
+        "evidence": []
+      }
+    },
+    {
+      "id": "G04",
+      "name_zh": "可视化任务流程",
+      "status": "planned",
+      "acceptance_criteria": [
+        {
+          "id": "G04-AC01",
+          "description": "展示任务依赖主干和round分支，活动节点定位可用报告，关闭节点定位唯一摘要；原输出已清理明确标记，失败轮与无round草稿正确展示。",
+          "status": "planned",
+          "evidence": []
+        },
+        {
+          "id": "G04-AC02",
+          "description": "断线补拉或游标过期后由当前状态与所需摘要恢复图，不依赖永久事件账本；布局/证据关联边不改变依赖或授权，有可访问列表。",
+          "status": "planned",
+          "evidence": []
+        }
+      ],
+      "planned_components": [
+        "graph"
+      ],
+      "limitations": [
+        "尚无本项目实现和独立验收证据。"
+      ],
+      "implementation": {
+        "status": "planned",
+        "components": [],
+        "evidence": []
+      },
+      "exercise": {
+        "status": "planned",
+        "paths": [],
+        "evidence": []
+      },
+      "verification": {
+        "status": "planned",
+        "protocol": "审核方在固定候选上独立验证；按任务冻结具体计划。",
+        "evidence": []
+      }
+    },
+    {
+      "id": "G05",
+      "name_zh": "治理、边界与恢复",
+      "status": "planned",
+      "acceptance_criteria": [
+        {
+          "id": "G05-AC01",
+          "description": "产品校验当前输入篡改、错误身份、伪批准/缺少真实dispatch、非法状态转换与过期视图；当前合法流程通过。关闭历史使用当前最小身份/摘要绑定，不以旧原件全链证明为默认门禁；旧项目未切换时执行其冻结合同。",
+          "status": "planned",
+          "evidence": []
+        },
+        {
+          "id": "G05-AC02",
+          "description": "精确授权和实际受管范围基线覆盖新增/修改/删除及未跟踪源码；原字节不能只存Temp。发布中断/迟到回执/未知副作用不重复派工，回写冲突不覆盖用户改动；verified与applied分离，待采纳候选保持。第二副本只按实际用途配置，缺失不可补造。旧冻结双副本合同不追溯变更。",
+          "status": "planned",
+          "evidence": []
+        }
+      ],
+      "planned_components": [
+        "governance"
+      ],
+      "limitations": [
+        "尚无本项目实现和独立验收证据。"
+      ],
+      "implementation": {
+        "status": "planned",
+        "components": [],
+        "evidence": []
+      },
+      "exercise": {
+        "status": "planned",
+        "paths": [],
+        "evidence": []
+      },
+      "verification": {
+        "status": "planned",
+        "protocol": "审核方在固定候选上独立验证；按任务冻结具体计划。",
+        "evidence": []
+      }
+    },
+    {
+      "id": "G06",
+      "name_zh": "交互持久化与可移植上下文",
+      "status": "planned",
+      "acceptance_criteria": [
+        {
+          "id": "G06-AC01",
+          "description": "聊天/附件、当前必要回执与工作重启可恢复，候选删除不丢正式记录；导出恢复当前工作和关闭摘要，不要求恢复已合法删除日志。",
+          "status": "planned",
+          "evidence": []
+        },
+        {
+          "id": "G06-AC02",
+          "description": "按角色路由与按需检索，私有内容不泄露；新会话初始化、任务/round 增量和执行中检索可追溯；恢复会话只补增量。",
+          "status": "planned",
+          "evidence": []
+        },
+        {
+          "id": "G06-AC03",
+          "description": "项目长期知识有来源、版本、状态；未确认声明不自动成为可靠记忆；换 Agent 可重建必要背景且不写供应商全局记忆。",
+          "status": "planned",
+          "evidence": []
+        },
+        {
+          "id": "G06-AC04",
+          "description": "首次绑定幂等初始化，重开恢复project_id/角色/任务/round及活动恢复游标；清理scratch不丢正式记录，不重复下发或模型调用，未知副作用不自动重试。",
+          "status": "planned",
+          "evidence": []
+        },
+        {
+          "id": "G06-AC05",
+          "description": "原执行输出先持久化再断言，活动对象增量保存；明确配置备份经一致性数据库/附件恢复验证。有效依赖复用和变化失效有真实对照；原件释放后不能用摘要冒充可复验新结果，凭据不进入记录。",
+          "status": "planned",
+          "evidence": []
+        },
+        {
+          "id": "G06-AC06",
+          "description": "只对仍有用途的跨轮对象共享和增量索引；候选不携带完整审核历史，项目设置显示空间分类/清理预览。S01–S08覆盖活动旧引用、权限、恢复/增长；释放后清理过期材料，不建永久退休平台或替代事件档案。",
+          "status": "planned",
+          "evidence": []
+        },
+        {
+          "id": "G06-AC07",
+          "description": "最终产品内置轻量开发编排与运行材料生命周期：保留当前授权/实际范围/输入身份、独立验收、发布读回和权限关闭；关闭后唯一轮次摘要承接真实裁决，最后实际消费者释放后按精确授权清理。取消默认全历史原件验链、历史候选复制、临时证据双副本及每项目自建治理平台；使用现有任务状态，不新增退休检查点平台。当前缺件/摘要绑定损坏/伪批准仍拒绝，旧失败和历史缺失不洗白。S01–S08及LIFE-01–06按docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md的生命周期边界验收；全部planned，当前冻结合同不变。",
+          "status": "planned",
+          "evidence": []
+        }
+      ],
+      "planned_components": [
+        "memory"
+      ],
+      "limitations": [
+        "P1-T02登记/预览、S02摘要、S03A导出、D01备份恢复及D02空间管理已在候选独立验证；G06整体仍planned。",
+        "D02实测使用合法合成生命周期provider；P3真实生产者、P4集成及正式产品发布未完成，旧失败及unknown保留。"
+      ],
+      "implementation": {
+        "status": "planned",
+        "components": [],
+        "evidence": []
+      },
+      "exercise": {
+        "status": "planned",
+        "paths": [],
+        "evidence": []
+      },
+      "verification": {
+        "status": "planned",
+        "protocol": "审核方在固定候选上独立验证；按任务冻结具体计划。",
+        "evidence": []
+      },
+      "accepted_partial_capabilities": [
+        {
+          "task_id": "P1-T02",
+          "round_id": "round-002",
+          "evidence": "artifacts/verification/P1-T02/round-002/acceptance-001/verification.json",
+          "scope": "storage-registry-preview-v1"
+        },
+        {
+          "task_id": "P1-T02-S02",
+          "round_id": "round-002",
+          "evidence": "artifacts/verification/P1-T02-S02/round-002/acceptance-001/verification.json",
+          "scope": "summary-storage-v1"
+        },
+        {
+          "task_id": "P1-T02-S03A",
+          "round_id": "round-003",
+          "evidence": "artifacts/verification/P1-T02-S03A/round-003/acceptance-001/verification.json",
+          "scope": "backup-export-v1"
+        },
+        {
+          "task_id": "P1-T02-D01",
+          "round_id": "round-004",
+          "evidence": "artifacts/verification/P1-T02-D01/round-004/acceptance-001/verification.json",
+          "scope": "backup-restore-v1 candidate only; native Windows, retained manual limitations"
+        },
+        {
+          "task_id": "P1-T02-D02",
+          "round_id": "round-004",
+          "evidence": "artifacts/verification/P1-T02-D02/round-004/acceptance-001/verification.json",
+          "scope": "space-management-v1 candidate only; Windows synthetic legal providers; real producer integration pending"
+        }
+      ],
+      "remaining_delivery_tasks": []
+    },
+    {
+      "id": "G07",
+      "name_zh": "可复现本地交付",
+      "status": "planned",
+      "acceptance_criteria": [
+        {
+          "id": "G07-AC01",
+          "description": "单用户 loopback 启动、认证与事件订阅、停止清理可复现；真实小项目失败修正、回写和故障恢复闭环独立通过。",
+          "status": "planned",
+          "evidence": []
+        }
+      ],
+      "planned_components": [
+        "delivery"
+      ],
+      "limitations": [
+        "尚无本项目实现和独立验收证据。"
+      ],
+      "implementation": {
+        "status": "planned",
+        "components": [],
+        "evidence": []
+      },
+      "exercise": {
+        "status": "planned",
+        "paths": [],
+        "evidence": []
+      },
+      "verification": {
+        "status": "planned",
+        "protocol": "审核方在固定候选上独立验证；按任务冻结具体计划。",
+        "evidence": []
+      }
+    }
+  ],
+  "non_goals": [
+    "首版不做云托管、通用电脑操作、自动合并发布、多实施者并行写入。",
+    "Kimi、Gemini 原生 API、跨项目个人记忆和向量数据库留作后续扩展。",
+    "首版不以通用治理平台完整迁移为交付目标；暂停追加 P0-T06 修复，不据此解除既有阻塞。"
+  ],
+  "product_design_revision": {
+    "date": "2026-11-12",
+    "status": "design_reviewed_implementation_pending",
+    "spec": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md",
+    "historical_frozen_contracts_unchanged": true,
+    "current_toolchain_switch": false
+  }
+}

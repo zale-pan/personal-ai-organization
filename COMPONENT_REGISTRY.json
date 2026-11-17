@@ -1,0 +1,590 @@
+{
+  "schema_version": "2.0.0",
+  "document_type": "component_registry",
+  "project": "Personal AI Organization",
+  "default_mutation_mode": "forbidden",
+  "human_review_views": [
+    "docs/GOVERNANCE_REVIEW.zh-CN.md"
+  ],
+  "components": [
+    {
+      "component_id": "governance",
+      "name_zh": "治理检查与发布",
+      "type": "governance_tooling",
+      "owner": "implementation_agent",
+      "availability": "implemented",
+      "risk_level": "high",
+      "path_scope": {
+        "include": [
+          "governance/**"
+        ],
+        "exclude": [
+          "two-agent-development/**",
+          "artifacts/**",
+          "task_interactions/**/package/**"
+        ]
+      },
+      "mutation": {
+        "mode": "task_authorized",
+        "allowed_operations": [
+          "add_file",
+          "replace_text"
+        ],
+        "requires_approval": true,
+        "note": "目录是组件责任边界，不授予写权限；以任务精确清单为准。"
+      },
+      "interface": {
+        "input_contract": "项目事实源、冻结包、基线、拟议状态变更",
+        "output_contract": "只读检查结果或有回执的发布"
+      },
+      "validation": {
+        "commands": [
+          "python -B -m governance.event_check --root . --json",
+          "python -B -m governance.v2_review --root . --check --json"
+        ],
+        "required_checks": [
+          "P0-T01",
+          "P1-T02",
+          "P3-T02",
+          "P0-T04"
+        ],
+        "command_status": "per_task_consultation",
+        "evidence": [
+          "artifacts/verification/P0-T01/round-006/acceptance-001/verification.json",
+          "artifacts/activation/P0-T01-release-001/activation-review.json"
+        ],
+        "limitations": [
+          "Offline P0 tooling published; activation blocked ACT-F1; product publication/recovery engine remains pending."
+        ]
+      },
+      "rollback": {
+        "strategy": "保留失败证据；版本化修复，禁止改写已接受历史；业务回写前校验用户基线。"
+      },
+      "dependencies": [],
+      "planned_product_lifecycle": {
+        "status": "planned",
+        "acceptance_ref": "G06-AC07",
+        "spec": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md",
+        "implementation_authorized": false,
+        "existing_toolchain_unchanged": true
+      },
+      "product_design_boundary": {
+        "status": "planned",
+        "spec": "ARCHITECTURE_BOUNDARIES.md",
+        "closed_history": "one_round_markdown_with_minimal_locator",
+        "legacy_development_protocol_unchanged": true
+      }
+    },
+    {
+      "component_id": "workspace",
+      "name_zh": "本地服务与候选工作区",
+      "type": "application_component",
+      "owner": "implementation_agent",
+      "availability": "planned",
+      "risk_level": "high",
+      "path_scope": {
+        "include": [
+          "packages/workspace/**"
+        ],
+        "exclude": [
+          "two-agent-development/**",
+          "artifacts/**",
+          "task_interactions/**/package/**"
+        ]
+      },
+      "mutation": {
+        "mode": "task_authorized",
+        "allowed_operations": [
+          "add_file",
+          "replace_text"
+        ],
+        "requires_approval": true,
+        "note": "目录是组件责任边界，不授予写权限；以任务精确清单为准。"
+      },
+      "interface": {
+        "input_contract": "带工作区/任务/角色身份的版本化请求",
+        "output_contract": "结构化结果、事件与证据引用"
+      },
+      "validation": {
+        "commands": [],
+        "required_checks": [
+          "P1-T01",
+          "P3-T02"
+        ],
+        "command_status": "per_task_consultation"
+      },
+      "rollback": {
+        "strategy": "保留失败证据；版本化修复，禁止改写已接受历史；业务回写前校验用户基线。"
+      },
+      "dependencies": [
+        "governance"
+      ],
+      "mvp_task_slices": {
+        "P1-T05": "Approved local-diagnostic Run slice only; not implemented/verified, no provider integration or directory-wide permission.",
+        "P1-T01": "round-003 candidate independently verified: frozen local candidate, lease and crash recovery slice; evidence artifacts/verification/P1-T01/round-003/acceptance-001/verification.json; not product publication, UI candidate integration, provider execution or all workspace lifecycle capabilities.",
+        "P1-T02-D01": "round-004 backup-restore-v1 candidate independently verified: D01-F01–F04 resolved, RC03 preserved; RCR04 native SQLite equivalent passed, original obsolete probe retained. Product66/browser22, independent66 plus RCR04 equivalence. F07 current pass/historical cause unknown. No product publication or full T02 completion. artifacts/verification/P1-T02-D01/round-004/acceptance-001/verification.json",
+        "P1-T02-D02": "round-004 space-management-v1 candidate independently verified; F02 durable root progress recovery fixed; F01/F03/F04/F05 and D01 regressions preserved. Product75 independent46 browser31. Real lifecycle producers and P4 integration remain planned; no publication. artifacts/verification/P1-T02-D02/round-004/acceptance-001/verification.json"
+      },
+      "product_design_boundary": {
+        "status": "planned",
+        "spec": "ARCHITECTURE_BOUNDARIES.md",
+        "closed_history": "one_round_markdown_with_minimal_locator",
+        "legacy_development_protocol_unchanged": true
+      },
+      "t02_planned_deliveries": {
+        "status": "planned",
+        "tasks": [
+          "P1-T02-D01",
+          "P1-T02-D02"
+        ],
+        "contract": "tasks/consultations/P1-T02-D01.contract.zh-CN.md",
+        "implementation_authorized": false
+      },
+      "latest_product_publication": {
+        "release_id": "P2-codex-release-001",
+        "scope": "accepted P1 foundation plus P2 Codex backend; no P3 orchestration",
+        "evidence": "artifacts/releases/P2-codex-release-001/startup-verification.json",
+        "full_component_complete": false
+      }
+    },
+    {
+      "component_id": "execution",
+      "name_zh": "Agent 适配器与 API 执行",
+      "type": "application_component",
+      "owner": "implementation_agent",
+      "availability": "planned",
+      "risk_level": "high",
+      "path_scope": {
+        "include": [
+          "packages/execution/**"
+        ],
+        "exclude": [
+          "two-agent-development/**",
+          "artifacts/**",
+          "task_interactions/**/package/**"
+        ]
+      },
+      "mutation": {
+        "mode": "task_authorized",
+        "allowed_operations": [
+          "add_file",
+          "replace_text"
+        ],
+        "requires_approval": true,
+        "note": "目录是组件责任边界，不授予写权限；以任务精确清单为准。"
+      },
+      "interface": {
+        "input_contract": "带工作区/任务/角色身份的版本化请求",
+        "output_contract": "结构化结果、事件与证据引用"
+      },
+      "validation": {
+        "commands": [],
+        "required_checks": [
+          "P0-T02",
+          "P1-T03",
+          "P2-T01",
+          "P2-T02",
+          "P2-T03",
+          "P2-T04"
+        ],
+        "command_status": "per_task_consultation"
+      },
+      "rollback": {
+        "strategy": "保留失败证据；版本化修复，禁止改写已接受历史；业务回写前校验用户基线。"
+      },
+      "dependencies": [
+        "workspace",
+        "governance"
+      ],
+      "mvp_task_slices": {
+        "P1-T05": "Approved local-diagnostic Run slice only; not implemented/verified, no provider integration or directory-wide permission.",
+        "P1-T02-D01": "round-004 backup-restore-v1 candidate independently verified: D01-F01–F04 resolved, RC03 preserved; RCR04 native SQLite equivalent passed, original obsolete probe retained. Product66/browser22, independent66 plus RCR04 equivalence. F07 current pass/historical cause unknown. No product publication or full T02 completion. artifacts/verification/P1-T02-D01/round-004/acceptance-001/verification.json",
+        "P2-T01": "round-002 candidate independently verified: Codex locked app-server model/cwd identity, bounded startup/active native cancellation, approval backup ownership and applicable regressions. Evidence artifacts/verification/P2-T01/round-002/acceptance-001/verification.json. Not published; other providers/P3 and general OS sandbox guarantees remain unverified.",
+        "P3-T01": "round001 implemented candidate independently failed P3-F01–F05; main109/109, browser21 pass; native distinct role threads and explicit rebuild observed. Structured plan review, isolation, recovery budget and context invalidation incomplete. Not published. artifacts/verification/P3-T01/round-001/acceptance-001/verification.json"
+      },
+      "planned_product_lifecycle": {
+        "status": "planned",
+        "acceptance_ref": "G06-AC07",
+        "spec": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md",
+        "implementation_authorized": false,
+        "existing_toolchain_unchanged": true
+      },
+      "product_design_boundary": {
+        "status": "planned",
+        "spec": "ARCHITECTURE_BOUNDARIES.md",
+        "closed_history": "one_round_markdown_with_minimal_locator",
+        "legacy_development_protocol_unchanged": true
+      },
+      "t02_planned_deliveries": {
+        "status": "planned",
+        "tasks": [
+          "P1-T02-D01",
+          "P1-T02-D02"
+        ],
+        "contract": "tasks/consultations/P1-T02-D01.contract.zh-CN.md",
+        "implementation_authorized": false
+      },
+      "latest_product_publication": {
+        "release_id": "P2-codex-release-001",
+        "scope": "accepted P1 foundation plus P2 Codex backend; no P3 orchestration",
+        "evidence": "artifacts/releases/P2-codex-release-001/startup-verification.json",
+        "full_component_complete": false
+      }
+    },
+    {
+      "component_id": "memory",
+      "name_zh": "交互存储与上下文",
+      "type": "application_component",
+      "owner": "implementation_agent",
+      "availability": "planned",
+      "risk_level": "high",
+      "path_scope": {
+        "include": [
+          "packages/memory/**"
+        ],
+        "exclude": [
+          "two-agent-development/**",
+          "artifacts/**",
+          "task_interactions/**/package/**"
+        ]
+      },
+      "mutation": {
+        "mode": "task_authorized",
+        "allowed_operations": [
+          "add_file",
+          "replace_text"
+        ],
+        "requires_approval": true,
+        "note": "目录是组件责任边界，不授予写权限；以任务精确清单为准。"
+      },
+      "interface": {
+        "input_contract": "带工作区/任务/角色身份的版本化请求",
+        "output_contract": "结构化结果、事件与证据引用"
+      },
+      "validation": {
+        "commands": [],
+        "required_checks": [
+          "P1-T02",
+          "P3-T01"
+        ],
+        "command_status": "per_task_consultation"
+      },
+      "rollback": {
+        "strategy": "保留失败证据；版本化修复，禁止改写已接受历史；业务回写前校验用户基线。"
+      },
+      "dependencies": [
+        "workspace"
+      ],
+      "mvp_task_slices": {
+        "P1-T05": "Approved local-diagnostic Run slice only; not implemented/verified, no provider integration or directory-wide permission.",
+        "P1-T02": "round-002 storage-registry-preview-v1 candidate independently verified including T02-F01 readback repair, shared consumers, bounded statistics and read-only preview; full parent incomplete, no cleanup/closure/backup restore or product publication. Evidence artifacts/verification/P1-T02/round-002/acceptance-001/verification.json",
+        "P1-T02-S02": "round-002 summary-storage-v1 candidate independently verified: unique MD/current locator, version/idempotency binding, four interruption recovery points, replacement/commit boundary checks, read-only HTTP. P1-T02 parent incomplete; no real verdict/permission/adoption/cleanup/backup or product publication. Evidence artifacts/verification/P1-T02-S02/round-002/acceptance-001/verification.json",
+        "P1-T02-S03A": "round-003 backup-export-v1 candidate independently verified: consistent snapshot, bounded payload, read-only verification, export interruption recovery; 60 product/52 independent historical checks passed. Not restore, UI, cleanup or product publication. Evidence artifacts/verification/P1-T02-S03A/round-003/acceptance-001/verification.json",
+        "P1-T02-D01": "round-004 backup-restore-v1 candidate independently verified: D01-F01–F04 resolved, RC03 preserved; RCR04 native SQLite equivalent passed, original obsolete probe retained. Product66/browser22, independent66 plus RCR04 equivalence. F07 current pass/historical cause unknown. No product publication or full T02 completion. artifacts/verification/P1-T02-D01/round-004/acceptance-001/verification.json",
+        "P1-T02-D02": "round-004 space-management-v1 candidate independently verified; F02 durable root progress recovery fixed; F01/F03/F04/F05 and D01 regressions preserved. Product75 independent46 browser31. Real lifecycle producers and P4 integration remain planned; no publication. artifacts/verification/P1-T02-D02/round-004/acceptance-001/verification.json",
+        "P3-T01": "round001 implemented candidate independently failed P3-F01–F05; main109/109, browser21 pass; native distinct role threads and explicit rebuild observed. Structured plan review, isolation, recovery budget and context invalidation incomplete. Not published. artifacts/verification/P3-T01/round-001/acceptance-001/verification.json"
+      },
+      "planned_storage_capabilities": {
+        "task": "P1-T02",
+        "acceptance_refs": [
+          "G06-AC05",
+          "G06-AC06"
+        ],
+        "spec": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md",
+        "controls": "S01–S08",
+        "status": "planned",
+        "features": [
+          "cross_round_immutable_objects",
+          "incremental_round_indexes",
+          "storage_usage_and_reclamation_preview",
+          "legacy_reference_resolution",
+          "recoverable_migration"
+        ],
+        "implementation_authorized": false
+      },
+      "planned_product_lifecycle": {
+        "status": "planned",
+        "acceptance_ref": "G06-AC07",
+        "spec": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md",
+        "implementation_authorized": false,
+        "existing_toolchain_unchanged": true
+      },
+      "product_design_boundary": {
+        "status": "planned",
+        "spec": "ARCHITECTURE_BOUNDARIES.md",
+        "closed_history": "one_round_markdown_with_minimal_locator",
+        "legacy_development_protocol_unchanged": true
+      },
+      "t02_planned_deliveries": {
+        "status": "planned",
+        "tasks": [
+          "P1-T02-D01",
+          "P1-T02-D02"
+        ],
+        "contract": "tasks/consultations/P1-T02-D01.contract.zh-CN.md",
+        "implementation_authorized": false
+      },
+      "latest_product_publication": {
+        "release_id": "P2-codex-release-001",
+        "scope": "accepted P1 foundation plus P2 Codex backend; no P3 orchestration",
+        "evidence": "artifacts/releases/P2-codex-release-001/startup-verification.json",
+        "full_component_complete": false
+      }
+    },
+    {
+      "component_id": "collaboration",
+      "name_zh": "三方协作与验收编排",
+      "type": "application_component",
+      "owner": "implementation_agent",
+      "availability": "planned",
+      "risk_level": "high",
+      "path_scope": {
+        "include": [
+          "packages/collaboration/**"
+        ],
+        "exclude": [
+          "two-agent-development/**",
+          "artifacts/**",
+          "task_interactions/**/package/**"
+        ]
+      },
+      "mutation": {
+        "mode": "task_authorized",
+        "allowed_operations": [
+          "add_file",
+          "replace_text"
+        ],
+        "requires_approval": true,
+        "note": "目录是组件责任边界，不授予写权限；以任务精确清单为准。"
+      },
+      "interface": {
+        "input_contract": "带工作区/任务/角色身份的版本化请求",
+        "output_contract": "结构化结果、事件与证据引用"
+      },
+      "validation": {
+        "commands": [],
+        "required_checks": [
+          "P3-T01",
+          "P3-T02"
+        ],
+        "command_status": "per_task_consultation"
+      },
+      "rollback": {
+        "strategy": "保留失败证据；版本化修复，禁止改写已接受历史；业务回写前校验用户基线。"
+      },
+      "dependencies": [
+        "execution",
+        "memory",
+        "governance"
+      ],
+      "mvp_stage_scope": "P1-T04 only offline configuration/drafts/projection; execution dependency applies when an execution capability is enabled; no implicit component write authority.",
+      "planned_product_lifecycle": {
+        "status": "planned",
+        "acceptance_ref": "G06-AC07",
+        "spec": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md",
+        "implementation_authorized": false,
+        "existing_toolchain_unchanged": true
+      },
+      "product_design_boundary": {
+        "status": "planned",
+        "spec": "ARCHITECTURE_BOUNDARIES.md",
+        "closed_history": "one_round_markdown_with_minimal_locator",
+        "legacy_development_protocol_unchanged": true
+      },
+      "latest_product_publication": {
+        "release_id": "P2-codex-release-001",
+        "scope": "accepted P1 foundation plus P2 Codex backend; no P3 orchestration",
+        "evidence": "artifacts/releases/P2-codex-release-001/startup-verification.json",
+        "full_component_complete": false
+      },
+      "mvp_task_slices": {
+        "P3-T01": "round001 implemented candidate independently failed P3-F01–F05; main109/109, browser21 pass; native distinct role threads and explicit rebuild observed. Structured plan review, isolation, recovery budget and context invalidation incomplete. Not published. artifacts/verification/P3-T01/round-001/acceptance-001/verification.json"
+      }
+    },
+    {
+      "component_id": "graph",
+      "name_zh": "流程图投影与页面",
+      "type": "application_component",
+      "owner": "implementation_agent",
+      "availability": "planned",
+      "risk_level": "medium",
+      "path_scope": {
+        "include": [
+          "packages/graph/**"
+        ],
+        "exclude": [
+          "two-agent-development/**",
+          "artifacts/**",
+          "task_interactions/**/package/**"
+        ]
+      },
+      "mutation": {
+        "mode": "task_authorized",
+        "allowed_operations": [
+          "add_file",
+          "replace_text"
+        ],
+        "requires_approval": true,
+        "note": "目录是组件责任边界，不授予写权限；以任务精确清单为准。"
+      },
+      "interface": {
+        "input_contract": "带工作区/任务/角色身份的版本化请求",
+        "output_contract": "结构化结果、事件与证据引用"
+      },
+      "validation": {
+        "commands": [],
+        "required_checks": [
+          "P4-T01"
+        ],
+        "command_status": "per_task_consultation"
+      },
+      "rollback": {
+        "strategy": "保留失败证据；版本化修复，禁止改写已接受历史；业务回写前校验用户基线。"
+      },
+      "dependencies": [
+        "collaboration"
+      ],
+      "mvp_stage_scope": "P1-T04 only offline configuration/drafts/projection; execution dependency applies when an execution capability is enabled; no implicit component write authority.",
+      "planned_product_lifecycle": {
+        "status": "planned",
+        "acceptance_ref": "G06-AC07",
+        "spec": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md",
+        "implementation_authorized": false,
+        "existing_toolchain_unchanged": true
+      },
+      "product_design_boundary": {
+        "status": "planned",
+        "spec": "ARCHITECTURE_BOUNDARIES.md",
+        "closed_history": "one_round_markdown_with_minimal_locator",
+        "legacy_development_protocol_unchanged": true
+      },
+      "latest_product_publication": {
+        "release_id": "P2-codex-release-001",
+        "scope": "accepted P1 foundation plus P2 Codex backend; no P3 orchestration",
+        "evidence": "artifacts/releases/P2-codex-release-001/startup-verification.json",
+        "full_component_complete": false
+      }
+    },
+    {
+      "component_id": "delivery",
+      "name_zh": "本地产品集成交付",
+      "type": "application_component",
+      "owner": "implementation_agent",
+      "availability": "planned",
+      "risk_level": "high",
+      "path_scope": {
+        "include": [
+          "apps/**",
+          "package.json",
+          "package-lock.json",
+          "tsconfig.json",
+          "tests/product/**"
+        ],
+        "exclude": [
+          "two-agent-development/**",
+          "artifacts/**",
+          "task_interactions/**/package/**"
+        ]
+      },
+      "mutation": {
+        "mode": "task_authorized",
+        "allowed_operations": [
+          "add_file",
+          "replace_text"
+        ],
+        "requires_approval": true,
+        "note": "目录是组件责任边界，不授予写权限；以任务精确清单为准。"
+      },
+      "interface": {
+        "input_contract": "带工作区/任务/角色身份的版本化请求",
+        "output_contract": "结构化结果、事件与证据引用"
+      },
+      "validation": {
+        "commands": [],
+        "required_checks": [
+          "P4-T02"
+        ],
+        "command_status": "per_task_consultation"
+      },
+      "rollback": {
+        "strategy": "保留失败证据；版本化修复，禁止改写已接受历史；业务回写前校验用户基线。"
+      },
+      "dependencies": [
+        "workspace",
+        "execution",
+        "memory",
+        "collaboration",
+        "graph"
+      ],
+      "mvp_stage_scope": "P1-T04 only offline configuration/drafts/projection; execution dependency applies when an execution capability is enabled; no implicit component write authority.",
+      "mvp_task_slices": {
+        "P1-T05": "Approved local-diagnostic Run slice only; not implemented/verified, no provider integration or directory-wide permission.",
+        "P1-T06": "Frozen group-chat UI candidate slice independently verified in P1-T06/round-016; not product-published or provider-integrated; parent capabilities remain incomplete.",
+        "P1-T02-D01": "round-004 backup-restore-v1 candidate independently verified: D01-F01–F04 resolved, RC03 preserved; RCR04 native SQLite equivalent passed, original obsolete probe retained. Product66/browser22, independent66 plus RCR04 equivalence. F07 current pass/historical cause unknown. No product publication or full T02 completion. artifacts/verification/P1-T02-D01/round-004/acceptance-001/verification.json",
+        "P1-T02-D02": "round-004 space-management-v1 candidate independently verified; F02 durable root progress recovery fixed; F01/F03/F04/F05 and D01 regressions preserved. Product75 independent46 browser31. Real lifecycle producers and P4 integration remain planned; no publication. artifacts/verification/P1-T02-D02/round-004/acceptance-001/verification.json"
+      },
+      "planned_product_lifecycle": {
+        "status": "planned",
+        "acceptance_ref": "G06-AC07",
+        "spec": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md",
+        "implementation_authorized": false,
+        "existing_toolchain_unchanged": true
+      },
+      "product_design_boundary": {
+        "status": "planned",
+        "spec": "ARCHITECTURE_BOUNDARIES.md",
+        "closed_history": "one_round_markdown_with_minimal_locator",
+        "legacy_development_protocol_unchanged": true
+      },
+      "t02_planned_deliveries": {
+        "status": "planned",
+        "tasks": [
+          "P1-T02-D01",
+          "P1-T02-D02"
+        ],
+        "contract": "tasks/consultations/P1-T02-D01.contract.zh-CN.md",
+        "implementation_authorized": false
+      },
+      "latest_product_publication": {
+        "release_id": "P2-codex-release-001",
+        "scope": "accepted P1 foundation plus P2 Codex backend; no P3 orchestration",
+        "evidence": "artifacts/releases/P2-codex-release-001/startup-verification.json",
+        "full_component_complete": false
+      }
+    },
+    {
+      "component_id": "upstream_reference",
+      "name_zh": "原模板与研究资料",
+      "type": "reference",
+      "owner": "task_steward",
+      "availability": "existing",
+      "risk_level": "high",
+      "path_scope": {
+        "include": [
+          "two-agent-development/**",
+          "docs/research/**"
+        ],
+        "exclude": []
+      },
+      "mutation": {
+        "mode": "forbidden",
+        "allowed_operations": [],
+        "requires_approval": true
+      },
+      "interface": {
+        "input_contract": null,
+        "output_contract": "只读来源"
+      },
+      "validation": {
+        "commands": [],
+        "required_checks": [
+          "原始字节保持"
+        ]
+      },
+      "rollback": {
+        "strategy": "不得自动覆盖来源"
+      },
+      "dependencies": []
+    }
+  ]
+}

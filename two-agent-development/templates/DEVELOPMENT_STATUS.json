@@ -1,0 +1,206 @@
+{
+  "schema_version": "0.1.0",
+  "document_type": "development_status",
+  "project": "PROJECT_NAME",
+  "current_phase": "P0",
+  "overall_status": "planning",
+  "governance_event_log": {
+    "path": "artifacts/events/governance-events.jsonl",
+    "status": "not_initialized",
+    "reason": "The reusable template contains no fabricated project events; initialize on the first real target-project transition."
+  },
+  "human_review_views": [
+    "docs/GOVERNANCE_REVIEW.zh-CN.md",
+    "TASK_CATALOG.md",
+    "TRACEABILITY_MATRIX.md"
+  ],
+  "status_vocabulary": [
+    "draft",
+    "ready_for_review",
+    "approved",
+    "implementation_in_progress",
+    "implementation_submitted",
+    "verification_failed",
+    "verified"
+  ],
+  "phases": [
+    {
+      "id": "P0",
+      "name_zh": "治理启用",
+      "name_en": "Governance bootstrap",
+      "status": "active",
+      "progress": {
+        "completed_items": 0,
+        "total_items": 1,
+        "phase_gate_passed": false
+      },
+      "completed_details": [],
+      "pending_items": [
+        {
+          "id": "P0-T01",
+          "priority": "high",
+          "summary": "Implement or adapt read-only project, scope, package, and generated-view checks with positive and negative tests.",
+          "goal_refs": [
+            "G-GOV-001"
+          ],
+          "acceptance_refs": [
+            "G-GOV-001-AC01",
+            "G-GOV-001-AC02"
+          ],
+          "dependencies": [],
+          "acceptance": "Project drift, package tampering, stale generated views, broken event chains, and unauthorized paths are independently detected without mutating repository state. Temporal first-consultation, current-round identity and complete fresh-project lifecycle are independently verified.",
+          "verification_method": "Positive and negative project/scope/package/view/event-chain drills plus full regression and protected-surface review.",
+          "consultation_ref": "tasks/consultations/P0-T01.zh-CN.md",
+          "consultation_status": "awaiting_discussion",
+          "task_doc": "tasks/active/P0-T01.en.md",
+          "task_manifest": "tasks/active/P0-T01.task.json",
+          "owner_role": "implementation_agent",
+          "execution_status": "draft",
+          "test_matrix": [
+            "CONSULTATION_WITNESS_RULES.md positive and negative integrated chronology",
+            "explicit task/round/report identity and current-round dispatch",
+            "failed-round correction and undispatched-package replacement",
+            "fresh-project initialization through independent acceptance"
+          ]
+        }
+      ],
+      "blockers": [],
+      "exit_gate": [
+        "Project, scope, package, generated-view, and governance-event checks pass positive drills and reject negative drills with independent evidence.",
+        "CONSULTATION_WITNESS_RULES.md and round identity/recovery/lifecycle matrix independently passed before active."
+      ],
+      "readiness": "ready_for_consultation"
+    },
+    {
+      "id": "P1",
+      "name_zh": "第一阶段",
+      "name_en": "First phase",
+      "status": "planned",
+      "progress": {
+        "completed_items": 0,
+        "total_items": 2,
+        "phase_gate_passed": false
+      },
+      "completed_details": [],
+      "pending_items": [
+        {
+          "id": "P1-T01",
+          "priority": "high",
+          "summary": "Implement one bounded feature.",
+          "goal_refs": [
+            "G-FEATURE-001",
+            "G-GOV-001"
+          ],
+          "acceptance_refs": [
+            "G-FEATURE-001-AC01",
+            "G-FEATURE-001-AC02",
+            "G-GOV-001-AC01",
+            "G-GOV-001-AC02"
+          ],
+          "dependencies": [
+            "P0-T01"
+          ],
+          "acceptance": "Primary success and malformed-input behavior are independently observable.",
+          "verification_method": "Targeted tests, full regression, lint, build, and supplemental boundary probes.",
+          "consultation_ref": "tasks/consultations/P1-T01.zh-CN.md",
+          "consultation_status": "not_started",
+          "task_doc": "tasks/active/P1-T01.en.md",
+          "task_manifest": "tasks/active/P1-T01.task.json",
+          "owner_role": "implementation_agent",
+          "execution_status": "draft"
+        },
+        {
+          "id": "P1-T02",
+          "priority": "medium",
+          "summary": "Exercise the feature against representative versioned fixtures.",
+          "goal_refs": [
+            "G-FEATURE-001",
+            "G-GOV-001"
+          ],
+          "acceptance_refs": [
+            "G-FEATURE-001-AC01",
+            "G-FEATURE-001-AC02",
+            "G-GOV-001-AC01"
+          ],
+          "dependencies": [
+            "P1-T01"
+          ],
+          "acceptance": "Representative fixtures pass and unsupported variants fail explicitly.",
+          "verification_method": "Fixture replay plus deterministic-output and error-location checks.",
+          "consultation_ref": null,
+          "consultation_status": "not_started",
+          "execution_status": "draft"
+        }
+      ],
+      "blockers": [],
+      "exit_gate": [
+        "All acceptance criteria have resolvable independent evidence."
+      ],
+      "readiness": "waiting_for_dependencies"
+    },
+    {
+      "id": "P2",
+      "name_zh": "集成和加固",
+      "name_en": "Integration and hardening",
+      "status": "planned",
+      "progress": {
+        "completed_items": 0,
+        "total_items": 1,
+        "phase_gate_passed": false
+      },
+      "completed_details": [],
+      "pending_items": [
+        {
+          "id": "P2-T01",
+          "priority": "medium",
+          "summary": "Integrate the verified offline capability with the stable external interface.",
+          "goal_refs": [
+            "G-FEATURE-001",
+            "G-GOV-001"
+          ],
+          "acceptance_refs": [
+            "G-FEATURE-001-AC01",
+            "G-GOV-001-AC02"
+          ],
+          "dependencies": [
+            "P1-T01",
+            "P1-T02"
+          ],
+          "acceptance": "Live and offline results reconcile without crossing protected boundaries.",
+          "verification_method": "Versioned integration tests and security boundary review.",
+          "consultation_ref": null,
+          "consultation_status": "not_started",
+          "execution_status": "draft"
+        }
+      ],
+      "blockers": [
+        "Stable external interface and credentials are not yet available."
+      ],
+      "exit_gate": [
+        "Integration behavior matches the verified offline contract.",
+        "Protected surfaces remain unchanged."
+      ],
+      "readiness": "waiting_for_dependencies"
+    }
+  ],
+  "next_actions": [
+    {
+      "order": 1,
+      "task_id": "P0-T01",
+      "reason": "Governance controls must be discussed, implemented by the Implementation Agent, and independently verified before business implementation is approved."
+    }
+  ],
+  "handoff_notes": [
+    "The Task Steward owns status and verification.",
+    "The Task Steward owns round-input provenance and append-only governance events.",
+    "The Implementation Agent writes only manifest-authorized paths."
+  ],
+  "consultation_vocabulary": [
+    "not_started",
+    "awaiting_discussion",
+    "awaiting_decision",
+    "ready_for_review",
+    "agreed",
+    "rejected"
+  ]
+}

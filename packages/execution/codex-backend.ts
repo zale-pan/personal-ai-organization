@@ -1,0 +1,1207 @@
+import { randomUUID } from "node:crypto";
+import { ChildProcess, execFile, spawn } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
+import { acquireWriteLease, releaseWriteLease, type WriteLeaseRecord } from "../workspace/write-lease.ts";
+import type { WorkspaceStore } from "../workspace/project-store.ts";
+import {
+  appendBounded,
+  INTERNAL_PREPARE_COMMAND,
+  killProcessTree,
+  pidAlive,
+  prepareOsCommandSpec,
+  QueueError,
+  type BackendContext,
+  type BackendHandle,
+  type BackendResult,
+  type InternalCommandPreparableBackend,
+  type PreparedCommandSpec,
+} from "./backend.ts";
+import {
+  buildApprovalRpcResult,
+  buildInitializeParams,
+  buildThreadResumeParams,
+  buildThreadStartParams,
+  buildTurnStartParams,
+  CODEX_BACKEND_ID,
+  CODEX_BACKEND_VERSION,
+  CODEX_INTERRUPT_WAIT_MS,
+  DEFAULT_CODEX_REQUEST_TIMEOUT_MS,
+  DEFAULT_CODEX_TURN_TIMEOUT_MS,
+  isPlainObject,
+  JsonRpcLineParser,
+  mapTurnCompletionStatus,
+  MAX_CODEX_REQUEST_TIMEOUT_MS,
+  MAX_CODEX_TURN_TIMEOUT_MS,
+  parseCliVersion,
+  parseServerApprovalRequest,
+  validateGetAccountResponse,
+  validateInitializeResponse,
+  validateThreadPolicyResponse,
+  validateTurnStartResponse,
+  type ClassifiedRpcFrame,
+  type CodexApprovalDecision,
+  type JsonRpcId,
+} from "./codex-protocol.ts";
+import {
+  ProviderStore,
+  type AgentApprovalRecord,
+  type AgentSessionRecord,
+} from "./provider-store.ts";
+
+const execFileAsync = promisify(execFile);
+const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export interface CodexBackendOptions {
+  executable: string;
+  expectedVersion: string;
+  model: string;
+  requestTimeoutMs?: number;
+  turnTimeoutMs?: number;
+  appServerArgs?: string[];
+  versionArgs?: string[];
+}
+
+export interface NormalizedCodexBackendOptions {
+  executable: string;
+  expectedVersion: string;
+  model: string;
+  requestTimeoutMs: number;
+  turnTimeoutMs: number;
+  appServerArgs: string[];
+  versionArgs: string[];
+}
+
+export interface CodexStatus {
+  backend: string;
+  backendVersion: string;
+  cliVersion: string | null;
+  model: string | null;
+  executableConfigured: boolean;
+  status: "unconfigured" | "auth_required" | "ready" | "error";
+  checkedAt: string | null;
+  reason: string | null;
+  running: boolean;
+}
+
+export interface CodexBackend extends InternalCommandPreparableBackend {
+  readonly options: NormalizedCodexBackendOptions;
+  check(): Promise<CodexStatus>;
+  getStatus(): CodexStatus;
+  submitApprovalDecision(approval: AgentApprovalRecord): Promise<{ delivered: boolean; reason?: string }>;
+  closeSession(sessionId: string): Promise<AgentSessionRecord>;
+  close(): Promise<void>;
+}
+
+export function resolveCodexConfigFromEnv(env: NodeJS.ProcessEnv = process.env): CodexBackendOptions | null {
+  const executable = env.PA_CODEX_EXECUTABLE?.trim() ?? "";
+  const expectedVersionRaw = env.PA_CODEX_EXPECTED_VERSION?.trim() ?? "";
+  const model = env.PA_CODEX_MODEL?.trim() ?? "";
+  if (!executable || !expectedVersionRaw || !model) {
+    return null;
+  }
+  const expectedVersion = expectedVersionRaw.replace(/^codex-cli\s+/i, "").trim();
+  if (!isAbsolute(executable) || !expectedVersion) {
+    return null;
+  }
+  return {
+    executable,
+    expectedVersion,
+    model,
+  };
+}
+
+export function normalizeCodexOptions(options: CodexBackendOptions): NormalizedCodexBackendOptions {
+  if (!isPlainObject(options)) {
+    throw new QueueError("INVALID_INPUT", "codex backend options must be an object");
+  }
+  if (typeof options.executable !== "string" || !isAbsolute(options.executable)) {
+    throw new QueueError("INVALID_INPUT", "codex executable must be a non-empty absolute path");
+  }
+  const expectedVersion =
+    typeof options.expectedVersion === "string"
+      ? options.expectedVersion.replace(/^codex-cli\s+/i, "").trim()
+      : "";
+  if (!expectedVersion) {
+    throw new QueueError("INVALID_INPUT", "codex expectedVersion must be a non-empty string");
+  }
+  if (typeof options.model !== "string" || options.model.trim().length === 0 || options.model.length > 128) {
+    throw new QueueError("INVALID_INPUT", "codex model must be a non-empty string up to 128 chars");
+  }
+
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_CODEX_REQUEST_TIMEOUT_MS;
+  if (
+    !Number.isSafeInteger(requestTimeoutMs) ||
+    requestTimeoutMs <= 0 ||
+    requestTimeoutMs > MAX_CODEX_REQUEST_TIMEOUT_MS
+  ) {
+    throw new QueueError(
+      "INVALID_INPUT",
+      `requestTimeoutMs must be a positive integer <= ${MAX_CODEX_REQUEST_TIMEOUT_MS}`,
+    );
+  }
+
+  const turnTimeoutMs = options.turnTimeoutMs ?? DEFAULT_CODEX_TURN_TIMEOUT_MS;
+  if (!Number.isSafeInteger(turnTimeoutMs) || turnTimeoutMs <= 0 || turnTimeoutMs > MAX_CODEX_TURN_TIMEOUT_MS) {
+    throw new QueueError(
+      "INVALID_INPUT",
+      `turnTimeoutMs must be a positive integer <= ${MAX_CODEX_TURN_TIMEOUT_MS}`,
+    );
+  }
+
+  const appServerArgs = options.appServerArgs !== undefined
+    ? [...options.appServerArgs]
+    : ["app-server", "--listen", "stdio://"];
+  if (!Array.isArray(appServerArgs) || appServerArgs.length === 0 || !appServerArgs.every((a) => typeof a === "string")) {
+    throw new QueueError("INVALID_INPUT", "appServerArgs must be a non-empty string array");
+  }
+
+  const versionArgs = options.versionArgs !== undefined ? [...options.versionArgs] : ["--version"];
+  if (!Array.isArray(versionArgs) || versionArgs.length === 0 || !versionArgs.every((a) => typeof a === "string")) {
+    throw new QueueError("INVALID_INPUT", "versionArgs must be a non-empty string array");
+  }
+
+  return {
+    executable: options.executable,
+    expectedVersion,
+    model: options.model.trim(),
+    requestTimeoutMs,
+    turnTimeoutMs,
+    appServerArgs,
+    versionArgs,
+  };
+}
+
+function buildProviderEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (typeof v === "string") {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+async function verifyCliVersion(opts: NormalizedCodexBackendOptions, cwd: string): Promise<string> {
+  if (!existsSync(opts.executable)) {
+    throw new Error(`Codex executable not found: ${opts.executable}`);
+  }
+  const { stdout, stderr } = await execFileAsync(opts.executable, opts.versionArgs, {
+    cwd,
+    env: buildProviderEnv(),
+    windowsHide: true,
+    timeout: opts.requestTimeoutMs,
+    encoding: "utf8",
+  });
+  const parsed = parseCliVersion(stdout || stderr || "");
+  if (!parsed) {
+    throw new Error("Codex CLI --version returned empty output");
+  }
+  if (parsed !== opts.expectedVersion) {
+    throw new Error(`Codex CLI version '${parsed}' does not match expected '${opts.expectedVersion}'`);
+  }
+  return parsed;
+}
+
+interface PendingRpc {
+  method: string;
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+  onSyncResult?: (value: unknown) => void;
+}
+
+class StdioRpcClient {
+  readonly child: ChildProcess;
+  private readonly parser = new JsonRpcLineParser();
+  private readonly pending = new Map<number, PendingRpc>();
+  private nextId = 1;
+  private closed = false;
+  private closedInfo: { code: number | null; signal: NodeJS.Signals | null } | null = null;
+  private stdoutFd: number | null = null;
+  private stderrFd: number | null = null;
+  private stdoutBytes = 0;
+  private stderrBytes = 0;
+  private resolveClose!: (info: { code: number | null; signal: NodeJS.Signals | null }) => void;
+  readonly closePromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  private terminatePromise: Promise<boolean> | null = null;
+  onNotification?: (method: string, params: Record<string, unknown>) => void;
+  onServerRequest?: (id: JsonRpcId, method: string, params: Record<string, unknown>) => void;
+  onMalformed?: (reason: string) => void;
+
+  constructor(
+    executable: string,
+    args: string[],
+    cwd: string,
+    artifactRoot?: string,
+  ) {
+    this.closePromise = new Promise((r) => {
+      this.resolveClose = r;
+    });
+    if (artifactRoot) {
+      mkdirSync(artifactRoot, { recursive: true });
+      this.stdoutFd = openSync(join(artifactRoot, "stdout.bin"), "w");
+      this.stderrFd = openSync(join(artifactRoot, "stderr.bin"), "w");
+    }
+
+    this.child = spawn(executable, args, {
+      cwd,
+      env: buildProviderEnv(),
+      shell: false,
+      detached: process.platform !== "win32",
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    this.child.stdout?.on("data", (chunk: Buffer) => {
+      if (this.stdoutFd !== null) {
+        this.stdoutBytes = appendBounded(this.stdoutFd, chunk, this.stdoutBytes).bytes;
+      }
+      for (const item of this.parser.push(chunk)) {
+        if (!item.ok) {
+          this.onMalformed?.(item.reason);
+          continue;
+        }
+        this.dispatchFrame(item.frame);
+      }
+    });
+
+    this.child.stderr?.on("data", (chunk: Buffer) => {
+      if (this.stderrFd !== null) {
+        this.stderrBytes = appendBounded(this.stderrFd, chunk, this.stderrBytes).bytes;
+      }
+    });
+
+    this.child.on("error", (err) => {
+      this.handleExit(null, null, err);
+    });
+
+    this.child.on("close", (code, signal) => {
+      for (const item of this.parser.flushRemainder()) {
+        if (!item.ok) {
+          this.onMalformed?.(item.reason);
+        } else {
+          this.dispatchFrame(item.frame);
+        }
+      }
+      this.handleExit(code, signal, null);
+    });
+  }
+
+  private closeFds(): void {
+    if (this.stdoutFd !== null) {
+      try { closeSync(this.stdoutFd); } catch { /* ignore */ }
+      this.stdoutFd = null;
+    }
+    if (this.stderrFd !== null) {
+      try { closeSync(this.stderrFd); } catch { /* ignore */ }
+      this.stderrFd = null;
+    }
+  }
+
+  private handleExit(code: number | null, signal: NodeJS.Signals | null, err: Error | null): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.closedInfo = { code, signal };
+    this.closeFds();
+    const exitErr = err ?? new Error(`app-server exited (code=${String(code)}, signal=${String(signal)})`);
+    for (const [id, req] of this.pending.entries()) {
+      clearTimeout(req.timer);
+      this.pending.delete(id);
+      req.reject(exitErr);
+    }
+    this.resolveClose(this.closedInfo);
+  }
+
+  private dispatchFrame(frame: ClassifiedRpcFrame): void {
+    if (frame.kind === "response") {
+      if (typeof frame.id === "number") {
+        const req = this.pending.get(frame.id);
+        if (!req) {
+          // Unknown/late response id: do not fulfill or corrupt any other pending request.
+          return;
+        }
+        this.pending.delete(frame.id);
+        clearTimeout(req.timer);
+        if (frame.error) {
+          req.reject(new Error(`${req.method} RPC error (${frame.error.code}): ${frame.error.message}`));
+        } else {
+          req.onSyncResult?.(frame.result);
+          req.resolve(frame.result);
+        }
+      } else if (frame.id === null && frame.error) {
+        this.onMalformed?.(`server reported invalid JSON-RPC (${frame.error.code}): ${frame.error.message}`);
+      }
+      return;
+    }
+    if (frame.kind === "notification") {
+      this.onNotification?.(frame.method, frame.params);
+      return;
+    }
+    if (frame.kind === "request") {
+      this.onServerRequest?.(frame.id, frame.method, frame.params);
+    }
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  sendNotification(method: string, params?: Record<string, unknown>): void {
+    if (this.closed || !this.child.stdin || this.child.stdin.destroyed) return;
+    const msg = params === undefined ? { method } : { method, params };
+    this.child.stdin.write(`${JSON.stringify(msg)}\n`);
+  }
+
+  sendReply(id: JsonRpcId, result: Record<string, unknown>): void {
+    if (this.closed || !this.child.stdin || this.child.stdin.destroyed) {
+      throw new Error("cannot reply to server request: process is closed");
+    }
+    this.child.stdin.write(`${JSON.stringify({ id, result })}\n`);
+  }
+
+  sendErrorReply(id: JsonRpcId, code: number, message: string): void {
+    if (this.closed || !this.child.stdin || this.child.stdin.destroyed) return;
+    this.child.stdin.write(`${JSON.stringify({ id, error: { code, message } })}\n`);
+  }
+
+  request(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+    onSyncResult?: (value: unknown) => void,
+  ): Promise<unknown> {
+    if (this.closed || !this.child.stdin || this.child.stdin.destroyed) {
+      return Promise.reject(new Error(`cannot send '${method}': app-server process closed`));
+    }
+    const id = this.nextId++;
+    return new Promise((resolveReq, rejectReq) => {
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) {
+          rejectReq(new Error(`RPC request '${method}' timed out after ${timeoutMs}ms`));
+        }
+      }, timeoutMs);
+      timer.unref?.();
+      this.pending.set(id, { method, resolve: resolveReq, reject: rejectReq, timer, onSyncResult });
+      try {
+        this.child.stdin!.write(`${JSON.stringify({ id, method, params })}\n`);
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        rejectReq(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  terminateAndConfirm(graceMs = 200): Promise<boolean> {
+    if (!this.terminatePromise) {
+      this.terminatePromise = (async () => {
+        try {
+          this.child.stdin?.end();
+        } catch {
+          /* ignore */
+        }
+        if (this.closed && !pidAlive(this.child.pid)) {
+          return true;
+        }
+        await Promise.race([this.closePromise, delay(graceMs)]);
+        if (this.closed && !pidAlive(this.child.pid)) {
+          return true;
+        }
+        const killed = await killProcessTree(this.child.pid, 4_000);
+        if (!this.closed) {
+          await Promise.race([this.closePromise, delay(1_500)]);
+        }
+        return killed && this.closed && !pidAlive(this.child.pid);
+      })();
+    }
+    return this.terminatePromise;
+  }
+}
+
+interface ActiveTurnController {
+  runId: string;
+  jobId: string;
+  attempt: number;
+  sessionId: string;
+  client: StdioRpcClient;
+  approvalResponders: Map<string, (decision: CodexApprovalDecision) => void>;
+}
+
+export function createCodexBackend(
+  workspace: WorkspaceStore,
+  rawOptions: CodexBackendOptions,
+): CodexBackend {
+  const options = normalizeCodexOptions(rawOptions);
+  const providerStore = new ProviderStore(workspace);
+  const activeClients = new Set<StdioRpcClient>();
+  const activeTurnsByRunId = new Map<string, ActiveTurnController>();
+
+  let lastStatus: CodexStatus = {
+    backend: CODEX_BACKEND_ID,
+    backendVersion: CODEX_BACKEND_VERSION,
+    cliVersion: null,
+    model: options.model,
+    executableConfigured: true,
+    status: "error",
+    checkedAt: null,
+    reason: "Codex connection has not been checked yet",
+    running: false,
+  };
+
+  const hasActiveCodexJob = (): boolean => {
+    if (activeTurnsByRunId.size > 0) return true;
+    try {
+      if (!workspace.db.isOpen || !workspace.hasTable("run_queue_jobs")) return false;
+      const row = workspace.db
+        .prepare(
+          "SELECT 1 FROM run_queue_jobs WHERE project_id = ? AND backend = ? AND state IN ('starting','running') LIMIT 1",
+        )
+        .get(workspace.projectId, CODEX_BACKEND_ID);
+      return Boolean(row);
+    } catch {
+      return false;
+    }
+  };
+
+  return {
+    id: CODEX_BACKEND_ID,
+    version: CODEX_BACKEND_VERSION,
+    options,
+
+    [INTERNAL_PREPARE_COMMAND](context: BackendContext): PreparedCommandSpec {
+      const req = context.agentRequestId ? providerStore.getAgentRequest(context.agentRequestId) : null;
+      const cwd = req?.effectivePolicy.writableRoot ?? workspace.root;
+      return prepareOsCommandSpec({
+        executable: options.executable,
+        args: options.appServerArgs,
+        cwd,
+        env: buildProviderEnv(),
+      });
+    },
+
+    getStatus(): CodexStatus {
+      return {
+        ...lastStatus,
+        running: hasActiveCodexJob(),
+      };
+    },
+
+    async check(): Promise<CodexStatus> {
+      workspace.assertWritable("CodexBackend.check");
+      const checkedAt = new Date().toISOString();
+      let client: StdioRpcClient | null = null;
+      try {
+        const cliVersion = await verifyCliVersion(options, workspace.root);
+        client = new StdioRpcClient(options.executable, options.appServerArgs, workspace.root);
+        activeClients.add(client);
+
+        const initRaw = await client.request("initialize", buildInitializeParams(), options.requestTimeoutMs);
+        validateInitializeResponse(initRaw);
+        client.sendNotification("initialized");
+
+        const acctRaw = await client.request("account/read", {}, options.requestTimeoutMs);
+        const account = validateGetAccountResponse(acctRaw);
+
+        await client.terminateAndConfirm(100);
+        lastStatus = {
+          backend: CODEX_BACKEND_ID,
+          backendVersion: CODEX_BACKEND_VERSION,
+          cliVersion,
+          model: options.model,
+          executableConfigured: true,
+          status: account.authenticated ? "ready" : "auth_required",
+          checkedAt,
+          reason: account.authenticated ? null : "Codex account authentication required",
+          running: hasActiveCodexJob(),
+        };
+        return this.getStatus();
+      } catch (err) {
+        if (client) {
+          await client.terminateAndConfirm(100).catch(() => undefined);
+        }
+        lastStatus = {
+          backend: CODEX_BACKEND_ID,
+          backendVersion: CODEX_BACKEND_VERSION,
+          cliVersion: null,
+          model: options.model,
+          executableConfigured: true,
+          status: "error",
+          checkedAt,
+          reason: err instanceof Error ? err.message : String(err),
+          running: hasActiveCodexJob(),
+        };
+        return this.getStatus();
+      } finally {
+        if (client) {
+          activeClients.delete(client);
+        }
+      }
+    },
+
+    async submitApprovalDecision(approval: AgentApprovalRecord): Promise<{ delivered: boolean; reason?: string }> {
+      const controller = activeTurnsByRunId.get(approval.runId);
+      if (!controller || controller.attempt !== approval.attempt) {
+        return { delivered: false, reason: "backing turn is no longer active in this service instance" };
+      }
+      const responder = controller.approvalResponders.get(approval.id);
+      if (!responder || !approval.decision) {
+        return { delivered: false, reason: "pending approval waiter not found" };
+      }
+      controller.approvalResponders.delete(approval.id);
+      try {
+        responder(approval.decision);
+        return { delivered: true };
+      } catch (err) {
+        return { delivered: false, reason: err instanceof Error ? err.message : String(err) };
+      }
+    },
+
+    async closeSession(sessionId: string): Promise<AgentSessionRecord> {
+      return providerStore.closeSession(sessionId);
+    },
+
+    async close(): Promise<void> {
+      const clients = [...activeClients.values()];
+      for (const client of clients) {
+        await client.terminateAndConfirm(150).catch(() => undefined);
+      }
+      activeClients.clear();
+      activeTurnsByRunId.clear();
+    },
+
+    async start(context: BackendContext): Promise<BackendHandle> {
+      if (!context.agentRequestId) {
+        return {
+          sessionId: "missing-agent-request",
+          finished: Promise.resolve({
+            state: "failed",
+            exitCode: 1,
+            endReason: "agentRequestId is required for codex-app-server",
+          }),
+          cancel: async () => ({ confirmed: true }),
+          probe: async () => ({ running: false, identityConfirmed: true }),
+        };
+      }
+
+      let verified: Awaited<ReturnType<ProviderStore["verifyAgentRequestForExecution"]>>;
+      try {
+        verified = await providerStore.verifyAgentRequestForExecution(context.agentRequestId);
+      } catch (err) {
+        return {
+          sessionId: "pre-start-invalid",
+          finished: Promise.resolve({
+            state: "failed",
+            exitCode: 1,
+            endReason: err instanceof Error ? err.message : String(err),
+          }),
+          cancel: async () => ({ confirmed: true }),
+          probe: async () => ({ running: false, identityConfirmed: true }),
+        };
+      }
+
+      const { request, roleKind, candidateSourcePath, session: existingSession } = verified;
+      const role = workspace.getRole(request.roleId);
+      const roleAuthor = role ? role.name : request.roleId;
+
+      let heldLease: WriteLeaseRecord | null = null;
+      const releaseLeaseSafe = async () => {
+        if (!heldLease) return;
+        const leaseToRelease = heldLease;
+        heldLease = null;
+        await releaseWriteLease(workspace, leaseToRelease).catch(() => undefined);
+      };
+
+      if (roleKind === "implementation") {
+        try {
+          heldLease = await acquireWriteLease(workspace, {
+            candidateId: request.candidateId,
+            ownerId: `run:${context.runId}`,
+            operationId: `lease:${context.runId}:${context.attempt}`,
+          });
+        } catch (err) {
+          return {
+            sessionId: existingSession?.id ?? "lease-rejected",
+            finished: Promise.resolve({
+              state: "failed",
+              exitCode: 1,
+              endReason: `write lease acquisition failed: ${err instanceof Error ? err.message : String(err)}`,
+            }),
+            cancel: async () => ({ confirmed: true }),
+            probe: async () => ({ running: false, identityConfirmed: true }),
+          };
+        }
+      }
+
+      try {
+        await verifyCliVersion(options, workspace.root);
+      } catch (err) {
+        await releaseLeaseSafe();
+        return {
+          sessionId: existingSession?.id ?? "version-mismatch",
+          finished: Promise.resolve({
+            state: "failed",
+            exitCode: 1,
+            endReason: err instanceof Error ? err.message : String(err),
+          }),
+          cancel: async () => ({ confirmed: true }),
+          probe: async () => ({ running: false, identityConfirmed: true }),
+        };
+      }
+
+      let client: StdioRpcClient;
+      try {
+        client = new StdioRpcClient(
+          options.executable,
+          options.appServerArgs,
+          candidateSourcePath,
+          context.artifactRoot,
+        );
+      } catch (err) {
+        await releaseLeaseSafe();
+        return {
+          sessionId: existingSession?.id ?? "spawn-failed",
+          finished: Promise.resolve({
+            state: "failed",
+            exitCode: null,
+            endReason: `spawn failed: ${err instanceof Error ? err.message : String(err)}`,
+          }),
+          cancel: async () => ({ confirmed: true }),
+          probe: async () => ({ running: false, identityConfirmed: false }),
+        };
+      }
+      activeClients.add(client);
+
+      const failPreTurn = async (reason: string, sessionId = existingSession?.id ?? "handshake-failed"): Promise<BackendHandle> => {
+        await client.terminateAndConfirm(100).catch(() => undefined);
+        activeClients.delete(client);
+        await releaseLeaseSafe();
+        return {
+          sessionId,
+          pid: client.child.pid,
+          finished: Promise.resolve({
+            state: "failed",
+            exitCode: 1,
+            endReason: reason,
+          }),
+          cancel: async () => ({ confirmed: true }),
+          probe: async () => ({ running: false, identityConfirmed: true }),
+        };
+      };
+
+      try {
+        const initRes = await client.request("initialize", buildInitializeParams(), options.requestTimeoutMs);
+        validateInitializeResponse(initRes);
+        client.sendNotification("initialized");
+
+        const acctRes = await client.request("account/read", {}, options.requestTimeoutMs);
+        const acct = validateGetAccountResponse(acctRes);
+        if (!acct.authenticated) {
+          lastStatus = {
+            ...lastStatus,
+            status: "auth_required",
+            checkedAt: new Date().toISOString(),
+            reason: "Codex account authentication required",
+          };
+          return await failPreTurn("Codex account authentication required");
+        }
+      } catch (err) {
+        return await failPreTurn(`Codex handshake failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
+      let threadResultRaw: unknown;
+      try {
+        if (existingSession) {
+          threadResultRaw = await client.request(
+            "thread/resume",
+            buildThreadResumeParams({
+              threadId: existingSession.threadId,
+              cwd: candidateSourcePath,
+              model: request.model,
+              policy: request.effectivePolicy,
+            }),
+            options.requestTimeoutMs,
+          );
+        } else {
+          threadResultRaw = await client.request(
+            "thread/start",
+            buildThreadStartParams({
+              cwd: candidateSourcePath,
+              model: request.model,
+              policy: request.effectivePolicy,
+            }),
+            options.requestTimeoutMs,
+          );
+        }
+      } catch (err) {
+        if (existingSession) {
+          providerStore.markSessionUnavailable(existingSession.id);
+        }
+        return await failPreTurn(
+          existingSession
+            ? `native thread unavailable for resume (${err instanceof Error ? err.message : String(err)}); start a new session`
+            : `thread/start failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+
+      let boundThreadId: string;
+      let resolvedModel: string;
+      try {
+        const validatedThread = validateThreadPolicyResponse(threadResultRaw, {
+          cwd: candidateSourcePath,
+          model: request.model,
+          policy: request.effectivePolicy,
+          expectedThreadId: existingSession?.threadId,
+        });
+        boundThreadId = validatedThread.threadId;
+        resolvedModel = validatedThread.model;
+      } catch (err) {
+        return await failPreTurn(`provider policy check rejected: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
+      const activeSession = existingSession
+        ? existingSession
+        : providerStore.createSession({
+            roleId: request.roleId,
+            taskId: request.taskId,
+            roundId: request.roundId,
+            candidateId: request.candidateId,
+            backend: CODEX_BACKEND_ID,
+            backendVersion: CODEX_BACKEND_VERSION,
+            threadId: boundThreadId,
+            model: resolvedModel,
+            effectivePolicy: request.effectivePolicy,
+          });
+
+      providerStore.recordAttemptStart({
+        jobId: context.jobId,
+        runId: context.runId,
+        attempt: context.attempt,
+        agentRequestId: request.id,
+        sessionId: activeSession.id,
+        threadId: boundThreadId,
+        mode: existingSession ? "resume" : "start",
+      });
+      providerStore.retainCandidateForTurn(context.runId, request.candidateId, request.taskId, request.roundId);
+
+      let boundTurnId: string | null = null;
+      let turnStartSent = false;
+      let turnStartReceiptReceived = false;
+      let cancelRequested = false;
+      let timedOut = false;
+      let malformedReason: string | null = null;
+      let unsupportedServerReqReason: string | null = null;
+      let turnCompletedResult: { state: "succeeded" | "failed" | "cancelled" | "interrupted_unknown"; errorMessage: string | null } | null = null;
+      let lastMessageId: string | null = null;
+      let lastItemId: string | null = null;
+
+      const deltaBuffers = new Map<string, string>();
+      const persistedItems = new Set<string>();
+      const approvalResponders = new Map<string, (decision: CodexApprovalDecision) => void>();
+
+      const controller: ActiveTurnController = {
+        runId: context.runId,
+        jobId: context.jobId,
+        attempt: context.attempt,
+        sessionId: activeSession.id,
+        client,
+        approvalResponders,
+      };
+      activeTurnsByRunId.set(context.runId, controller);
+
+      let wakeSignal!: () => void;
+      const wakePromise = new Promise<void>((r) => {
+        wakeSignal = r;
+      });
+      let signalDone = false;
+      const triggerWake = () => {
+        if (!signalDone) {
+          signalDone = true;
+          wakeSignal();
+        }
+      };
+
+      const persistAgentMessage = (itemId: string, text: string) => {
+        if (!boundTurnId || persistedItems.has(itemId)) return;
+        persistedItems.add(itemId);
+        const msg = providerStore.persistTurnAssistantMessage({
+          roleId: request.roleId,
+          author: roleAuthor,
+          body: text,
+          sessionId: activeSession.id,
+          turnId: boundTurnId,
+          itemId,
+          attempt: context.attempt,
+        });
+        lastMessageId = msg.id;
+        lastItemId = itemId;
+      };
+
+      client.onMalformed = (reason) => {
+        malformedReason = reason;
+        triggerWake();
+      };
+
+      let turnTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+      let cancelInterruptPromise: Promise<{ confirmed: boolean }> | null = null;
+      let turnStarted = false;
+      let resolveTurnStarted!: () => void;
+      const turnStartedPromise = new Promise<void>((r) => {
+        resolveTurnStarted = r;
+      });
+      const markTurnStarted = () => {
+        if (!turnStarted) {
+          turnStarted = true;
+          resolveTurnStarted();
+        }
+      };
+
+      const originalOnNotification = (method: string, params: Record<string, unknown>) => {
+        if (params.threadId !== boundThreadId) {
+          // Reject cross-thread / foreign notifications strictly.
+          return;
+        }
+        if (method === "turn/started") {
+          const eventTurnId =
+            isPlainObject(params.turn) && typeof params.turn.id === "string"
+              ? params.turn.id
+              : typeof params.turnId === "string"
+                ? params.turnId
+                : "";
+          if (boundTurnId && (!eventTurnId || eventTurnId === boundTurnId)) {
+            markTurnStarted();
+          }
+          return;
+        }
+        if (method === "item/started") {
+          const tId = typeof params.turnId === "string" ? params.turnId : "";
+          if (boundTurnId && tId === boundTurnId) {
+            markTurnStarted();
+          }
+          return;
+        }
+        if (method === "item/agentMessage/delta") {
+          const tId = typeof params.turnId === "string" ? params.turnId : "";
+          const iId = typeof params.itemId === "string" ? params.itemId : "";
+          const delta = typeof params.delta === "string" ? params.delta : "";
+          if (!boundTurnId || tId !== boundTurnId || !iId) return;
+          markTurnStarted();
+          deltaBuffers.set(iId, `${deltaBuffers.get(iId) ?? ""}${delta}`);
+          return;
+        }
+        if (method === "item/completed") {
+          const tId = typeof params.turnId === "string" ? params.turnId : "";
+          if (!boundTurnId || tId !== boundTurnId || !isPlainObject(params.item)) return;
+          markTurnStarted();
+          if (params.item.type === "agentMessage" && typeof params.item.id === "string") {
+            const text =
+              typeof params.item.text === "string"
+                ? params.item.text
+                : (deltaBuffers.get(params.item.id) ?? "");
+            persistAgentMessage(params.item.id, text);
+          }
+          return;
+        }
+        if (method === "turn/completed" && boundTurnId) {
+          const mapped = mapTurnCompletionStatus(params, boundThreadId, boundTurnId);
+          if (mapped.matched) {
+            markTurnStarted();
+            turnCompletedResult = { state: mapped.state, errorMessage: mapped.errorMessage };
+            triggerWake();
+          }
+        }
+      };
+      client.onNotification = originalOnNotification;
+
+      client.onServerRequest = (reqId, method, params) => {
+        let parsed: ReturnType<typeof parseServerApprovalRequest>;
+        try {
+          parsed = parseServerApprovalRequest(method, params);
+        } catch (err) {
+          client.sendErrorReply(reqId, -32602, err instanceof Error ? err.message : String(err));
+          return;
+        }
+        if (!parsed) {
+          client.sendErrorReply(reqId, -32601, `unsupported server request method '${method}'`);
+          unsupportedServerReqReason = `unsupported server request '${method}'`;
+          triggerWake();
+          return;
+        }
+        if (parsed.threadId !== boundThreadId || !boundTurnId || parsed.turnId !== boundTurnId) {
+          client.sendErrorReply(reqId, -32602, "approval request thread/turn identity mismatch");
+          return;
+        }
+        markTurnStarted();
+        const approval = providerStore.createApproval({
+          roleId: request.roleId,
+          sessionId: activeSession.id,
+          threadId: boundThreadId,
+          turnId: boundTurnId,
+          itemId: parsed.itemId,
+          attempt: context.attempt,
+          jobId: context.jobId,
+          runId: context.runId,
+          providerRequestId: reqId,
+          kind: parsed.kind,
+          payload: parsed.detail,
+        });
+        approvalResponders.set(approval.id, (decision) => {
+          const reply = buildApprovalRpcResult(parsed!.kind, decision);
+          client.sendReply(reqId, reply);
+        });
+      };
+
+      const executeTurn = async (): Promise<BackendResult> => {
+        // Yield a microtask so RunQueue records after_spawn before fast fake responses resolve.
+        await Promise.resolve();
+        try {
+          if (cancelRequested) {
+            await client.terminateAndConfirm(100);
+            return { state: "cancelled", exitCode: null, endReason: "cancelled before turn/start" };
+          }
+
+          turnStartSent = true;
+          const turnStartRaw = await client.request(
+            "turn/start",
+            buildTurnStartParams({
+              threadId: boundThreadId,
+              prompt: request.prompt,
+              cwd: candidateSourcePath,
+              model: request.model,
+              policy: request.effectivePolicy,
+            }),
+            options.requestTimeoutMs,
+            (syncRaw) => {
+              try {
+                const syncTurn = validateTurnStartResponse(syncRaw);
+                turnStartReceiptReceived = true;
+                boundTurnId = syncTurn.turnId;
+                providerStore.recordAttemptTurnId(context.jobId, context.attempt, boundTurnId);
+              } catch {
+                /* validated after await */
+              }
+            },
+          );
+          const startedTurn = validateTurnStartResponse(turnStartRaw);
+          if (!turnStartReceiptReceived) {
+            turnStartReceiptReceived = true;
+            boundTurnId = startedTurn.turnId;
+            providerStore.recordAttemptTurnId(context.jobId, context.attempt, boundTurnId);
+          }
+
+          if (!turnCompletedResult && !malformedReason && !unsupportedServerReqReason && !cancelRequested) {
+            turnTimeoutTimer = setTimeout(() => {
+              timedOut = true;
+              triggerWake();
+            }, options.turnTimeoutMs);
+            turnTimeoutTimer.unref?.();
+
+            await Promise.race([wakePromise, client.closePromise]);
+          }
+
+          if (turnTimeoutTimer) {
+            clearTimeout(turnTimeoutTimer);
+            turnTimeoutTimer = null;
+          }
+
+          if (malformedReason) {
+            await client.terminateAndConfirm(100);
+            return {
+              state: "interrupted_unknown",
+              exitCode: null,
+              endReason: malformedReason,
+            };
+          }
+
+          if (unsupportedServerReqReason) {
+            await client.terminateAndConfirm(100);
+            return {
+              state: "failed",
+              exitCode: 1,
+              endReason: unsupportedServerReqReason,
+            };
+          }
+
+          if (cancelRequested) {
+            const confirmed = cancelInterruptPromise ? (await cancelInterruptPromise).confirmed : false;
+            return confirmed
+              ? { state: "cancelled", exitCode: null, endReason: "cancelled" }
+              : {
+                  state: "interrupted_unknown",
+                  exitCode: null,
+                  endReason: "cancellation not confirmed by turn/completed and process exit",
+                };
+          }
+
+          if (timedOut && !turnCompletedResult) {
+            if (boundTurnId && !client.isClosed) {
+              await client
+                .request("turn/interrupt", { threadId: boundThreadId, turnId: boundTurnId }, Math.min(2_000, options.requestTimeoutMs))
+                .catch(() => undefined);
+            }
+            const killed = await client.terminateAndConfirm(150);
+            return killed
+              ? { state: "timed_out", exitCode: null, endReason: `turn timed out after ${options.turnTimeoutMs}ms` }
+              : { state: "interrupted_unknown", exitCode: null, endReason: "turn timeout cleanup unconfirmed" };
+          }
+
+          if (!turnCompletedResult) {
+            await client.terminateAndConfirm(100);
+            return {
+              state: "interrupted_unknown",
+              exitCode: null,
+              endReason: "transport closed before turn/completed notification",
+            };
+          }
+
+          // Flush any accumulated streamed delta items that arrived without item/completed
+          for (const [iId, text] of deltaBuffers.entries()) {
+            if (text && !persistedItems.has(iId)) {
+              persistAgentMessage(iId, text);
+            }
+          }
+
+          const closedCleanly = await client.terminateAndConfirm(200);
+          if (turnCompletedResult.state === "cancelled" && !closedCleanly) {
+            return {
+              state: "interrupted_unknown",
+              exitCode: null,
+              endReason: "turn interrupted but child process exit unconfirmed",
+            };
+          }
+          const exitCode = turnCompletedResult.state === "succeeded" ? 0 : turnCompletedResult.state === "failed" ? 1 : null;
+          return {
+            state: turnCompletedResult.state,
+            exitCode,
+            endReason:
+              turnCompletedResult.errorMessage ??
+              (turnCompletedResult.state === "succeeded" ? "completed" : turnCompletedResult.state),
+          };
+        } catch (err) {
+          if (turnTimeoutTimer) {
+            clearTimeout(turnTimeoutTimer);
+            turnTimeoutTimer = null;
+          }
+          await client.terminateAndConfirm(100).catch(() => undefined);
+          if (turnStartSent && !turnStartReceiptReceived) {
+            return {
+              state: "interrupted_unknown",
+              exitCode: null,
+              endReason: `turn/start receipt lost: ${err instanceof Error ? err.message : String(err)}`,
+            };
+          }
+          return {
+            state: "interrupted_unknown",
+            exitCode: null,
+            endReason: `codex execution interrupted: ${err instanceof Error ? err.message : String(err)}`,
+          };
+        }
+      };
+
+      const finished: Promise<BackendResult> = executeTurn().then(async (res) => {
+        activeTurnsByRunId.delete(context.runId);
+        activeClients.delete(client);
+        approvalResponders.clear();
+        providerStore.recordAttemptTerminal({
+          jobId: context.jobId,
+          attempt: context.attempt,
+          state: res.state,
+          resultMessageId: lastMessageId,
+          lastItemId,
+          unknownReason: res.state === "interrupted_unknown" ? res.endReason : null,
+        });
+        if (res.state !== "interrupted_unknown") {
+          await releaseLeaseSafe();
+          providerStore.releaseCandidateForTurn(context.runId, request.candidateId, res.state);
+        } else {
+          // If process has already exited (confirmed !pidAlive), release lease; RunQueue keeps unknown protection until recover() clears OS occupancy
+          if (!pidAlive(client.child.pid)) {
+            await releaseLeaseSafe();
+          }
+        }
+        return res;
+      });
+
+      const runCancel = (): Promise<{ confirmed: boolean }> => {
+        if (!cancelInterruptPromise) {
+          cancelInterruptPromise = (async () => {
+            cancelRequested = true;
+            if (turnTimeoutTimer) {
+              clearTimeout(turnTimeoutTimer);
+              turnTimeoutTimer = null;
+            }
+            const waitLimit = Math.min(CODEX_INTERRUPT_WAIT_MS, options.requestTimeoutMs);
+            const interruptDeadline = Date.now() + waitLimit;
+            if (boundTurnId && !client.isClosed) {
+              let firstInterruptError = "";
+              try {
+                await client.request("turn/interrupt", { threadId: boundThreadId, turnId: boundTurnId }, waitLimit);
+              } catch (err) {
+                firstInterruptError = err instanceof Error ? err.message : String(err);
+              }
+
+              const noActiveTurn = /no active turn to interrupt/i.test(firstInterruptError);
+              if (noActiveTurn && !turnStarted && !turnCompletedResult && !client.isClosed) {
+                const remBeforeStart = interruptDeadline - Date.now();
+                if (remBeforeStart > 0) {
+                  await Promise.race([turnStartedPromise, wakePromise, client.closePromise, delay(remBeforeStart)]);
+                }
+              }
+
+              if (noActiveTurn && turnStarted && !turnCompletedResult && !client.isClosed) {
+                const remForFollowup = interruptDeadline - Date.now();
+                if (remForFollowup > 0) {
+                  await client
+                    .request("turn/interrupt", { threadId: boundThreadId, turnId: boundTurnId }, remForFollowup)
+                    .catch(() => undefined);
+                }
+              }
+
+              if (!turnCompletedResult && !client.isClosed && (turnStarted || !noActiveTurn)) {
+                const remForTerminal = interruptDeadline - Date.now();
+                if (remForTerminal > 0) {
+                  await Promise.race([wakePromise, client.closePromise, delay(remForTerminal)]);
+                }
+              }
+            }
+            const gotInterruptedTerminal = Boolean(
+              turnCompletedResult && (turnCompletedResult.state === "cancelled" || turnCompletedResult.state === "failed" || turnCompletedResult.state === "succeeded"),
+            );
+            const procExited = await client.terminateAndConfirm(200);
+            triggerWake();
+            if (turnStartSent && !turnStartReceiptReceived) {
+              return { confirmed: false };
+            }
+            const confirmed = Boolean(gotInterruptedTerminal && procExited);
+            return { confirmed };
+          })();
+        }
+        return cancelInterruptPromise;
+      };
+
+      return {
+        sessionId: activeSession.id,
+        pid: client.child.pid,
+        finished,
+        cancel: async () => {
+          const res = await runCancel();
+          if (res.confirmed) {
+            await Promise.race([finished, delay(500)]);
+          }
+          return res;
+        },
+        probe: async () => {
+          const pid = client.child.pid;
+          if (typeof pid !== "number" || pid <= 0) {
+            return { running: false, identityConfirmed: false };
+          }
+          return {
+            running: !client.isClosed && pidAlive(pid),
+            identityConfirmed: true,
+          };
+        },
+      };
+    },
+  };
+}

@@ -1,0 +1,6 @@
+# Personal Agent governance checkers (P0-T01).
+#
+# No third-party dependency is required: JSON, hashing, RFC 8785 JCS,
+# path handling and unittest all come from the Python standard library.
+# This file deliberately pins the empty dependency set so a later optional
+# dependency cannot be added without an explicit, reviewed change.

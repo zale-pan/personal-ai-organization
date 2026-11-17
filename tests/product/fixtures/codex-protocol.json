@@ -1,0 +1,65 @@
+{
+  "cliVersion": "codex-cli 0.169.0-alpha.11.1",
+  "expectedVersion": "0.169.0-alpha.11.1",
+  "backendId": "codex-app-server",
+  "backendVersion": "0.169.0-alpha.11.1-adapter.1",
+  "defaultModel": "gpt-5.3-codex",
+  "clientInfo": {
+    "name": "personal-agent",
+    "title": "Personal Agent",
+    "version": "1.0.0"
+  },
+  "serverInfo": {
+    "userAgent": "codex/0.169.0-alpha.11.1",
+    "platformOs": "windows"
+  },
+  "accountReady": {
+    "account": {
+      "type": "chatgpt",
+      "email": "fixture@example.invalid",
+      "planType": "plus"
+    },
+    "requiresOpenaiAuth": false
+  },
+  "accountAuthRequired": {
+    "account": null,
+    "requiresOpenaiAuth": true
+  },
+  "safeThreadPolicyImplementation": {
+    "approvalPolicy": "on-request",
+    "sandbox": {
+      "type": "workspaceWrite",
+      "networkAccess": false
+    }
+  },
+  "safeThreadPolicyReview": {
+    "approvalPolicy": "on-request",
+    "sandbox": {
+      "type": "readOnly",
+      "networkAccess": false
+    }
+  },
+  "unsafeThreadPolicies": [
+    {
+      "approvalPolicy": "never",
+      "sandbox": {
+        "type": "workspaceWrite",
+        "networkAccess": false
+      }
+    },
+    {
+      "approvalPolicy": "on-request",
+      "sandbox": {
+        "type": "dangerFullAccess",
+        "networkAccess": false
+      }
+    },
+    {
+      "approvalPolicy": "on-request",
+      "sandbox": {
+        "type": "workspaceWrite",
+        "networkAccess": true
+      }
+    }
+  ]
+}

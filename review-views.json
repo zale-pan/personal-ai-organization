@@ -1,0 +1,36 @@
+{
+  "schema_version": "2.0.0",
+  "document_type": "review_view_mapping",
+  "default_human_entry": "docs/GOVERNANCE_REVIEW.zh-CN.md",
+  "views": [
+    {
+      "output": "docs/GOVERNANCE_REVIEW.zh-CN.md",
+      "sources": [
+        "PROJECT_GOALS.json",
+        "DEVELOPMENT_STATUS.json",
+        "COMPONENT_REGISTRY.json"
+      ],
+      "locale": "zh-CN"
+    },
+    {
+      "output": "TASK_CATALOG.md",
+      "sources": [
+        "DEVELOPMENT_STATUS.json"
+      ],
+      "locale": "zh-CN"
+    },
+    {
+      "output": "TRACEABILITY_MATRIX.md",
+      "sources": [
+        "PROJECT_GOALS.json",
+        "DEVELOPMENT_STATUS.json"
+      ],
+      "locale": "zh-CN"
+    }
+  ],
+  "renderer_command": "python two-agent-development/templates/governance/v2_review.py --root . --write --json",
+  "check_command": "python two-agent-development/templates/governance/v2_review.py --root . --check --json",
+  "limitations": [
+    "暂借用未改动模板 renderer；本次运行不是整个项目治理激活验收。"
+  ]
+}

@@ -1,0 +1,131 @@
+{
+  "schema_version": "0.1.0",
+  "document_type": "collaboration_policy",
+  "project": "PROJECT_NAME",
+  "policy_status": "configured",
+  "bootstrap_exception": {
+    "allowed_task": "P0-T01",
+    "condition": "User-agreed manifest and manual Task Steward reference/scope review before automated controls exist.",
+    "business_implementation_allowed": false
+  },
+  "roles": {
+    "task_steward": {
+      "runtime": "STEWARD_RUNTIME",
+      "write_scopes": [
+        "AGENTS.md",
+        "COLLABORATION_POLICY.json",
+        "IMPLEMENTATION_AGENT_PROMPT.en.md",
+        "PROJECT_BRIEF.md",
+        "PROJECT_GOALS.json",
+        "COMPONENT_REGISTRY.json",
+        "review-views.json",
+        "REVIEW_VIEW_GENERATION.md",
+        "DEVELOPMENT_ROADMAP.md",
+        "DEVELOPMENT_ROADMAP.en.md",
+        "DEVELOPMENT_STATUS.json",
+        "TASK_CATALOG.md",
+        "TRACEABILITY_MATRIX.md",
+        "ARCHITECTURE_BOUNDARIES.md",
+        "PLANNING_REVIEW_CHECKLIST.zh-CN.md",
+        "STATUS_TRANSITIONS.md",
+        "ROUND_PROVENANCE.md",
+        "EVENT_LOG_PROTOCOL.md",
+        "tasks/**",
+        "task_interactions/README.md",
+        "task_interactions/**/instruction.md",
+        "task_interactions/**/round-manifest.json",
+        "task_interactions/**/package/**",
+        "task_interactions/**/verification.md",
+        "task_interactions/**/review.zh-CN.md",
+        "task_interactions/**/completion-report-status.md",
+        "docs/**",
+        "artifacts/handoffs/**",
+        "artifacts/events/**",
+        "artifacts/verification/**"
+      ],
+      "read_only_scopes": [
+        "src/**",
+        "tests/**",
+        "configs/runtime/**",
+        "configs/environments/**",
+        "fixtures/**",
+        "pyproject.toml"
+      ]
+    },
+    "implementation_agent": {
+      "runtime": "IMPLEMENTATION_RUNTIME",
+      "default_write_scopes": [],
+      "task_declared_write_scopes_required": true,
+      "completion_report_exception": "Only the exact current completion_report_path may be writable when it is also listed in the approved manifest.",
+      "forbidden_write_scopes": [
+        "AGENTS.md",
+        "COLLABORATION_POLICY.json",
+        "IMPLEMENTATION_AGENT_PROMPT.en.md",
+        "PROJECT_BRIEF.md",
+        "PROJECT_GOALS.json",
+        "COMPONENT_REGISTRY.json",
+        "review-views.json",
+        "REVIEW_VIEW_GENERATION.md",
+        "DEVELOPMENT_ROADMAP.md",
+        "DEVELOPMENT_ROADMAP.en.md",
+        "DEVELOPMENT_STATUS.json",
+        "TASK_CATALOG.md",
+        "TRACEABILITY_MATRIX.md",
+        "ARCHITECTURE_BOUNDARIES.md",
+        "PLANNING_REVIEW_CHECKLIST.zh-CN.md",
+        "STATUS_TRANSITIONS.md",
+        "ROUND_PROVENANCE.md",
+        "EVENT_LOG_PROTOCOL.md",
+        "tasks/**",
+        "task_interactions/README.md",
+        "task_interactions/**/instruction.md",
+        "task_interactions/**/round-manifest.json",
+        "task_interactions/**/package/**",
+        "task_interactions/**/verification.md",
+        "task_interactions/**/review.zh-CN.md",
+        "docs/**",
+        "artifacts/**",
+        "PROTECTED_REFERENCE_PATH/**"
+      ]
+    }
+  },
+  "protected_surfaces": [
+    "credentials and secrets",
+    "permissions and production endpoints",
+    "raw input evidence",
+    "fixed evaluators and baselines",
+    "historical audit records",
+    "upstream reference code"
+  ],
+  "task_consultation": {
+    "required_before_approval": true,
+    "record_pattern": "tasks/consultations/<task-id>.zh-CN.md",
+    "decision_owner": "user",
+    "record_owner": "task_steward",
+    "required_agreed_status": "agreed"
+  },
+  "verification_owner": "task_steward",
+  "status_update_owner": "task_steward",
+  "limitations": [
+    "Repository path checks do not provide operating-system isolation.",
+    "Repository write scopes cannot technically enforce append-only writes; event-chain verification detects mutation after the fact.",
+    "A repository prompt digest proves the configured source bytes, not provider-side prompt delivery when the runtime cannot export them.",
+    "Use restricted tools, a separate identity, container, or worktree when stronger isolation is required."
+  ],
+  "verification_execution": {
+    "version": "2",
+    "status": "configured_process_rule_requires_project_activation",
+    "document_path": "docs/ACCEPTANCE_EXECUTION_RULES.zh-CN.md",
+    "plan_required": true,
+    "mode": "full_independent_collection",
+    "continue_on_ordinary_product_failure": true,
+    "stop_on_confirmed_required_failure": false,
+    "stop_exceptions": [
+      "safety_or_untrusted_provenance",
+      "impossible_dependency_for_affected_check"
+    ],
+    "full_suite": "One full suite per code fingerprint/review;no near-full focused duplicate;pure document metadata uses relevant controls.",
+    "installed_distribution": "Build/install current changed packaged sources;do not reuse old artifacts blindly.",
+    "automated_enforcement": "not_implemented;copied configuration is not project activation or verification."
+  }
+}
