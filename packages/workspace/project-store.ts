@@ -102,6 +102,7 @@ export interface MessageInput {
 }
 
 export interface Message {
+  audience?: string[];
   id: string;
   roleId: string;
   author: string;
@@ -711,6 +712,7 @@ export class WorkspaceStore {
       }
     }
     const msg: Message = {
+      audience: this.getMessageAudience(id) ?? [],
       id: String(row.id),
       roleId: String(row.role_id),
       author: String(row.author),

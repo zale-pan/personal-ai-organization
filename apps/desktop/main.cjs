@@ -500,6 +500,8 @@ function startDesktopApp() {
       minHeight: 600,
       title: "Personal AI Organization",
       show: true,
+      autoHideMenuBar: true,
+      backgroundColor: "#F2F7F8",
       webPreferences: {
         preload: path.join(__dirname, "preload.cjs"),
         nodeIntegration: false,
@@ -508,6 +510,8 @@ function startDesktopApp() {
         webSecurity: true,
       },
     });
+
+    mainWindow.setMenuBarVisibility(false);
 
     mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     mainWindow.webContents.on("will-attach-webview", (event) => {

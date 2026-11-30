@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
-import { ChatTimeline } from "./components/ChatTimeline.tsx";
+import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
+import { ChatTimeline, type TimelineMessage } from "./components/ChatTimeline.tsx";
 import { ProjectNavigation } from "./components/ProjectNavigation.tsx";
 import { type PlanSummary } from "./components/PlanCard.tsx";
 import { type DevelopmentRoundSummary } from "./components/DevelopmentRound.tsx";
@@ -168,6 +169,8 @@ function loadInitialLocator(): BackupRestoreLocator {
     const parsed = JSON.parse(raw) as Partial<BackupRestoreLocator>;
     const merged: BackupRestoreLocator = {
       ...defaults,
+      backupRecoveryRequired: parsed.backupRecoveryRequired === true,
+      restoreRecoveryRequired: parsed.restoreRecoveryRequired === true,
       originalRoot: typeof parsed.originalRoot === "string" ? parsed.originalRoot : "",
       backupIncludePaths: typeof parsed.backupIncludePaths === "string" ? parsed.backupIncludePaths : "",
       backupDestination: typeof parsed.backupDestination === "string" ? parsed.backupDestination : "",
@@ -251,6 +254,9 @@ export function App() {
   const tokenRef = useRef(token);
   tokenRef.current = token;
   const bindingRef = useRef<WorkspaceBinding | null>(null);
+  const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
+  const chatPlanTaskRef = useRef<{ requestId: string; title: string } | null>(null);
+  const [draftMessage, setDraftMessage] = useState<TimelineMessage | null>(null);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsOpenerRef = useRef<HTMLElement | null>(null);
   const prevSettingsRef = useRef(false);
@@ -596,19 +602,23 @@ export function App() {
     }
   };
 
-  const send = async (message: ComposerMessage, requestId: string): Promise<boolean> => {
+  const send = async (message: ComposerMessage, requestId: string) => {
     setSending(true);
     try {
-      await post("/api/messages", {
+      const result = await post("/api/messages", {
         roleId: message.roleId,
         author: "user",
         body: message.body,
         mentions: message.mentions,
         requestId,
         attachments: message.attachments,
-      });
+      }) as { dispatch?: { status?: string; reason?: string } };
       await load();
-      return true;
+      return { saved: true, notice: result.dispatch?.status === "dispatched"
+        ? "已发送，等待成员回复"
+        : result.dispatch?.status === "blocked"
+          ? `消息已保存，暂未投递：${result.dispatch.reason ?? "请检查成员连接与协作配置"}`
+          : message.mentions.length ? "消息已保存，投递状态尚未确认" : "已保存 · @ 成员可邀请回复" };
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "发送失败");
       return false;
@@ -850,6 +860,34 @@ export function App() {
         requestId: crypto.randomUUID(),
       });
     });
+
+  const saveChatPlan = async (draft: ChatPlanDraft) => {
+    if (!state?.workspace || !state.workspaceBinding || viewer !== "owner" || isRestoredReadOnly) {
+      throw new Error("请在项目拥有者视角中创建方案");
+    }
+    chatPlanTaskRef.current ??= { requestId: draft.requestId, title: draft.title };
+    const taskInput = chatPlanTaskRef.current;
+    const task = await post("/api/tasks", { title: taskInput.title, requestId: `${taskInput.requestId}-task` }) as { id: string };
+    const round = await post("/api/rounds", { taskId: task.id, title: taskInput.title, requestId: `${taskInput.requestId}-round` }) as { id: string };
+    const inputs = [...new Set([...draft.paths.filter(p => p.operation !== "add").map(p => p.path), ...draft.references])];
+    const candidate = await post("/api/candidates", {
+      projectId: state.workspace.projectId, taskId: task.id, roundId: round.id,
+      operationId: `${draft.requestId}-candidate`, inputs, exclusions: [],
+    }) as { candidateId: string };
+    const response = await fetch("/api/state", { headers: { "x-pa-token": token } });
+    if (!response.ok) throw new Error("读取方案文件信息失败，请重试");
+    const latest = await response.json() as { candidates?: CandidateSummary[] };
+    const hashes = latest.candidates?.find(c => c.candidateId === candidate.candidateId)?.inputHashes;
+    if (!hashes?.length) throw new Error("未找到可用参考文件，请检查文件范围");
+    await post("/api/collaboration/plans", {
+      workspaceBinding: state.workspaceBinding, requestId: `${draft.requestId}-plan`,
+      taskId: task.id, roundId: round.id, candidateId: candidate.candidateId,
+      title: draft.title, body: draft.body, paths: draft.paths, inputs: hashes,
+      acceptance: draft.acceptance.map((assertion, i) => ({ id: `A${i+1}`, assertion })),
+      visibility: draft.visibility,
+    });
+    await load();
+  };
 
   const createPlanAction = (input: {
     taskId: string;
@@ -1296,6 +1334,7 @@ export function App() {
       updateLocator({
         backupOperationId: opId,
         completedBackupOperationId: opId,
+        backupRecoveryRequired: false,
         backupPath: res.backupPath,
         backupManifestHash: res.manifestHash,
       });
@@ -1303,6 +1342,7 @@ export function App() {
     } catch (reason) {
       const err = reason as Error & { code?: string };
       if (err.code === "RECOVERY_REQUIRED") {
+        updateLocator({ backupRecoveryRequired: true });
         setBackupStatus("检测到未完成备份，请点击“继续备份”完成恢复。");
       }
       setError(err.message ?? "创建备份失败");
@@ -1349,6 +1389,7 @@ export function App() {
       updateLocator({
         backupOperationId: opId,
         completedBackupOperationId: opId,
+        backupRecoveryRequired: false,
         backupPath: res.backupPath,
         backupManifestHash: res.manifestHash,
       });
@@ -1375,11 +1416,12 @@ export function App() {
         targetRoot: locator.restoreTarget.trim(),
       }) as { restoreId: string; targetRoot: string };
       if (bindingKey(bindingRef.current) !== expectedKey) return;
-      updateLocator({ lastRestoredTarget: res.targetRoot });
+      updateLocator({ lastRestoredTarget: res.targetRoot, restoreRecoveryRequired: false });
       setRestoreStatus(`恢复完成（只读副本）：${res.targetRoot}`);
     } catch (reason) {
       const err = reason as Error & { code?: string };
       if (err.code === "RECOVERY_REQUIRED") {
+        updateLocator({ restoreRecoveryRequired: true });
         setRestoreStatus("检测到未完成恢复，请点击“继续恢复”。");
       }
       setError(err.message ?? "恢复到新目录失败");
@@ -1403,7 +1445,7 @@ export function App() {
         targetRoot: locator.restoreTarget.trim(),
       }) as { restoreId: string; targetRoot: string };
       if (bindingKey(bindingRef.current) !== expectedKey) return;
-      updateLocator({ lastRestoredTarget: res.targetRoot });
+      updateLocator({ lastRestoredTarget: res.targetRoot, restoreRecoveryRequired: false });
       setRestoreStatus(`已继续并完成恢复（只读副本）：${res.targetRoot}`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "继续恢复失败");
@@ -1819,13 +1861,17 @@ export function App() {
             ref={settingsBtnRef}
             type="button"
             className="pill-btn"
-            aria-label={pendingApprovalsCount > 0 ? `群设置（${pendingApprovalsCount} 项待审批）` : "群设置"}
+            aria-label={pendingApprovalsCount > 0 ? `成员（${pendingApprovalsCount} 项待审批）` : "成员"}
             onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
           >
-            <span>群设置</span>
+            <span>成员</span>
             {pendingApprovalsCount > 0 && (
               <span className="pill-badge warn">待审批 {pendingApprovalsCount}</span>
             )}
+          </button>
+          <button type="button" className="pill-btn" onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "tasks" })}>任务</button>
+          <button type="button" className="pill-btn icon-btn" aria-label="应用设置" title="设置" onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "storage" })}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m9 3-1 3-3 1-2 3 2 2-1 3 2 3 3-1 2 3h3l1-3 3-1 2-3-2-2 1-3-2-3-3 1-2-3Z"/><circle cx="11.5" cy="11.5" r="3"/></svg>
           </button>
         </div>
       </header>
@@ -1850,13 +1896,13 @@ export function App() {
         <div className="float-notice-wrap">
           {isRestoredReadOnly && (
             <div className="readonly-banner" role="status">
-              <span>当前为恢复副本（只读模式），可查看消息、附件、关系图与历史 Run，并可校验备份；可在“群设置”中返回原工作区。</span>
+              <span>恢复副本 · 只读。返回原项目可继续工作。</span>
             </div>
           )}
           {viewer !== "owner" && (
             <div className="float-notice" role="status">
               <span>当前为角色视角（{state.roles?.find((r) => r.id === viewer)?.name ?? viewer}），仅群主可批准方案或执行回写。</span>
-              <button type="button" className="btn btn-soft" onClick={() => changeViewer("owner")}>切回群主</button>
+              <button type="button" className="btn btn-soft" onClick={() => changeViewer("owner")}>返回我的视角</button>
             </div>
           )}
           {desktopCorruptWarning && <p role="alert" className="error">{desktopCorruptWarning}</p>}
@@ -1876,6 +1922,8 @@ export function App() {
           readOnly={isRestoredReadOnly}
           busy={collabBusy}
           hasBanner={hasBanner}
+          showTechnicalDetails={showTechnicalDetails}
+          onDraftPlan={message => { chatPlanTaskRef.current = null; setDraftMessage(message); }}
           onDownloadAttachment={download}
           onOpenTaskFlow={(opener, binding) => openSettingsFrom(opener, binding)}
           onStartDiscussion={startDiscussionAction}
@@ -1920,9 +1968,12 @@ export function App() {
           onSend={send}
         />
       </section>
+      {draftMessage && <PlanDraftDialog message={draftMessage} onClose={() => setDraftMessage(null)} onSave={saveChatPlan} />}
       {settings && (
         <GroupSettings
           initialTab={settingsTab}
+          showTechnicalDetails={showTechnicalDetails}
+          onShowTechnicalDetails={setShowTechnicalDetails}
           state={loadedViewer === viewer ? state : { ...state, graph: undefined }}
           viewer={viewer}
           onViewer={changeViewer}

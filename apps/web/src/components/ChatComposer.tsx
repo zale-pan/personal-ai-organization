@@ -60,7 +60,7 @@ export function ChatComposer({
   roles: ComposerRole[];
   sending: boolean;
   readOnly?: boolean;
-  onSend: (message: ComposerMessage, requestId: string) => Promise<boolean>;
+  onSend: (message: ComposerMessage, requestId: string) => Promise<boolean | { saved: boolean; notice: string }>;
 }) {
   const [body, setBody] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
@@ -73,6 +73,7 @@ export function ChatComposer({
   const [composing, setComposing] = useState(false);
   const [error, setError] = useState("");
   const [draftWarning, setDraftWarning] = useState("");
+  const [deliveryNotice, setDeliveryNotice] = useState("");
   const [status, setStatus] = useState<"idle" | "saved" | "failed">("idle");
 
   const draftRequest = useRef<{ key: string; id: string } | null>(null);
@@ -413,7 +414,8 @@ export function ChatComposer({
         },
         draftRequest.current.id,
       );
-      if (ok) {
+      if (typeof ok === "boolean" ? ok : ok.saved) {
+        setDeliveryNotice(typeof ok === "boolean" ? "消息已保存" : ok.notice);
         setError("");
         setStatus("saved");
         draftRequest.current = null;
@@ -624,7 +626,7 @@ export function ChatComposer({
             )}
             {status === "saved" && (
               <p className="hint" role="status">
-                已保存；Agent 未连接，未投递。
+                {deliveryNotice}
               </p>
             )}
             {status === "failed" && <p className="hint">未保存；请重试。</p>}

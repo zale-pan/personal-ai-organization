@@ -365,6 +365,8 @@ export interface SpaceExecutionResult {
   };
 }
 export interface BackupRestoreLocator {
+  backupRecoveryRequired?: boolean;
+  restoreRecoveryRequired?: boolean;
   originalRoot: string;
   backupIncludePaths: string;
   backupDestination: string;
@@ -520,11 +522,13 @@ interface State {
   };
 }
 
-export type SettingsTabId = "members" | "tasks" | "queue" | "storage";
+export type SettingsTabId = "members" | "tasks" | "queue" | "storage" | "advanced";
 
 export function GroupSettings({
   state,
   initialTab = "members",
+  showTechnicalDetails = false,
+  onShowTechnicalDetails,
   viewer,
   onViewer,
   onAddRole,
@@ -615,6 +619,8 @@ export function GroupSettings({
 }: {
   state: State;
   initialTab?: SettingsTabId;
+  showTechnicalDetails?: boolean;
+  onShowTechnicalDetails?: (value: boolean) => void;
   viewer: string;
   onViewer: (value: string) => void;
   roundTask: string;
@@ -885,26 +891,25 @@ export function GroupSettings({
       <aside className="settings settings-panel" role="dialog" aria-modal="true" aria-label="group-settings">
         <header className="settings-head">
           <div>
-            <h2>群设置</h2>
-            <div className="flow-sub mono">{state.workspace?.dataPath ?? ""}</div>
+            <h2>{activeTab === "members" ? "成员" : activeTab === "tasks" ? "任务" : "设置"}</h2>
+
           </div>
           <div className="btn-row">
-            <span className={`tag ${viewer === "owner" ? "muted" : "info"}`} aria-label="settings-viewer-badge">
-              {viewer === "owner" ? "群主视角" : `角色视角：${resolveRoleName(state.roles, viewer)}`}
-            </span>
+            {viewer !== "owner" && <span className="tag info" aria-label="settings-viewer-badge">
+              {`角色视角：${resolveRoleName(state.roles, viewer)}`}
+            </span>}
             <button ref={closeBtnRef} type="button" className="btn btn-soft" onClick={onClose}>
               关闭 (Esc)
             </button>
           </div>
         </header>
 
-        <nav className="settings-tabs" role="tablist" aria-label="群设置分区">
+        {activeTab !== "members" && activeTab !== "tasks" && <nav className="settings-tabs" role="tablist" aria-label="应用设置分区">
           {(
             [
-              ["members", "成员与协作"],
-              ["tasks", "任务流程"],
+              ["storage", "数据管理"],
               ["queue", "执行与恢复"],
-              ["storage", "备份与空间"],
+              ["advanced", "开发者工具"],
             ] as Array<[SettingsTabId, string]>
           ).map(([id, label]) => (
             <button
@@ -918,13 +923,13 @@ export function GroupSettings({
               {label}
             </button>
           ))}
-        </nav>
+        </nav>}
 
         <div className="settings-body">
           {isRestoredReadOnly && (
             <div className="status-box" role="status">
               <strong>当前为恢复副本（只读模式）</strong>
-              <div>restoreId: {state.restoreId ?? "未知"}</div>
+
               {state.restoreInfo?.sourceRoot && <div>原工作区: {state.restoreInfo.sourceRoot}</div>}
             </div>
           )}
@@ -1409,14 +1414,14 @@ export function GroupSettings({
           {activeTab === "tasks" && (
             <>
               <section className="soft-card">
-                <h3>整体进度</h3>
+                <h3>项目进展</h3>
                 <div className="btn-row">
                   <span className="tag muted">任务 {tasks.length}</span>
                   <span className="tag muted">轮次 {rounds.length}</span>
                   <span className="tag muted">运行 {totalRuns}</span>
                   <span className="tag ok">运行成功 {succeeded}</span>
                 </div>
-                <p className="meta">运行成功仅表示命令结束，正式裁决以独立验收为准。</p>
+
               </section>
 
               <TaskFlow
@@ -1430,96 +1435,21 @@ export function GroupSettings({
                 onFetchRoundSummary={onFetchRoundSummary}
               />
 
-              <section className="soft-card">
-                <h3>新建任务与轮次</h3>
-                <input className="ctrl" aria-label="task-title" disabled={isRestoredReadOnly} value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} placeholder="草稿任务" />
-                {tasks.length > 0 && (
-                  <div className="dep-picker" aria-label="前置任务选择">
-                    <span className="meta">可选前置任务：</span>
-                    {tasks.map((task) => (
-                      <label key={task.id} className="dep-check">
-                        <input
-                          type="checkbox"
-                          disabled={isRestoredReadOnly}
-                          checked={taskDependsOn.includes(task.id)}
-                          onChange={(event) =>
-                            setTaskDependsOn((prev) =>
-                              event.target.checked ? [...prev, task.id] : prev.filter((id) => id !== task.id),
-                            )
-                          }
-                        />
-                        {task.title}
-                      </label>
-                    ))}
-                  </div>
-                )}
-                <div className="btn-row">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={isRestoredReadOnly}
-                    onClick={() =>
-                      void onCreateTask(taskTitle, taskDependsOn.length > 0 ? taskDependsOn : undefined).then(() => {
-                        setTaskTitle("");
-                        setTaskDependsOn([]);
-                      })
-                    }
-                  >
-                    创建草稿任务
-                  </button>
-                </div>
-                <div className="field-grid">
-                  <select className="ctrl" aria-label="round-task" disabled={isRestoredReadOnly} value={roundTask} onChange={(event) => onRoundTask(event.target.value)}>
-                    <option value="">选择任务</option>
-                    {tasks.map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}
-                  </select>
-                  <input className="ctrl" aria-label="round-title" disabled={isRestoredReadOnly} value={roundTitle} onChange={(event) => setRoundTitle(event.target.value)} placeholder="round 标题" />
-                </div>
-                <div className="btn-row">
-                  <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly} onClick={() => void onCreateRound(roundTask, roundTitle).then(() => setRoundTitle(""))}>
-                    创建 round
-                  </button>
-                </div>
-              </section>
+            </>
+          )}
 
+          {activeTab === "advanced" && (
+            <>
               <section className="soft-card">
-                <h3>项目经验</h3>
-                <div className="field-grid">
-                  <input className="ctrl" aria-label="knowledge-text-input" disabled={isRestoredReadOnly || collabBusy} value={knText} onChange={(e) => setKnText(e.target.value)} placeholder="记录项目经验（默认草稿）" />
-                  <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || collabBusy || !knText.trim()} onClick={() => void onCreateKnowledge(knText).then(() => setKnText(""))}>
-                    记录经验草稿
-                  </button>
-                </div>
-                {(state.collaboration?.knowledge ?? []).map((k) => {
-                  const knLabel = k.status === "confirmed" ? "已确认" : k.status === "invalidated" ? "已作废" : "草稿";
-                  return (
-                    <div key={k.id} className="space-resource-item">
-                      <div>
-                        <span className={`tag ${k.status === "confirmed" ? "ok" : k.status === "invalidated" ? "muted" : "warn"}`}>
-                          {knLabel}
-                        </span>{" "}
-                        {k.text}
-                      </div>
-                      <details className="sub-fold">
-                        <summary>来源与版本</summary>
-                        <div className="meta mono" style={{ marginTop: "4px" }}>
-                          ID：{k.id} · v{k.version} · 状态：{k.status}
-                          {k.invalidatedReason ? ` · 作废原因：${k.invalidatedReason}` : ""}
-                        </div>
-                      </details>
-                      <div className="button-row btn-row">
-                        {k.status === "draft" && (
-                          <button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || collabBusy} onClick={() => void onConfirmKnowledge(k)}>确认生效</button>
-                        )}
-                        {k.status !== "invalidated" && (
-                          <button type="button" className="btn btn-soft secondary-btn" disabled={isRestoredReadOnly || collabBusy} onClick={() => void onInvalidateKnowledge(k, "user invalidated")}>作废</button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                <h3>显示与诊断</h3>
+                <label><input type="checkbox" checked={showTechnicalDetails} onChange={e => onShowTechnicalDetails?.(e.target.checked)} /> 显示消息技术详情</label>
+                <label htmlFor="viewer-select">角色视角</label>
+                <select className="ctrl" id="viewer-select" aria-label="viewer-nav" value={viewer} onChange={(e) => onViewer(e.target.value)}>
+                  <option value="owner">项目拥有者</option>
+                  {(state.roles ?? []).map((role) => <option key={role.id} value={role.id}>角色视角：{role.name}</option>)}
+                </select>
+                <details className="sub-fold"><summary>工作区位置</summary><p className="mono">{state.workspace?.dataPath}</p></details>
               </section>
-
               <details className="soft-card soft-fold">
                 <summary>高级：手动发起讨论 / 草案</summary>
                 <div className="fold-body">
@@ -1876,6 +1806,7 @@ export function GroupSettings({
 
           {activeTab === "storage" && (
             <>
+              <details className="soft-card soft-fold"><summary>存储空间与清理</summary><div className="fold-body">
               <section className="soft-card">
                 <h3>空间管理</h3>
                 {(state.developmentRounds ?? state.collaboration?.developmentRounds ?? []).length > 0 && (
@@ -2071,15 +2002,16 @@ export function GroupSettings({
                 </div>
               </section>
 
+              </div></details>
               <section className="soft-card">
                 <h3>备份与恢复</h3>
                 <div className="backup-restore-grid">
-                  <label className="field-label">
-                    纳入备份的项目相对路径（每行一条，可选）
+                  <details className="sub-fold"><summary>备份选项</summary><label className="field-label">
+                    附加项目文件（每行一条，可选）
                     <textarea className="ctrl" aria-label="backup-include-paths" rows={2} disabled={isRestoredReadOnly || backupBusy} value={locator.backupIncludePaths} onChange={(event) => onLocatorChange({ backupIncludePaths: event.target.value })} placeholder="例如 docs/guide.md" />
-                  </label>
+                  </label></details>
                   <label className="field-label">
-                    备份目标目录（绝对路径）
+                    保存到
                     <div className="btn-row">
                       <input className="ctrl" style={{ flex: 1 }} aria-label="backup-destination" disabled={isRestoredReadOnly || backupBusy} value={locator.backupDestination} onChange={(event) => onLocatorChange({ backupDestination: event.target.value })} placeholder="备份输出目录绝对路径" />
                       {desktop && (
@@ -2092,13 +2024,13 @@ export function GroupSettings({
                     {Boolean(locator.completedBackupOperationId && locator.completedBackupOperationId === locator.backupOperationId) && (
                       <button type="button" className="btn btn-soft secondary-btn" disabled={isRestoredReadOnly || backupBusy} onClick={() => void onCreateNewBackup()}>创建新备份</button>
                     )}
-                    <button type="button" className="btn btn-soft secondary-btn" disabled={backupBusy} onClick={() => void onVerifyBackup()}>校验备份</button>
-                    <button type="button" className="btn btn-soft secondary-btn" disabled={isRestoredReadOnly || backupBusy} onClick={() => void onRecoverBackup()}>继续备份</button>
+
+                    {Boolean(locator.backupRecoveryRequired) && (<button type="button" className="btn btn-soft secondary-btn" disabled={isRestoredReadOnly || backupBusy} onClick={() => void onRecoverBackup()}>继续备份</button>)}
                   </div>
                   {backupStatus && <div className="status-box" role="status">{backupStatus}</div>}
 
                   <label className="field-label">
-                    恢复到新目录（不存在的目标绝对路径）
+                    恢复位置（新文件夹）
                     <div className="btn-row">
                       <input className="ctrl" style={{ flex: 1 }} aria-label="restore-target" disabled={isRestoredReadOnly || backupBusy} value={locator.restoreTarget} onChange={(event) => onLocatorChange({ restoreTarget: event.target.value })} placeholder="恢复目标新目录绝对路径" />
                       {desktop && (
@@ -2108,25 +2040,28 @@ export function GroupSettings({
                   </label>
                   <div className="button-row btn-row">
                     <button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || backupBusy} onClick={() => void onCreateRestore()}>恢复到新目录</button>
-                    <button type="button" className="btn btn-soft secondary-btn" disabled={isRestoredReadOnly || backupBusy} onClick={() => void onRecoverRestore()}>继续恢复</button>
-                    <button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || backupBusy || !restoredTargetAvailable} onClick={() => void onOpenRestored()}>打开恢复副本</button>
-                    <button type="button" className="btn btn-soft secondary-btn" disabled={!isRestoredReadOnly || backupBusy || !originalRootAvailable} onClick={() => void onReturnOriginal()}>返回原工作区</button>
+                    {Boolean(locator.restoreRecoveryRequired) && (<button type="button" className="btn btn-soft secondary-btn" disabled={isRestoredReadOnly || backupBusy} onClick={() => void onRecoverRestore()}>继续恢复</button>)}
+                    {Boolean(locator.lastRestoredTarget) && !isRestoredReadOnly && (<button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || backupBusy || !restoredTargetAvailable} onClick={() => void onOpenRestored()}>打开恢复副本</button>)}
+                    {isRestoredReadOnly && (<button type="button" className="btn btn-soft secondary-btn" disabled={!isRestoredReadOnly || backupBusy || !originalRootAvailable} onClick={() => void onReturnOriginal()}>返回原工作区</button>)}
                   </div>
                   {restoreStatus && <div className="status-box" role="status">{restoreStatus}</div>}
 
                   <details
                     className="sub-fold"
                     open={Boolean(
-                      locator.backupPath ||
-                        locator.backupManifestHash ||
-                        backupStatus.includes("失败") ||
+                      backupStatus.includes("失败") ||
                         backupStatus.includes("错误") ||
                         restoreStatus.includes("失败") ||
                         restoreStatus.includes("错误"),
                     )}
                   >
-                    <summary>高级恢复参数（备份路径、Manifest 哈希与操作 ID）</summary>
+                    <summary>高级恢复选项</summary>
                     <div className="fold-body">
+                      <div className="btn-row">
+                        {!locator.backupRecoveryRequired && <button type="button" className="btn btn-soft" disabled={backupBusy || isRestoredReadOnly} onClick={() => void onRecoverBackup()}>检查并续传备份</button>}
+                        {!locator.restoreRecoveryRequired && <button type="button" className="btn btn-soft" disabled={backupBusy || isRestoredReadOnly} onClick={() => void onRecoverRestore()}>检查并继续恢复</button>}
+                      </div>
+                      <button type="button" className="btn btn-soft secondary-btn" disabled={backupBusy} onClick={() => void onVerifyBackup()}>校验备份</button>
                       <label className="field-label">
                         已生成备份目录（绝对路径）
                         <input className="ctrl" aria-label="backup-path" disabled={backupBusy} value={locator.backupPath} onChange={(event) => onLocatorChange({ backupPath: event.target.value })} placeholder="backup-... 完整路径" />

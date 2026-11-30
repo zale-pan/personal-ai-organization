@@ -1,3 +1,4 @@
+import { MessageBody } from "./MessageBody.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PlanCard, type PlanSummary } from "./PlanCard.tsx";
 import { DevelopmentRound, type DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
@@ -23,6 +24,7 @@ export interface TimelineAttachment {
 export interface TimelineMessage {
   id: string;
   author: string;
+  audience?: string[];
   body: string;
   roleId: string;
   attachments: TimelineAttachment[];
@@ -81,6 +83,8 @@ export function ChatTimeline({
   readOnly,
   busy,
   hasBanner,
+  showTechnicalDetails = false,
+  onDraftPlan,
   onDownloadAttachment,
   onOpenTaskFlow,
   onStartDiscussion,
@@ -106,6 +110,8 @@ export function ChatTimeline({
   readOnly: boolean;
   busy: boolean;
   hasBanner: boolean;
+  showTechnicalDetails?: boolean;
+  onDraftPlan?: (message: TimelineMessage) => void;
   onDownloadAttachment: (attachment: TimelineAttachment) => Promise<void>;
   onOpenTaskFlow: (opener: HTMLElement | null, binding: { taskId: string; roundId?: string }) => void;
   onStartDiscussion: (disc: DiscussionSummary) => Promise<void>;
@@ -122,6 +128,8 @@ export function ChatTimeline({
   onRecoverRoundClosure: (round: DevelopmentRoundSummary) => Promise<void>;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const finishedDiscussions = discussions.filter(d => d.state === "completed" || d.state === "cancelled").length;
   const [atBottom, setAtBottom] = useState(true);
   const [hasUnseenUpdates, setHasUnseenUpdates] = useState(false);
   const prevCountRef = useRef(0);
@@ -215,7 +223,7 @@ export function ChatTimeline({
       <div className="stream-inner">
         {entries.length === 0 && (
           <div className="empty center-blank">
-            <p>还没有消息。在下方输入消息，或打开「群设置」配置成员与任务。</p>
+            <p>今天想一起完成什么？</p>
           </div>
         )}
 
@@ -230,7 +238,7 @@ export function ChatTimeline({
               return (
                 <article key={entry.id} className="message right msg-user-wrap">
                   <div className="bubble msg-user-bubble">
-                    <p>{message.body}</p>
+                    <MessageBody body={message.body} />
                     {message.attachments.length > 0 && (
                       <div className="attach-row">
                         {message.attachments.map((attachment) => (
@@ -245,13 +253,16 @@ export function ChatTimeline({
                         ))}
                       </div>
                     )}
+{viewer === "owner" && !readOnly && onDraftPlan && (
+                      <button type="button" className="btn btn-ghost message-plan-action" disabled={busy} onClick={() => onDraftPlan(message)}>整理为方案</button>
+                    )}
                     {binding && (
                       <button
                         type="button"
                         className="task-flow-shortcut"
                         onClick={(e) => onOpenTaskFlow(e.currentTarget, binding)}
                       >
-                        查看任务流程
+                        查看任务
                       </button>
                     )}
                   </div>
@@ -294,14 +305,14 @@ export function ChatTimeline({
                   <span className={`role-dot ${isSystem ? "sys" : roleDotClass(role?.kind)}`} aria-hidden="true" />
                   <strong className="msg-agent-name">{displayAuthor}</strong>
                   {hasDistinctAuthor && role && <span className="role-kind-pill">{role.name}</span>}
-                  {!isSystem && kindLabel && <span className="role-kind-pill">{kindLabel}</span>}
+                  {!isSystem && kindLabel && role?.name !== kindLabel && <span className="role-kind-pill">{kindLabel}</span>}
                   {!isSystem && !role && message.roleId && (
                     <span className="role-kind-pill muted">成员已移除</span>
                   )}
                   {isSystem && <span className="role-kind-pill muted">系统消息</span>}
                 </div>
                 <div className="bubble msg-agent-body">
-                  <p>{message.body}</p>
+                  <MessageBody body={message.body} />
                   {message.attachments.length > 0 && (
                     <div className="attach-row">
                       {message.attachments.map((attachment) => (
@@ -317,16 +328,19 @@ export function ChatTimeline({
                     </div>
                   )}
                   <div className="msg-footer-actions">
+{viewer === "owner" && !readOnly && onDraftPlan && (
+                      <button type="button" className="btn btn-ghost message-plan-action" disabled={busy} onClick={() => onDraftPlan(message)}>整理为方案</button>
+                    )}
                     {binding && (
                       <button
                         type="button"
                         className="task-flow-shortcut"
                         onClick={(e) => onOpenTaskFlow(e.currentTarget, binding)}
                       >
-                        查看任务流程
+                        查看任务
                       </button>
                     )}
-                    {hasTechDetails && (
+                    {showTechnicalDetails && hasTechDetails && (
                       <details className="sub-fold msg-tech-fold">
                         <summary>技术详情</summary>
                         <div className="meta tech-detail-box">
@@ -361,13 +375,14 @@ export function ChatTimeline({
               .map((rid) => roles.find((r) => r.id === rid)?.name ?? `未知成员#${rid.slice(0, 6)}`)
               .join("、");
             const isTerminal = d.state === "completed" || d.state === "cancelled";
+            if (isTerminal && !showHistory) return null;
             if (isTerminal) {
               return (
                 <details key={entry.id} className="flow-fold" data-testid="discussion-card">
                   <summary>
                     <span className="fold-summary-left">
                       <span className={`tag ${d.state === "completed" ? "ok" : "muted"}`}>
-                        {d.state === "completed" ? "只读讨论已完成" : "讨论已取消"}
+                        {d.state === "completed" ? "讨论完成" : "讨论已取消"}
                       </span>
                       <span>
                         {participantNames} · 已完成 {d.completedTurns}/{d.maxTurns} 轮
@@ -473,6 +488,7 @@ export function ChatTimeline({
             />
           );
         })}
+        {finishedDiscussions > 0 && <button type="button" className="btn btn-ghost history-toggle" onClick={() => setShowHistory(!showHistory)}>{showHistory ? "收起讨论记录" : `讨论记录 · ${finishedDiscussions}`}</button>}
       </div>
 
       {hasUnseenUpdates && (

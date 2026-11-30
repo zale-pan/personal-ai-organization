@@ -114,7 +114,7 @@ export function ProjectNavigation({
             <span>
               {currentName} {currentMode === "restored-read-only" ? "（恢复只读）" : ""}
             </span>
-            <span className="nav-item-sub mono">{currentRoot}</span>
+            <details className="sub-fold"><summary>项目位置</summary><span className="nav-item-sub mono">{currentRoot}</span></details>
           </div>
           {corruptWarning && (
             <div className="error" role="alert">
@@ -130,7 +130,7 @@ export function ProjectNavigation({
 
         <div className="nav-section">
           <div className="nav-section-head">
-            <span>打开 / 切换项目</span>
+            <span>最近项目</span>
             {desktop && (
               <button
                 type="button"
@@ -138,13 +138,13 @@ export function ProjectNavigation({
                 disabled={switching || busy}
                 onClick={() => void handleNativePick()}
               >
-                选择本地目录
+                打开文件夹
               </button>
             )}
           </div>
           {recentProjects.length > 0 && (
             <div className="nav-recent-list" aria-label="最近项目列表">
-              {recentProjects.map((item) => (
+              {recentProjects.filter((item) => item.path.toLowerCase() !== currentRoot.toLowerCase()).map((item) => (
                 <button
                   key={item.path}
                   type="button"
@@ -153,12 +153,12 @@ export function ProjectNavigation({
                   onClick={() => void handleOpenPath(item.path, item.name)}
                 >
                   <span>{item.name}</span>
-                  <span className="nav-item-sub mono">{item.path}</span>
+
                 </button>
               ))}
             </div>
           )}
-          <div className="nav-manual-open">
+          <details className="sub-fold" open={!desktop}><summary>通过路径打开</summary><div className="nav-manual-open">
             <input
               type="text"
               className="ctrl"
@@ -185,47 +185,9 @@ export function ProjectNavigation({
             >
               {switching ? "切换中…" : "打开或初始化目录"}
             </button>
-          </div>
+          </div></details>
         </div>
 
-        <div className="nav-section">
-          <div className="nav-section-head">
-            <span>消息视角</span>
-          </div>
-          <select
-            className="ctrl"
-            aria-label="viewer-nav"
-            value={viewer}
-            onChange={(e) => onViewerChange(e.target.value)}
-          >
-            <option value="owner">群主视角（全局可决策）</option>
-            {roles.map((r) => (
-              <option key={r.id} value={r.id}>
-                角色视角：{r.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="nav-section">
-          <div className="nav-section-head">
-            <span>群设置分区</span>
-          </div>
-          <div className="chip-wrap">
-            <button type="button" className="soft-chip" onClick={() => { onClose(); onOpenSettingsTab("members"); }}>
-              成员与协作 ({roles.length})
-            </button>
-            <button type="button" className="soft-chip" onClick={() => { onClose(); onOpenSettingsTab("tasks"); }}>
-              任务流程
-            </button>
-            <button type="button" className="soft-chip" onClick={() => { onClose(); onOpenSettingsTab("queue"); }}>
-              执行与恢复
-            </button>
-            <button type="button" className="soft-chip" onClick={() => { onClose(); onOpenSettingsTab("storage"); }}>
-              备份与空间
-            </button>
-          </div>
-        </div>
       </aside>
     </>
   );
