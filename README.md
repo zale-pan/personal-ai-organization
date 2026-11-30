@@ -1,40 +1,47 @@
 # Personal AI Organization
 
-个人 AI 组织：以本地工作区为基础，让不同 AI Agent 分担讨论、实施和审核，并保存聊天、任务、项目知识与上下文。
+**你的个人 AI 协作工作区。**
 
-**项目已于 2026-11-30 停止主动推进，现按 MIT 许可证公开源码，供学习、研究和自行继续开发。当前是实验性源码快照，不是经过完整验收的稳定发行版。**
+把想法交给 Agent，在同一个项目中讨论需求、整理方案、推进任务和审核结果。Personal AI Organization 以本地文件夹为工作区，让聊天、成员和项目进展保持在一起。
 
-## 公开范围与状态
+![Personal AI Organization 聊天工作区](docs/images/workspace.png)
 
-包含截至整理时的主目录源码及候选区最新实现：React Web UI、Electron 桌面壳、本地 HTTP 服务、工作区与候选回写、协作流程、Codex/DSH/Antigravity 适配、模型 API 相关实现、上下文与存储、备份/恢复、空间管理、任务图、测试、设计原型及治理工具/模板。
+## 从一句想法开始
 
-代码存在不代表对应能力已在真实环境验证。原开发记录仍有未完成验收、未知原因的失败和暂缓接入项；这些限制没有因开源而解除。完整多 Agent 闭环、真实供应商接入和恢复/回写等能力，请在独立测试工作区自行评估。
+在聊天中描述你要做的事，通过 **@ 成员** 邀请不同角色参与。讨论形成方向后，点击消息下方的 **整理为方案**，明确目标、文件范围和验收条件，再进入审核与执行。
 
-不包含凭据、用户聊天数据库、附件、私有运行记录、历史冻结包/验收工件、依赖目录或编译产物。供应商客户端、模型服务与第三方依赖须自行安装并遵循各自条款。
+任务入口集中展示项目进展；聊天记录、附件和项目数据保存在本地，重新打开项目后可以继续。
 
-## 目录
+## 一个项目，一支 AI 团队
 
-- `apps/web/`：React Web 界面。
-- `apps/local-server/`：本地 HTTP 服务与生命周期管理。
-- `apps/desktop/`：Electron 桌面壳与打包工具。
-- `packages/`：工作区、执行、协作、记忆/存储及图投影。
-- `tests/`：产品、桌面、浏览器和治理测试，以及合成夹具。
-- `design-prototype/`：静态界面原型。
-- `governance/`、`two-agent-development/`：原开发治理工具和可复用模板。
-- `docs/` 与根目录规划文件：历史设计和开发背景，部分引用的私有证据未公开。
+- **成员协作**：按讨论、开发和审核分配角色，配置各自的后端、模型与推理强度。
+- **聊天到方案**：从消息创建方案，自动关联任务与轮次，保留原消息的可见范围。
+- **任务进展**：查看任务关系、执行状态、审核结果与轮次摘要。
+- **本地工作区**：打开或切换项目，保存聊天、附件与输入草稿。
+- **数据管理**：在设置中管理备份、恢复与存储空间。
 
-`tasks/CURRENT_TASK.md`、事实源 JSON 和旧流程提示词保留为历史背景，不表示开源项目仍有正在派发的任务，也不要求贡献者取得原开发流程的 manifest 或 dispatch。源码修改以当前用户授权为准，见 [AGENTS.md](AGENTS.md)。
+界面采用银灰与雾白配色。常用操作留在主界面，角色视角、诊断与技术详情放在高级设置中。
 
-## 本地开发
+## 方案与设置
 
-原开发环境为 Windows 与 Node.js 24.21.0；依赖版本以锁文件为准。代码使用 Node 原生 TypeScript 与 SQLite 能力。以下为 PowerShell 示例：
+将讨论整理成可以检查、审核的方案。
+
+![从聊天整理方案](docs/images/plan.png)
+
+备份与恢复集中到应用设置，更多参数按需展开。
+
+![应用设置与数据管理](docs/images/settings.png)
+
+*截图来自当前产品界面，使用演示项目展示。*
+
+## 本地运行
+
+准备 Node.js 24.21.0，安装依赖并构建界面。以下命令适用于 PowerShell：
 
 ```powershell
+git clone https://github.com/zale-pan/personal-ai-organization.git
+cd personal-ai-organization
 npm ci
-npm run typecheck
-$env:PA_TEST_ROOT = Join-Path ([IO.Path]::GetTempPath()) ('pao-tests-' + [Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $env:PA_TEST_ROOT | Out-Null
-npm test
 npm run build
 
 $env:PA_WEB_DIST = Join-Path $PWD 'dist'
@@ -43,18 +50,29 @@ Write-Host "本地会话令牌：$env:PA_SESSION_TOKEN"
 node apps/local-server/main.ts
 ```
 
-打开服务输出的本地地址，用本次令牌连接并选择独立工作区。后端客户端及模型认证需自行配置；不要把令牌或工作区数据提交到 Git。
+打开终端输出的本地地址，输入会话令牌，选择项目目录。在成员设置中配置 Agent 后端和模型，即可开始协作。Electron 桌面入口位于 [apps/desktop](apps/desktop)，支持原生目录选择和草稿保存。
 
-`npm test` 仅运行 package.json 中列出的三份基础测试，不等同于全项目验收。`npm run test:browser` 仅运行 workspace-flow 规格，其他浏览器规格需显式选择。桌面测试入口为 `npm run test:desktop`，桌面资源准备入口为 `npm run desktop:package`；部分测试/工具依赖原 Windows 环境及专用夹具。
+## 开发
 
-开源整理时的检查结果见 [OPEN_SOURCE_STATUS.md](OPEN_SOURCE_STATUS.md)。未验证全新机器安装、全部浏览器场景或真实模型调用。
+```powershell
+npm run typecheck
+$env:PA_TEST_ROOT = Join-Path ([IO.Path]::GetTempPath()) ('pao-tests-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $env:PA_TEST_ROOT | Out-Null
+npm test
+npm run build
+```
 
-## 继续开发
+| 目录 | 内容 |
+| --- | --- |
+| `apps/web/` | React 界面 |
+| `apps/desktop/` | Electron 桌面应用 |
+| `apps/local-server/` | 本地服务与生命周期管理 |
+| `packages/` | 工作区、Agent 执行、协作、存储与任务图 |
+| `tests/` | 产品、桌面与浏览器测试 |
+| `docs/` | 设计文档与开发资料 |
 
-欢迎 fork 后自行维护。原作者不再承诺后续开发、修复或版本发布。规划文件中的 planned、implemented、exercised、verified 需区分；不要把历史设计目标当作现成功能。
-
-项目显示名为 Personal AI Organization；包名 `personal-agent-workspace`、数据目录 `.personal-agent` 和运行标识保持兼容。
+协作说明见 [AGENTS.md](AGENTS.md)，源码整理与检查记录见 [OPEN_SOURCE_STATUS.md](OPEN_SOURCE_STATUS.md)。
 
 ## 许可证
 
-[MIT License](LICENSE)，Copyright (c) 2026 zale-pan。第三方依赖保留各自许可证。
+[MIT](LICENSE) · Copyright (c) 2026 zale-pan
