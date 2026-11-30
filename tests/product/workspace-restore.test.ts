@@ -1252,3 +1252,286 @@ test("restores agent_* extension data read-only and rejects incomplete agent sch
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("restores P3 collaboration state read-only and rejects incomplete collaboration tables", async () => {
+  const { CollaborationStore } = await import("../../packages/collaboration/collaboration-store.ts");
+  const { CollaborationError } = await import("../../packages/collaboration/contracts.ts");
+  const { createKnowledge, confirmKnowledge, listKnowledge } = await import("../../packages/memory/context.ts");
+  const base = testRoot();
+  const projectRoot = join(base, "proj");
+  const bkDest = join(base, "backups");
+  const rstTarget = join(base, "restored");
+  fs.mkdirSync(projectRoot, { recursive: true });
+  fs.mkdirSync(bkDest, { recursive: true });
+  fs.writeFileSync(join(projectRoot, "app.ts"), "export const v = 1;\n", "utf8");
+
+  const store = WorkspaceStore.initialize(projectRoot, "Collab Restore", [
+    { name: "Impl", kind: "implementation", agentConfig: CODEX_BACKEND_ID },
+    { name: "Review", kind: "review", agentConfig: CODEX_BACKEND_ID },
+  ]);
+  const roles = store.listRoles();
+  const impl = roles.find((r) => r.kind === "implementation")!;
+  const review = roles.find((r) => r.kind === "review")!;
+  const collab = new CollaborationStore(store);
+
+  try {
+    collab.setConfig({
+      expectedRevision: 0,
+      requestId: "rst-cfg-1",
+      implementationRoleId: impl.id,
+      reviewRoleId: review.id,
+      discussionRoleId: null,
+    });
+    const task = store.createDraftTask("P3 rst task", "rst-t-1");
+    const round = store.createDraftRound(task.id, "round-1", "rst-r-1");
+    const cand = await createCandidate(store, {
+      projectId: store.projectId,
+      taskId: task.id,
+      roundId: round.id,
+      inputs: ["app.ts"],
+      exclusions: [],
+      operationId: "rst-cand-1",
+    });
+    const msg = store.sendMessage({
+      roleId: impl.id,
+      author: "user",
+      body: "Plan message",
+      mentions: [impl.id],
+      requestId: "rst-msg-1",
+    });
+    const appHash = createHash("sha256").update("export const v = 1;\n", "utf8").digest("hex");
+    await collab.createPlan({
+      requestId: "rst-plan-1",
+      taskId: task.id,
+      roundId: round.id,
+      candidateId: cand.candidateId,
+      title: "Restored Plan",
+      body: "Body",
+      paths: [{ path: "app.ts", operation: "modify" }],
+      inputs: [{ path: "app.ts", hash: appHash }],
+      acceptance: [{ id: "A1", assertion: "Done" }],
+    });
+    const kn = createKnowledge(store, {
+      text: "Restored knowledge",
+      sourceRefs: [{ kind: "message", id: msg.id, version: 1 }],
+      requestId: "rst-kn-1",
+    });
+    confirmKnowledge(store, kn.id, { expectedVersion: 1, requestId: "rst-kn-c1" });
+
+    const bk = await createBackup(store, {
+      projectId: store.projectId,
+      operationId: "rst-collab-bk-1",
+      destinationRoot: bkDest,
+      includeProjectPaths: ["app.ts"],
+    });
+    restoreBackup({
+      operationId: "rst-collab-op-1",
+      backupPath: bk.backupPath,
+      expectedProjectId: store.projectId,
+      expectedManifestHash: bk.manifestHash,
+      targetRoot: rstTarget,
+    });
+
+    const reopened = WorkspaceStore.open(rstTarget);
+    try {
+      assert.equal(reopened.workspaceMode, "restored-read-only");
+      const roCollab = new CollaborationStore(reopened);
+      assert.equal(roCollab.getConfig().implementationRoleId, impl.id);
+      assert.equal(roCollab.listPlans().length, 1);
+      assert.equal(listKnowledge(reopened).length, 1);
+      assert.throws(
+        () => roCollab.setConfig({
+          expectedRevision: 1,
+          requestId: "ro-fail",
+          implementationRoleId: impl.id,
+          reviewRoleId: review.id,
+        }),
+        (err: unknown) => err instanceof CollaborationError && err.code === "read_only",
+      );
+    } finally {
+      reopened.close();
+    }
+
+    const dbPath = join(rstTarget, ".personal-agent", "state.sqlite");
+    const tamperDb = new DatabaseSync(dbPath);
+    tamperDb.exec("DROP TABLE collaboration_plans");
+    tamperDb.close();
+    assert.throws(
+      () => WorkspaceStore.open(rstTarget),
+      /incomplete collaboration extension tables/,
+    );
+  } finally {
+    store.close();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("P2-T02-R01: restored read-only DB without messages.mentions maps mentions to [] without modifying DB, while current format preserves mentions", async () => {
+  const base = testRoot();
+  try {
+    // 1) Legacy source without messages.mentions
+    const legacySrc = join(base, "legacy-src");
+    const legacyBackups = join(base, "legacy-backups");
+    const legacyRestore = join(base, "legacy-restore");
+    fs.mkdirSync(legacySrc, { recursive: true });
+    fs.mkdirSync(legacyBackups, { recursive: true });
+
+    const initStore = WorkspaceStore.initialize(legacySrc, "Legacy Restore Source", [
+      { name: "Implementation", kind: "implementation" },
+    ]);
+    let legacyBk: Awaited<ReturnType<typeof createBackup>>;
+    const legacyProjectId = initStore.projectId;
+    const roleId = initStore.listRoles()[0].id;
+    let msg: ReturnType<WorkspaceStore["sendMessage"]>;
+    try {
+      msg = initStore.sendMessage({
+        roleId,
+        author: "user",
+        body: "legacy message without mentions column",
+        attachments: [{ name: "legacy.txt", mime: "text/plain", bytes: new TextEncoder().encode("legacy-bytes") }],
+        requestId: "legacy-msg-1",
+      });
+
+      const srcDb = new DatabaseSync(join(legacySrc, ".personal-agent", "state.sqlite"));
+      try {
+        srcDb.exec(`
+          PRAGMA foreign_keys = OFF;
+          CREATE TABLE messages_legacy (
+            id TEXT PRIMARY KEY,
+            role_id TEXT NOT NULL,
+            author TEXT NOT NULL,
+            body TEXT NOT NULL,
+            audience TEXT NOT NULL DEFAULT '',
+            request_id TEXT,
+            agent_session_id TEXT,
+            agent_turn_id TEXT,
+            agent_item_id TEXT,
+            agent_attempt INTEGER,
+            created_at TEXT NOT NULL
+          );
+          INSERT INTO messages_legacy (id, role_id, author, body, audience, request_id, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at)
+          SELECT id, role_id, author, body, audience, request_id, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at FROM messages;
+          DROP TABLE messages;
+          ALTER TABLE messages_legacy RENAME TO messages;
+          PRAGMA foreign_keys = ON;
+        `);
+      } finally {
+        srcDb.close();
+      }
+
+      legacyBk = await createBackup(initStore, {
+        projectId: legacyProjectId,
+        operationId: "bk-legacy-1",
+        destinationRoot: legacyBackups,
+        includeProjectPaths: [],
+      });
+    } finally {
+      initStore.close();
+    }
+
+    restoreBackup({
+      operationId: "rst-legacy-1",
+      backupPath: legacyBk.backupPath,
+      expectedProjectId: legacyProjectId,
+      expectedManifestHash: legacyBk.manifestHash,
+      targetRoot: legacyRestore,
+    });
+
+    const restoredDbPath = join(legacyRestore, ".personal-agent", "state.sqlite");
+    for (const checkDbPath of [join(legacyBk.backupPath, "state.sqlite"), restoredDbPath]) {
+      const checkDb = new DatabaseSync(checkDbPath, { readOnly: true });
+      try {
+        const cols = checkDb.prepare("PRAGMA table_info(messages)").all() as Array<{ name: string }>;
+        const colNames = cols.map((c) => c.name);
+        for (const reqCol of ["id", "role_id", "author", "body", "audience", "created_at"]) {
+          assert.ok(colNames.includes(reqCol), `missing required column ${reqCol} in ${checkDbPath}`);
+        }
+        assert.equal(colNames.includes("mentions"), false, `mentions column must be absent in ${checkDbPath}`);
+      } finally {
+        checkDb.close();
+      }
+    }
+    const dbShaBefore = createHash("sha256").update(fs.readFileSync(restoredDbPath)).digest("hex");
+
+    const ro1 = WorkspaceStore.open(legacyRestore);
+    try {
+      assert.equal(ro1.workspaceMode, "restored-read-only");
+      const single = ro1.getMessage(msg.id);
+      assert.deepEqual(single.mentions, []);
+      assert.equal(single.body, "legacy message without mentions column");
+      assert.equal(single.attachments.length, 1);
+      assert.equal(single.attachments[0].name, "legacy.txt");
+
+      const listAll = ro1.listMessages();
+      assert.equal(listAll.length, 1);
+      assert.deepEqual(listAll[0].mentions, []);
+      assert.equal(listAll[0].id, msg.id);
+
+      const listScoped = ro1.listMessages(roleId);
+      assert.equal(listScoped.length, 1);
+      assert.deepEqual(listScoped[0].mentions, []);
+
+      assert.throws(() => ro1.sendMessage({ roleId, author: "user", body: "blocked", requestId: "ro-w-1" }));
+    } finally {
+      ro1.close();
+    }
+
+    const ro2 = WorkspaceStore.open(legacyRestore);
+    try {
+      assert.deepEqual(ro2.getMessage(msg.id).mentions, []);
+      assert.equal(ro2.listMessages().length, 1);
+    } finally {
+      ro2.close();
+    }
+
+    const dbShaAfter = createHash("sha256").update(fs.readFileSync(restoredDbPath)).digest("hex");
+    assert.equal(dbShaAfter, dbShaBefore);
+
+    // 2) Current format control with non-empty mentions
+    const currSrc = join(base, "curr-src");
+    const currBackups = join(base, "curr-backups");
+    const currRestore = join(base, "curr-restore");
+    fs.mkdirSync(currSrc, { recursive: true });
+    fs.mkdirSync(currBackups, { recursive: true });
+
+    const currStore = WorkspaceStore.initialize(currSrc, "Current Restore Source", [
+      { name: "Implementation", kind: "implementation" },
+      { name: "Review", kind: "review" },
+    ]);
+    const currRoles = currStore.listRoles();
+    const currRoleId = currRoles[0].id;
+    const currReviewRoleId = currRoles[1].id;
+    const currMsg = currStore.sendMessage({
+      roleId: currRoleId,
+      author: "user",
+      body: "current message with mentions",
+      mentions: [currRoleId, currReviewRoleId],
+      requestId: "curr-msg-1",
+    });
+    const currBk = await createBackup(currStore, {
+      projectId: currStore.projectId,
+      operationId: "bk-curr-1",
+      destinationRoot: currBackups,
+      includeProjectPaths: [],
+    });
+    currStore.close();
+
+    restoreBackup({
+      operationId: "rst-curr-1",
+      backupPath: currBk.backupPath,
+      expectedProjectId: currStore.projectId,
+      expectedManifestHash: currBk.manifestHash,
+      targetRoot: currRestore,
+    });
+
+    const currRo = WorkspaceStore.open(currRestore);
+    try {
+      assert.deepEqual(currRo.getMessage(currMsg.id).mentions, [currRoleId, currReviewRoleId]);
+      assert.deepEqual(currRo.listMessages()[0].mentions, [currRoleId, currReviewRoleId]);
+    } finally {
+      currRo.close();
+    }
+  } finally {
+    try { fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* scratch */ }
+  }
+});

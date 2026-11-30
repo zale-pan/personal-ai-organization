@@ -1,7 +1,3 @@
-Retention clarification: checks are actions, not permanent artifacts. Closed round process records end as ONE short Markdown. Legacy event ledgers are transitional only: follow the five exit conditions in docs/STEWARD_STORAGE_VALIDATION.zh-CN.md. This applies after explicit migration; it does not alter an active frozen contract. Legacy text below requiring perpetual originals or append-only history ceases to apply to retired objects; do not replace it with a permanent event database.
-
-> 2026-11-12 默认路线：新项目采用 docs/STEWARD_ORCHESTRATION_RULES.zh-CN.md 的轻量流程和 docs/STEWARD_STORAGE_VALIDATION.zh-CN.md 的逐类清理条件。只检查当前任务、实际依赖与所需关闭摘要；不默认全历史原件验链、双副本或每项目重建P0治理平台。模板配置不等于宿主已实现。以下文件式协议属于 legacy 兼容说明，仅适用于明确仍使用该模式的项目；旧冻结合同必须经明确切换，不能自动跳过。实施权限、真实批准/dispatch和独立验收始终保留。
-
 # Repository Instructions for Coding Agents
 
 ## Required startup order
@@ -47,7 +43,7 @@ exact paths, and protected-surface exclusions first. No business task may use th
   questions or lacks user agreement.
 - The implementation agent may write only exact manifest paths.
 - Run scope and project checks before handoff.
-- The Task Steward reviews implementation read-only and independently proves all required gates; reuse valid evidence under the orchestration rule.
+- The Task Steward reviews implementation read-only and independently reruns all gates.
 - Corrections create a new round; never overwrite completed rounds.
 - After dispatch, an input hash mismatch requires a new round. Only the Task Steward may
   append governance events or create round provenance manifests.
@@ -81,4 +77,4 @@ Follow COLLABORATION_POLICY.json.verification_execution and docs/ACCEPTANCE_EXEC
 
 Follow docs/STEWARD_ORCHESTRATION_RULES.zh-CN.md. Reuse one attributable inventory and one external candidate per logical operation;check identities,exact paths and immutable event references before expensive checks. Reuse independent results only with matching input/environment/state check keys and resolvable evidence;resume failed candidates from the affected step. Dispatch does not normally run business acceptance tests. Keep one approved main regression plus unique probes;explicit approved affected-only coverage overrides the full-suite default. Governance closure alone does not invalidate unchanged business results. Preserve live publication reconciliation and every mandatory checker gate;do not invent incremental checker/cache support or change implementation without exact authorization. Freeze this orchestration rule in new round plans;existing frozen inputs remain unchanged.
 
-Follow docs/STEWARD_STORAGE_VALIDATION.zh-CN.md, including section 6. Register owned paths, purpose, consumers and release conditions. After independent closure, retain one short Markdown per round, release active references, accept any required retirement checkpoint, then clean expired run data. Keep source and formal tests. Record cleanup separately as cleaned, partial or blocked with exact remaining pins and retry triggers. Active evidence and unknown losses remain protected. Retirement support and LIFE-01 through LIFE-06 require independent validation; documentation does not prove implementation. Do not rewrite frozen packages or infer new implementation/deletion permission.
+Follow docs/STEWARD_STORAGE_VALIDATION.zh-CN.md. Persist and hash-bind complete required pre-implementation inventories,with a verified durable copy;system Temp holds only rebuildable scratch,never the sole required baseline. Register owned scratch/retention references and clean only after required evidence is durable. Preserve history and original references during migration. Localize proof-loss blockers and continue safe independent checks whose executable inputs are trusted;never infer old bytes from current files or infer a historical-proof waiver from a generic request to continue.

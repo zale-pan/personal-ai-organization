@@ -141,9 +141,9 @@
         "implementation_authorized": false
       },
       "latest_product_publication": {
-        "release_id": "P2-codex-release-001",
-        "scope": "accepted P1 foundation plus P2 Codex backend; no P3 orchestration",
-        "evidence": "artifacts/releases/P2-codex-release-001/startup-verification.json",
+        "release_id": "P2-agy-release-001",
+        "evidence": "artifacts/releases/P2-agy-release-001/startup-verification.json",
+        "scope": "Antigravity integration and group member configuration",
         "full_component_complete": false
       }
     },
@@ -187,7 +187,10 @@
           "P2-T03",
           "P2-T04"
         ],
-        "command_status": "per_task_consultation"
+        "command_status": "per_task_consultation",
+        "evidence": [
+          "artifacts/verification/P3-T03/round-005/final-001/verification.json"
+        ]
       },
       "rollback": {
         "strategy": "保留失败证据；版本化修复，禁止改写已接受历史；业务回写前校验用户基线。"
@@ -225,9 +228,9 @@
         "implementation_authorized": false
       },
       "latest_product_publication": {
-        "release_id": "P2-codex-release-001",
-        "scope": "accepted P1 foundation plus P2 Codex backend; no P3 orchestration",
-        "evidence": "artifacts/releases/P2-codex-release-001/startup-verification.json",
+        "release_id": "P2-agy-release-001",
+        "evidence": "artifacts/releases/P2-agy-release-001/startup-verification.json",
+        "scope": "Antigravity integration and group member configuration",
         "full_component_complete": false
       }
     },
@@ -267,7 +270,10 @@
           "P1-T02",
           "P3-T01"
         ],
-        "command_status": "per_task_consultation"
+        "command_status": "per_task_consultation",
+        "evidence": [
+          "artifacts/verification/P3-T03/round-005/final-001/verification.json"
+        ]
       },
       "rollback": {
         "strategy": "保留失败证据；版本化修复，禁止改写已接受历史；业务回写前校验用户基线。"
@@ -325,9 +331,9 @@
         "implementation_authorized": false
       },
       "latest_product_publication": {
-        "release_id": "P2-codex-release-001",
-        "scope": "accepted P1 foundation plus P2 Codex backend; no P3 orchestration",
-        "evidence": "artifacts/releases/P2-codex-release-001/startup-verification.json",
+        "release_id": "P2-dsh-codex-release-003",
+        "evidence": "artifacts/releases/P2-dsh-codex-release-003/startup-verification.json",
+        "scope": "DSH/Codex collaboration and legacy read-only chat",
         "full_component_complete": false
       }
     },
@@ -367,7 +373,10 @@
           "P3-T01",
           "P3-T02"
         ],
-        "command_status": "per_task_consultation"
+        "command_status": "per_task_consultation",
+        "evidence": [
+          "artifacts/verification/P3-T03/round-005/final-001/verification.json"
+        ]
       },
       "rollback": {
         "strategy": "保留失败证据；版本化修复，禁止改写已接受历史；业务回写前校验用户基线。"
@@ -392,9 +401,9 @@
         "legacy_development_protocol_unchanged": true
       },
       "latest_product_publication": {
-        "release_id": "P2-codex-release-001",
-        "scope": "accepted P1 foundation plus P2 Codex backend; no P3 orchestration",
-        "evidence": "artifacts/releases/P2-codex-release-001/startup-verification.json",
+        "release_id": "P2-agy-release-001",
+        "evidence": "artifacts/releases/P2-agy-release-001/startup-verification.json",
+        "scope": "Antigravity integration and group member configuration",
         "full_component_complete": false
       },
       "mvp_task_slices": {
@@ -478,7 +487,8 @@
           "package.json",
           "package-lock.json",
           "tsconfig.json",
-          "tests/product/**"
+          "tests/product/**",
+          "docs/DESKTOP_STARTUP.zh-CN.md"
         ],
         "exclude": [
           "two-agent-development/**",
@@ -521,7 +531,8 @@
         "P1-T05": "Approved local-diagnostic Run slice only; not implemented/verified, no provider integration or directory-wide permission.",
         "P1-T06": "Frozen group-chat UI candidate slice independently verified in P1-T06/round-016; not product-published or provider-integrated; parent capabilities remain incomplete.",
         "P1-T02-D01": "round-004 backup-restore-v1 candidate independently verified: D01-F01–F04 resolved, RC03 preserved; RCR04 native SQLite equivalent passed, original obsolete probe retained. Product66/browser22, independent66 plus RCR04 equivalence. F07 current pass/historical cause unknown. No product publication or full T02 completion. artifacts/verification/P1-T02-D01/round-004/acceptance-001/verification.json",
-        "P1-T02-D02": "round-004 space-management-v1 candidate independently verified; F02 durable root progress recovery fixed; F01/F03/F04/F05 and D01 regressions preserved. Product75 independent46 browser31. Real lifecycle producers and P4 integration remain planned; no publication. artifacts/verification/P1-T02-D02/round-004/acceptance-001/verification.json"
+        "P1-T02-D02": "round-004 space-management-v1 candidate independently verified; F02 durable root progress recovery fixed; F01/F03/F04/F05 and D01 regressions preserved. Product75 independent46 browser31. Real lifecycle producers and P4 integration remain planned; no publication. artifacts/verification/P1-T02-D02/round-004/acceptance-001/verification.json",
+        "P4-T03": "Implemented candidate; 13 field controls passed and reused. DESK-FIELD-01 unresolved/root cause unknown; investigation closed by user, overall verification_failed, not published. task_interactions/P4-T03/round-003/closure.zh-CN.md"
       },
       "planned_product_lifecycle": {
         "status": "planned",

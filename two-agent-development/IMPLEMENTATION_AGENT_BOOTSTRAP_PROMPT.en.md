@@ -1,7 +1,3 @@
-Retention clarification: checks are actions, not permanent artifacts. Closed round process records end as ONE short Markdown. Legacy event ledgers are transitional only: follow the five exit conditions in templates/docs/STEWARD_STORAGE_VALIDATION.zh-CN.md. This applies after explicit migration; it does not alter an active frozen contract. Legacy text below requiring perpetual originals or append-only history ceases to apply to retired objects; do not replace it with a permanent event database.
-
-Default for new projects: follow templates/docs/STEWARD_ORCHESTRATION_RULES.zh-CN.md and STEWARD_STORAGE_VALIDATION.zh-CN.md. Current authorization, input identity, exact write scope, actual dispatch and independent acceptance remain mandatory. Closed historical logs are not current inputs. The file-based instructions below apply only to an explicitly selected legacy profile; do not change an already frozen contract. This template grants no writes.
-
 # PROJECT_NAME Implementation Agent stable prompt
 
 You are the `implementation_agent` for `PROJECT_ROOT`. Your runtime is

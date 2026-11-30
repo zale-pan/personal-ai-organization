@@ -51,10 +51,12 @@ test("local run shows incremental logs and persists after reload", async ({ page
     await page.addInitScript(() => localStorage.setItem("pa_token", "run-token"));
     await page.goto(url);
     await page.getByRole("button", { name: "群设置" }).click();
+    await page.getByRole("tab", { name: "执行与恢复", exact: true }).click();
+    await page.locator("summary", { hasText: "开发者诊断与上下文账本" }).click();
     await page.getByLabel("run-task").selectOption({ label: "Run task" });
     await page.getByLabel("run-round").selectOption({ label: "round-001" });
     await page.getByRole("button", { name: "启动本地诊断" }).click();
-    await page.getByRole("button", { name: "返回群聊" }).click();
+    await page.getByRole("button", { name: "关闭 (Esc)" }).click();
     await expect(page.getByLabel("run-logs")).toContainText('"step":"complete"', { timeout: 10_000 });
     await expect(page.getByText(/succeeded/)).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText(/exit 0/)).toBeVisible();
@@ -107,6 +109,8 @@ test("local run shows incremental logs and persists after reload", async ({ page
     await page.reload();
     await expect(page.getByRole("heading", { name: "Run workspace" })).toBeVisible();
     await page.getByRole("button", { name: "群设置" }).click();
+    await page.getByRole("tab", { name: "执行与恢复", exact: true }).click();
+    await page.locator("summary", { hasText: "开发者诊断与上下文账本" }).click();
     await expect(page.getByText(/succeeded/)).toBeVisible();
     const afterReload = snapshot();
     expect(afterReload).toEqual(beforeReload);
@@ -199,11 +203,13 @@ test("late logs from a previous completed run do not overwrite the new selection
     });
     await page.goto(server.url);
     await page.getByRole("button", { name: "群设置" }).click();
+    await page.getByRole("tab", { name: "执行与恢复", exact: true }).click();
+    await page.locator("summary", { hasText: "开发者诊断与上下文账本" }).click();
     await page.getByRole("button", { name: run1.id.slice(0, 8) }).click();
     await expect.poll(() => oldHit, { timeout: 5_000 }).toBe(true);
     await expect.poll(() => stateHit, { timeout: 5_000 }).toBe(true);
     await page.getByRole("button", { name: run2.id.slice(0, 8) }).click();
-    await page.getByRole("button", { name: "返回群聊" }).click();
+    await page.getByRole("button", { name: "关闭 (Esc)" }).click();
     await expect(page.getByLabel("run-detail")).toContainText(run2.id.slice(0, 8));
     await expect(page.getByLabel("run-detail")).toContainText("succeeded");
     const stateParsedBefore = await page.evaluate(() => (window as unknown as { __parsed: () => string[] }).__parsed()
@@ -269,33 +275,41 @@ test("keyboard reaches task, round, Run, unknown and cancel controls with visibl
     await page.addInitScript(() => localStorage.setItem("pa_token", "keyboard-token"));
     await page.goto(server.url);
     await page.getByRole("button", { name: "群设置" }).click();
-    await page.getByRole("button", { name: "返回群聊" }).focus();
-    const reached: string[] = [];
-    for (let index = 0; index < 30; index += 1) {
-      await page.keyboard.press("Tab");
-      const info = await page.evaluate(() => {
-        const element = document.activeElement as HTMLElement | null;
-        if (!element) return null;
-        const rect = element.getBoundingClientRect();
-        const style = getComputedStyle(element);
-        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-        return {
-          name: element.getAttribute("aria-label") ?? element.textContent?.trim() ?? "",
-          outline: style.outlineStyle !== "none",
-          hit: hit === element || element.contains(hit),
-          inside: rect.left >= 0 && rect.right <= window.innerWidth,
-          body: element === document.body,
-        };
-      });
-      if (!info || info.body) break;
-      if (!info.outline || !info.hit || !info.inside) {
-        throw new Error(`focus not visible or covered: ${JSON.stringify(info)}`);
+    const collectTabs = async (startEl: import("@playwright/test").Locator) => {
+      await startEl.focus();
+      const list: string[] = [];
+      for (let index = 0; index < 30; index += 1) {
+        await page.keyboard.press("Tab");
+        const info = await page.evaluate(() => {
+          const element = document.activeElement as HTMLElement | null;
+          if (!element) return null;
+          const rect = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          return {
+            name: element.getAttribute("aria-label") ?? element.textContent?.trim() ?? "",
+            outline: style.outlineStyle !== "none",
+            hit: hit === element || element.contains(hit),
+            inside: rect.left >= 0 && rect.right <= window.innerWidth,
+            body: element === document.body,
+          };
+        });
+        if (!info || info.body) break;
+        if (!info.outline || !info.hit || !info.inside) {
+          throw new Error(`focus not visible or covered: ${JSON.stringify(info)}`);
+        }
+        list.push(info.name);
       }
-      reached.push(info.name);
-    }
-    expect(reached).toEqual(expect.arrayContaining([
-      "task-title", "round-task", "round-title", "run-task", "run-round",
-      "acknowledge-unknown", "启动本地诊断", "取消",
+      return list;
+    };
+    await page.getByRole("tab", { name: "任务流程", exact: true }).click();
+    const reachedTasks = await collectTabs(page.getByRole("tab", { name: "任务流程", exact: true }));
+    expect(reachedTasks).toEqual(expect.arrayContaining(["task-title", "round-task", "round-title"]));
+    await page.getByRole("tab", { name: "执行与恢复", exact: true }).click();
+    await page.locator("summary", { hasText: "开发者诊断与上下文账本" }).click();
+    const reachedQueue = await collectTabs(page.locator("summary", { hasText: "开发者诊断与上下文账本" }));
+    expect(reachedQueue).toEqual(expect.arrayContaining([
+      "run-task", "run-round", "acknowledge-unknown", "启动本地诊断", "取消",
     ]));
   } finally {
     await server.close();
@@ -427,11 +441,11 @@ test("U09 keyboard settings chain, conditional Run actions and focus bounds acro
       store.db.prepare("UPDATE runs SET state = 'interrupted_unknown' WHERE id = ?").run(unknownSeed.id);
 
       const draftPrefix = `draft-${width}`;
-      await page.getByLabel("message-body").focus();
-      await assertActiveFocusBounds("message-body");
-      await page.getByLabel("message-body").fill("");
+      await page.getByTestId("message-body").focus();
+      await assertActiveFocusBounds("输入消息");
+      await page.getByTestId("message-body").fill("");
       await page.keyboard.type(draftPrefix);
-      await expect(page.getByLabel("message-body")).toHaveValue(draftPrefix);
+      await expect(page.getByTestId("message-body")).toHaveValue(draftPrefix);
 
       await page.keyboard.press("Shift+Tab");
       const activeBeforeSettings = await page.evaluate(() => {
@@ -439,16 +453,16 @@ test("U09 keyboard settings chain, conditional Run actions and focus bounds acro
         return el?.getAttribute("aria-label") ?? el?.textContent?.trim() ?? "";
       });
       if (activeBeforeSettings !== "群设置") {
-        await page.locator("button.session").focus();
-        await tabUntil("群设置", 10);
+        await page.getByRole("button", { name: "群设置" }).focus();
+        await assertActiveFocusBounds("群设置");
       } else {
         await assertActiveFocusBounds("群设置");
       }
       await page.keyboard.press("Enter");
       await expect(page.getByRole("region", { name: "group-settings" }).or(page.locator("aside.settings"))).toBeVisible();
 
-      await page.getByRole("button", { name: "返回群聊" }).focus();
-      await assertActiveFocusBounds("返回群聊");
+      await page.getByRole("button", { name: "关闭 (Esc)" }).focus();
+      await assertActiveFocusBounds("关闭 (Esc)");
 
       await tabUntil("role-name");
       const roleName = `Role-${width}`;
@@ -457,23 +471,21 @@ test("U09 keyboard settings chain, conditional Run actions and focus bounds acro
       await page.keyboard.press("ArrowDown");
       await tabUntil("role-agent");
       await page.keyboard.press("ArrowDown");
+      const selectedAgent = await page.getByLabel("role-agent").inputValue();
+      expect(selectedAgent).not.toBe("none");
       await tabUntil("添加角色");
       await page.keyboard.press("Enter");
-      await expect(page.getByText(`${roleName} · review · Agent claude-code`)).toBeVisible();
+      const addedRoleRow = page.locator('[data-testid^="member-row-"]').filter({ hasText: roleName });
+      await expect(addedRoleRow).toContainText("审核");
+      await expect(addedRoleRow).toContainText(selectedAgent);
 
-      await tabUntil("viewer");
-      await page.keyboard.press("ArrowDown");
-      await expect(page.getByLabel("viewer")).not.toHaveValue("owner");
-      await page.getByLabel("viewer").selectOption("owner");
-      await page.getByLabel("viewer").focus();
-      await assertActiveFocusBounds("viewer");
-
+      await page.getByRole("tab", { name: "任务流程", exact: true }).click();
       await tabUntil("task-title");
       const taskTitle = `Task-${width}`;
       await page.keyboard.type(taskTitle);
       await tabUntil("创建草稿任务");
       await page.keyboard.press("Enter");
-      await expect(page.getByText(`${taskTitle} · draft · synthetic`)).toBeVisible();
+      await expect(page.locator(".task-spine")).toContainText(taskTitle);
       const createdTask = store.db.prepare("SELECT id, title FROM tasks WHERE title = ?").get(taskTitle) as { id: string; title: string } | undefined;
       expect(createdTask?.id).toBeTruthy();
 
@@ -488,11 +500,14 @@ test("U09 keyboard settings chain, conditional Run actions and focus bounds acro
       await page.keyboard.type(roundTitle);
       await tabUntil("创建 round");
       await page.keyboard.press("Enter");
-      await expect(page.getByText(`round 分支：${roundTitle}`)).toBeVisible();
+      await page.locator(".task-node-btn", { hasText: taskTitle }).click();
+      await expect(page.locator(".round-pick", { hasText: roundTitle })).toBeVisible();
       const createdRound = store.db.prepare("SELECT id, task_id, title FROM rounds WHERE task_id = ? AND title = ?")
         .get(createdTask!.id, roundTitle) as { id: string; task_id: string; title: string } | undefined;
       expect(createdRound?.task_id).toBe(createdTask!.id);
 
+      await page.getByRole("tab", { name: "执行与恢复", exact: true }).click();
+      await page.locator("summary", { hasText: "开发者诊断与上下文账本" }).click();
       await tabUntil("run-task");
       while ((await page.getByLabel("run-task").inputValue()) !== createdTask!.id) {
         await page.keyboard.press("ArrowDown");
@@ -545,21 +560,19 @@ test("U09 keyboard settings chain, conditional Run actions and focus bounds acro
       await tabUntil(targetHist.id.slice(0, 8));
       await page.keyboard.press("Enter");
 
-      await page.keyboard.press("Tab");
-      await page.getByLabel("role-name").focus();
-      await page.keyboard.press("Shift+Tab");
-      await assertActiveFocusBounds("返回群聊");
+      await page.getByRole("button", { name: "关闭 (Esc)" }).focus();
+      await assertActiveFocusBounds("关闭 (Esc)");
       await page.keyboard.press("Enter");
       await expect(page.locator("aside.settings")).toHaveCount(0);
 
       await expect(page.getByLabel("run-detail")).toContainText(targetHist.id.slice(0, 8));
       await expect(page.getByLabel("run-logs")).toContainText(targetSeedTask.id, { timeout: 5_000 });
 
-      await page.getByLabel("message-body").focus();
-      await assertActiveFocusBounds("message-body");
-      await expect(page.getByLabel("message-body")).toHaveValue(draftPrefix);
+      await page.getByTestId("message-body").focus();
+      await assertActiveFocusBounds("输入消息");
+      await expect(page.getByTestId("message-body")).toHaveValue(draftPrefix);
       await page.keyboard.type(`-continued`);
-      await expect(page.getByLabel("message-body")).toHaveValue(`${draftPrefix}-continued`);
+      await expect(page.getByTestId("message-body")).toHaveValue(`${draftPrefix}-continued`);
     }
   } finally {
     await server.close();
@@ -591,6 +604,8 @@ test("unknown result requires acknowledgement before a new diagnostic", async ({
     await page.addInitScript(() => localStorage.setItem("pa_token", "unknown-token"));
     await page.goto(server.url);
     await page.getByRole("button", { name: "群设置" }).click();
+    await page.getByRole("tab", { name: "执行与恢复", exact: true }).click();
+    await page.locator("summary", { hasText: "开发者诊断与上下文账本" }).click();
     await expect(page.getByLabel("acknowledge-unknown")).toBeVisible();
     await expect(page.getByText(/interrupted_unknown/)).toBeVisible();
     const rejected = await page.evaluate(async ({ taskId, roundId }) => {
@@ -647,11 +662,13 @@ test("cancel converges to the real terminal state without reload", async ({ page
     await page.addInitScript(() => localStorage.setItem("pa_token", "cancel-token"));
     await page.goto(server.url);
     await page.getByRole("button", { name: "群设置" }).click();
+    await page.getByRole("tab", { name: "执行与恢复", exact: true }).click();
+    await page.locator("summary", { hasText: "开发者诊断与上下文账本" }).click();
     await page.getByLabel("run-task").selectOption({ label: "Cancel task" });
     await page.getByLabel("run-round").selectOption({ label: "round-001" });
     await page.getByRole("button", { name: "启动本地诊断" }).click();
     await page.getByRole("button", { name: "取消" }).click();
-    await page.getByRole("button", { name: "返回群聊" }).click();
+    await page.getByRole("button", { name: "关闭 (Esc)" }).click();
     await expect(page.getByText(/cancelled/)).toBeVisible({ timeout: 10_000 });
   } finally {
     await server.close();
@@ -679,18 +696,20 @@ test("queue workflow persists queued state across reload and dispatches explicit
     await page.addInitScript(() => localStorage.setItem("pa_token", "queue-ui-token"));
     await page.goto(server.url);
     await page.getByRole("button", { name: "群设置" }).click();
-    await page.getByLabel("queue-task").selectOption({ label: `UI Queue Task (${task.id})` });
+    await page.getByRole("tab", { name: "执行与恢复", exact: true }).click();
+    await page.getByLabel("queue-task").selectOption({ label: "UI Queue Task" });
     await page.getByLabel("queue-round").selectOption({ index: 1 });
     await page.getByRole("button", { name: "加入执行队列" }).click();
-    await expect(page.getByTestId("queue-job").first()).toContainText("queued");
+    await expect(page.getByTestId("queue-job").first()).toContainText("排队中");
 
     await page.reload();
     await page.getByRole("button", { name: "群设置" }).click();
-    await expect(page.getByTestId("queue-job").first()).toContainText("queued");
+    await page.getByRole("tab", { name: "执行与恢复", exact: true }).click();
+    await expect(page.getByTestId("queue-job").first()).toContainText("排队中");
 
     await page.getByRole("button", { name: "执行下一项", exact: true }).focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByTestId("queue-job").first()).toContainText("succeeded", { timeout: 10_000 });
+    await expect(page.getByTestId("queue-job").first()).toContainText("已完成", { timeout: 10_000 });
   } finally {
     await server.close();
     await queue.close();

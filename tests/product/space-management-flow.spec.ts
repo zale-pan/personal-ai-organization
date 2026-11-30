@@ -106,6 +106,7 @@ test("browser space management workflow across viewports and read-only restore",
 
     await expect(page.getByRole("heading", { name: "UI Space Workspace" })).toBeVisible();
     await page.getByRole("button", { name: "群设置", exact: true }).click();
+    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
     await expect(page.getByRole("heading", { name: "空间管理" })).toBeVisible();
 
     await page.getByRole("button", { name: "刷新空间统计", exact: true }).click();
@@ -123,27 +124,42 @@ test("browser space management workflow across viewports and read-only restore",
     const resultRegion = page.getByRole("region", { name: "空间管理结果" });
     await expect(resultRegion).toContainText("ready");
 
+    const checkViewportsNoOverflow = async (stage: string) => {
+      for (const vp of [
+        { width: 1440, height: 900 },
+        { width: 1280, height: 800 },
+        { width: 1024, height: 900 },
+        { width: 768, height: 900 },
+        { width: 390, height: 900 },
+        { width: 375, height: 812 },
+      ]) {
+        await page.setViewportSize(vp);
+        const metrics = await page.evaluate(() => {
+          const panel = document.querySelector(".settings");
+          const docScrollWidth = document.documentElement.scrollWidth;
+          const docClientWidth = document.documentElement.clientWidth;
+          const panelScrollWidth = panel ? panel.scrollWidth : 0;
+          const panelClientWidth = panel ? panel.clientWidth : 0;
+          const docOverflow = docScrollWidth > docClientWidth;
+          const panelOverflow = panel ? panelScrollWidth > panelClientWidth + 1 : false;
+          return { docScrollWidth, docClientWidth, panelScrollWidth, panelClientWidth, docOverflow, panelOverflow };
+        });
+        expect(metrics.docOverflow, `${stage} @ ${vp.width}x${vp.height}: ${JSON.stringify(metrics)}`).toBe(false);
+        expect(metrics.panelOverflow, `${stage} @ ${vp.width}x${vp.height}: ${JSON.stringify(metrics)}`).toBe(false);
+      }
+    };
+
+    // Check layout overflow with loaded resource + plan state
+    await checkViewportsNoOverflow("plan-ready");
+    await page.setViewportSize({ width: 1440, height: 900 });
+
     await page.getByRole("button", { name: "确认清理", exact: true }).click();
     await expect(resultRegion).toContainText("cleaned");
     expect(fs.existsSync(join(projectRoot, ".personal-agent", "runtime", "ui-tmp"))).toBe(false);
 
-    // Check layout overflow across all 4 required viewports
-    for (const vp of [
-      { width: 1440, height: 900 },
-      { width: 1280, height: 800 },
-      { width: 768, height: 1024 },
-      { width: 375, height: 812 },
-    ]) {
-      await page.setViewportSize(vp);
-      const overflow = await page.evaluate(() => {
-        const panel = document.querySelector(".settings");
-        const docOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth;
-        const panelOverflow = panel ? panel.scrollWidth > panel.clientWidth + 1 : false;
-        return { docOverflow, panelOverflow };
-      });
-      expect(overflow.docOverflow).toBe(false);
-      expect(overflow.panelOverflow).toBe(false);
-    }
+    // Check layout overflow across all required viewports after cleanup result
+    await checkViewportsNoOverflow("post-cleanup");
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     // Create backup + restored read-only copy and verify UI disables mutations cleanly
     const bkDir = join(base, "backups");
@@ -164,6 +180,7 @@ test("browser space management workflow across viewports and read-only restore",
     });
 
     await page.getByLabel("restore-target").fill(roTarget);
+    await page.locator("summary", { hasText: "高级恢复参数" }).click();
     await page.getByLabel("backup-path").fill(bk.backupPath);
     await page.getByLabel("backup-manifest-hash").fill(bk.manifestHash);
     await page.evaluate(async ({ tok, path }) => {
@@ -175,6 +192,7 @@ test("browser space management workflow across viewports and read-only restore",
     }, { tok: token, path: roTarget });
     await page.reload();
     await page.getByRole("button", { name: "群设置", exact: true }).click();
+    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
     await expect(page.getByRole("button", { name: "生成清理计划", exact: true })).toBeDisabled();
     await expect(page.getByRole("button", { name: "确认清理", exact: true })).toBeDisabled();
     await expect(page.getByRole("button", { name: "继续清理", exact: true })).toBeDisabled();
@@ -271,6 +289,7 @@ test("D02-F05: browser recovers pending cleanup across reload, handles multi-op 
 
     await page.goto(server.url);
     await page.getByRole("button", { name: "群设置", exact: true }).click();
+    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
     await page.getByRole("button", { name: "刷新空间统计", exact: true }).click();
     await page.getByRole("button", { name: "释放引用 c-ui-rel-1" }).click();
     await expect(page.getByRole("button", { name: "释放引用 c-ui-rel-1" })).toBeHidden();
@@ -308,6 +327,7 @@ test("D02-F05: browser recovers pending cleanup across reload, handles multi-op 
     });
     await page.reload();
     await page.getByRole("button", { name: "群设置", exact: true }).click();
+    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
     await expect(page.locator(".space-result-region [role='alert']")).toContainText("恢复定位信息损坏");
     await expect(page.getByRole("button", { name: "继续清理", exact: true })).toBeDisabled();
     await page.unroute("**/api/state");
@@ -327,6 +347,7 @@ test("D02-F05: browser recovers pending cleanup across reload, handles multi-op 
     });
     await page.reload();
     await page.getByRole("button", { name: "群设置", exact: true }).click();
+    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
     await expect(page.getByLabel("recovery-operation-select")).toBeVisible();
     await expect(page.getByRole("button", { name: "继续清理", exact: true })).toBeDisabled();
     const firstOptionVal = await page.locator("select[aria-label='recovery-operation-select'] option").nth(1).getAttribute("value");
@@ -337,6 +358,7 @@ test("D02-F05: browser recovers pending cleanup across reload, handles multi-op 
     // Clean reload with single valid backend locator enables 继续清理 and completes cleanup
     await page.reload();
     await page.getByRole("button", { name: "群设置", exact: true }).click();
+    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
     const continueBtn = page.getByRole("button", { name: "继续清理", exact: true });
     await expect(continueBtn).toBeEnabled();
     await continueBtn.click();

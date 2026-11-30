@@ -1,0 +1,392 @@
+export interface DevelopmentCheckSummary {
+  id: string;
+  argv: string[];
+  cwd: string;
+  fingerprint: string;
+  startedAt: string;
+  completedAt: string;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  stdoutSha256: string;
+  stderrSha256: string;
+  deduplicated?: boolean;
+}
+
+export interface DevelopmentConflictSummary {
+  path: string;
+  operation: "add" | "modify";
+  reason: string;
+}
+
+export interface DevelopmentSubmissionSummary {
+  runId: string;
+  manifestHash: string;
+  files: Array<{
+    path: string;
+    operation: "add" | "modify";
+    sha256: string;
+    bytes?: number;
+  }>;
+  success: boolean;
+  projectId?: string;
+  summary?: string;
+}
+
+export interface DevelopmentClosureSummary {
+  status: "pending" | "blocked" | "complete";
+  stage: "permission_closed" | "summary_committed" | "references_released" | "complete" | null;
+  revision: number;
+  operationId: string | null;
+  lastError: { code: string; message: string } | null;
+  summaryVersion: number | null;
+  blockedResources: Array<{
+    resourceId: string;
+    path: string;
+    consumerId: string;
+    reason: string;
+    releaseCondition: string;
+  }>;
+}
+
+export interface DevelopmentRoundSummary {
+  id: string;
+  projectId: string;
+  parentRoundId: string | null;
+  planId: string;
+  version: number;
+  planVersion: number;
+  fingerprint: string;
+  planFingerprint: string;
+  taskId: string;
+  roundId: string;
+  candidateId: string;
+  revision: number;
+  state:
+    | "frozen"
+    | "dispatched"
+    | "running"
+    | "submitted"
+    | "verifying"
+    | "verified"
+    | "failed"
+    | "applying"
+    | "apply_conflict"
+    | "applied"
+    | "unknown";
+  writePermission: boolean;
+  manifestHash: string;
+  jobId: string | null;
+  agentRequestId: string | null;
+  reviewJobId: string | null;
+  reviewSessionId: string | null;
+  implementationSessionId: string | null;
+  submission: DevelopmentSubmissionSummary | null;
+  checks: DevelopmentCheckSummary[];
+  conflicts: DevelopmentConflictSummary[];
+  appliedPaths: string[];
+  summaryPath: string | null;
+  failureReason: string | null;
+  closure?: DevelopmentClosureSummary;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function developmentClosureLabel(closure?: DevelopmentClosureSummary): string {
+  if (!closure) return "待收尾";
+  switch (closure.status) {
+    case "complete":
+      return "已收尾";
+    case "blocked":
+      return "收尾阻断";
+    case "pending":
+      return "待收尾";
+    default:
+      return `未知状态（${String(closure.status)}）`;
+  }
+}
+
+export function developmentStateLabel(state: DevelopmentRoundSummary["state"]): string {
+  switch (state) {
+    case "frozen":
+      return "待下发实施";
+    case "dispatched":
+    case "running":
+      return "实施中";
+    case "submitted":
+      return "已提交 · 待独立验收";
+    case "verifying":
+      return "独立验收中";
+    case "verified":
+      return "验收通过 · 待确认回写";
+    case "failed":
+      return "验收失败 · 需开启修正轮";
+    case "applying":
+      return "正在回写主工作区";
+    case "apply_conflict":
+      return "回写冲突 · 已拒绝覆盖";
+    case "applied":
+      return "已回写采用";
+    case "unknown":
+      return "状态未知 · 需人工处理";
+    default:
+      return `未知状态（${String(state)}）`;
+  }
+}
+
+function implementationStatusText(round: DevelopmentRoundSummary): string {
+  switch (round.state) {
+    case "frozen":
+      return round.jobId ? "已排队 · 待启动" : "未启动";
+    case "dispatched":
+    case "running":
+      return "实施中";
+    case "submitted":
+    case "verifying":
+    case "verified":
+    case "failed":
+    case "applying":
+    case "apply_conflict":
+    case "applied":
+      return "实施已提交";
+    case "unknown":
+      return "状态未知";
+    default:
+      return `未知（${String(round.state)}）`;
+  }
+}
+
+function reviewVerdictText(round: DevelopmentRoundSummary): string {
+  switch (round.state) {
+    case "failed":
+      return "验收未通过";
+    case "verified":
+    case "applying":
+    case "apply_conflict":
+    case "applied":
+      return "验收通过";
+    case "verifying":
+      return "独立验收中";
+    case "submitted":
+      return "待独立验收";
+    default:
+      return "未裁决";
+  }
+}
+
+function adoptionStatusText(round: DevelopmentRoundSummary): string {
+  switch (round.state) {
+    case "applied":
+      return "已回写采用";
+    case "apply_conflict":
+      return "回写冲突（未覆盖）";
+    case "applying":
+      return "正在回写";
+    case "frozen":
+    case "dispatched":
+    case "running":
+    case "submitted":
+    case "verifying":
+    case "verified":
+    case "failed":
+      return "尚未采纳";
+    case "unknown":
+      return "采纳状态未知";
+    default:
+      return "采纳状态未提供";
+  }
+}
+
+export function DevelopmentRound({
+  round,
+  viewer,
+  readOnly,
+  busy,
+  hasChildRetry,
+  onDispatch,
+  onVerify,
+  onRetry,
+  onApply,
+  onClose,
+  onRecoverClosure,
+}: {
+  round: DevelopmentRoundSummary;
+  viewer: string;
+  readOnly: boolean;
+  busy: boolean;
+  hasChildRetry: boolean;
+  onDispatch: (round: DevelopmentRoundSummary) => Promise<void>;
+  onVerify: (round: DevelopmentRoundSummary) => Promise<void>;
+  onRetry: (round: DevelopmentRoundSummary) => Promise<void>;
+  onApply: (round: DevelopmentRoundSummary) => Promise<void>;
+  onClose?: (round: DevelopmentRoundSummary) => Promise<void>;
+  onRecoverClosure?: (round: DevelopmentRoundSummary) => Promise<void>;
+}) {
+  const isOwner = viewer === "owner";
+  const checks = round.checks ?? [];
+  const conflicts = round.conflicts ?? [];
+  const appliedPaths = round.appliedPaths ?? [];
+  const conflictText = conflicts.map((c) => `${c.path} (${c.reason})`).join(", ");
+
+  const toneClass =
+    round.state === "failed" || round.state === "apply_conflict"
+      ? "tone-err"
+      : round.state === "verified" || round.state === "applied"
+        ? "tone-ok"
+        : round.state === "unknown"
+          ? "tone-warn"
+          : "";
+
+  const badgeTone =
+    round.state === "failed" || round.state === "apply_conflict"
+      ? "err"
+      : round.state === "verified" || round.state === "applied"
+        ? "ok"
+        : round.state === "unknown" || round.state === "submitted"
+          ? "warn"
+          : "info";
+
+  return (
+    <article
+      className={`plan-card flow-focus ${toneClass}`}
+      data-testid="development-round-card"
+      aria-label={`开发轮次 ${round.id}`}
+    >
+      <div className="plan-card-header flow-head">
+        <div>
+          <strong className="flow-title">
+            {round.parentRoundId ? "修正轮次" : "开发轮次"}
+          </strong>
+          <div className="flow-sub">
+            写权限：{round.writePermission ? "候选区允许路径可写" : "已关闭（仅只读）"}
+          </div>
+        </div>
+        <span className={`tag ${badgeTone}`}>{developmentStateLabel(round.state)}</span>
+      </div>
+
+      <div className="trio-row" data-testid="run-vs-verdict">
+        <div className="trio-cell">
+          <span className="trio-label">实施进度</span>
+          <span className="trio-val">{implementationStatusText(round)}</span>
+        </div>
+        <div className="trio-cell">
+          <span className="trio-label">独立验收</span>
+          <span className="trio-val">{reviewVerdictText(round)}</span>
+        </div>
+        <div className="trio-cell" data-testid="closure-status">
+          <span className="trio-label">采纳与收尾</span>
+          <span className="trio-val">
+            {adoptionStatusText(round)} · {developmentClosureLabel(round.closure)}
+          </span>
+        </div>
+      </div>
+
+      {round.failureReason && (
+        <div className="status-box" role="status">
+          失败原因：{round.failureReason}
+        </div>
+      )}
+
+      {(round.state === "apply_conflict" || conflicts.length > 0) && (
+        <div className="status-box" role="alert">
+          <div>回写冲突：{conflictText || "检测到目标工作区冲突"}</div>
+          <div className="meta">
+            已写范围：{appliedPaths.length > 0 ? appliedPaths.join(", ") : "无（未覆盖冲突文件）"}
+          </div>
+        </div>
+      )}
+
+      {round.state === "applied" && (
+        <div className="status-box" role="status">
+          已回写主工作区：{appliedPaths.join(", ") || "无文件"}
+          {round.summaryPath ? ` · 总结 ${round.summaryPath}` : ""}
+        </div>
+      )}
+
+      {round.state === "unknown" && (
+        <div className="status-box" role="alert">
+          异常恢复提示：{round.failureReason ?? "运行中断状态未知，需显式开启修正轮或处理，不会自动重放。"}
+        </div>
+      )}
+
+      {round.closure?.lastError && (
+        <div className="status-box" role="alert">
+          收尾错误（{round.closure.lastError.code}）：{round.closure.lastError.message}
+        </div>
+      )}
+
+      {round.closure && round.closure.blockedResources.length > 0 && (
+        <div className="status-box" role="status">
+          收尾阻断资源：
+          {round.closure.blockedResources
+            .map((b) => `${b.path} (${b.reason} / ${b.consumerId})`)
+            .join("；")}
+        </div>
+      )}
+
+      <details className="sub-fold">
+        <summary>
+          技术详情（提交文件、检查 {checks.length} 项与指纹）
+        </summary>
+        <div className="meta" style={{ marginTop: "6px" }}>
+          轮次 {round.id} · 方案 v{round.planVersion ?? round.version} · rev {round.revision}
+          {round.parentRoundId ? ` · 父轮次 ${round.parentRoundId}` : ""}
+          {round.jobId ? ` · 队列 ${round.jobId}` : ""}
+          {round.closure?.stage ? ` · 收尾阶段 ${round.closure.stage}` : ""}
+          {round.closure?.summaryVersion ? ` · 摘要 v${round.closure.summaryVersion}` : ""}
+        </div>
+        <div className="meta">
+          任务 {round.taskId} · 候选 {round.candidateId} · Manifest {round.manifestHash}
+        </div>
+        {round.submission && (
+          <div className="meta">
+            候选提交：{round.submission.files.map((p) => `${p.path} (${p.operation})`).join(", ") || "无变更"}
+          </div>
+        )}
+        {checks.length > 0 && (
+          <div className="meta">
+            独立检查：
+            {checks
+              .map((chk) => `${chk.id} exit=${chk.exitCode} (${chk.exitCode === 0 ? "通过" : "失败"})`)
+              .join("；")}
+          </div>
+        )}
+      </details>
+
+      <div className="button-row btn-row">
+        {round.state === "frozen" && (
+          <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner} onClick={() => void onDispatch(round)}>
+            下发实施
+          </button>
+        )}
+        {round.state === "submitted" && (
+          <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner} onClick={() => void onVerify(round)}>
+            执行独立验收
+          </button>
+        )}
+        {(round.state === "failed" || round.state === "unknown") && !hasChildRetry && (
+          <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner} onClick={() => void onRetry(round)}>
+            开启修正轮
+          </button>
+        )}
+        {(round.state === "verified" || round.state === "apply_conflict") && (
+          <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner} onClick={() => void onApply(round)}>
+            {round.state === "apply_conflict" ? "重新确认回写" : "确认回写"}
+          </button>
+        )}
+        {onClose &&
+          ["applied", "failed", "unknown", "verified", "apply_conflict"].includes(round.state) &&
+          round.closure?.status !== "complete" && (
+            <button type="button" className="btn btn-soft" disabled={readOnly || busy || !isOwner} onClick={() => void onClose(round)}>
+              收尾关轮
+            </button>
+          )}
+        {onRecoverClosure && round.closure?.operationId && round.closure.status !== "complete" && (
+          <button type="button" className="btn btn-soft" disabled={readOnly || busy || !isOwner} onClick={() => void onRecoverClosure(round)}>
+            恢复收尾
+          </button>
+        )}
+      </div>
+    </article>
+  );
+}

@@ -8,7 +8,11 @@ import {
   buildApprovalRpcResult,
   CODEX_BACKEND_ID,
   CODEX_BACKEND_VERSION,
+  extractStructuredFileChangeItems,
+  extractTurnActualEfforts,
+  isTrustedOfficialThreadRecordPath,
   JsonRpcLineParser,
+  parseCodexRolloutTurnEffort,
   validateThreadPolicyResponse,
 } from "../../packages/execution/codex-protocol.ts";
 import { MAX_AGENT_PROMPT_UTF8_BYTES, ProviderStore } from "../../packages/execution/provider-store.ts";
@@ -491,6 +495,195 @@ test("unsafe-policy, malformed, and lost-receipt preserve fail-closed states and
   }
 });
 
+test("T02-F02: extractStructuredFileChangeItems rejects missing/directory/escape/invalid ops and accepts exact normalized changes", () => {
+  const candRoot = join(testBase(), "cand-scope-check");
+  assert.equal(extractStructuredFileChangeItems({}, candRoot).ok, false);
+  assert.equal(extractStructuredFileChangeItems({ changes: [] }, candRoot).ok, false);
+  assert.equal(extractStructuredFileChangeItems({ changes: [{ path: "input.txt" }] }, candRoot).ok, false);
+  assert.equal(
+    extractStructuredFileChangeItems({ changes: [{ path: "../outside.txt", operation: "modify" }] }, candRoot).ok,
+    false,
+  );
+  assert.equal(
+    extractStructuredFileChangeItems({ changes: [{ path: "dir/", operation: "add" }] }, candRoot).ok,
+    false,
+  );
+  assert.equal(
+    extractStructuredFileChangeItems({ changes: [{ path: "input.txt", operation: "delete" }] }, candRoot).ok,
+    false,
+  );
+  assert.equal(
+    extractStructuredFileChangeItems(
+      { changes: [{ path: "input.txt", operation: "modify", kind: { type: "add" } }] },
+      candRoot,
+    ).ok,
+    false,
+  );
+  assert.equal(
+    extractStructuredFileChangeItems(
+      {
+        changes: [{ path: "input.txt", operation: "modify" }],
+        itemChanges: [{ path: "other.txt", operation: "modify" }],
+      },
+      candRoot,
+    ).ok,
+    false,
+  );
+
+  const okRel = extractStructuredFileChangeItems(
+    {
+      changes: [
+        { path: "input.txt", operation: "modify" },
+        { path: join(candRoot, "extra.txt"), kind: { type: "add" } },
+      ],
+    },
+    candRoot,
+  );
+  assert.equal(okRel.ok, true);
+  if (okRel.ok) {
+    assert.deepEqual(okRel.items, [
+      { path: "input.txt", operation: "modify" },
+      { path: "extra.txt", operation: "add" },
+    ]);
+  }
+});
+
+test("CodexBackend forwards member effort in turn/start when configured and preserves default compatibility", async () => {
+  const ctx = setupWorkspace("codex-effort");
+  const traceFile = join(ctx.root, "trace-effort.jsonl");
+  const codex = makeBackend(ctx.store, "ready", traceFile);
+  const queue = new RunQueue(ctx.store, { backends: [codex] });
+  const provider = new ProviderStore(ctx.store);
+  try {
+    const candidate = await setupCandidate(ctx.store, ctx.task.id, ctx.round.id, "codex-effort");
+    const { request: ar } = await provider.createAgentRequest({
+      requestId: "ar-codex-effort",
+      taskId: ctx.task.id,
+      roundId: ctx.round.id,
+      roleId: ctx.implRole.id,
+      candidateId: candidate.candidateId,
+      sessionId: null,
+      prompt: "Effort test",
+      model: "gpt-5.3-codex",
+      effort: "high",
+    });
+    const job = queue.submit({
+      taskId: ctx.task.id,
+      roundId: ctx.round.id,
+      backend: CODEX_BACKEND_ID,
+      backendVersion: CODEX_BACKEND_VERSION,
+      requestId: "q-codex-effort",
+      agentRequestId: ar.id,
+    });
+    await queue.startNext();
+    const done = await waitFor(() => queue.get(job.id), (j) => j.state === "succeeded");
+    assert.equal(done.state, "succeeded");
+    const trace = readFileSync(traceFile, "utf8")
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const turnStart = trace.find((t) => t.method === "turn/start");
+    assert.equal((turnStart?.params as Record<string, unknown> | undefined)?.effort, "high");
+  } finally {
+    await queue.close();
+    await codex.close();
+    ctx.store.close();
+    rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test("DSH-F03 round-003: check() discovers models and per-model efforts via model/list without hardcoding 4 efforts", async () => {
+  const ctx = setupWorkspace("disc");
+  const traceFile = join(ctx.root, "trace.jsonl");
+  const prevCustom = process.env.PA_CODEX_FIXTURE_MODELS;
+  process.env.PA_CODEX_FIXTURE_MODELS = JSON.stringify([
+    { id: "codex-mini", efforts: ["low", "medium"], defaultEffort: "low" },
+  ]);
+  const codex = createCodexBackend(ctx.store, {
+    executable: process.execPath,
+    expectedVersion: "0.169.0-alpha.11.1",
+    model: "codex-mini",
+    versionArgs: [FIXTURE, "--version", "ready", traceFile],
+    appServerArgs: [FIXTURE, "ready", traceFile],
+  });
+  try {
+    const status = await codex.check();
+    assert.equal(status.status, "ready");
+    assert.deepEqual(status.discoveredModels, [
+      { id: "codex-mini", efforts: ["low", "medium"], defaultEffort: "low" },
+    ]);
+  } finally {
+    if (prevCustom === undefined) delete process.env.PA_CODEX_FIXTURE_MODELS;
+    else process.env.PA_CODEX_FIXTURE_MODELS = prevCustom;
+    await codex.close();
+    ctx.store.close();
+    rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test("DSH-LIVE-01: CodexBackend records per-turn actualEffort on receipt, records mismatch, ignores foreign turn, and preserves unknown when omitted", async () => {
+  for (const [scen, reqEffort, expectedActual] of [
+    ["turn-effort-receipt", "high", "high"],
+    ["turn-effort-mismatch", "low", "high"],
+    ["ready", "medium", "unknown"],
+    ["foreign-turn-effort", "low", "unknown"],
+    ["idless-turn-started-effort", "low", "unknown"],
+    ["idless-turn-started-plus-valid", "low", "low"],
+  ] as const) {
+    const ctx = setupWorkspace(`live01-${scen}`);
+    const traceFile = join(ctx.root, "trace.jsonl");
+    const codex = createCodexBackend(ctx.store, {
+      executable: process.execPath,
+      expectedVersion: "0.169.0-alpha.11.1",
+      model: "gpt-5.3-codex",
+      versionArgs: [FIXTURE, "--version", "ready", traceFile],
+      appServerArgs: [FIXTURE, scen, traceFile],
+    });
+    const queue = new RunQueue(ctx.store, { backends: [codex] });
+    const providerStore = new ProviderStore(ctx.store);
+    try {
+      await codex.check();
+      const cand = await createCandidate(ctx.store, {
+        projectId: ctx.store.projectId,
+        taskId: ctx.task.id,
+        roundId: ctx.round.id,
+        inputs: ["README.md"],
+        exclusions: [],
+        operationId: `cand-${scen}`,
+      });
+      const { request: ar } = await providerStore.createAgentRequest({
+        requestId: `ar-${scen}`,
+        taskId: ctx.task.id,
+        roundId: ctx.round.id,
+        roleId: ctx.reviewRole.id,
+        candidateId: cand.candidateId,
+        sessionId: null,
+        prompt: "inspect",
+        model: "gpt-5.3-codex",
+        effort: reqEffort,
+      });
+      const job = queue.submit({
+        taskId: ctx.task.id,
+        roundId: ctx.round.id,
+        backend: CODEX_BACKEND_ID,
+        backendVersion: CODEX_BACKEND_VERSION,
+        requestId: `q-${scen}`,
+        agentRequestId: ar.id,
+      });
+      await queue.startNext();
+      const done = await waitFor(() => queue.get(job.id), (j) => j.state === "succeeded");
+      assert.equal(done.state, "succeeded");
+      const attempt = providerStore.getAttempt(job.id, 1);
+      assert.equal(attempt?.actualEffort, expectedActual);
+    } finally {
+      await queue.close();
+      await codex.close();
+      ctx.store.close();
+      rmSync(ctx.root, { recursive: true, force: true });
+    }
+  }
+});
+
 test("approvals work for command/file and forbid accept for permissions; cancel requires turn/completed and exit", async () => {
   // 1) Command approval accept & decline & permissions deny
   for (const scenario of ["approval-command", "approval-file", "approval-permissions"] as const) {
@@ -789,4 +982,347 @@ test("F03 startup-race, active-cancel, and never-started preserve cancellation i
       rmSync(ctx.root, { recursive: true, force: true });
     }
   }
+});
+
+test("T02-F02: extractStructuredFileChangeItems rejects missing/directory/escape/invalid ops and accepts exact normalized changes", () => {
+  const candRoot = join(testBase(), "cand-scope-check");
+  assert.equal(extractStructuredFileChangeItems({}, candRoot).ok, false);
+  assert.equal(extractStructuredFileChangeItems({ changes: [] }, candRoot).ok, false);
+  assert.equal(extractStructuredFileChangeItems({ changes: [{ path: "input.txt" }] }, candRoot).ok, false);
+  assert.equal(
+    extractStructuredFileChangeItems({ changes: [{ path: "../outside.txt", operation: "modify" }] }, candRoot).ok,
+    false,
+  );
+  assert.equal(
+    extractStructuredFileChangeItems({ changes: [{ path: "dir/", operation: "add" }] }, candRoot).ok,
+    false,
+  );
+  assert.equal(
+    extractStructuredFileChangeItems({ changes: [{ path: "input.txt", operation: "delete" }] }, candRoot).ok,
+    false,
+  );
+  assert.equal(
+    extractStructuredFileChangeItems(
+      { changes: [{ path: "input.txt", operation: "modify", kind: { type: "add" } }] },
+      candRoot,
+    ).ok,
+    false,
+  );
+  assert.equal(
+    extractStructuredFileChangeItems(
+      {
+        changes: [{ path: "input.txt", operation: "modify" }],
+        itemChanges: [{ path: "other.txt", operation: "modify" }],
+      },
+      candRoot,
+    ).ok,
+    false,
+  );
+
+  const okRel = extractStructuredFileChangeItems(
+    {
+      changes: [
+        { path: "input.txt", operation: "modify" },
+        { path: join(candRoot, "extra.txt"), kind: { type: "add" } },
+      ],
+    },
+    candRoot,
+  );
+  assert.equal(okRel.ok, true);
+  if (okRel.ok) {
+    assert.deepEqual(okRel.items, [
+      { path: "input.txt", operation: "modify" },
+      { path: "extra.txt", operation: "add" },
+    ]);
+  }
+});
+
+test("CodexBackend forwards member effort in turn/start when configured and preserves default compatibility", async () => {
+  const ctx = setupWorkspace("codex-effort");
+  const traceFile = join(ctx.root, "trace-effort.jsonl");
+  const codex = makeBackend(ctx.store, "ready", traceFile);
+  const queue = new RunQueue(ctx.store, { backends: [codex] });
+  const provider = new ProviderStore(ctx.store);
+  try {
+    const candidate = await setupCandidate(ctx.store, ctx.task.id, ctx.round.id, "codex-effort");
+    const { request: ar } = await provider.createAgentRequest({
+      requestId: "ar-codex-effort",
+      taskId: ctx.task.id,
+      roundId: ctx.round.id,
+      roleId: ctx.implRole.id,
+      candidateId: candidate.candidateId,
+      sessionId: null,
+      prompt: "Effort test",
+      model: "gpt-5.3-codex",
+      effort: "high",
+    });
+    const job = queue.submit({
+      taskId: ctx.task.id,
+      roundId: ctx.round.id,
+      backend: CODEX_BACKEND_ID,
+      backendVersion: CODEX_BACKEND_VERSION,
+      requestId: "q-codex-effort",
+      agentRequestId: ar.id,
+    });
+    await queue.startNext();
+    const done = await waitFor(() => queue.get(job.id), (j) => j.state === "succeeded");
+    assert.equal(done.state, "succeeded");
+    const trace = readFileSync(traceFile, "utf8")
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const turnStart = trace.find((t) => t.method === "turn/start");
+    assert.equal((turnStart?.params as Record<string, unknown> | undefined)?.effort, "high");
+  } finally {
+    await queue.close();
+    await codex.close();
+    ctx.store.close();
+    rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test("DSH-F03 round-003: check() discovers models and per-model efforts via model/list without hardcoding 4 efforts", async () => {
+  const ctx = setupWorkspace("disc");
+  const traceFile = join(ctx.root, "trace.jsonl");
+  const prevCustom = process.env.PA_CODEX_FIXTURE_MODELS;
+  process.env.PA_CODEX_FIXTURE_MODELS = JSON.stringify([
+    { id: "codex-mini", efforts: ["low", "medium"], defaultEffort: "low" },
+  ]);
+  const codex = createCodexBackend(ctx.store, {
+    executable: process.execPath,
+    expectedVersion: "0.169.0-alpha.11.1",
+    model: "codex-mini",
+    versionArgs: [FIXTURE, "--version", "ready", traceFile],
+    appServerArgs: [FIXTURE, "ready", traceFile],
+  });
+  try {
+    const status = await codex.check();
+    assert.equal(status.status, "ready");
+    assert.deepEqual(status.discoveredModels, [
+      { id: "codex-mini", efforts: ["low", "medium"], defaultEffort: "low" },
+    ]);
+  } finally {
+    if (prevCustom === undefined) delete process.env.PA_CODEX_FIXTURE_MODELS;
+    else process.env.PA_CODEX_FIXTURE_MODELS = prevCustom;
+    await codex.close();
+    ctx.store.close();
+    rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test("DSH-LIVE-01: CodexBackend records per-turn actualEffort on receipt, records mismatch, ignores foreign turn, and preserves unknown when omitted", async () => {
+  for (const [scen, reqEffort, expectedActual] of [
+    ["turn-effort-receipt", "high", "high"],
+    ["turn-effort-mismatch", "low", "high"],
+    ["ready", "medium", "unknown"],
+    ["foreign-turn-effort", "low", "unknown"],
+    ["idless-turn-started-effort", "low", "unknown"],
+    ["idless-turn-started-plus-valid", "low", "low"],
+  ] as const) {
+    const ctx = setupWorkspace(`live01-${scen}`);
+    const traceFile = join(ctx.root, "trace.jsonl");
+    const codex = createCodexBackend(ctx.store, {
+      executable: process.execPath,
+      expectedVersion: "0.169.0-alpha.11.1",
+      model: "gpt-5.3-codex",
+      versionArgs: [FIXTURE, "--version", "ready", traceFile],
+      appServerArgs: [FIXTURE, scen, traceFile],
+    });
+    const queue = new RunQueue(ctx.store, { backends: [codex] });
+    const providerStore = new ProviderStore(ctx.store);
+    try {
+      await codex.check();
+      const cand = await createCandidate(ctx.store, {
+        projectId: ctx.store.projectId,
+        taskId: ctx.task.id,
+        roundId: ctx.round.id,
+        inputs: ["README.md"],
+        exclusions: [],
+        operationId: `cand-${scen}`,
+      });
+      const { request: ar } = await providerStore.createAgentRequest({
+        requestId: `ar-${scen}`,
+        taskId: ctx.task.id,
+        roundId: ctx.round.id,
+        roleId: ctx.reviewRole.id,
+        candidateId: cand.candidateId,
+        sessionId: null,
+        prompt: "inspect",
+        model: "gpt-5.3-codex",
+        effort: reqEffort,
+      });
+      const job = queue.submit({
+        taskId: ctx.task.id,
+        roundId: ctx.round.id,
+        backend: CODEX_BACKEND_ID,
+        backendVersion: CODEX_BACKEND_VERSION,
+        requestId: `q-${scen}`,
+        agentRequestId: ar.id,
+      });
+      await queue.startNext();
+      const done = await waitFor(() => queue.get(job.id), (j) => j.state === "succeeded");
+      assert.equal(done.state, "succeeded");
+      const attempt = providerStore.getAttempt(job.id, 1);
+      assert.equal(attempt?.actualEffort, expectedActual);
+    } finally {
+      await queue.close();
+      await codex.close();
+      ctx.store.close();
+      rmSync(ctx.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("round-009: parseCodexRolloutTurnEffort and isTrustedOfficialThreadRecordPath enforce thread/turn/model/cwd and path trust", () => {
+  const codexHome = resolve(testBase(), "fake-codex-home");
+  assert.equal(
+    isTrustedOfficialThreadRecordPath(join(codexHome, "sessions", "2026", "11", "23", "rollout-1.jsonl"), codexHome),
+    true,
+  );
+  assert.equal(isTrustedOfficialThreadRecordPath(join(testBase(), "outside", "rollout-1.jsonl"), codexHome), false);
+  assert.equal(isTrustedOfficialThreadRecordPath(join(codexHome, "sessions", "not-jsonl.txt"), codexHome), false);
+
+  const validContent = [
+    JSON.stringify({ type: "session_meta", payload: { id: "thr-1", cwd: "D:/repo" } }),
+    JSON.stringify({ type: "turn_context", payload: { turn_id: "turn-0", cwd: "D:/repo", model: "gpt-5.3-codex", effort: "low" } }),
+    JSON.stringify({ type: "turn_context", payload: { turn_id: "turn-1", cwd: "D:/repo", model: "gpt-5.3-codex", effort: "high" } }),
+  ].join("\n");
+
+  const matched = parseCodexRolloutTurnEffort(validContent, {
+    threadId: "thr-1",
+    turnId: "turn-1",
+    model: "gpt-5.3-codex",
+    cwd: "d:\\repo",
+  });
+  assert.equal(matched.status, "matched");
+  assert.equal(matched.effort, "high");
+
+  const wrongModel = parseCodexRolloutTurnEffort(validContent, {
+    threadId: "thr-1",
+    turnId: "turn-1",
+    model: "other-model",
+    cwd: "D:/repo",
+  });
+  assert.equal(wrongModel.status, "invalid");
+
+  const wrongCwd = parseCodexRolloutTurnEffort(validContent, {
+    threadId: "thr-1",
+    turnId: "turn-1",
+    model: "gpt-5.3-codex",
+    cwd: "D:/other",
+  });
+  assert.equal(wrongCwd.status, "invalid");
+});
+
+test("round-009: CodexBackend verifies actualEffort from official rollout record and rejects old-turn/other-thread/missing/conflict/untrusted", async () => {
+  const prevCodexHome = process.env.CODEX_HOME;
+  try {
+    for (const [scen, reqEffort, expectedActual, expectedSource] of [
+      ["rollout-mismatch", "low", "high", "codex_local_runtime_rollout"],
+      ["rollout-via-thread-read", "low", "medium", "codex_local_runtime_rollout"],
+      ["rollout-old-turn-only", "low", "unknown", "codex_local_runtime_rollout"],
+      ["rollout-other-thread", "low", "unknown", "codex_local_runtime_rollout"],
+      ["rollout-missing-file", "low", "unknown", "codex_local_runtime_rollout"],
+      ["rollout-conflict", "low", "unknown", "codex_local_runtime_rollout"],
+      ["rollout-untrusted-path", "low", "unknown", "codex_local_runtime_rollout"],
+      ["rollout-no-effort-configured", null, null, "none"],
+      ["rollout-unspecified", "low", "unknown", "codex_local_runtime_rollout"],
+      ["rpc-conflict-fields", "low", "unknown", "rpc_turn_receipt"],
+      ["rollout-null-requested-with-high", null, null, "none"],
+    ] as const) {
+      const ctx = setupWorkspace(`r009-${scen}`);
+      const fakeCodexHome = join(ctx.root, "codex-home");
+      mkdirSync(fakeCodexHome, { recursive: true });
+      process.env.CODEX_HOME = fakeCodexHome;
+      const traceFile = join(ctx.root, "trace.jsonl");
+      const codex = createCodexBackend(ctx.store, {
+        executable: process.execPath,
+        expectedVersion: "0.169.0-alpha.11.1",
+        model: "gpt-5.3-codex",
+        versionArgs: [FIXTURE, "--version", "ready", traceFile],
+        appServerArgs: [FIXTURE, scen, traceFile],
+      });
+      const queue = new RunQueue(ctx.store, { backends: [codex] });
+      const providerStore = new ProviderStore(ctx.store);
+      try {
+        await codex.check();
+        const cand = await createCandidate(ctx.store, {
+          projectId: ctx.store.projectId,
+          taskId: ctx.task.id,
+          roundId: ctx.round.id,
+          inputs: ["README.md"],
+          exclusions: [],
+          operationId: `cand-${scen}`,
+        });
+        const { request: ar } = await providerStore.createAgentRequest({
+          requestId: `ar-${scen}`,
+          taskId: ctx.task.id,
+          roundId: ctx.round.id,
+          roleId: ctx.reviewRole.id,
+          candidateId: cand.candidateId,
+          sessionId: null,
+          prompt: "inspect",
+          model: "gpt-5.3-codex",
+          effort: reqEffort,
+        });
+        const job = queue.submit({
+          taskId: ctx.task.id,
+          roundId: ctx.round.id,
+          backend: CODEX_BACKEND_ID,
+          backendVersion: CODEX_BACKEND_VERSION,
+          requestId: `q-${scen}`,
+          agentRequestId: ar.id,
+        });
+        await queue.startNext();
+        const done = await waitFor(() => queue.get(job.id), (j) => j.state === "succeeded");
+        assert.equal(done.state, "succeeded");
+        const attempt = providerStore.getAttempt(job.id, 1);
+        assert.equal(attempt?.actualEffort, expectedActual, `scenario ${scen} actualEffort`);
+        assert.ok(done.runId);
+        const evidencePath = join(ctx.store.dataPath, "runs", done.runId, "effort-evidence.json");
+        assert.equal(existsSync(evidencePath), true, `scenario ${scen} effort-evidence.json`);
+        const evidence = JSON.parse(readFileSync(evidencePath, "utf8")) as Record<string, unknown>;
+        assert.equal(evidence.source, expectedSource);
+        assert.equal(evidence.actualEffort, expectedActual);
+        if (scen === "rollout-mismatch" || scen === "rollout-via-thread-read") {
+          assert.equal(evidence.evidenceLevel, "local_runtime_effective");
+        }
+      } finally {
+        await queue.close();
+        await codex.close();
+        ctx.store.close();
+        rmSync(ctx.root, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    if (prevCodexHome === undefined) {
+      delete process.env.CODEX_HOME;
+    } else {
+      process.env.CODEX_HOME = prevCodexHome;
+    }
+  }
+});
+
+test("round-010: extractTurnActualEfforts detects same-message field conflict and rejects unspecified", () => {
+  const conflict = extractTurnActualEfforts({
+    turn: { id: "t-1", effort: "high", reasoningEffort: "low" },
+  });
+  assert.equal(conflict.conflict, true);
+  assert.deepEqual(conflict.efforts.sort(), ["high", "low"]);
+
+  const unspecified = extractTurnActualEfforts({
+    turn: { id: "t-1", effort: "unspecified" },
+  });
+  assert.equal(unspecified.invalid, true);
+  assert.deepEqual(unspecified.efforts, []);
+
+  const rolloutUnspecified = parseCodexRolloutTurnEffort(
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: "thr-1" } }),
+      JSON.stringify({ type: "turn_context", payload: { turn_id: "t-1", effort: "unspecified" } }),
+    ].join("\n"),
+    { threadId: "thr-1", turnId: "t-1" },
+  );
+  assert.equal(rolloutUnspecified.status, "invalid");
+  assert.equal(rolloutUnspecified.effort, null);
 });

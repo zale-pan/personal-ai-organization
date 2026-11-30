@@ -2,6 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { isAbsolute, join, parse, resolve, sep } from "node:path";
 import { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
+import {
+  COLLABORATION_TABLES,
+  computePlanFingerprint,
+  MAX_CONTEXT_UTF8_BYTES,
+  MAX_DISCUSSION_TURNS,
+  MIN_DISCUSSION_TURNS,
+  type PlanBudget,
+} from "../collaboration/contracts.ts";
 import { computeQueueInputHash, validateCommandRecordShape } from "../execution/backend.ts";
 import { computeAgentRequestInputHash } from "../execution/provider-store.ts";
 import { assertContained, type WorkspaceStore } from "../workspace/project-store.ts";
@@ -1458,6 +1466,15 @@ function inspectWorkspaceDatabase(
         roleId: String(ar.role_id),
         candidateId: String(ar.candidate_id),
         sessionId: ar.session_id === null ? null : String(ar.session_id),
+        purpose: ar.purpose === "planning" ? "planning" : "execute",
+        contextSnapshotId:
+          ar.context_snapshot_id === null || ar.context_snapshot_id === undefined
+            ? null
+            : String(ar.context_snapshot_id),
+        visibility:
+          typeof ar.visibility_json === "string" && ar.visibility_json.trim().length > 0
+            ? (strictParseJson(String(ar.visibility_json), `agent_request[${arid}].visibility_json`) as string[])
+            : [],
         prompt: String(ar.prompt),
         model: String(ar.model),
         effectivePolicy: policyObj as unknown as Parameters<typeof computeAgentRequestInputHash>[0]["effectivePolicy"],
@@ -2109,6 +2126,195 @@ function inspectWorkspaceDatabase(
     attachmentShas.push(att.object_sha);
   }
 
+  const collabTables = db
+    .prepare(
+      `SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN (${COLLABORATION_TABLES.map(() => "?").join(", ")}) ORDER BY name`,
+    )
+    .all(...COLLABORATION_TABLES) as Array<{ name?: string }>;
+  if (collabTables.length > 0 && collabTables.length < COLLABORATION_TABLES.length) {
+    throw new WorkspaceBackupError("IDENTITY_MISMATCH", "database has incomplete collaboration extension schema");
+  }
+  const hasCollabTables = collabTables.length === COLLABORATION_TABLES.length;
+  let collabConfig: Array<Record<string, unknown>> = [];
+  let collabDiscussions: Array<Record<string, unknown>> = [];
+  let collabSteps: Array<Record<string, unknown>> = [];
+  let collabPlans: Array<Record<string, unknown>> = [];
+  let contextSnapshots: Array<Record<string, unknown>> = [];
+  let projectKnowledge: Array<Record<string, unknown>> = [];
+
+  let collabRequests: Array<{ key: string; fingerprint: string; result: string }> = [];
+  if (hasCollabTables) {
+    collabRequests = db
+      .prepare("SELECT key, fingerprint, result FROM requests WHERE key LIKE 'collab:%' ORDER BY key")
+      .all() as Array<{ key: string; fingerprint: string; result: string }>;
+    const messageIdSet = new Set(
+      (db.prepare("SELECT id FROM messages").all() as Array<{ id: unknown }>).map((m) => String(m.id)),
+    );
+    collabConfig = db.prepare("SELECT * FROM collaboration_config ORDER BY project_id ASC").all() as Array<Record<string, unknown>>;
+    collabDiscussions = db.prepare("SELECT * FROM collaboration_discussions ORDER BY id ASC").all() as Array<Record<string, unknown>>;
+    collabSteps = db.prepare("SELECT * FROM collaboration_steps ORDER BY discussion_id ASC, step_index ASC").all() as Array<Record<string, unknown>>;
+    collabPlans = db.prepare("SELECT * FROM collaboration_plans ORDER BY plan_id ASC, version ASC").all() as Array<Record<string, unknown>>;
+    contextSnapshots = db.prepare("SELECT * FROM context_snapshots ORDER BY id ASC").all() as Array<Record<string, unknown>>;
+    projectKnowledge = db.prepare("SELECT * FROM project_knowledge ORDER BY id ASC").all() as Array<Record<string, unknown>>;
+
+    for (const cfg of collabConfig) {
+      if (cfg.project_id !== expectedProjectId) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", "collaboration_config project_id mismatch");
+      }
+      const chosen = [cfg.implementation_role_id, cfg.review_role_id, cfg.discussion_role_id]
+        .filter((r): r is string => typeof r === "string" && r.length > 0);
+      if (new Set(chosen).size !== chosen.length || chosen.some((r) => !roleIds.has(r))) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", "collaboration_config references invalid or duplicate roles");
+      }
+    }
+
+    const discById = new Map<string, Record<string, unknown>>();
+    for (const d of collabDiscussions) {
+      const did = String(d.id ?? "");
+      if (
+        !did ||
+        d.project_id !== expectedProjectId ||
+        !taskIds.has(String(d.task_id)) ||
+        roundToTask.get(String(d.round_id)) !== String(d.task_id) ||
+        !messageIdSet.has(String(d.trigger_message_id))
+      ) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `discussion '${did}' integrity check failed`);
+      }
+      if (d.state === "running") {
+        throw new WorkspaceBackupError("RESOURCE_BUSY", `active running discussion '${did}' blocks backup`);
+      }
+      const maxTurns = Number(d.max_turns);
+      const reservedTurns = Number(d.reserved_turns);
+      const completedTurns = Number(d.completed_turns);
+      if (
+        !Number.isInteger(maxTurns) ||
+        maxTurns < MIN_DISCUSSION_TURNS ||
+        maxTurns > MAX_DISCUSSION_TURNS ||
+        reservedTurns < 0 ||
+        reservedTurns > maxTurns ||
+        completedTurns < 0 ||
+        completedTurns > reservedTurns
+      ) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `discussion '${did}' budget bounds invalid`);
+      }
+      discById.set(did, d);
+    }
+
+    const snapById = new Map<string, Record<string, unknown>>();
+    for (const snap of contextSnapshots) {
+      const sid = String(snap.id ?? "");
+      if (
+        !sid ||
+        snap.project_id !== expectedProjectId ||
+        !roleIds.has(String(snap.role_id)) ||
+        !taskIds.has(String(snap.task_id)) ||
+        roundToTask.get(String(snap.round_id)) !== String(snap.task_id)
+      ) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `context_snapshot '${sid}' integrity check failed`);
+      }
+      const text = String(snap.text ?? "");
+      const bytes = Number(snap.bytes);
+      if (bytes !== Buffer.byteLength(text, "utf8") || bytes > MAX_CONTEXT_UTF8_BYTES) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `context_snapshot '${sid}' byte bound mismatch`);
+      }
+      snapById.set(sid, snap);
+    }
+
+    for (const step of collabSteps) {
+      const stepId = String(step.id ?? "");
+      if (
+        !stepId ||
+        step.project_id !== expectedProjectId ||
+        !discById.has(String(step.discussion_id)) ||
+        !roleIds.has(String(step.role_id)) ||
+        step.purpose !== "planning"
+      ) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `collaboration_step '${stepId}' integrity check failed`);
+      }
+      if (step.state === "running") {
+        throw new WorkspaceBackupError("RESOURCE_BUSY", `active discussion step '${stepId}' blocks backup`);
+      }
+      if (step.agent_request_id !== null && !agentReqById.has(String(step.agent_request_id))) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `collaboration_step '${stepId}' missing agent_request`);
+      }
+      if (step.session_id !== null && !agentSessionById.has(String(step.session_id))) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `collaboration_step '${stepId}' missing agent_session`);
+      }
+      if (step.context_snapshot_id !== null && !snapById.has(String(step.context_snapshot_id))) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `collaboration_step '${stepId}' missing context_snapshot`);
+      }
+      if (step.result_message_id !== null && !messageIdSet.has(String(step.result_message_id))) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `collaboration_step '${stepId}' missing result_message`);
+      }
+    }
+
+    for (const plan of collabPlans) {
+      const pid = String(plan.plan_id ?? "");
+      const pver = Number(plan.version);
+      if (
+        !pid ||
+        plan.project_id !== expectedProjectId ||
+        !taskIds.has(String(plan.task_id)) ||
+        roundToTask.get(String(plan.round_id)) !== String(plan.task_id)
+      ) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `plan '${pid}:v${pver}' integrity check failed`);
+      }
+      if (plan.state === "review_pending") {
+        throw new WorkspaceBackupError("RESOURCE_BUSY", `pending plan review '${pid}:v${pver}' blocks backup`);
+      }
+      const expectedFp = computePlanFingerprint({
+        planId: pid,
+        version: pver,
+        taskId: String(plan.task_id),
+        roundId: String(plan.round_id),
+        candidateId: String(plan.candidate_id),
+        title: String(plan.title),
+        body: String(plan.body),
+        paths: strictParseJson(String(plan.paths_json), `plan[${pid}].paths`) as string[],
+        inputs: strictParseJson(String(plan.inputs_json), `plan[${pid}].inputs`) as string[],
+        acceptance: strictParseJson(String(plan.acceptance_json), `plan[${pid}].acceptance`) as string[],
+        budget: strictParseJson(String(plan.budget_json), `plan[${pid}].budget`) as PlanBudget,
+        visibility: strictParseJson(String(plan.visibility_json), `plan[${pid}].visibility`) as string[],
+      });
+      if (plan.fingerprint !== expectedFp) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `plan '${pid}:v${pver}' fingerprint mismatch`);
+      }
+      if (plan.review_result_message_id !== null && !messageIdSet.has(String(plan.review_result_message_id))) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `plan '${pid}:v${pver}' missing review result message`);
+      }
+    }
+
+    for (const kn of projectKnowledge) {
+      const kid = String(kn.id ?? "");
+      if (!kid || kn.project_id !== expectedProjectId || typeof kn.text !== "string" || kn.text.length === 0) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `project_knowledge '${kid}' integrity check failed`);
+      }
+    }
+  }
+
+  const hasDevRoundsTable = Boolean(
+    db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'development_rounds'").get(),
+  );
+  let developmentRounds: Array<Record<string, unknown>> = [];
+  if (hasDevRoundsTable) {
+    developmentRounds = db.prepare("SELECT * FROM development_rounds ORDER BY id ASC").all() as Array<Record<string, unknown>>;
+    for (const dr of developmentRounds) {
+      const drId = String(dr.id ?? "");
+      if (
+        !drId ||
+        dr.project_id !== expectedProjectId ||
+        !taskIds.has(String(dr.task_id)) ||
+        roundToTask.get(String(dr.round_id)) !== String(dr.task_id)
+      ) {
+        throw new WorkspaceBackupError("IDENTITY_MISMATCH", `development_round '${drId}' integrity check failed`);
+      }
+      const drState = String(dr.state ?? "");
+      if (drState === "running" || drState === "verifying" || drState === "applying") {
+        throw new WorkspaceBackupError("RESOURCE_BUSY", `active development_round '${drId}' in state '${drState}' blocks backup`);
+      }
+    }
+  }
+
   // Excludes chat messages, attachments, and ordinary message request caches so post-snapshot chat appends remain allowed (BK02).
   const nonMessageCanonical = stableJson({
     workspace: wsRows,
@@ -2118,6 +2324,8 @@ function inspectWorkspaceDatabase(
     runs,
     ...(hasQueueTables ? { queueJobs, queueAttempts } : {}),
     ...(hasAgentTables ? { agentRequests, agentSessions, agentAttempts, agentApprovals } : {}),
+    ...(hasCollabTables ? { collabConfig, collabDiscussions, collabSteps, collabPlans, contextSnapshots, projectKnowledge, collabRequests } : {}),
+    ...(hasDevRoundsTable && developmentRounds.length > 0 ? { developmentRounds } : {}),
     internalRequests: internalReqRows,
   });
   const nonMessageStateHash = opts?.skipHash ? "" : sha256Text(nonMessageCanonical, opts?.tracker);

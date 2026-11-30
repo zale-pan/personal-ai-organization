@@ -102,6 +102,8 @@ interface ActiveRun {
   truncated: boolean;
   startedAt: string;
   timer: NodeJS.Timeout;
+  settled: Promise<void>;
+  resolveSettled: () => void;
 }
 
 function shaFile(path: string): string {
@@ -166,12 +168,18 @@ export class LocalRunner {
       cwd: this.workspace.root, env, shell: false, windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>((res) => {
+      resolveSettled = res;
+    });
     const active: ActiveRun = {
       child, cancelRequested: false, timedOut: false,
       stdoutFd, stderrFd, stdoutBytes: 0, stderrBytes: 0,
       stdoutHash: createHash("sha256"), stderrHash: createHash("sha256"),
       truncated: false, startedAt,
       timer: setTimeout(() => undefined, 0),
+      settled,
+      resolveSettled,
     };
     clearTimeout(active.timer);
     active.timer = setTimeout(() => {
@@ -236,6 +244,7 @@ export class LocalRunner {
     renameSync(join(dir, "result.pending.json"), join(dir, "result.json"));
     this.runs.finish(id, state, exitCode, reason, active.stdoutBytes, active.stderrBytes,
       active.truncated, result.stdoutSha256, result.stderrSha256);
+    active.resolveSettled();
   }
 
   cancel(id: string): boolean {
@@ -247,11 +256,32 @@ export class LocalRunner {
     return true;
   }
 
-  async close(): Promise<void> {
-    const pending = [...this.active.keys()];
-    for (const id of pending) this.cancel(id);
-    for (let index = 0; index < 40 && this.active.size; index += 1) {
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, 10));
+  async close(timeoutMs = 5_000): Promise<void> {
+    const entries = [...this.active.entries()];
+    if (entries.length === 0) return;
+    for (const [id, active] of entries) {
+      active.cancelRequested = true;
+      void killProcessTree(active.child.pid, Math.min(2_000, timeoutMs));
+      void id;
+    }
+    const allSettled = Promise.all(entries.map(([, active]) => active.settled));
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        allSettled,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            const remaining = [...this.active.keys()];
+            reject(
+              new Error(
+                `LocalRunner.close timed out after ${timeoutMs}ms with ${remaining.length} active run(s): ${remaining.join(", ")}`,
+              ),
+            );
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

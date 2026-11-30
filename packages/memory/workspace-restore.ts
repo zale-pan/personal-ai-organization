@@ -2,6 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import {
+  COLLABORATION_TABLES,
+  computePlanFingerprint,
+  MAX_CONTEXT_UTF8_BYTES,
+  type PlanBudget,
+} from "../collaboration/contracts.ts";
 import { WorkspaceBackupError, verifyBackup } from "./workspace-backup.ts";
 
 export type WorkspaceRestoreErrorCode =
@@ -1092,6 +1098,101 @@ function rebindStageState(input: {
         }
         if (ap.state === "pending") {
           throw new WorkspaceRestoreError("RESOURCE_BUSY", `stage agent approval '${ap.id}' is pending`);
+        }
+      }
+    }
+
+    const collabTables = db
+      .prepare(
+        `SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN (${COLLABORATION_TABLES.map(() => "?").join(", ")}) ORDER BY name`,
+      )
+      .all(...COLLABORATION_TABLES) as Array<{ name?: string }>;
+    if (collabTables.length > 0 && collabTables.length < COLLABORATION_TABLES.length) {
+      throw new WorkspaceRestoreError("IDENTITY_MISMATCH", "stage state.sqlite has incomplete collaboration extension schema");
+    }
+    if (collabTables.length === COLLABORATION_TABLES.length) {
+      const msgSet = new Set((db.prepare("SELECT id FROM messages").all() as Array<{ id: string }>).map((m) => m.id));
+      const discRows = db.prepare("SELECT * FROM collaboration_discussions").all() as Array<Record<string, unknown>>;
+      for (const d of discRows) {
+        if (d.project_id !== expectedProjectId || !msgSet.has(String(d.trigger_message_id))) {
+          throw new WorkspaceRestoreError("IDENTITY_MISMATCH", `stage discussion '${String(d.id)}' integrity mismatch`);
+        }
+        if (d.state === "running") {
+          throw new WorkspaceRestoreError("RESOURCE_BUSY", `stage discussion '${String(d.id)}' is active`);
+        }
+      }
+      const stepRows = db.prepare("SELECT * FROM collaboration_steps").all() as Array<Record<string, unknown>>;
+      for (const s of stepRows) {
+        if (s.project_id !== expectedProjectId) {
+          throw new WorkspaceRestoreError("IDENTITY_MISMATCH", `stage step '${String(s.id)}' project mismatch`);
+        }
+        if (s.state === "running") {
+          throw new WorkspaceRestoreError("RESOURCE_BUSY", `stage step '${String(s.id)}' is active`);
+        }
+        if (s.result_message_id !== null && !msgSet.has(String(s.result_message_id))) {
+          throw new WorkspaceRestoreError("IDENTITY_MISMATCH", `stage step '${String(s.id)}' missing result message`);
+        }
+      }
+      const planRows = db.prepare("SELECT * FROM collaboration_plans").all() as Array<Record<string, unknown>>;
+      for (const p of planRows) {
+        if (p.project_id !== expectedProjectId) {
+          throw new WorkspaceRestoreError("IDENTITY_MISMATCH", `stage plan '${String(p.plan_id)}' project mismatch`);
+        }
+        if (p.state === "review_pending") {
+          throw new WorkspaceRestoreError("RESOURCE_BUSY", `stage plan '${String(p.plan_id)}' review is pending`);
+        }
+        const expectedFp = computePlanFingerprint({
+          planId: String(p.plan_id),
+          version: Number(p.version),
+          taskId: String(p.task_id),
+          roundId: String(p.round_id),
+          candidateId: String(p.candidate_id),
+          title: String(p.title),
+          body: String(p.body),
+          paths: JSON.parse(String(p.paths_json)) as string[],
+          inputs: JSON.parse(String(p.inputs_json)) as string[],
+          acceptance: JSON.parse(String(p.acceptance_json)) as string[],
+          budget: JSON.parse(String(p.budget_json)) as PlanBudget,
+          visibility: JSON.parse(String(p.visibility_json)) as string[],
+        });
+        if (p.fingerprint !== expectedFp) {
+          throw new WorkspaceRestoreError("IDENTITY_MISMATCH", `stage plan '${String(p.plan_id)}' fingerprint mismatch`);
+        }
+      }
+      const snapRows = db.prepare("SELECT id, project_id, text, bytes FROM context_snapshots").all() as Array<Record<string, unknown>>;
+      for (const snap of snapRows) {
+        const bytes = Number(snap.bytes);
+        if (
+          snap.project_id !== expectedProjectId ||
+          bytes !== Buffer.byteLength(String(snap.text ?? ""), "utf8") ||
+          bytes > MAX_CONTEXT_UTF8_BYTES
+        ) {
+          throw new WorkspaceRestoreError("IDENTITY_MISMATCH", `stage snapshot '${String(snap.id)}' integrity mismatch`);
+        }
+      }
+      const knRows = db.prepare("SELECT id, project_id FROM project_knowledge").all() as Array<{ id: string; project_id: string }>;
+      for (const kn of knRows) {
+        if (kn.project_id !== expectedProjectId) {
+          throw new WorkspaceRestoreError("IDENTITY_MISMATCH", `stage knowledge '${kn.id}' project mismatch`);
+        }
+      }
+    }
+
+    const hasDevRoundsTable = Boolean(
+      db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'development_rounds'").get(),
+    );
+    if (hasDevRoundsTable) {
+      const devRoundRows = db.prepare("SELECT id, project_id, state FROM development_rounds").all() as Array<{
+        id: string;
+        project_id: string;
+        state: string;
+      }>;
+      for (const dr of devRoundRows) {
+        if (dr.project_id !== expectedProjectId) {
+          throw new WorkspaceRestoreError("IDENTITY_MISMATCH", `stage development_round '${dr.id}' project mismatch`);
+        }
+        if (dr.state === "running" || dr.state === "verifying" || dr.state === "applying") {
+          throw new WorkspaceRestoreError("RESOURCE_BUSY", `stage development_round '${dr.id}' is active`);
         }
       }
     }

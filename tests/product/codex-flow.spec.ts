@@ -65,7 +65,9 @@ test("codex UI supports connection check, role binding, turn approval, message p
     await expect(page.getByRole("button", { name: "群设置" })).toBeVisible({ timeout: 5_000 });
 
     await page.getByRole("button", { name: "群设置" }).click();
-    await expect(page.getByRole("heading", { name: "Codex 集成（app-server）" })).toBeVisible();
+    await page.getByRole("tab", { name: "执行与恢复", exact: true }).click();
+    await page.locator("summary", { hasText: "开发者诊断与上下文账本" }).click();
+    await expect(page.getByRole("heading", { name: "Codex 集成（app-server）与候选工作区" })).toBeVisible();
 
     // Check layout across 375, 768, 1280, 1440 without horizontal page overflow
     for (const width of [375, 768, 1280, 1440]) {
@@ -80,16 +82,21 @@ test("codex UI supports connection check, role binding, turn approval, message p
     await expect(page.getByLabel("codex-connection-status")).toContainText("可连接", { timeout: 5_000 });
 
     // Add a codex-app-server role via UI
+    await page.getByRole("tab", { name: "成员与协作", exact: true }).click();
     await page.getByLabel("role-name").fill("DevCodex");
     await page.getByLabel("role-kind").selectOption("implementation");
     await page.getByLabel("role-agent").selectOption(CODEX_BACKEND_ID);
     await page.getByRole("button", { name: "添加角色" }).click();
-    await expect(page.getByText(/DevCodex · implementation · Agent codex-app-server · 可连接/)).toBeVisible({ timeout: 5_000 });
+    const devCodexRow = page.locator('[data-testid^="member-row-"]').filter({ hasText: "DevCodex" });
+    await expect(devCodexRow).toContainText("实施");
+    await expect(devCodexRow).toContainText("codex-app-server");
 
     const devRole = store.listRoles().find((r) => r.name === "DevCodex");
     expect(devRole).toBeTruthy();
 
     // Keyboard-focus reachability for Codex prompt & controls
+    await page.getByRole("tab", { name: "执行与恢复", exact: true }).click();
+    await page.locator("summary", { hasText: "开发者诊断与上下文账本" }).click();
     const checkBtn = page.getByRole("button", { name: "检查 Codex 连接" });
     await checkBtn.focus();
     await expect(checkBtn).toBeFocused();
@@ -106,25 +113,32 @@ test("codex UI supports connection check, role binding, turn approval, message p
 
     // Start queued Codex job and approve command in UI
     await page.getByRole("button", { name: "启动 Codex 下一项" }).click();
+    await page.getByRole("tab", { name: "成员与协作", exact: true }).click();
     await expect(page.getByRole("button", { name: "允许一次" })).toBeVisible({ timeout: 8_000 });
     await page.getByRole("button", { name: "允许一次" }).click();
 
     // Wait for completion and close settings to inspect rendered assistant reply
+    await page.locator("summary", { hasText: "高级：连接状态与底层会话" }).click();
     await expect(page.getByText(/\[command\] decided \(accept\)/)).toBeVisible({ timeout: 8_000 });
     await expect(page.getByText(/会话 .* · DevCodex · .* · active/)).toBeVisible({ timeout: 8_000 });
 
     // Close session via button in UI
     await page.getByRole("button", { name: "结束会话" }).click();
-    await expect(page.getByText(/会话已关闭/)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText(/会话 .* · DevCodex · .* · closed/)).toBeVisible({ timeout: 5_000 });
 
-    await page.getByRole("button", { name: "返回群聊" }).click();
-    await expect(page.getByText(/Approved \(command\) and completed turn cleanly/)).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText(/thread\/session .* · turn .* · attempt 1/)).toBeVisible({ timeout: 5_000 });
+    await page.getByRole("button", { name: "关闭 (Esc)" }).click();
+    const replyMsg = page.locator("article.message.left", { hasText: "Approved (command) and completed turn cleanly" });
+    await expect(replyMsg).toBeVisible({ timeout: 5_000 });
+    await replyMsg.locator("summary", { hasText: "技术详情" }).click();
+    await expect(replyMsg).toContainText(/session .* · turn .* · attempt 1/, { timeout: 5_000 });
 
     // Reload preserves messages, provenance, and closed session state
     await page.reload();
-    await expect(page.getByText(/Approved \(command\) and completed turn cleanly/)).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText(/Codex 可连接/)).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator("article.message.left", { hasText: "Approved (command) and completed turn cleanly" })).toBeVisible({ timeout: 5_000 });
+    await page.getByRole("button", { name: "群设置" }).click();
+    await page.getByRole("tab", { name: "执行与恢复", exact: true }).click();
+    await page.locator("summary", { hasText: "开发者诊断与上下文账本" }).click();
+    await expect(page.getByLabel("codex-connection-status")).toContainText("可连接", { timeout: 5_000 });
   } finally {
     await host.queue?.close();
     await host.codex?.close();
@@ -171,6 +185,8 @@ test("permissions approval renders only deny controls and never shows an accept 
     await page.getByLabel("session-token").fill(token);
     await page.getByRole("button", { name: "连接" }).click();
     await page.getByRole("button", { name: "群设置" }).click();
+    await page.getByRole("tab", { name: "执行与恢复", exact: true }).click();
+    await page.locator("summary", { hasText: "开发者诊断与上下文账本" }).click();
 
     await page.getByLabel("codex-task").selectOption(task.id);
     await page.getByLabel("codex-round").selectOption(round.id);
@@ -181,11 +197,13 @@ test("permissions approval renders only deny controls and never shows an accept 
     await page.getByRole("button", { name: "提交 Codex 任务" }).click();
     await page.getByRole("button", { name: "启动 Codex 下一项" }).click();
 
+    await page.getByRole("tab", { name: "成员与协作", exact: true }).click();
     await expect(page.getByRole("button", { name: "拒绝扩权" })).toBeVisible({ timeout: 8_000 });
     await expect(page.getByRole("button", { name: "拒绝并中止" })).toBeVisible();
     await expect(page.getByRole("button", { name: "允许一次" })).toHaveCount(0);
 
     await page.getByRole("button", { name: "拒绝扩权" }).click();
+    await page.locator("summary", { hasText: "高级：连接状态与底层会话" }).click();
     await expect(page.getByText(/\[permissions\] decided \(decline\)/)).toBeVisible({ timeout: 8_000 });
   } finally {
     await host.queue?.close();

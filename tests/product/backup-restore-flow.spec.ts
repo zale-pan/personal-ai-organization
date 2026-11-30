@@ -67,11 +67,12 @@ test("browser backup, verify, restore, open read-only copy, and return across vi
     await page.getByRole("button", { name: "初始化或打开工作区" }).click();
     await expect(page.getByRole("heading", { name: "E2E Backup Restore" })).toBeVisible();
 
-    await page.getByLabel("message-body").fill("pre-backup message");
+    await page.getByLabel("输入消息").fill("pre-backup message");
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await expect(page.getByText("pre-backup message")).toBeVisible();
 
     await page.getByRole("button", { name: "群设置", exact: true }).click();
+    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
     await page.getByLabel("backup-include-paths").fill("notes/spec.md");
     await page.getByLabel("backup-destination").fill(backupDest);
     await page.getByLabel("restore-target").fill(restoreTarget);
@@ -85,6 +86,7 @@ test("browser backup, verify, restore, open read-only copy, and return across vi
     // Reload and confirm locator fields persisted cleanly
     await page.reload();
     await page.getByRole("button", { name: "群设置", exact: true }).click();
+    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
     await expect(page.getByLabel("restore-target")).toHaveValue(restoreTarget);
     await expect(page.getByLabel("restore-operation-id")).toHaveValue(opId);
     await expect(page.getByLabel("backup-manifest-hash")).toHaveValue(/^[0-9a-f]{64}$/);
@@ -101,22 +103,23 @@ test("browser backup, verify, restore, open read-only copy, and return across vi
     await expect(page.getByRole("button", { name: "恢复到新目录", exact: true })).toBeDisabled();
     await expect(page.getByRole("button", { name: "校验备份", exact: true })).toBeEnabled();
 
-    await page.getByRole("button", { name: "返回群聊", exact: true }).click();
-    await expect(page.getByLabel("message-body")).toBeDisabled();
+    await page.getByRole("button", { name: "关闭 (Esc)", exact: true }).click();
+    await expect(page.getByLabel("输入消息")).toBeDisabled();
     await expect(page.getByText("pre-backup message")).toBeVisible();
 
     // Verify Escape closes GroupSettings cleanly and keeps focus connected at narrow viewport
-    await page.setViewportSize({ width: 360, height: 760 });
+    await page.setViewportSize({ width: 390, height: 760 });
     await page.getByRole("button", { name: "群设置", exact: true }).click();
     await page.keyboard.press("Escape");
     const focusedTag = await page.evaluate(() => document.activeElement?.tagName ?? "");
     expect(focusedTag).toBe("BUTTON");
 
     await page.getByRole("button", { name: "群设置", exact: true }).click();
+    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
     await page.getByRole("button", { name: "返回原工作区", exact: true }).click();
     await expect(page.getByRole("button", { name: "创建备份", exact: true })).toBeEnabled();
-    await page.getByRole("button", { name: "返回群聊", exact: true }).click();
-    await expect(page.getByLabel("message-body")).toBeEnabled();
+    await page.getByRole("button", { name: "关闭 (Esc)", exact: true }).click();
+    await expect(page.getByLabel("输入消息")).toBeEnabled();
   } finally {
     server.stop();
     try { rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* scratch */ }
@@ -147,11 +150,12 @@ test("ui allows creating a new current-state backup after completion while prese
     await page.getByRole("button", { name: "初始化或打开工作区" }).click();
     await expect(page.getByRole("heading", { name: "Delta Backup" })).toBeVisible();
 
-    await page.getByLabel("message-body").fill("first snapshot message");
+    await page.getByLabel("输入消息").fill("first snapshot message");
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await expect(page.getByText("first snapshot message")).toBeVisible();
 
     await page.getByRole("button", { name: "群设置", exact: true }).click();
+    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
     await page.getByLabel("backup-include-paths").fill("notes/spec.md");
     await page.getByLabel("backup-destination").fill(backupDest);
 
@@ -161,12 +165,13 @@ test("ui allows creating a new current-state backup after completion while prese
     const firstBackupPath = firstJson.backupPath;
     const firstManifestBefore = readFileSync(join(firstBackupPath, "manifest.json"), "utf8");
 
-    await page.getByRole("button", { name: "返回群聊", exact: true }).click();
-    await page.getByLabel("message-body").fill("second snapshot delta message");
+    await page.getByRole("button", { name: "关闭 (Esc)", exact: true }).click();
+    await page.getByLabel("输入消息").fill("second snapshot delta message");
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await expect(page.getByText("second snapshot delta message")).toBeVisible();
 
     await page.getByRole("button", { name: "群设置", exact: true }).click();
+    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
     const secondCreateResp = page.waitForResponse((r) => r.url().includes("/api/backups/create") && r.request().method() === "POST");
     await page.getByRole("button", { name: "创建新备份", exact: true }).click();
     const secondJson = await (await secondCreateResp).json() as { backupPath: string; backupId: string };
@@ -232,6 +237,7 @@ try {
 
     await page.reload();
     await page.getByRole("button", { name: "群设置", exact: true }).click();
+    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
     await expect(page.getByRole("button", { name: "创建新备份", exact: true })).toHaveCount(0);
 
     const recoverResp = page.waitForResponse((r) => r.url().includes("/api/backups/recover") && r.request().method() === "POST");

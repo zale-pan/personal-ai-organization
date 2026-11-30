@@ -1,10 +1,21 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  readPlatformDraft,
+  registerDraftFlushHandler,
+  writePlatformDraft,
+  type DesktopAttachmentDesc,
+  type DraftWriteResult,
+} from "../platform.ts";
 
 export interface ComposerRole {
   id: string;
   name: string;
   kind: string;
   agentConfig: string;
+  backend?: string;
+  model?: string | null;
+  effort?: string | null;
+  providerStatus?: string;
 }
 
 export interface ComposerMessage {
@@ -34,7 +45,18 @@ function hex(bytes: ArrayBuffer): string {
   return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function ChatComposer({ roles, sending, readOnly = false, onSend }: {
+export function ChatComposer({
+  workspaceRoot = "",
+  projectId = "",
+  viewer = "owner",
+  roles,
+  sending,
+  readOnly = false,
+  onSend,
+}: {
+  workspaceRoot?: string;
+  projectId?: string;
+  viewer?: string;
   roles: ComposerRole[];
   sending: boolean;
   readOnly?: boolean;
@@ -46,17 +68,237 @@ export function ChatComposer({ roles, sending, readOnly = false, onSend }: {
   const [showAll, setShowAll] = useState(false);
   const [active, setActive] = useState(0);
   const [files, setFiles] = useState<File[]>([]);
+  const [attachmentNotice, setAttachmentNotice] = useState(false);
+  const [savedAttachmentNames, setSavedAttachmentNames] = useState<string[]>([]);
   const [composing, setComposing] = useState(false);
   const [error, setError] = useState("");
+  const [draftWarning, setDraftWarning] = useState("");
   const [status, setStatus] = useState<"idle" | "saved" | "failed">("idle");
+
   const draftRequest = useRef<{ key: string; id: string } | null>(null);
   const submitting = useRef(false);
   const version = useRef(0);
+  const draftRevisionRef = useRef<number>(0);
+  const loadSeqRef = useRef(0);
+  const writeSeqRef = useRef(0);
+  const loadPromiseRef = useRef<Promise<void> | null>(null);
+  const inFlightWriteRef = useRef<Promise<DraftWriteResult> | null>(null);
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const scopeRef = useRef<{ workspaceRoot: string; projectId: string; viewer: string }>({
+    workspaceRoot,
+    projectId,
+    viewer,
+  });
   const bodyRef = useRef("");
   const selectedRef = useRef<string[]>([]);
   const filesRef = useRef<File[]>([]);
+  const attachmentNoticeRef = useRef(false);
+  const savedAttachmentDescsRef = useRef<DesktopAttachmentDesc[]>([]);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dirtyRef = useRef(false);
   const area = useRef<HTMLTextAreaElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
+
+  const isSameScope = (targetRoot: string, targetProjectId: string, targetViewer: string) =>
+    scopeRef.current.workspaceRoot === targetRoot &&
+    scopeRef.current.projectId === targetProjectId &&
+    scopeRef.current.viewer === targetViewer;
+
+  const flushDraftNow = async (
+    targetRoot = scopeRef.current.workspaceRoot,
+    targetProjectId = scopeRef.current.projectId,
+    targetViewer = scopeRef.current.viewer,
+  ): Promise<DraftWriteResult> => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    if (!targetProjectId.trim() || readOnlyRef.current) {
+      dirtyRef.current = false;
+      return { ok: true };
+    }
+    // Wait for any initial load on the same scope so expectedRevision is accurate
+    if (loadPromiseRef.current && isSameScope(targetRoot, targetProjectId, targetViewer)) {
+      await loadPromiseRef.current;
+    }
+    if (inFlightWriteRef.current && isSameScope(targetRoot, targetProjectId, targetViewer)) {
+      await inFlightWriteRef.current;
+    }
+    if (!isSameScope(targetRoot, targetProjectId, targetViewer)) {
+      return { ok: true };
+    }
+
+    const writeSeq = ++writeSeqRef.current;
+    dirtyRef.current = false;
+    const attachmentDescriptions: DesktopAttachmentDesc[] =
+      filesRef.current.length > 0
+        ? filesRef.current.map((f) => ({ name: f.name, size: f.size, mime: f.type || "application/octet-stream" }))
+        : savedAttachmentDescsRef.current;
+
+    const writePromise = writePlatformDraft({
+      workspaceRoot: targetRoot,
+      projectId: targetProjectId,
+      viewer: targetViewer,
+      expectedRevision: draftRevisionRef.current,
+      body: bodyRef.current,
+      selectedRoleIds: selectedRef.current,
+      hadAttachments: filesRef.current.length > 0 || attachmentNoticeRef.current,
+      attachmentDescriptions,
+    });
+    inFlightWriteRef.current = writePromise;
+    let result: DraftWriteResult;
+    try {
+      result = await writePromise;
+    } finally {
+      if (inFlightWriteRef.current === writePromise) {
+        inFlightWriteRef.current = null;
+      }
+    }
+
+    // Guard against stale async completion after switching projects or newer writes
+    if (!isSameScope(targetRoot, targetProjectId, targetViewer) || writeSeqRef.current !== writeSeq) {
+      return result;
+    }
+    if (result.ok && result.data) {
+      draftRevisionRef.current = result.data.revision;
+      setDraftWarning("");
+    } else if (!result.ok) {
+      dirtyRef.current = true;
+      if (result.code === "DESKTOP_STATE_CONFLICT" && result.data) {
+        draftRevisionRef.current = result.data.revision;
+      }
+      setDraftWarning(result.message || "草稿保存失败，已保留当前输入。");
+    }
+    return result;
+  };
+
+  const scheduleDraftSave = () => {
+    if (readOnlyRef.current) return;
+    dirtyRef.current = true;
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+    const snapRoot = scopeRef.current.workspaceRoot;
+    const snapPid = scopeRef.current.projectId;
+    const snapViewer = scopeRef.current.viewer;
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      void flushDraftNow(snapRoot, snapPid, snapViewer);
+    }, 150);
+  };
+
+  // Load draft whenever workspaceRoot, projectId, or viewer changes (strictly guarded against stale async reads/writes)
+  useEffect(() => {
+    const prev = scopeRef.current;
+    if (
+      dirtyRef.current &&
+      prev.projectId &&
+      !readOnlyRef.current &&
+      (prev.workspaceRoot !== workspaceRoot || prev.projectId !== projectId || prev.viewer !== viewer)
+    ) {
+      void flushDraftNow(prev.workspaceRoot, prev.projectId, prev.viewer);
+    }
+    scopeRef.current = { workspaceRoot, projectId, viewer };
+    const seq = ++loadSeqRef.current;
+    writeSeqRef.current += 1;
+    version.current += 1;
+    draftRequest.current = null;
+    draftRevisionRef.current = 0;
+    dirtyRef.current = false;
+
+    if (!projectId.trim()) {
+      loadPromiseRef.current = null;
+      bodyRef.current = "";
+      selectedRef.current = [];
+      filesRef.current = [];
+      attachmentNoticeRef.current = false;
+      savedAttachmentDescsRef.current = [];
+      setBody("");
+      setSelected([]);
+      setFiles([]);
+      setAttachmentNotice(false);
+      setSavedAttachmentNames([]);
+      setDraftWarning("");
+      return;
+    }
+
+    let activeRead = true;
+    const readPromise = readPlatformDraft(workspaceRoot, projectId, viewer).then((res) => {
+      if (!activeRead || loadSeqRef.current !== seq) return;
+      if (!isSameScope(workspaceRoot, projectId, viewer)) return;
+      if (!res.ok) {
+        setDraftWarning(res.message || "桌面草稿状态不可用，已保留原文件未覆盖。");
+        return;
+      }
+      const data = res.data;
+      const nextBody = data?.body ?? "";
+      const rawSelected = data?.selectedRoleIds ?? [];
+      const validSelected =
+        roles.length > 0
+          ? rawSelected.filter((id) => {
+              const role = roles.find((item) => item.id === id);
+              return role ? present(nextBody, labelFor(role, roles)) : false;
+            })
+          : rawSelected;
+      const descs = data?.attachmentDescriptions ?? [];
+      draftRevisionRef.current = data?.revision ?? 0;
+      bodyRef.current = nextBody;
+      selectedRef.current = validSelected;
+      filesRef.current = [];
+      attachmentNoticeRef.current = Boolean(data?.hadAttachments);
+      savedAttachmentDescsRef.current = descs;
+
+      setBody(nextBody);
+      setSelected(validSelected);
+      setFiles([]);
+      setAttachmentNotice(Boolean(data?.hadAttachments));
+      setSavedAttachmentNames(descs.map((d) => d.name));
+      setMenu(false);
+      setShowAll(false);
+      setActive(0);
+      setError("");
+      setDraftWarning(res.legacyRecoveryNotice || "");
+      setStatus("idle");
+      if (fileInput.current) fileInput.current.value = "";
+    });
+    loadPromiseRef.current = readPromise;
+
+    return () => {
+      activeRead = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceRoot, projectId, viewer]);
+
+  useEffect(() => {
+    const unregisterFlush = registerDraftFlushHandler(async () => {
+      if (readOnlyRef.current) {
+        return { ok: true, dirty: false, saved: false };
+      }
+      if (!dirtyRef.current && !inFlightWriteRef.current && !debounceTimerRef.current) {
+        return { ok: true, dirty: false, saved: false };
+      }
+      const res = await flushDraftNow();
+      return {
+        ok: res.ok,
+        dirty: true,
+        saved: res.ok,
+        error: res.ok ? undefined : res.message || "草稿保存失败，已保留当前输入。",
+      };
+    });
+    const onBeforeUnload = () => {
+      if (dirtyRef.current && !readOnlyRef.current) {
+        void flushDraftNow();
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      unregisterFlush();
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const candidates = useMemo(() => {
     if (showAll) return roles;
@@ -67,18 +309,34 @@ export function ChatComposer({ roles, sending, readOnly = false, onSend }: {
   }, [roles, body, showAll]);
 
   const addMention = (role: ComposerRole) => {
-    if (selected.includes(role.id)) { setMenu(false); return; }
+    if (selectedRef.current.includes(role.id)) {
+      setMenu(false);
+      return;
+    }
+    if (selectedRef.current.length >= 2) {
+      setMenu(false);
+      setError("每条消息最多 @ 提及 2 个不同角色");
+      return;
+    }
     const label = labelFor(role, roles);
     version.current += 1;
     bodyRef.current = `${bodyRef.current}${bodyRef.current && !bodyRef.current.endsWith(" ") ? " " : ""}@${label} `;
     selectedRef.current = [...selectedRef.current, role.id];
+    setError("");
     setBody(bodyRef.current);
     setSelected(selectedRef.current);
     setStatus("idle");
     setMenu(false);
     setShowAll(false);
     setActive(0);
+    scheduleDraftSave();
     area.current?.focus();
+  };
+
+  const removeMention = (roleId: string) => {
+    selectedRef.current = selectedRef.current.filter((id) => id !== roleId);
+    setSelected(selectedRef.current);
+    scheduleDraftSave();
   };
 
   const change = (value: string) => {
@@ -89,47 +347,94 @@ export function ChatComposer({ roles, sending, readOnly = false, onSend }: {
       return role ? present(value, labelFor(role, roles)) : false;
     });
     selectedRef.current = nextSelected;
+    if (!value && filesRef.current.length === 0) {
+      attachmentNoticeRef.current = false;
+      savedAttachmentDescsRef.current = [];
+      setAttachmentNotice(false);
+      setSavedAttachmentNames([]);
+    }
     setBody(value);
     setSelected(nextSelected);
     setStatus("idle");
-    if (value.endsWith("@")) setMenu(true);
+    scheduleDraftSave();
+    if (value.endsWith("@")) {
+      setShowAll(false);
+      setMenu(true);
+    }
     if (!value.includes("@")) setMenu(false);
   };
 
   const submit = async () => {
     if (readOnly || submitting.current || composing) return;
-    if (!body.trim() && files.length === 0) return;
-    if (roles.length === 0) { setError("请先在群设置中添加角色"); setStatus("failed"); return; }
+    if (!bodyRef.current.trim() && filesRef.current.length === 0) return;
+    if (roles.length === 0) {
+      setError("请先在群设置中添加角色");
+      setStatus("failed");
+      return;
+    }
     submitting.current = true;
+    const submitScope = { ...scopeRef.current };
     const snapshot = {
-      body: bodyRef.current, selected: [...selectedRef.current], files: [...filesRef.current],
-      fileKey: filesRef.current.map((file) => `${file.name}:${file.size}:${file.lastModified}`).join("|"),
+      body: bodyRef.current,
+      selected: [...selectedRef.current],
+      files: [...filesRef.current],
       version: version.current,
     };
     try {
       const fallback = roles.find((role) => role.kind === "implementation") ?? roles[0];
       const roleId = snapshot.selected.find((id) => roles.some((role) => role.id === id)) ?? fallback.id;
-      const attachments = await Promise.all(snapshot.files.map(async (file) => {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        let binary = "";
-        for (const byte of bytes) binary += String.fromCharCode(byte);
-        return { name: file.name, mime: file.type || "application/octet-stream", data: btoa(binary),
-          sha: hex(await crypto.subtle.digest("SHA-256", bytes)) };
-      }));
-      const key = JSON.stringify({ body: snapshot.body, selected: snapshot.selected,
-        attachments: attachments.map((item) => ({ name: item.name, mime: item.mime, sha: item.sha })) });
+      const attachments = await Promise.all(
+        snapshot.files.map(async (file) => {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          let binary = "";
+          for (const byte of bytes) binary += String.fromCharCode(byte);
+          return {
+            name: file.name,
+            mime: file.type || "application/octet-stream",
+            data: btoa(binary),
+            sha: hex(await crypto.subtle.digest("SHA-256", bytes)),
+          };
+        }),
+      );
+      const key = JSON.stringify({
+        body: snapshot.body,
+        selected: snapshot.selected,
+        attachments: attachments.map((item) => ({ name: item.name, mime: item.mime, sha: item.sha })),
+      });
       if (!draftRequest.current || draftRequest.current.key !== key) {
         draftRequest.current = { key, id: crypto.randomUUID() };
       }
-      const ok = await onSend({
-        body: snapshot.body, roleId, mentions: snapshot.selected,
-        attachments: attachments.map(({ name, mime, data }) => ({ name, mime, data })),
-      }, draftRequest.current.id);
+      const ok = await onSend(
+        {
+          body: snapshot.body,
+          roleId,
+          mentions: snapshot.selected,
+          attachments: attachments.map(({ name, mime, data }) => ({ name, mime, data })),
+        },
+        draftRequest.current.id,
+      );
       if (ok) {
-        setError(""); setStatus("saved"); draftRequest.current = null;
-        if (version.current === snapshot.version) {
-          bodyRef.current = ""; selectedRef.current = []; filesRef.current = [];
-          setBody(""); setSelected([]); setFiles([]);
+        setError("");
+        setStatus("saved");
+        draftRequest.current = null;
+        if (
+          scopeRef.current.workspaceRoot === submitScope.workspaceRoot &&
+          scopeRef.current.projectId === submitScope.projectId &&
+          scopeRef.current.viewer === submitScope.viewer &&
+          version.current === snapshot.version
+        ) {
+          bodyRef.current = "";
+          selectedRef.current = [];
+          filesRef.current = [];
+          attachmentNoticeRef.current = false;
+          savedAttachmentDescsRef.current = [];
+          setBody("");
+          setSelected([]);
+          setFiles([]);
+          setAttachmentNotice(false);
+          setSavedAttachmentNames([]);
+          if (fileInput.current) fileInput.current.value = "";
+          await flushDraftNow(submitScope.workspaceRoot, submitScope.projectId, submitScope.viewer);
         }
       } else {
         setStatus("failed");
@@ -144,56 +449,188 @@ export function ChatComposer({ roles, sending, readOnly = false, onSend }: {
   };
 
   return (
-    <section className="composer" aria-label="composer">
-      {menu && (
-        <ul className="mention-menu" role="listbox" aria-label="mention-candidates">
-          {candidates.length === 0 && <li>没有可选角色</li>}
-          {candidates.map((role, index) => (
-            <li key={role.id} role="option" aria-selected={index === active}
-              className={index === active ? "active" : ""}
-              onMouseDown={(event) => { event.preventDefault(); addMention(role); }}>
-              @{labelFor(role, roles)} · {role.kind} · {role.agentConfig}
-            </li>
-          ))}
-        </ul>
-      )}
-      <textarea ref={area} aria-label="message-body" value={body} disabled={sending || readOnly}
-        placeholder={readOnly ? "恢复副本（只读模式）：禁止发送消息或写入" : "输入消息，@ 提及成员"}
-        onChange={(event) => change(event.target.value)}
-        onCompositionStart={() => setComposing(true)}
-        onCompositionEnd={() => setComposing(false)}
-        onKeyDown={(event) => {
-          if (readOnly) return;
-          if (event.key === "ArrowDown" && menu) { event.preventDefault(); setActive((value) => value + 1); }
-          else if (event.key === "ArrowUp" && menu) { event.preventDefault(); setActive((value) => Math.max(0, value - 1)); }
-          else if (event.key === "Enter" && menu) {
-            event.preventDefault();
-            const role = candidates[active] ?? candidates[0];
-            if (role) addMention(role);
-          } else if (event.key === "Escape" && menu) { event.preventDefault(); setMenu(false); }
-          else if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void submit(); }
-        }} />
-      <div className="composer-actions">
-        <button type="button" disabled={sending || readOnly} onClick={() => { setShowAll(true); setMenu(true); area.current?.focus(); }}>@ 提及</button>
-        <input ref={fileInput} aria-label="attachment" type="file" multiple hidden
-          disabled={sending || readOnly}
-          onChange={(event) => {
-            version.current += 1;
-            filesRef.current = Array.from(event.target.files ?? []);
-            setFiles(filesRef.current);
-            setStatus("idle");
-          }} />
-        <button type="button" className="file-button" disabled={sending || readOnly}
-          onClick={() => fileInput.current?.click()}>添加附件</button>
-        <button type="button" disabled={sending || readOnly} onClick={() => void submit()}>
-          {sending ? "发送中…" : "发送"}
-        </button>
+    <section className="composer float-bottom-wrap" aria-label="composer">
+      <div className="composer-pill">
+        {menu && (
+          <ul className="mention-menu float-popover" role="listbox" aria-label="mention-candidates">
+            {candidates.length === 0 && <li className="popover-head">没有可选角色</li>}
+            {candidates.map((role, index) => (
+              <li
+                key={role.id}
+                role="option"
+                aria-selected={index === active}
+                className={`popover-item ${index === active ? "active" : ""}`}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  addMention(role);
+                }}
+              >
+                <div className="popover-item-top">
+                  <span>@{labelFor(role, roles)}</span>
+                  <span className="role-kind-pill">
+                    {role.kind === "implementation" ? "实施" : role.kind === "review" ? "审核" : role.kind === "discussion" ? "讨论" : role.kind}
+                  </span>
+                </div>
+                {(role.model || role.backend) && (
+                  <div className="popover-item-sub">
+                    {role.model ?? role.backend}{role.effort ? ` / ${role.effort}` : ""}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {(selected.length > 0 || files.length > 0) && (
+          <div className="composer-chips">
+            {selected.map((id) => {
+              const role = roles.find((r) => r.id === id);
+              if (!role) return null;
+              return (
+                <span key={id} className="inline-chip">
+                  @{labelFor(role, roles)}
+                  {role.model ? ` · ${role.model}` : ""}
+                  <button type="button" aria-label={`移除 ${role.name}`} onClick={() => removeMention(id)}>
+                    ×
+                  </button>
+                </span>
+              );
+            })}
+            {files.map((file, idx) => (
+              <span key={`${file.name}-${idx}`} className="attach-pill">
+                附件：{file.name}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="composer-main-row">
+          <input
+            ref={fileInput}
+            aria-label="attachment"
+            type="file"
+            multiple
+            hidden
+            disabled={sending || readOnly}
+            onChange={(event) => {
+              version.current += 1;
+              filesRef.current = Array.from(event.target.files ?? []);
+              attachmentNoticeRef.current = false;
+              savedAttachmentDescsRef.current = filesRef.current.map((f) => ({
+                name: f.name,
+                size: f.size,
+                mime: f.type || "application/octet-stream",
+              }));
+              setFiles(filesRef.current);
+              setAttachmentNotice(false);
+              setSavedAttachmentNames(filesRef.current.map((f) => f.name));
+              setStatus("idle");
+              scheduleDraftSave();
+            }}
+          />
+          <button
+            type="button"
+            className="icon-circle file-button"
+            disabled={sending || readOnly}
+            title="添加附件"
+            aria-label="添加附件"
+            onClick={() => fileInput.current?.click()}
+          >
+            ＋
+          </button>
+          <button
+            type="button"
+            className="icon-circle"
+            disabled={sending || readOnly}
+            title="@ 提及成员"
+            aria-label="@ 提及"
+            onClick={() => {
+              setShowAll(true);
+              setMenu((prev) => !prev);
+              area.current?.focus();
+            }}
+          >
+            @
+          </button>
+          <textarea
+            ref={area}
+            className="composer-input"
+            rows={1}
+            aria-label="输入消息"
+            data-testid="message-body"
+            value={body}
+            disabled={sending || readOnly}
+            placeholder={readOnly ? "恢复副本（只读模式）：禁止发送或写入" : "输入消息，输入 @ 提及成员"}
+            onChange={(event) => change(event.target.value)}
+            onBlur={() => {
+              if (dirtyRef.current) {
+                void flushDraftNow();
+              }
+            }}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            onKeyDown={(event) => {
+              if (readOnly) return;
+              if (event.key === "ArrowDown" && menu) {
+                event.preventDefault();
+                setActive((value) => (candidates.length > 0 ? (value + 1) % candidates.length : 0));
+              } else if (event.key === "ArrowUp" && menu) {
+                event.preventDefault();
+                setActive((value) => (candidates.length > 0 ? (value - 1 + candidates.length) % candidates.length : 0));
+              } else if (event.key === "Enter" && menu) {
+                event.preventDefault();
+                const role = candidates[active] ?? candidates[0];
+                if (role) addMention(role);
+              } else if (event.key === "Escape" && menu) {
+                event.preventDefault();
+                setMenu(false);
+              } else if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                if (!composing && !event.nativeEvent.isComposing) {
+                  void submit();
+                }
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="send-circle"
+            disabled={sending || readOnly}
+            aria-label="发送"
+            title={sending ? "发送中…" : "发送"}
+            onClick={() => void submit()}
+          >
+            {sending ? "…" : "↑"}
+          </button>
+        </div>
+
+        {(readOnly || attachmentNotice || draftWarning || error || status !== "idle") && (
+          <div className="composer-status-row">
+            {readOnly && <p className="hint">恢复副本为只读模式，不允许写入或启动本地诊断。</p>}
+            {attachmentNotice && files.length === 0 && (
+              <p className="hint" role="status">
+                草稿已恢复；原选附件未持久化{savedAttachmentNames.length > 0 ? `（${savedAttachmentNames.join("、")}）` : ""}，如需发送请重新选择附件。
+              </p>
+            )}
+            {draftWarning && (
+              <p role="alert" className="error">
+                {draftWarning}
+              </p>
+            )}
+            {error && (
+              <p role="alert" className="error">
+                {error}
+              </p>
+            )}
+            {status === "saved" && (
+              <p className="hint" role="status">
+                已保存；Agent 未连接，未投递。
+              </p>
+            )}
+            {status === "failed" && <p className="hint">未保存；请重试。</p>}
+          </div>
+        )}
       </div>
-      {readOnly && <p className="hint">恢复副本为只读模式，不允许写入或启动本地诊断。</p>}
-      {files.length > 0 && <div className="attachments">附件：{files.map((file) => file.name).join("、")}</div>}
-      {error && <p role="alert" className="error">{error}</p>}
-      {status === "saved" && <p className="hint" role="status">已保存；Agent 未连接，未投递。</p>}
-      {status === "failed" && <p className="hint">未保存；请重试。</p>}
     </section>
   );
 }

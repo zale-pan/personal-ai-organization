@@ -1,4 +1,5 @@
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const rawArgs = process.argv.slice(2);
@@ -6,6 +7,23 @@ const hasVersionFlag = rawArgs.includes("--version");
 const posArgs = rawArgs.filter((arg) => arg !== "--version");
 const scenario = process.env.PA_TEST_CODEX_SCENARIO || posArgs[0] || "ready";
 const tracePath = process.env.PA_TEST_CODEX_TRACE || posArgs[1] || "";
+
+function nextGlobalTurnNumber(): number {
+  if (!tracePath) return turnCounter;
+  const countPath = `${tracePath}.turncount`;
+  let prev = 0;
+  try {
+    if (existsSync(countPath)) {
+      prev = Number(readFileSync(countPath, "utf8").trim()) || 0;
+    }
+  } catch {
+    prev = 0;
+  }
+  const next = prev + 1;
+  mkdirSync(dirname(countPath), { recursive: true });
+  writeFileSync(countPath, String(next), "utf8");
+  return next;
+}
 
 function trace(entry: Record<string, unknown>): void {
   if (!tracePath) return;
@@ -30,6 +48,91 @@ let turnActive = false;
 let pendingApprovalReqId: string | number | null = null;
 let pendingApprovalKind: "command" | "file" | "permissions" | null = null;
 let activeTimer: NodeJS.Timeout | null = null;
+let lastThreadCwd = process.cwd();
+let lastThreadModel = "gpt-5.3-codex";
+let lastThreadPath: string | null = null;
+
+function computeRolloutPath(threadId: string): string | null {
+  const codexHome = process.env.CODEX_HOME?.trim();
+  if (!codexHome) return null;
+  if (scenario === "rollout-untrusted-path") {
+    return join(process.cwd(), `untrusted-rollout-${threadId}.jsonl`);
+  }
+  return join(codexHome, "sessions", "2026", "11", "23", `rollout-${threadId}.jsonl`);
+}
+
+function writeRolloutForScenario(turnId: string): void {
+  if (!scenario.startsWith("rollout-") || !lastThreadPath) return;
+  if (scenario === "rollout-missing-file") return;
+  mkdirSync(dirname(lastThreadPath), { recursive: true });
+  const lines: Array<Record<string, unknown>> = [];
+  if (scenario === "rollout-other-thread") {
+    lines.push({
+      type: "session_meta",
+      payload: { id: "thr-foreign-999", cwd: lastThreadCwd },
+    });
+    lines.push({
+      type: "turn_context",
+      payload: { turn_id: turnId, cwd: lastThreadCwd, model: lastThreadModel, effort: "high" },
+    });
+  } else if (scenario === "rollout-old-turn-only") {
+    lines.push({
+      type: "session_meta",
+      payload: { id: currentThreadId, cwd: lastThreadCwd },
+    });
+    lines.push({
+      type: "turn_context",
+      payload: { turn_id: "turn-old-000", cwd: lastThreadCwd, model: lastThreadModel, effort: "high" },
+    });
+  } else if (scenario === "rollout-conflict") {
+    lines.push({
+      type: "session_meta",
+      payload: { id: currentThreadId, cwd: lastThreadCwd },
+    });
+    lines.push({
+      type: "turn_context",
+      payload: { turn_id: turnId, cwd: lastThreadCwd, model: lastThreadModel, effort: "low" },
+    });
+    lines.push({
+      type: "turn_context",
+      payload: { turn_id: turnId, cwd: lastThreadCwd, model: lastThreadModel, effort: "high" },
+    });
+  } else if (scenario === "rollout-no-effort-configured") {
+    lines.push({
+      type: "session_meta",
+      payload: { id: currentThreadId, cwd: lastThreadCwd },
+    });
+    lines.push({
+      type: "turn_context",
+      payload: { turn_id: turnId, cwd: lastThreadCwd, model: lastThreadModel, effort: null },
+    });
+  } else if (scenario === "rollout-unspecified") {
+    lines.push({
+      type: "session_meta",
+      payload: { id: currentThreadId, cwd: lastThreadCwd },
+    });
+    lines.push({
+      type: "turn_context",
+      payload: { turn_id: turnId, cwd: lastThreadCwd, model: lastThreadModel, effort: "unspecified" },
+    });
+  } else {
+    // rollout-mismatch, rollout-via-thread-read, rollout-untrusted-path, rollout-null-requested-with-high
+    const effectiveEffort = scenario === "rollout-via-thread-read" ? "medium" : "high";
+    lines.push({
+      type: "session_meta",
+      payload: { id: currentThreadId, cwd: lastThreadCwd },
+    });
+    lines.push({
+      type: "turn_context",
+      payload: { turn_id: "turn-old-000", cwd: lastThreadCwd, model: lastThreadModel, effort: "low" },
+    });
+    lines.push({
+      type: "turn_context",
+      payload: { turn_id: turnId, cwd: lastThreadCwd, model: lastThreadModel, effort: effectiveEffort },
+    });
+  }
+  writeFileSync(lastThreadPath, `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`, "utf8");
+}
 
 let splitWriteQueue: Promise<void> = Promise.resolve();
 
@@ -212,7 +315,7 @@ function handleIncoming(msg: Record<string, unknown>): void {
     if (typeof params.threadId === "string" && params.threadId) {
       currentThreadId = params.threadId;
     } else {
-      currentThreadId = `thr-${scenario}-${Date.now()}`;
+      currentThreadId = `thr-${scenario}-${Date.now()}-${randomUUID().slice(0, 8)}`;
     }
     const sandboxMode = String(params.sandbox ?? "workspace-write");
     const policy =
@@ -246,8 +349,17 @@ function handleIncoming(msg: Record<string, unknown>): void {
         ? "unrequested-other-model"
         : String(params.model ?? "gpt-5.3-codex");
 
+    lastThreadCwd = threadCwd;
+    lastThreadModel = respModel;
+    lastThreadPath = computeRolloutPath(currentThreadId);
+    const exposeThreadPathOnStart = Boolean(lastThreadPath) && scenario !== "rollout-via-thread-read";
+
     sendResult(id!, {
-      thread: { id: currentThreadId, cwd: threadCwd },
+      thread: {
+        id: currentThreadId,
+        cwd: threadCwd,
+        ...(exposeThreadPathOnStart ? { path: lastThreadPath } : {}),
+      },
       cwd: topCwd,
       model: respModel,
       approvalsReviewer: scenario === "unsafe-policy" ? "auto_review" : "user",
@@ -257,15 +369,88 @@ function handleIncoming(msg: Record<string, unknown>): void {
     return;
   }
 
+  if (method === "thread/read") {
+    const reqThreadId = typeof params.threadId === "string" ? params.threadId : currentThreadId;
+    sendResult(id!, {
+      thread: {
+        id: reqThreadId,
+        cwd: lastThreadCwd,
+        ...(lastThreadPath ? { path: lastThreadPath } : {}),
+      },
+    });
+    return;
+  }
+
+  if (method === "model/list") {
+    const customModelsRaw = process.env.PA_CODEX_FIXTURE_MODELS;
+    let models: Array<{ id: string; efforts: string[]; defaultEffort: string | null }> = [
+      { id: "gpt-5.3-codex", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium" },
+    ];
+    if (customModelsRaw) {
+      try {
+        const parsed = JSON.parse(customModelsRaw) as unknown;
+        if (Array.isArray(parsed)) {
+          models = parsed as typeof models;
+        }
+      } catch {
+        /* fallback */
+      }
+    }
+    sendResult(id!, { models });
+    return;
+  }
+
   if (method === "turn/start") {
     turnCounter += 1;
-    currentTurnId = `turn-${process.pid}-${turnCounter}`;
+    currentTurnId = `turn-${process.pid}-${randomUUID().slice(0, 8)}-${turnCounter}`;
     turnActive = false;
 
     if (scenario === "lost-receipt") {
       // Simulate lost stdout receipt right after turn/start reaches server
       trace({ event: "lost_receipt_exit", threadId: currentThreadId, turnId: currentTurnId });
       process.exit(0);
+    }
+
+    if (scenario === "fail-all") {
+      sendResult(id!, {
+        turn: { id: currentTurnId, status: "inProgress", items: [], error: null },
+      });
+      turnActive = true;
+      send({
+        method: "turn/started",
+        params: { threadId: currentThreadId, turn: { id: currentTurnId, status: "inProgress", items: [] } },
+      });
+      activeTimer = setTimeout(() => {
+        completeTurn("failed");
+      }, 20);
+      return;
+    }
+
+    if (scenario === "fail-second-turn" || scenario === "unknown-first-turn") {
+      const globalTurn = nextGlobalTurnNumber();
+      sendResult(id!, {
+        turn: { id: currentTurnId, status: "inProgress", items: [], error: null },
+      });
+      turnActive = true;
+      send({
+        method: "turn/started",
+        params: { threadId: currentThreadId, turn: { id: currentTurnId, status: "inProgress", items: [] } },
+      });
+      if (scenario === "unknown-first-turn" && globalTurn === 1) {
+        trace({ event: "unknown_exit", globalTurn, threadId: currentThreadId, turnId: currentTurnId });
+        setTimeout(() => process.exit(1), 20);
+        return;
+      }
+      if (scenario === "fail-second-turn" && globalTurn >= 2) {
+        activeTimer = setTimeout(() => {
+          completeTurn("failed");
+        }, 20);
+        return;
+      }
+      activeTimer = setTimeout(() => {
+        completeTurn("completed", `Fixture turn #${globalTurn} (${scenario}) for thread ${currentThreadId}`);
+      }, 20);
+      return;
     }
 
     if (scenario === "late-unknown-id") {
@@ -298,13 +483,49 @@ function handleIncoming(msg: Record<string, unknown>): void {
     }
 
     turnActive = true;
+    const receiptEffort =
+      scenario === "turn-effort-receipt"
+        ? (typeof params.effort === "string" ? params.effort : "high")
+        : scenario === "turn-effort-mismatch"
+          ? "high"
+          : scenario === "idless-turn-started-plus-valid"
+            ? "low"
+            : undefined;
+    if (scenario === "foreign-turn-effort") {
+      send({
+        method: "turn/started",
+        params: {
+          threadId: "thr-foreign-999",
+          turn: { id: "turn-foreign-999", status: "inProgress", items: [], effort: "xhigh" },
+        },
+      });
+    }
+    if (scenario === "idless-turn-started-effort" || scenario === "idless-turn-started-plus-valid") {
+      send({
+        method: "turn/started",
+        params: {
+          threadId: currentThreadId,
+          turn: { status: "inProgress", items: [], effort: "xhigh" },
+        },
+      });
+    }
     send({
       method: "turn/started",
       params: {
         threadId: currentThreadId,
-        turn: { id: currentTurnId, status: "inProgress", items: [] },
+        turn: {
+          id: currentTurnId,
+          status: "inProgress",
+          items: [],
+          ...(scenario === "rpc-conflict-fields"
+            ? { effort: "high", reasoningEffort: "low" }
+            : receiptEffort
+              ? { effort: receiptEffort }
+              : {}),
+        },
       },
     });
+    writeRolloutForScenario(currentTurnId);
 
     if (scenario === "malformed") {
       setTimeout(() => {
@@ -400,9 +621,22 @@ function handleIncoming(msg: Record<string, unknown>): void {
       inputItems[0] && typeof inputItems[0] === "object" && typeof (inputItems[0] as Record<string, unknown>).text === "string"
         ? String((inputItems[0] as Record<string, unknown>).text)
         : "";
+    const completeDelayMs = scenario === "budget-delay" ? 3000 : 30;
+    let replyText = `Fixture reply (${scenario}) for thread ${currentThreadId}: ${promptText}`;
+    if (promptText.includes("[Independent Read-Only Verification Review]")) {
+      if (scenario === "review-rejected") {
+        replyText = "REVIEW REJECTED: required acceptance criteria not met. Do not apply.";
+      } else if (scenario === "review-ambiguous") {
+        replyText = "No decision available.";
+      } else if (scenario === "review-example-pending") {
+        replyText = "A decision is pending. The words REVIEW APPROVED are only an example, not my decision.";
+      } else {
+        replyText = "REVIEW APPROVED";
+      }
+    }
     activeTimer = setTimeout(() => {
-      completeTurn("completed", `Fixture reply (${scenario}) for thread ${currentThreadId}: ${promptText}`);
-    }, 30);
+      completeTurn("completed", replyText);
+    }, completeDelayMs);
     return;
   }
 

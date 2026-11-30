@@ -1,0 +1,570 @@
+"use strict";
+
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const { DesktopServiceHost } = require("./service-host.cjs");
+const { DesktopStateStore, canonicalizePath, isValidExpectedRevision } = require("./state-store.cjs");
+
+const ALLOWED_DIR_PURPOSES = new Set(["project", "backup", "restore"]);
+
+function isAllowedNavigationUrl(targetUrl, serviceOrigin) {
+  if (typeof targetUrl !== "string" || typeof serviceOrigin !== "string" || !serviceOrigin) {
+    return false;
+  }
+  try {
+    const parsed = new URL(targetUrl);
+    return parsed.origin === serviceOrigin && parsed.protocol === "http:" && parsed.hostname === "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
+
+function validateIpcSender(event, mainWindow, serviceOrigin) {
+  if (!event || !mainWindow || (typeof mainWindow.isDestroyed === "function" && mainWindow.isDestroyed())) {
+    return { ok: false, code: "DESKTOP_INVALID_SENDER", message: "main window unavailable" };
+  }
+  if (event.sender !== mainWindow.webContents) {
+    return { ok: false, code: "DESKTOP_INVALID_SENDER", message: "IPC sender is not main window" };
+  }
+  if (!event.senderFrame || event.senderFrame !== mainWindow.webContents.mainFrame) {
+    return { ok: false, code: "DESKTOP_INVALID_SENDER", message: "subframe IPC call rejected" };
+  }
+  const frameUrl = typeof event.senderFrame.url === "string" ? event.senderFrame.url : "";
+  if (!isAllowedNavigationUrl(frameUrl, serviceOrigin)) {
+    return { ok: false, code: "DESKTOP_INVALID_SENDER", message: "untrusted sender origin rejected" };
+  }
+  return { ok: true };
+}
+
+function validatePickDirectoryRequest(payload) {
+  if (!payload || typeof payload !== "object" || !ALLOWED_DIR_PURPOSES.has(payload.purpose)) {
+    return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid directory purpose" };
+  }
+  return { ok: true, purpose: payload.purpose };
+}
+
+function validateDraftReadRequest(payload) {
+  if (!payload || typeof payload !== "object") {
+    return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid draft read payload" };
+  }
+  const rawRoot = typeof payload.workspaceRoot === "string" ? payload.workspaceRoot.trim() : "";
+  const canonicalRoot = canonicalizePath(rawRoot);
+  if (!canonicalRoot) {
+    return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "workspaceRoot must be an absolute path" };
+  }
+  const projectId = typeof payload.projectId === "string" ? payload.projectId.trim() : "";
+  const viewer = typeof payload.viewer === "string" && payload.viewer.trim() ? payload.viewer.trim() : "owner";
+  if (!projectId || projectId.length > 128 || projectId.includes("..") || projectId.includes("/") || projectId.includes("\\")) {
+    return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid projectId" };
+  }
+  if (viewer.length > 128 || viewer.includes("..")) {
+    return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid viewer" };
+  }
+  return {
+    ok: true,
+    workspaceRoot: path.resolve(rawRoot),
+    canonicalWorkspaceRoot: canonicalRoot,
+    projectId,
+    viewer,
+  };
+}
+
+function validateDraftWriteRequest(payload) {
+  const base = validateDraftReadRequest(payload);
+  if (!base.ok) return base;
+  if (!isValidExpectedRevision(payload.expectedRevision)) {
+    return {
+      ok: false,
+      code: "DESKTOP_INVALID_INPUT",
+      message: "expectedRevision must be a non-negative safe integer",
+    };
+  }
+  return {
+    ...base,
+    expectedRevision: payload.expectedRevision,
+  };
+}
+
+function validateDraftScope(payload, binding, options = {}) {
+  const isWrite = Boolean(options.write);
+  const valid = isWrite ? validateDraftWriteRequest(payload) : validateDraftReadRequest(payload);
+  if (!valid.ok) return valid;
+
+  if (!binding || binding.ok === false) {
+    return {
+      ok: false,
+      code: (binding && binding.code) || "DESKTOP_SERVICE_UNAVAILABLE",
+      message: (binding && binding.message) || "无法核对宿主当前工作区绑定",
+    };
+  }
+  if (!binding.bound || typeof binding.root !== "string" || typeof binding.projectId !== "string") {
+    return {
+      ok: false,
+      code: "DESKTOP_WORKSPACE_UNBOUND",
+      message: "当前未绑定项目工作区，拒绝草稿操作。",
+    };
+  }
+  const boundCanonicalRoot = canonicalizePath(binding.root);
+  if (!boundCanonicalRoot || boundCanonicalRoot !== valid.canonicalWorkspaceRoot || binding.projectId !== valid.projectId) {
+    return {
+      ok: false,
+      code: "DESKTOP_WORKSPACE_MISMATCH",
+      message: "草稿请求的目录或项目与宿主当前绑定不一致，已拒绝。",
+    };
+  }
+  if (isWrite && (binding.readOnly === true || binding.workspaceMode === "restored-read-only")) {
+    return {
+      ok: false,
+      code: "DESKTOP_READ_ONLY",
+      message: "当前为只读恢复副本，禁止写入草稿。",
+    };
+  }
+  return valid;
+}
+
+function validateRecentRecordRequest(payload) {
+  if (!payload || typeof payload !== "object" || typeof payload.path !== "string" || !payload.path.trim()) {
+    return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "project path is required" };
+  }
+  const rawPath = payload.path.trim();
+  if (rawPath.includes("\0")) {
+    return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid null byte in path" };
+  }
+  if (!path.isAbsolute(rawPath)) {
+    return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "project path must be absolute" };
+  }
+  return {
+    ok: true,
+    path: path.resolve(rawPath),
+    projectId: typeof payload.projectId === "string" && payload.projectId.trim() ? payload.projectId.trim() : null,
+    name: typeof payload.name === "string" && payload.name.trim() ? payload.name.trim() : path.basename(rawPath),
+  };
+}
+
+function startDesktopApp() {
+  const { app, BrowserWindow, dialog, ipcMain } = require("electron");
+
+  const customDataRoot = process.env.PA_DESKTOP_DATA_ROOT ? path.resolve(process.env.PA_DESKTOP_DATA_ROOT) : null;
+  if (customDataRoot) {
+    fs.mkdirSync(customDataRoot, { recursive: true });
+    app.setPath("userData", customDataRoot);
+  }
+
+  const gotLock = app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.quit();
+    return;
+  }
+
+  const dataRoot = customDataRoot || app.getPath("userData");
+  const stateStore = new DesktopStateStore(dataRoot);
+  const serviceHost = new DesktopServiceHost({
+    isPackaged: app.isPackaged,
+    resourcesRoot: app.isPackaged ? process.resourcesPath : null,
+    nodeExecutable: process.env.PA_NODE_RUNTIME_ROOT
+      ? path.join(path.resolve(process.env.PA_NODE_RUNTIME_ROOT), "node.exe")
+      : undefined,
+    serverRoot: app.isPackaged ? undefined : path.resolve(__dirname, "..", ".."),
+    webDistDir: process.env.PA_WEB_DIST_ROOT
+      ? path.resolve(process.env.PA_WEB_DIST_ROOT)
+      : app.isPackaged
+        ? undefined
+        : path.resolve(__dirname, "..", "..", "dist"),
+  });
+
+  let mainWindow = null;
+  let serviceOrigin = "";
+  let quittingConfirmed = false;
+  let shuttingDown = false;
+  const pendingFlushRequests = new Map();
+
+  app.on("second-instance", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  const handleGuarded = (channel, handler) => {
+    ipcMain.handle(channel, async (event, payload) => {
+      const check = validateIpcSender(event, mainWindow, serviceOrigin);
+      if (!check.ok) {
+        return check;
+      }
+      return await handler(payload, event);
+    });
+  };
+
+  const flushRendererDraftBeforeExit = (timeoutMs = 5_000) => {
+    if (!mainWindow || mainWindow.isDestroyed() || !serviceOrigin) {
+      return Promise.resolve({ ok: true, dirty: false, saved: false, skipped: true });
+    }
+    const currentUrl = typeof mainWindow.webContents.getURL === "function" ? mainWindow.webContents.getURL() : "";
+    if (!isAllowedNavigationUrl(currentUrl, serviceOrigin)) {
+      return Promise.resolve({ ok: true, dirty: false, saved: false, skipped: true });
+    }
+    const requestId = crypto.randomUUID();
+    return new Promise((resolveFlush) => {
+      const timer = setTimeout(() => {
+        pendingFlushRequests.delete(requestId);
+        resolveFlush({
+          ok: false,
+          timedOut: true,
+          dirty: true,
+          saved: false,
+          code: "DESKTOP_DRAFT_FLUSH_TIMEOUT",
+          error: `退出前保存草稿握手超时（${timeoutMs}ms），未确认草稿是否已写入。`,
+        });
+      }, timeoutMs);
+
+      pendingFlushRequests.set(requestId, {
+        webContents: mainWindow.webContents,
+        mainFrame: mainWindow.webContents.mainFrame,
+        resolve: (reply) => {
+          clearTimeout(timer);
+          resolveFlush(reply);
+        },
+      });
+
+      try {
+        mainWindow.webContents.send("desktop:draft:flush-request", { requestId });
+      } catch (err) {
+        clearTimeout(timer);
+        pendingFlushRequests.delete(requestId);
+        resolveFlush({
+          ok: false,
+          dirty: true,
+          saved: false,
+          code: "DESKTOP_DRAFT_FLUSH_FAILED",
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    });
+  };
+
+  const requestAppExit = async ({ source, cancelActive = false, force = false }) => {
+    if (quittingConfirmed) {
+      return { ok: true, status: "stopped" };
+    }
+    if (shuttingDown) {
+      return { ok: false, code: "DESKTOP_EXIT_IN_PROGRESS", message: "正在关闭中，请稍候。" };
+    }
+
+    shuttingDown = true;
+    try {
+      // Step 1: Flush dirty draft in renderer before closing or stopping service
+      const flushRes = await flushRendererDraftBeforeExit(5_000);
+      if (!flushRes.ok) {
+        if (source === "quit-ipc") {
+          return {
+            ok: false,
+            code: flushRes.code || "DESKTOP_DRAFT_SAVE_FAILED",
+            message: flushRes.error || "退出前保存草稿失败，已保留当前窗口。",
+          };
+        }
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          const draftChoice = await dialog.showMessageBox(mainWindow, {
+            type: "error",
+            title: "草稿保存失败",
+            message: flushRes.error || "退出前保存草稿失败，未保存的输入可能会丢失。",
+            buttons: ["返回窗口", "丢弃未保存草稿并退出"],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          });
+          if (draftChoice.response !== 1) {
+            return { ok: false, cancelledByUser: true, code: "DESKTOP_DRAFT_SAVE_FAILED" };
+          }
+        } else {
+          return {
+            ok: false,
+            code: flushRes.code || "DESKTOP_DRAFT_SAVE_FAILED",
+            message: flushRes.error || "草稿保存失败",
+          };
+        }
+      }
+
+      // Step 2: Check busy activity consistently for window close and before-quit
+      let shouldCancelActive = Boolean(cancelActive);
+      if (source !== "quit-ipc") {
+        const activity = await serviceHost.queryActivity();
+        if (activity.busy) {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            const choice = await dialog.showMessageBox(mainWindow, {
+              type: "warning",
+              title: "存在活动任务",
+              message: "当前仍有任务正在执行中。关闭将取消活动任务并释放资源，不会将其静默暂停。",
+              detail: activity.reasons.join(", "),
+              buttons: ["返回工作", "取消任务并退出"],
+              defaultId: 0,
+              cancelId: 0,
+              noLink: true,
+            });
+            if (choice.response !== 1) {
+              return { ok: false, cancelledByUser: true, code: "DESKTOP_EXIT_CANCELLED" };
+            }
+            shouldCancelActive = true;
+          } else {
+            return { ok: false, code: "DESKTOP_EXIT_BLOCKED", message: "存在活动任务且无法确认取消" };
+          }
+        }
+      }
+
+      // Step 3: Stop local service and verify combined shutdown-result + exit status
+      const stopped = await serviceHost.stop({
+        cancelActive: shouldCancelActive,
+        force: Boolean(force),
+        timeoutMs: 10_000,
+      });
+
+      if (!stopped.ok) {
+        if (source === "quit-ipc") {
+          if (force && stopped.forced && stopped.terminated) {
+            quittingConfirmed = true;
+            setImmediate(() => {
+              if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+              app.quit();
+            });
+          }
+          return stopped;
+        }
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          const forceChoice = await dialog.showMessageBox(mainWindow, {
+            type: "error",
+            title: "服务关闭失败",
+            message: stopped.message || "本地服务未能正常退出。",
+            buttons: ["返回排查", "强制终止本应用服务并退出"],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          });
+          if (forceChoice.response === 1) {
+            const forcedStop = await serviceHost.stop({ cancelActive: true, force: true, timeoutMs: 3_000 });
+            quittingConfirmed = true;
+            mainWindow.destroy();
+            app.quit();
+            return {
+              ...forcedStop,
+              ok: false,
+              forced: true,
+              status: "failed",
+            };
+          }
+        }
+        return stopped;
+      }
+
+      quittingConfirmed = true;
+      if (source === "quit-ipc") {
+        setImmediate(() => {
+          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+          app.quit();
+        });
+        return { ok: true, status: "stopping" };
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.destroy();
+      }
+      app.quit();
+      return { ok: true, status: "stopped" };
+    } finally {
+      shuttingDown = false;
+    }
+  };
+
+  const registerIpcHandlers = () => {
+    handleGuarded("desktop:bootstrap", async () => {
+      if (serviceHost.status !== "ready" || !serviceHost.localUrl) {
+        return {
+          ok: false,
+          code: "DESKTOP_SERVICE_UNAVAILABLE",
+          message: serviceHost.lastError || "local service not ready",
+        };
+      }
+      return {
+        localUrl: serviceHost.localUrl,
+        sessionToken: serviceHost.sessionToken,
+        desktopVersion: app.getVersion(),
+      };
+    });
+
+    handleGuarded("desktop:state:status", async () => stateStore.getStatus());
+
+    handleGuarded("desktop:pickDirectory", async (payload) => {
+      const valid = validatePickDirectoryRequest(payload);
+      if (!valid.ok) return valid;
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return { ok: false, code: "DESKTOP_INVALID_SENDER", message: "window unavailable" };
+      }
+      const titleMap = {
+        project: "选择项目目录",
+        backup: "选择备份目录",
+        restore: "选择恢复目标目录",
+      };
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: titleMap[valid.purpose],
+        properties: ["openDirectory", "createDirectory"],
+      });
+      if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+        return { ok: true, cancelled: true };
+      }
+      return { ok: true, cancelled: false, path: path.resolve(result.filePaths[0]) };
+    });
+
+    handleGuarded("desktop:draft:read", async (payload) => {
+      const binding = await serviceHost.queryWorkspaceBinding();
+      const valid = validateDraftScope(payload, binding, { write: false });
+      if (!valid.ok) return valid;
+      return stateStore.readDraft({
+        workspaceRoot: valid.workspaceRoot,
+        projectId: valid.projectId,
+        viewer: valid.viewer,
+      });
+    });
+
+    handleGuarded("desktop:draft:write", async (payload) => {
+      const binding = await serviceHost.queryWorkspaceBinding();
+      const valid = validateDraftScope(payload, binding, { write: true });
+      if (!valid.ok) return valid;
+      return stateStore.writeDraft({
+        workspaceRoot: valid.workspaceRoot,
+        projectId: valid.projectId,
+        viewer: valid.viewer,
+        expectedRevision: valid.expectedRevision,
+        body: typeof payload.body === "string" ? payload.body : "",
+        selectedRoleIds: Array.isArray(payload.selectedRoleIds) ? payload.selectedRoleIds : [],
+        hadAttachments: Boolean(payload.hadAttachments),
+        attachmentDescriptions: Array.isArray(payload.attachmentDescriptions) ? payload.attachmentDescriptions : [],
+      });
+    });
+
+    handleGuarded("desktop:draft:flush-reply", async (payload, event) => {
+      const requestId = payload && typeof payload.requestId === "string" ? payload.requestId.trim() : "";
+      if (!requestId || !pendingFlushRequests.has(requestId)) {
+        return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "unknown or expired flush requestId" };
+      }
+      const pending = pendingFlushRequests.get(requestId);
+      if (event.sender !== pending.webContents || event.senderFrame !== pending.mainFrame) {
+        return { ok: false, code: "DESKTOP_INVALID_SENDER", message: "flush reply sender mismatch" };
+      }
+      pendingFlushRequests.delete(requestId);
+      pending.resolve({
+        ok: Boolean(payload.ok),
+        dirty: Boolean(payload.dirty),
+        saved: Boolean(payload.saved),
+        error: typeof payload.error === "string" ? payload.error : undefined,
+      });
+      return { ok: true };
+    });
+
+    handleGuarded("desktop:recent:list", async () => stateStore.listRecentProjects());
+
+    handleGuarded("desktop:recent:record", async (payload) => {
+      const valid = validateRecentRecordRequest(payload);
+      if (!valid.ok) return valid;
+      return stateStore.recordRecentProject(valid);
+    });
+
+    handleGuarded("desktop:quit:request", async (payload) => {
+      const intent = payload && typeof payload.intent === "string" ? payload.intent : "";
+      if (intent !== "cancelAndExit" && intent !== "forceExit") {
+        return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "unsupported quit intent" };
+      }
+      return await requestAppExit({
+        source: "quit-ipc",
+        cancelActive: true,
+        force: intent === "forceExit",
+      });
+    });
+  };
+
+  const createMainWindow = async () => {
+    const started = await serviceHost.start();
+    if (!started.ok) {
+      dialog.showErrorBox(
+        "Personal AI Organization 启动失败",
+        `${started.message || "本地服务启动失败"}\n（错误码：${started.code || "DESKTOP_SERVICE_UNAVAILABLE"}）`,
+      );
+      app.quit();
+      return;
+    }
+
+    serviceOrigin = new URL(started.localUrl).origin;
+    const savedBounds = stateStore.getWindowBounds();
+
+    mainWindow = new BrowserWindow({
+      width: Math.max(390, savedBounds.width || 1440),
+      height: Math.max(600, savedBounds.height || 900),
+      minWidth: 390,
+      minHeight: 600,
+      title: "Personal AI Organization",
+      show: true,
+      webPreferences: {
+        preload: path.join(__dirname, "preload.cjs"),
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        webSecurity: true,
+      },
+    });
+
+    mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    mainWindow.webContents.on("will-attach-webview", (event) => {
+      event.preventDefault();
+    });
+    mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
+      if (!isAllowedNavigationUrl(targetUrl, serviceOrigin)) {
+        event.preventDefault();
+      }
+    });
+
+    mainWindow.on("resize", () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        const b = mainWindow.getBounds();
+        stateStore.saveWindowBounds(b);
+      }
+    });
+
+    mainWindow.on("close", (event) => {
+      if (quittingConfirmed) return;
+      event.preventDefault();
+      void requestAppExit({ source: "window-close" });
+    });
+
+    await mainWindow.loadURL(started.localUrl);
+  };
+
+  app.whenReady().then(async () => {
+    registerIpcHandlers();
+    await createMainWindow();
+  });
+
+  app.on("before-quit", (event) => {
+    if (quittingConfirmed) return;
+    if (serviceHost.child || serviceHost.status === "failed" || (mainWindow && !mainWindow.isDestroyed())) {
+      event.preventDefault();
+      void requestAppExit({ source: "before-quit" });
+    }
+  });
+
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") {
+      app.quit();
+    }
+  });
+}
+
+if (process.versions && process.versions.electron) {
+  startDesktopApp();
+}
+
+module.exports = {
+  isAllowedNavigationUrl,
+  validateIpcSender,
+  validatePickDirectoryRequest,
+  validateDraftReadRequest,
+  validateDraftWriteRequest,
+  validateDraftScope,
+  validateRecentRecordRequest,
+};

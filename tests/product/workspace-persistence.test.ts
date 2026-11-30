@@ -356,3 +356,54 @@ test("persists agent sessions, requests, message source provenance, and incomple
 
 void 0;
 
+test("persists member backend, provider, model, effort, configVersion across reopen and updates fingerprint", () => {
+  const root = testRoot();
+  try {
+    const store = WorkspaceStore.initialize(root, "Member Config Persist", [
+      {
+        name: "DSHImpl",
+        kind: "implementation",
+        agentConfig: "deepseek-harness",
+        backend: "deepseek-harness",
+        provider: "deepseek-official",
+        model: "deepseek-v4-flash",
+        effort: "medium",
+      },
+    ]);
+    const role = store.listRoles()[0];
+    assert.equal(role.backend, "deepseek-harness");
+    assert.equal(role.provider, "deepseek-official");
+    assert.equal(role.model, "deepseek-v4-flash");
+    assert.equal(role.effort, "medium");
+    assert.equal(role.configVersion, 1);
+
+    const updated = store.updateRoleConfig(role.id, {
+      backend: "deepseek-harness",
+      provider: "deepseek-official",
+      model: "deepseek-v4",
+      effort: "high",
+    });
+    assert.equal(updated.configVersion, 2);
+    assert.equal(updated.model, "deepseek-v4");
+    assert.equal(updated.effort, "high");
+    store.close();
+
+    const reopened = WorkspaceStore.open(root);
+    try {
+      const loaded = reopened.getRole(role.id);
+      assert.equal(loaded?.backend, "deepseek-harness");
+      assert.equal(loaded?.model, "deepseek-v4");
+      assert.equal(loaded?.effort, "high");
+      assert.equal(loaded?.configVersion, 2);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    } catch {
+      /* scratch */
+    }
+  }
+});
+

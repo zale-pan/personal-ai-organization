@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ChildProcess, execFile, spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { acquireWriteLease, releaseWriteLease, type WriteLeaseRecord } from "../workspace/write-lease.ts";
@@ -29,15 +30,22 @@ import {
   CODEX_INTERRUPT_WAIT_MS,
   DEFAULT_CODEX_REQUEST_TIMEOUT_MS,
   DEFAULT_CODEX_TURN_TIMEOUT_MS,
+  extractThreadPathFromThreadReadResponse,
+  extractTurnActualEfforts,
   isPlainObject,
+  isTrustedOfficialThreadRecordPath,
   JsonRpcLineParser,
   mapTurnCompletionStatus,
   MAX_CODEX_REQUEST_TIMEOUT_MS,
   MAX_CODEX_TURN_TIMEOUT_MS,
   parseCliVersion,
+  parseCodexRolloutTurnEffort,
   parseServerApprovalRequest,
+  pathIsInsideOrEqual,
+  type CodexDiscoveredModel,
   validateGetAccountResponse,
   validateInitializeResponse,
+  validateModelListResponse,
   validateThreadPolicyResponse,
   validateTurnStartResponse,
   type ClassifiedRpcFrame,
@@ -83,6 +91,7 @@ export interface CodexStatus {
   checkedAt: string | null;
   reason: string | null;
   running: boolean;
+  discoveredModels?: CodexDiscoveredModel[];
 }
 
 export interface CodexBackend extends InternalCommandPreparableBackend {
@@ -504,17 +513,24 @@ export function createCodexBackend(
         const acctRaw = await client.request("account/read", {}, options.requestTimeoutMs);
         const account = validateGetAccountResponse(acctRaw);
 
+        let discoveredModels: CodexDiscoveredModel[] = [];
+        if (account.authenticated) {
+          const modelListRaw = await client.request("model/list", {}, options.requestTimeoutMs);
+          discoveredModels = validateModelListResponse(modelListRaw);
+        }
+
         await client.terminateAndConfirm(100);
         lastStatus = {
           backend: CODEX_BACKEND_ID,
           backendVersion: CODEX_BACKEND_VERSION,
           cliVersion,
-          model: options.model,
+          model: discoveredModels[0]?.id ?? options.model,
           executableConfigured: true,
           status: account.authenticated ? "ready" : "auth_required",
           checkedAt,
           reason: account.authenticated ? null : "Codex account authentication required",
           running: hasActiveCodexJob(),
+          discoveredModels,
         };
         return this.getStatus();
       } catch (err) {
@@ -531,6 +547,7 @@ export function createCodexBackend(
           checkedAt,
           reason: err instanceof Error ? err.message : String(err),
           running: hasActiveCodexJob(),
+          discoveredModels: [],
         };
         return this.getStatus();
       } finally {
@@ -542,8 +559,13 @@ export function createCodexBackend(
 
     async submitApprovalDecision(approval: AgentApprovalRecord): Promise<{ delivered: boolean; reason?: string }> {
       const controller = activeTurnsByRunId.get(approval.runId);
-      if (!controller || controller.attempt !== approval.attempt) {
-        return { delivered: false, reason: "backing turn is no longer active in this service instance" };
+      if (
+        !controller ||
+        controller.attempt !== approval.attempt ||
+        controller.jobId !== approval.jobId ||
+        controller.sessionId !== approval.sessionId
+      ) {
+        return { delivered: false, reason: "backing turn is no longer active or identity mismatched" };
       }
       const responder = controller.approvalResponders.get(approval.id);
       if (!responder || !approval.decision) {
@@ -613,7 +635,7 @@ export function createCodexBackend(
         await releaseWriteLease(workspace, leaseToRelease).catch(() => undefined);
       };
 
-      if (roleKind === "implementation") {
+      if (request.effectivePolicy.sandboxPolicyType === "workspaceWrite") {
         try {
           heldLease = await acquireWriteLease(workspace, {
             candidateId: request.candidateId,
@@ -747,6 +769,7 @@ export function createCodexBackend(
 
       let boundThreadId: string;
       let resolvedModel: string;
+      let boundThreadPath: string | null = null;
       try {
         const validatedThread = validateThreadPolicyResponse(threadResultRaw, {
           cwd: candidateSourcePath,
@@ -756,6 +779,7 @@ export function createCodexBackend(
         });
         boundThreadId = validatedThread.threadId;
         resolvedModel = validatedThread.model;
+        boundThreadPath = validatedThread.threadPath ?? null;
       } catch (err) {
         return await failPreTurn(`provider policy check rejected: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -770,7 +794,13 @@ export function createCodexBackend(
             backend: CODEX_BACKEND_ID,
             backendVersion: CODEX_BACKEND_VERSION,
             threadId: boundThreadId,
+            provider: request.provider,
             model: resolvedModel,
+            effort: request.effort,
+            memberConfigVersion: request.memberConfigVersion,
+            memberConfigFingerprint: request.memberConfigFingerprint,
+            purpose: request.purpose,
+            visibility: request.visibility,
             effectivePolicy: request.effectivePolicy,
           });
 
@@ -798,6 +828,7 @@ export function createCodexBackend(
 
       const deltaBuffers = new Map<string, string>();
       const persistedItems = new Set<string>();
+      const fileChangeItems = new Map<string, unknown[]>();
       const approvalResponders = new Map<string, (decision: CodexApprovalDecision) => void>();
 
       const controller: ActiveTurnController = {
@@ -829,6 +860,7 @@ export function createCodexBackend(
           roleId: request.roleId,
           author: roleAuthor,
           body: text,
+          audience: request.visibility,
           sessionId: activeSession.id,
           turnId: boundTurnId,
           itemId,
@@ -857,6 +889,23 @@ export function createCodexBackend(
         }
       };
 
+      const discoveredModelEntry = lastStatus.discoveredModels?.find((m) => m.id === resolvedModel);
+      const allowedModelEfforts =
+        discoveredModelEntry && discoveredModelEntry.efforts.length > 0
+          ? new Set(discoveredModelEntry.efforts)
+          : undefined;
+      const observedTurnEfforts = new Set<string>();
+      let sawInvalidRpcEffort = false;
+      const recordTurnEffort = (payload: unknown) => {
+        const res = extractTurnActualEfforts(payload, allowedModelEfforts);
+        for (const eff of res.efforts) {
+          observedTurnEfforts.add(eff);
+        }
+        if (res.invalid) {
+          sawInvalidRpcEffort = true;
+        }
+      };
+
       const originalOnNotification = (method: string, params: Record<string, unknown>) => {
         if (params.threadId !== boundThreadId) {
           // Reject cross-thread / foreign notifications strictly.
@@ -871,6 +920,9 @@ export function createCodexBackend(
                 : "";
           if (boundTurnId && (!eventTurnId || eventTurnId === boundTurnId)) {
             markTurnStarted();
+            if (eventTurnId && eventTurnId === boundTurnId) {
+              recordTurnEffort(params);
+            }
           }
           return;
         }
@@ -878,6 +930,14 @@ export function createCodexBackend(
           const tId = typeof params.turnId === "string" ? params.turnId : "";
           if (boundTurnId && tId === boundTurnId) {
             markTurnStarted();
+            if (
+              isPlainObject(params.item) &&
+              params.item.type === "fileChange" &&
+              typeof params.item.id === "string" &&
+              Array.isArray(params.item.changes)
+            ) {
+              fileChangeItems.set(params.item.id, params.item.changes);
+            }
           }
           return;
         }
@@ -907,6 +967,7 @@ export function createCodexBackend(
           const mapped = mapTurnCompletionStatus(params, boundThreadId, boundTurnId);
           if (mapped.matched) {
             markTurnStarted();
+            recordTurnEffort(params);
             turnCompletedResult = { state: mapped.state, errorMessage: mapped.errorMessage };
             triggerWake();
           }
@@ -933,6 +994,10 @@ export function createCodexBackend(
           return;
         }
         markTurnStarted();
+        let detail = parsed.detail;
+        if (parsed.kind === "file" && !Array.isArray(detail.changes) && fileChangeItems.has(parsed.itemId)) {
+          detail = { ...detail, itemChanges: fileChangeItems.get(parsed.itemId) };
+        }
         const approval = providerStore.createApproval({
           roleId: request.roleId,
           sessionId: activeSession.id,
@@ -944,7 +1009,7 @@ export function createCodexBackend(
           runId: context.runId,
           providerRequestId: reqId,
           kind: parsed.kind,
-          payload: parsed.detail,
+          payload: detail,
         });
         approvalResponders.set(approval.id, (decision) => {
           const reply = buildApprovalRpcResult(parsed!.kind, decision);
@@ -969,6 +1034,7 @@ export function createCodexBackend(
               prompt: request.prompt,
               cwd: candidateSourcePath,
               model: request.model,
+              effort: request.effort,
               policy: request.effectivePolicy,
             }),
             options.requestTimeoutMs,
@@ -977,6 +1043,7 @@ export function createCodexBackend(
                 const syncTurn = validateTurnStartResponse(syncRaw);
                 turnStartReceiptReceived = true;
                 boundTurnId = syncTurn.turnId;
+                recordTurnEffort(syncRaw);
                 providerStore.recordAttemptTurnId(context.jobId, context.attempt, boundTurnId);
               } catch {
                 /* validated after await */
@@ -984,6 +1051,7 @@ export function createCodexBackend(
             },
           );
           const startedTurn = validateTurnStartResponse(turnStartRaw);
+          recordTurnEffort(turnStartRaw);
           if (!turnStartReceiptReceived) {
             turnStartReceiptReceived = true;
             boundTurnId = startedTurn.turnId;
@@ -1062,6 +1130,19 @@ export function createCodexBackend(
             }
           }
 
+          if (!boundThreadPath && observedTurnEfforts.size === 0 && boundTurnId && !client.isClosed) {
+            try {
+              const readRaw = await client.request(
+                "thread/read",
+                { threadId: boundThreadId, includeTurns: false },
+                Math.min(2_000, options.requestTimeoutMs),
+              );
+              boundThreadPath = extractThreadPathFromThreadReadResponse(readRaw, boundThreadId);
+            } catch {
+              /* optional read-only fallback */
+            }
+          }
+
           const closedCleanly = await client.terminateAndConfirm(200);
           if (turnCompletedResult.state === "cancelled" && !closedCleanly) {
             return {
@@ -1099,10 +1180,154 @@ export function createCodexBackend(
         }
       };
 
+      const resolveTurnActualEffort = (turnCompleted: boolean): {
+        actualEffort: string | null;
+        source: string;
+        evidenceLevel: string;
+        status: string;
+        trustedRolloutPath: string | null;
+        reason: string | null;
+      } => {
+        if (!request.effort || !request.effort.trim()) {
+          return {
+            actualEffort: null,
+            source: "none",
+            evidenceLevel: "none",
+            status: "no_effort_requested",
+            trustedRolloutPath: null,
+            reason: "no effort requested",
+          };
+        }
+
+        if (sawInvalidRpcEffort || observedTurnEfforts.size > 1) {
+          return {
+            actualEffort: "unknown",
+            source: "rpc_turn_receipt",
+            evidenceLevel: "none",
+            status: sawInvalidRpcEffort ? "invalid" : "conflict",
+            trustedRolloutPath: null,
+            reason: sawInvalidRpcEffort
+              ? "invalid effort value in RPC turn receipt"
+              : "conflicting effort values in RPC turn receipts",
+          };
+        }
+
+        const rpcEffort = observedTurnEfforts.size === 1 ? Array.from(observedTurnEfforts)[0]! : null;
+        let rolloutResult: ReturnType<typeof parseCodexRolloutTurnEffort> | null = null;
+        let trustedRolloutPath: string | null = null;
+        let rolloutReadError: string | null = null;
+
+        if (turnCompleted && boundTurnId && boundThreadPath) {
+          const codexHome = process.env.CODEX_HOME?.trim() || join(homedir(), ".codex");
+          if (!isTrustedOfficialThreadRecordPath(boundThreadPath, codexHome)) {
+            rolloutReadError = "untrusted_thread_record_path";
+          } else {
+            try {
+              const realHome = realpathSync(codexHome);
+              const realTarget = realpathSync(boundThreadPath);
+              if (!pathIsInsideOrEqual(realTarget, realHome)) {
+                rolloutReadError = "untrusted_thread_record_symlink";
+              } else {
+                trustedRolloutPath = realTarget;
+                const content = readFileSync(realTarget, "utf8");
+                rolloutResult = parseCodexRolloutTurnEffort(content, {
+                  threadId: boundThreadId,
+                  turnId: boundTurnId,
+                  model: resolvedModel,
+                  cwd: candidateSourcePath,
+                  allowedEfforts: allowedModelEfforts,
+                });
+              }
+            } catch (err) {
+              rolloutReadError = err instanceof Error ? err.message : String(err);
+            }
+          }
+        }
+
+        if (rolloutResult?.status === "conflict") {
+          return {
+            actualEffort: request.effort ? "unknown" : null,
+            source: "codex_local_runtime_rollout",
+            evidenceLevel: "none",
+            status: "conflict",
+            trustedRolloutPath,
+            reason: rolloutResult.reason,
+          };
+        }
+
+        if (rpcEffort) {
+          if (rolloutResult?.status === "matched" && rolloutResult.effort !== rpcEffort) {
+            return {
+              actualEffort: request.effort ? "unknown" : null,
+              source: "rpc_and_rollout",
+              evidenceLevel: "none",
+              status: "conflict",
+              trustedRolloutPath,
+              reason: `RPC effort '${rpcEffort}' conflicts with rollout effort '${rolloutResult.effort}'`,
+            };
+          }
+          return {
+            actualEffort: rpcEffort,
+            source: "rpc_turn_receipt",
+            evidenceLevel: "rpc_turn_receipt",
+            status: "matched",
+            trustedRolloutPath,
+            reason: null,
+          };
+        }
+
+        if (rolloutResult?.status === "matched") {
+          return {
+            actualEffort: rolloutResult.effort,
+            source: "codex_local_runtime_rollout",
+            evidenceLevel: "local_runtime_effective",
+            status: "matched",
+            trustedRolloutPath,
+            reason: null,
+          };
+        }
+
+        return {
+          actualEffort: request.effort ? "unknown" : null,
+          source: boundThreadPath ? "codex_local_runtime_rollout" : "none",
+          evidenceLevel: "none",
+          status: rolloutResult?.status ?? (rolloutReadError ? "unreadable_or_untrusted" : "missing"),
+          trustedRolloutPath,
+          reason: rolloutResult?.reason ?? rolloutReadError ?? "no verified effort evidence for bound turn",
+        };
+      };
+
       const finished: Promise<BackendResult> = executeTurn().then(async (res) => {
         activeTurnsByRunId.delete(context.runId);
         activeClients.delete(client);
         approvalResponders.clear();
+        const effortResolution = resolveTurnActualEffort(turnCompletedResult !== null);
+        if (context.artifactRoot) {
+          try {
+            mkdirSync(context.artifactRoot, { recursive: true });
+            writeFileSync(
+              join(context.artifactRoot, "effort-evidence.json"),
+              JSON.stringify(
+                {
+                  threadId: boundThreadId,
+                  turnId: boundTurnId,
+                  requestedEffort: request.effort ?? null,
+                  actualEffort: effortResolution.actualEffort,
+                  evidenceLevel: effortResolution.evidenceLevel,
+                  source: effortResolution.source,
+                  status: effortResolution.status,
+                  rolloutPath: effortResolution.trustedRolloutPath,
+                  reason: effortResolution.reason,
+                },
+                null,
+                2,
+              ),
+              "utf8",
+            );
+          } catch {
+            /* non-fatal artifact write */
+          }
+        }
         providerStore.recordAttemptTerminal({
           jobId: context.jobId,
           attempt: context.attempt,
@@ -1110,6 +1335,9 @@ export function createCodexBackend(
           resultMessageId: lastMessageId,
           lastItemId,
           unknownReason: res.state === "interrupted_unknown" ? res.endReason : null,
+          actualProvider: request.provider ?? "openai",
+          actualModel: resolvedModel || "unknown",
+          actualEffort: effortResolution.actualEffort,
         });
         if (res.state !== "interrupted_unknown") {
           await releaseLeaseSafe();

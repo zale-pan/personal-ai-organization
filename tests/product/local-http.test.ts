@@ -593,3 +593,476 @@ test("round summary HTTP endpoint is read-only, authenticated, and preserves cor
 
 
 
+
+
+test("P4-T01 HTTP: POST /api/tasks dependsOnTaskIds, graph depends_on edges, replay compatibility, and validation", async () => {
+  const wsPath = mkdtempSync(join(resolve(process.env.PA_TEST_ROOT ?? "."), "http-p4-t01-"));
+  const store = WorkspaceStore.initialize(wsPath, "P4 HTTP");
+  const server = await startServer({ store }, { token: "p4-http-token" });
+  const auth = { "x-pa-token": "p4-http-token", "content-type": "application/json", origin: server.url };
+  try {
+    const initState = (await (await fetch(`${server.url}/api/state`, { headers: auth })).json()) as {
+      workspaceBinding: Record<string, unknown>;
+      graph: { nodes: unknown[]; edges: unknown[]; revision: string };
+    };
+    const create = async (title: string, requestId: string, dependsOnTaskIds?: string[]) => {
+      const body: Record<string, unknown> = { title, requestId, workspaceBinding: initState.workspaceBinding };
+      if (dependsOnTaskIds !== undefined) body.dependsOnTaskIds = dependsOnTaskIds;
+      const res = await fetch(`${server.url}/api/tasks`, { method: "POST", headers: auth, body: JSON.stringify(body) });
+      return { status: res.status, json: (await res.json()) as { id?: string; error?: string } };
+    };
+    const a = await create("A", "http-req-a");
+    assert.equal(a.status, 201);
+    const aReplay = await create("A", "http-req-a", []);
+    assert.equal(aReplay.status, 201);
+    assert.equal(aReplay.json.id, a.json.id);
+
+    const b = await create("B", "http-req-b", [a.json.id!]);
+    const c = await create("C", "http-req-c", [a.json.id!]);
+    const d = await create("D", "http-req-d", [b.json.id!, c.json.id!]);
+    const e = await create("E", "http-req-e");
+    assert.equal(b.status, 201);
+    assert.equal(c.status, 201);
+    assert.equal(d.status, 201);
+    assert.equal(e.status, 201);
+
+    const state1 = (await (await fetch(`${server.url}/api/state`, { headers: auth })).json()) as {
+      graph: { nodes: Array<{ id: string; label: string; kind: string }>; edges: Array<{ from: string; to: string; kind: string }>; revision: string };
+    };
+    const alias: Record<string, string> = {
+      [a.json.id!]: "A",
+      [b.json.id!]: "B",
+      [c.json.id!]: "C",
+      [d.json.id!]: "D",
+      [e.json.id!]: "E",
+    };
+    assert.deepEqual(
+      state1.graph.edges.filter((ed) => ed.kind === "depends_on").map((ed) => `${alias[ed.from]}>${alias[ed.to]}`).sort(),
+      ["A>B", "A>C", "B>D", "C>D"],
+    );
+    assert.notEqual(state1.graph.revision, initState.graph.revision);
+
+    // Reject duplicate, missing, and conflicting replay without mutating graph
+    assert.equal((await create("Dup", "http-req-dup", [a.json.id!, a.json.id!])).status, 400);
+    assert.equal((await create("Miss", "http-req-miss", ["missing-task-id"])).status, 400);
+    assert.ok((await create("A", "http-req-a", [b.json.id!])).status >= 400);
+
+    const state2 = (await (await fetch(`${server.url}/api/state`, { headers: auth })).json()) as {
+      graph: { nodes: unknown[]; edges: unknown[]; revision: string };
+    };
+    assert.deepEqual(state2.graph.nodes, state1.graph.nodes);
+    assert.deepEqual(state2.graph.edges, state1.graph.edges);
+  } finally {
+    await server.close();
+    try {
+      store.close();
+    } catch {
+      /* closed */
+    }
+    try {
+      rmSync(wsPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      /* scratch */
+    }
+  }
+});
+
+
+test("FLOW-F02: LocalRunner.close waits for terminal persistence before returning, supports repeated close, and errors on timeout", async () => {
+  const { existsSync } = await import("node:fs");
+  const { LocalRunner } = await import("../../packages/execution/local-runner.ts");
+  const { RunStore } = await import("../../packages/execution/run-store.ts");
+  const wsPath = mkdtempSync(join(resolve(process.env.PA_TEST_ROOT ?? "."), "runner-close-"));
+  const store = WorkspaceStore.initialize(wsPath, "Runner Close");
+  try {
+    const task = store.createDraftTask("T-Close", "req-t-close");
+    const round = store.createDraftRound(task.id, "round-001", "req-r-close");
+    const runStore = new RunStore(store);
+    const runner = new LocalRunner(store, runStore, { extraEnv: { PA_DIAGNOSTIC_DELAY_MS: "1500" } });
+    const run = runStore.create({
+      taskId: task.id,
+      roundId: round.id,
+      backend: "local-diagnostic",
+      requestId: "req-run-close-1",
+    });
+    runner.start(run);
+    await assert.rejects(() => runner.close(1), /timed out/i);
+    // Materials remain intact after timeout error; subsequent close with sufficient timeout settles cleanly
+    await runner.close(5_000);
+    await runner.close(5_000);
+    const finalRun = runStore.get(run.id);
+    assert.ok(["cancelled", "succeeded", "failed", "timed_out", "interrupted_unknown"].includes(finalRun.state));
+    assert.equal(runner.hasActive(run.id), false);
+    assert.equal(existsSync(join(store.dataPath, "runs", run.id, "result.json")), true);
+    assert.equal(existsSync(join(store.dataPath, "runs", run.id, "stdout.bin")), true);
+  } finally {
+    try { store.close(); } catch { /* closed */ }
+    try { rmSync(wsPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* scratch */ }
+  }
+});
+
+test("FLOW-F03 & FLOW-F04 HTTP: summary detail invalidation on tamper/missing, v2 recovery, and viewer-scoped privacy", async () => {
+  const { unlinkSync, writeFileSync } = await import("node:fs");
+  const { RoundSummaryStore } = await import("../../packages/memory/round-summary.ts");
+  const wsPath = mkdtempSync(join(resolve(process.env.PA_TEST_ROOT ?? "."), "http-f03-f04-"));
+  const store = WorkspaceStore.initialize(wsPath, "HTTP F03 F04", [
+    { id: "impl", name: "Impl", kind: "implementation" },
+    { id: "review", name: "Review", kind: "review" },
+    { id: "outsider", name: "Outsider", kind: "review" },
+  ]);
+  const task = store.createDraftTask("T-Flow", "req-t-flow");
+  const rTamper = store.createDraftRound(task.id, "round-tamper", "req-r-tamper");
+  const rMissing = store.createDraftRound(task.id, "round-missing", "req-r-missing");
+  const rPriv = store.createDraftRound(task.id, "round-priv", "req-r-priv");
+
+  store.db.prepare(
+    "INSERT INTO collaboration_plans (plan_id, version, project_id, revision, request_id, task_id, round_id, candidate_id, title, body, paths_json, inputs_json, acceptance_json, budget_json, visibility_json, state, fingerprint, created_at, updated_at) " +
+    "VALUES (?, 1, ?, 1, ?, ?, ?, ?, ?, ?, '[]', '[]', '[]', '{}', ?, 'approved', 'fp-priv', datetime('now'), datetime('now'))",
+  ).run("plan-priv-http", store.projectId, "req-plan-priv", task.id, rPriv.id, "cand-http-1", "Private Plan", "Secret", JSON.stringify(["impl", "review"]));
+
+  const summaryStore = new RoundSummaryStore(store);
+  const wTamper = summaryStore.writeSummary({
+    projectId: store.projectId,
+    taskId: task.id,
+    roundId: rTamper.id,
+    operationId: "op-http-tamper",
+    expectedVersion: 0,
+    summary: {
+      result: "verified",
+      changes: "initial",
+      validation: "ok",
+      importantDefects: "none",
+      remaining: "none",
+      limitations: "none",
+    },
+  });
+  const wMissing = summaryStore.writeSummary({
+    projectId: store.projectId,
+    taskId: task.id,
+    roundId: rMissing.id,
+    operationId: "op-http-missing",
+    expectedVersion: 0,
+    summary: {
+      result: "verified",
+      changes: "initial",
+      validation: "ok",
+      importantDefects: "none",
+      remaining: "none",
+      limitations: "none",
+    },
+  });
+  summaryStore.writeSummary({
+    projectId: store.projectId,
+    taskId: task.id,
+    roundId: rPriv.id,
+    operationId: "op-http-priv",
+    expectedVersion: 0,
+    summary: {
+      result: "failed",
+      changes: "secret-changes",
+      validation: "secret-fail",
+      importantDefects: "secret-defect",
+      remaining: "secret-fix",
+      limitations: "none",
+    },
+  });
+
+  const server = await startServer({ store }, { token: "f03-f04-token" });
+  const auth = { "x-pa-token": "f03-f04-token" };
+  try {
+    // 1. FLOW-F04: owner and review allowed; outsider gets 403 on summary AND zero leaked metadata in /api/state
+    const ownerSummary = await fetch(`${server.url}/api/rounds/${rPriv.id}/summary`, { headers: auth });
+    assert.equal(ownerSummary.status, 200);
+    const reviewSummary = await fetch(`${server.url}/api/rounds/${rPriv.id}/summary?roleId=review`, { headers: auth });
+    assert.equal(reviewSummary.status, 200);
+    const outsiderSummary = await fetch(`${server.url}/api/rounds/${rPriv.id}/summary?roleId=outsider`, { headers: auth });
+    assert.equal(outsiderSummary.status, 403);
+
+    const outsiderState = (await (await fetch(`${server.url}/api/state?roleId=outsider`, { headers: auth })).json()) as {
+      graph: { roundDetails: Record<string, { verdict: string; summaryRef: { available: boolean; status: string; version: number | null; result: string | null; contentHash: string | null }; evidenceRefs: unknown[] }> };
+    };
+    const privDetail = outsiderState.graph.roundDetails[rPriv.id]!;
+    assert.equal(privDetail.summaryRef.available, false);
+    assert.equal(privDetail.summaryRef.status, "unauthorized");
+    assert.equal(privDetail.summaryRef.version, null);
+    assert.equal(privDetail.summaryRef.result, null);
+    assert.equal(privDetail.summaryRef.contentHash, null);
+    assert.equal(privDetail.verdict, "unknown");
+    assert.deepEqual(privDetail.evidenceRefs, []);
+
+    // 2. FLOW-F03: tamper on disk is NOT detected until detail read, then invalidates graph + revision
+    writeFileSync(join(store.root, wTamper.locator.path), "# tampered\n", "utf8");
+    const stateBefore = (await (await fetch(`${server.url}/api/state`, { headers: auth })).json()) as {
+      graph: { revision: string; roundDetails: Record<string, { verdict: string; summaryRef: { available: boolean; status: string; verifiedBody?: boolean; version: number | null } }> };
+    };
+    assert.equal(stateBefore.graph.roundDetails[rTamper.id]?.summaryRef.status, "available");
+    assert.equal(stateBefore.graph.roundDetails[rTamper.id]?.summaryRef.verifiedBody, false);
+
+    const tamperDetailRes = await fetch(`${server.url}/api/rounds/${rTamper.id}/summary`, { headers: auth });
+    assert.equal(tamperDetailRes.status, 409);
+
+    const stateAfterTamper = (await (await fetch(`${server.url}/api/state`, { headers: auth })).json()) as {
+      graph: { revision: string; roundDetails: Record<string, { verdict: string; summaryRef: { available: boolean; status: string; result: string | null } }> };
+    };
+    assert.notEqual(stateAfterTamper.graph.revision, stateBefore.graph.revision);
+    assert.equal(stateAfterTamper.graph.roundDetails[rTamper.id]?.summaryRef.available, false);
+    assert.equal(stateAfterTamper.graph.roundDetails[rTamper.id]?.summaryRef.status, "tampered");
+    assert.equal(stateAfterTamper.graph.roundDetails[rTamper.id]?.summaryRef.result, null);
+    assert.equal(stateAfterTamper.graph.roundDetails[rTamper.id]?.verdict, "unknown");
+
+    // 3. FLOW-F03: missing file on disk -> detail rejects, /api/state reflects missing
+    unlinkSync(join(store.root, wMissing.locator.path));
+    const missingDetailRes = await fetch(`${server.url}/api/rounds/${rMissing.id}/summary`, { headers: auth });
+    assert.equal(missingDetailRes.status, 409);
+    const stateAfterMissing = (await (await fetch(`${server.url}/api/state`, { headers: auth })).json()) as {
+      graph: { revision: string; roundDetails: Record<string, { verdict: string; summaryRef: { available: boolean; status: string } }> };
+    };
+    assert.equal(stateAfterMissing.graph.roundDetails[rMissing.id]?.summaryRef.available, false);
+    assert.equal(stateAfterMissing.graph.roundDetails[rMissing.id]?.summaryRef.status, "missing");
+    assert.equal(stateAfterMissing.graph.roundDetails[rMissing.id]?.verdict, "unknown");
+
+    // 4. Restoring v1 file and writing v2 of rTamper invalidates v1 failure and restores available v2
+    writeFileSync(join(store.root, wTamper.locator.path), wTamper.markdown, "utf8");
+    summaryStore.writeSummary({
+      projectId: store.projectId,
+      taskId: task.id,
+      roundId: rTamper.id,
+      operationId: "op-http-tamper-v2",
+      expectedVersion: wTamper.locator.version,
+      summary: {
+        result: "verified",
+        changes: "fixed v2",
+        validation: "ok v2",
+        importantDefects: "none",
+        remaining: "none",
+        limitations: "none",
+      },
+    });
+    const stateAfterV2 = (await (await fetch(`${server.url}/api/state`, { headers: auth })).json()) as {
+      graph: { revision: string; roundDetails: Record<string, { verdict: string; summaryRef: { available: boolean; status: string; version: number | null } }> };
+    };
+    assert.notEqual(stateAfterV2.graph.revision, stateAfterTamper.graph.revision);
+    assert.equal(stateAfterV2.graph.roundDetails[rTamper.id]?.summaryRef.available, true);
+    assert.equal(stateAfterV2.graph.roundDetails[rTamper.id]?.summaryRef.version, 2);
+    const v2DetailRes = await fetch(`${server.url}/api/rounds/${rTamper.id}/summary`, { headers: auth });
+    assert.equal(v2DetailRes.status, 200);
+  } finally {
+    await server.close();
+    try { store.close(); } catch { /* closed */ }
+    try { rmSync(wsPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* scratch */ }
+  }
+});
+
+test("FLOW-F03 round-004: observed summary failures persist across full server/store reopen, clear on repair/v2, isolate across projects, and never write on read-only restore", async () => {
+  const { createHash } = await import("node:crypto");
+  const { readFileSync, unlinkSync, writeFileSync } = await import("node:fs");
+  const { RoundSummaryStore } = await import("../../packages/memory/round-summary.ts");
+  const { createBackup } = await import("../../packages/memory/workspace-backup.ts");
+  const { restoreBackup } = await import("../../packages/memory/workspace-restore.ts");
+
+  const baseRoot = resolve(process.env.PA_TEST_ROOT ?? ".");
+  const wsPath = mkdtempSync(join(baseRoot, "http-f03-reopen-a-"));
+  const wsPathOther = mkdtempSync(join(baseRoot, "http-f03-reopen-b-"));
+  const backupDest = mkdtempSync(join(baseRoot, "http-f03-backup-"));
+  const restoreTarget = join(baseRoot, `http-f03-restore-${Date.now()}`);
+  const auth = { "x-pa-token": "f03-reopen-token" };
+
+  try {
+    // Seed workspace A with 3 rounds: tampered, missing, identity-mismatch
+    const storeA = WorkspaceStore.initialize(wsPath, "Reopen A");
+    const taskA = storeA.createDraftTask("T-Reopen", "req-t-reopen");
+    const rTamper = storeA.createDraftRound(taskA.id, "r-tamper", "req-r-tamper-4");
+    const rMissing = storeA.createDraftRound(taskA.id, "r-missing", "req-r-missing-4");
+    const rIdentity = storeA.createDraftRound(taskA.id, "r-identity", "req-r-identity-4");
+
+    const sumA = new RoundSummaryStore(storeA);
+    const wTamper = sumA.writeSummary({
+      projectId: storeA.projectId,
+      taskId: taskA.id,
+      roundId: rTamper.id,
+      operationId: "op-r4-tamper",
+      expectedVersion: 0,
+      summary: { result: "verified", changes: "orig", validation: "ok", importantDefects: "none", remaining: "none", limitations: "none" },
+    });
+    const wMissing = sumA.writeSummary({
+      projectId: storeA.projectId,
+      taskId: taskA.id,
+      roundId: rMissing.id,
+      operationId: "op-r4-missing",
+      expectedVersion: 0,
+      summary: { result: "verified", changes: "orig", validation: "ok", importantDefects: "none", remaining: "none", limitations: "none" },
+    });
+    const wIdentity = sumA.writeSummary({
+      projectId: storeA.projectId,
+      taskId: taskA.id,
+      roundId: rIdentity.id,
+      operationId: "op-r4-identity",
+      expectedVersion: 0,
+      summary: { result: "verified", changes: "orig", validation: "ok", importantDefects: "none", remaining: "none", limitations: "none" },
+    });
+
+    // Create a clean backup before tampering so we can test restored-read-only later
+    const backup = await createBackup(storeA, {
+      projectId: storeA.projectId,
+      operationId: "op-r4-backup",
+      destinationRoot: backupDest,
+      includeProjectPaths: [],
+    });
+
+    // Tamper rTamper body, delete rMissing body, and corrupt rIdentity markdown+locator hash so identity check fails
+    writeFileSync(join(storeA.root, wTamper.locator.path), "# tampered-r4\n", "utf8");
+    unlinkSync(join(storeA.root, wMissing.locator.path));
+    const wrongMd = wIdentity.markdown.replace(`- taskId: \`${taskA.id}\``, "- taskId: `wrong-task-id`");
+    const wrongHash = createHash("sha256").update(wrongMd, "utf8").digest("hex");
+    writeFileSync(join(storeA.root, wIdentity.locator.path), wrongMd, "utf8");
+    const updatedLoc = { ...wIdentity.locator, contentHash: wrongHash };
+    storeA.db
+      .prepare("UPDATE requests SET fingerprint = ?, result = ? WHERE key = ?")
+      .run(wrongHash, JSON.stringify(updatedLoc), `__pa_internal__:summary:current:${rIdentity.id}`);
+
+    // Session 1: observe all 3 failures via normal HTTP detail endpoint
+    const server1 = await startServer({ store: storeA }, { token: "f03-reopen-token" });
+    let s1: {
+      graph: { revision: string; roundDetails: Record<string, { verdict: string; summaryRef: { available: boolean; status: string } }> };
+    };
+    try {
+      const dTamper = await fetch(`${server1.url}/api/rounds/${rTamper.id}/summary`, { headers: auth });
+      assert.equal(dTamper.status, 409);
+      const dMissing = await fetch(`${server1.url}/api/rounds/${rMissing.id}/summary`, { headers: auth });
+      assert.equal(dMissing.status, 409);
+      const dIdentity = await fetch(`${server1.url}/api/rounds/${rIdentity.id}/summary`, { headers: auth });
+      assert.equal(dIdentity.status, 409);
+
+      s1 = (await (await fetch(`${server1.url}/api/state`, { headers: auth })).json()) as typeof s1;
+      assert.equal(s1.graph.roundDetails[rTamper.id]?.summaryRef.status, "tampered");
+      assert.equal(s1.graph.roundDetails[rTamper.id]?.verdict, "unknown");
+      assert.equal(s1.graph.roundDetails[rMissing.id]?.summaryRef.status, "missing");
+      assert.equal(s1.graph.roundDetails[rIdentity.id]?.summaryRef.status, "identity_mismatch");
+    } finally {
+      await server1.close();
+      storeA.close();
+    }
+
+    // Session 2 (first reopen) & Session 3 (repeated reopen): failures MUST remain blocked with unchanged revision
+    for (let restart = 0; restart < 2; restart += 1) {
+      const reopenedStore = WorkspaceStore.open(wsPath);
+      const reopenedServer = await startServer({ store: reopenedStore }, { token: "f03-reopen-token" });
+      try {
+        const st = (await (await fetch(`${reopenedServer.url}/api/state`, { headers: auth })).json()) as {
+          graph: { revision: string; roundDetails: Record<string, { verdict: string; summaryRef: { available: boolean; status: string } }> };
+        };
+        assert.equal(st.graph.revision, s1.graph.revision);
+        assert.equal(st.graph.roundDetails[rTamper.id]?.summaryRef.available, false);
+        assert.equal(st.graph.roundDetails[rTamper.id]?.summaryRef.status, "tampered");
+        assert.equal(st.graph.roundDetails[rTamper.id]?.verdict, "unknown");
+        assert.equal(st.graph.roundDetails[rMissing.id]?.summaryRef.status, "missing");
+        assert.equal(st.graph.roundDetails[rIdentity.id]?.summaryRef.status, "identity_mismatch");
+      } finally {
+        await reopenedServer.close();
+        reopenedStore.close();
+      }
+    }
+
+    // Cross-project isolation: another workspace with a clean round must never inherit failures
+    const storeB = WorkspaceStore.initialize(wsPathOther, "Reopen B");
+    const taskB = storeB.createDraftTask("T-Other", "req-t-other");
+    const rB = storeB.createDraftRound(taskB.id, "r-other", "req-r-other");
+    new RoundSummaryStore(storeB).writeSummary({
+      projectId: storeB.projectId,
+      taskId: taskB.id,
+      roundId: rB.id,
+      operationId: "op-r4-other",
+      expectedVersion: 0,
+      summary: { result: "verified", changes: "clean", validation: "ok", importantDefects: "none", remaining: "none", limitations: "none" },
+    });
+    const serverB = await startServer({ store: storeB }, { token: "f03-reopen-token" });
+    try {
+      const stB = (await (await fetch(`${serverB.url}/api/state`, { headers: auth })).json()) as {
+        graph: { roundDetails: Record<string, { verdict: string; summaryRef: { available: boolean; status: string } }> };
+      };
+      assert.equal(stB.graph.roundDetails[rB.id]?.summaryRef.available, true);
+      assert.equal(stB.graph.roundDetails[rB.id]?.summaryRef.status, "available");
+    } finally {
+      await serverB.close();
+      storeB.close();
+    }
+
+    // Repair original file for rTamper -> detail returns 200 -> reopen shows available again!
+    writeFileSync(join(wsPath, wTamper.locator.path), wTamper.markdown, "utf8");
+    const storeRepair = WorkspaceStore.open(wsPath);
+    const serverRepair = await startServer({ store: storeRepair }, { token: "f03-reopen-token" });
+    try {
+      const okRepair = await fetch(`${serverRepair.url}/api/rounds/${rTamper.id}/summary`, { headers: auth });
+      assert.equal(okRepair.status, 200);
+    } finally {
+      await serverRepair.close();
+      storeRepair.close();
+    }
+    const storeAfterRepair = WorkspaceStore.open(wsPath);
+    const serverAfterRepair = await startServer({ store: storeAfterRepair }, { token: "f03-reopen-token" });
+    try {
+      const stRep = (await (await fetch(`${serverAfterRepair.url}/api/state`, { headers: auth })).json()) as {
+        graph: { roundDetails: Record<string, { verdict: string; summaryRef: { available: boolean; status: string } }> };
+      };
+      assert.equal(stRep.graph.roundDetails[rTamper.id]?.summaryRef.available, true);
+      assert.equal(stRep.graph.roundDetails[rTamper.id]?.summaryRef.status, "available");
+      assert.equal(stRep.graph.roundDetails[rTamper.id]?.verdict, "verified");
+
+      // New version v2 on rMissing (after restoring v1 so writeSummary can advance cleanly) clears old v1 failure
+      writeFileSync(join(wsPath, wMissing.locator.path), wMissing.markdown, "utf8");
+      new RoundSummaryStore(storeAfterRepair).writeSummary({
+        projectId: storeAfterRepair.projectId,
+        taskId: taskA.id,
+        roundId: rMissing.id,
+        operationId: "op-r4-missing-v2",
+        expectedVersion: wMissing.locator.version,
+        summary: { result: "verified", changes: "v2", validation: "ok", importantDefects: "none", remaining: "none", limitations: "none" },
+      });
+      const stV2 = (await (await fetch(`${serverAfterRepair.url}/api/state`, { headers: auth })).json()) as {
+        graph: { roundDetails: Record<string, { summaryRef: { available: boolean; status: string; version: number | null } }> };
+      };
+      assert.equal(stV2.graph.roundDetails[rMissing.id]?.summaryRef.available, true);
+      assert.equal(stV2.graph.roundDetails[rMissing.id]?.summaryRef.version, 2);
+      const dV2 = await fetch(`${serverAfterRepair.url}/api/rounds/${rMissing.id}/summary`, { headers: auth });
+      assert.equal(dV2.status, 200);
+    } finally {
+      await serverAfterRepair.close();
+      storeAfterRepair.close();
+    }
+
+    // Restored read-only workspace: corrupt detail rejects without modifying DB bytes or claiming persistence
+    restoreBackup({
+      operationId: "op-r4-restore",
+      backupPath: backup.backupPath,
+      expectedProjectId: backup.projectId,
+      expectedManifestHash: backup.manifestHash,
+      targetRoot: restoreTarget,
+    });
+    writeFileSync(join(restoreTarget, wTamper.locator.path), "# tampered-readonly\n", "utf8");
+    const dbFile = join(restoreTarget, ".personal-agent", "state.sqlite");
+    const dbBytesBefore = readFileSync(dbFile);
+    const roStore = WorkspaceStore.open(restoreTarget);
+    assert.equal(roStore.workspaceMode, "restored-read-only");
+    const roServer = await startServer({ store: roStore }, { token: "f03-reopen-token" });
+    try {
+      const roDetail = await fetch(`${roServer.url}/api/rounds/${rTamper.id}/summary`, { headers: auth });
+      assert.equal(roDetail.status, 409);
+      const roBody = (await roDetail.json()) as { failurePersisted?: boolean; summaryStatus?: string };
+      assert.equal(roBody.failurePersisted, false);
+      assert.equal(roBody.summaryStatus, "tampered");
+      const roState = (await (await fetch(`${roServer.url}/api/state`, { headers: auth })).json()) as {
+        graph: { roundDetails: Record<string, { summaryRef: { status: string } }> };
+      };
+      assert.equal(roState.graph.roundDetails[rTamper.id]?.summaryRef.status, "tampered");
+    } finally {
+      await roServer.close();
+      roStore.close();
+    }
+    const dbBytesAfter = readFileSync(dbFile);
+    assert.equal(Buffer.compare(dbBytesBefore, dbBytesAfter), 0);
+  } finally {
+    for (const dir of [wsPath, wsPathOther, backupDest, restoreTarget]) {
+      try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* scratch */ }
+    }
+  }
+});

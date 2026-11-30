@@ -1,0 +1,468 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+
+const STATE_SCHEMA_VERSION = 2;
+const STATE_FILENAME = "desktop-state.v2.json";
+const LEGACY_STATE_FILENAME = "desktop-state.v1.json";
+const MAX_RECENT_PROJECTS = 20;
+const MAX_DRAFT_BODY_BYTES = 512 * 1024;
+
+function defaultState() {
+  return {
+    version: STATE_SCHEMA_VERSION,
+    recentProjects: [],
+    windowBounds: { width: 1440, height: 900 },
+    drafts: {},
+  };
+}
+
+function canonicalizePath(inputPath) {
+  if (typeof inputPath !== "string") return "";
+  const trimmed = inputPath.trim();
+  if (!trimmed || trimmed.includes("\0") || !path.isAbsolute(trimmed)) {
+    return "";
+  }
+  let resolved = path.resolve(trimmed);
+  try {
+    if (fs.existsSync(resolved)) {
+      resolved = fs.realpathSync.native ? fs.realpathSync.native(resolved) : fs.realpathSync(resolved);
+    }
+  } catch {
+    // Keep path.resolve fallback when path is not yet materialized or inaccessible
+  }
+  const root = path.parse(resolved).root;
+  while (resolved.length > root.length && (resolved.endsWith("\\") || resolved.endsWith("/"))) {
+    resolved = resolved.slice(0, -1);
+  }
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function makeDraftKey(workspaceRoot, projectId, viewer) {
+  const canonicalRoot = canonicalizePath(workspaceRoot);
+  const pid = typeof projectId === "string" ? projectId.trim() : "";
+  const v = typeof viewer === "string" && viewer.trim() ? viewer.trim() : "owner";
+  if (!canonicalRoot || !pid) return null;
+  // Collision-free structured JSON tuple key (immune to delimiter injection)
+  return JSON.stringify([canonicalRoot, pid, v]);
+}
+
+function isValidExpectedRevision(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function validateStateObject(parsed, expectedVersion) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return "desktop state root must be a JSON object";
+  }
+  if (parsed.version !== expectedVersion) {
+    return `unsupported desktop state version: ${String(parsed.version)}`;
+  }
+  if (!Array.isArray(parsed.recentProjects)) {
+    return "recentProjects must be an array";
+  }
+  if (!parsed.drafts || typeof parsed.drafts !== "object" || Array.isArray(parsed.drafts)) {
+    return "drafts must be an object";
+  }
+  return null;
+}
+
+class DesktopStateStore {
+  constructor(dataRoot) {
+    if (!dataRoot || typeof dataRoot !== "string") {
+      throw new Error("dataRoot is required for DesktopStateStore");
+    }
+    this.dataRoot = path.resolve(dataRoot);
+    this.filePath = path.join(this.dataRoot, STATE_FILENAME);
+    this.legacyFilePath = path.join(this.dataRoot, LEGACY_STATE_FILENAME);
+    this.corrupted = false;
+    this.corruptReason = null;
+    this.legacyUnboundDraftCount = 0;
+    this.legacyRecoveryNotice = null;
+    this.state = defaultState();
+    this.load();
+  }
+
+  inspectLegacyV1ReadOnly() {
+    if (!fs.existsSync(this.legacyFilePath)) {
+      return { exists: false, corrupted: false, parsed: null, unboundDraftCount: 0 };
+    }
+    try {
+      const raw = fs.readFileSync(this.legacyFilePath, "utf8");
+      const parsed = JSON.parse(raw);
+      const err = validateStateObject(parsed, 1);
+      if (err) {
+        return { exists: true, corrupted: true, reason: err, parsed: null, unboundDraftCount: 0 };
+      }
+      const draftEntries = Object.entries(parsed.drafts || {});
+      const unboundDraftCount = draftEntries.filter(([, entry]) => {
+        if (!entry || typeof entry !== "object") return true;
+        const hasContent =
+          (typeof entry.body === "string" && entry.body.length > 0) ||
+          (Array.isArray(entry.selectedRoleIds) && entry.selectedRoleIds.length > 0) ||
+          Boolean(entry.hadAttachments);
+        return hasContent && !canonicalizePath(entry.workspaceRoot);
+      }).length;
+      return { exists: true, corrupted: false, parsed, unboundDraftCount };
+    } catch (reason) {
+      return {
+        exists: true,
+        corrupted: true,
+        reason: reason instanceof Error ? reason.message : "failed to parse legacy desktop state JSON",
+        parsed: null,
+        unboundDraftCount: 0,
+      };
+    }
+  }
+
+  load() {
+    fs.mkdirSync(this.dataRoot, { recursive: true });
+    this.corrupted = false;
+    this.corruptReason = null;
+    this.legacyUnboundDraftCount = 0;
+    this.legacyRecoveryNotice = null;
+    this.state = defaultState();
+
+    const legacy = this.inspectLegacyV1ReadOnly();
+    if (legacy.exists && !legacy.corrupted && legacy.unboundDraftCount > 0) {
+      this.legacyUnboundDraftCount = legacy.unboundDraftCount;
+      this.legacyRecoveryNotice = `检测到旧版桌面状态文件（${LEGACY_STATE_FILENAME}）中存在 ${legacy.unboundDraftCount} 条未绑定工作区目录的旧草稿，已保留原文件原字节未覆盖，且不自动猜测归属。`;
+    }
+
+    if (fs.existsSync(this.filePath)) {
+      try {
+        const raw = fs.readFileSync(this.filePath, "utf8");
+        const parsed = JSON.parse(raw);
+        const err = validateStateObject(parsed, STATE_SCHEMA_VERSION);
+        if (err) {
+          this.corrupted = true;
+          this.corruptReason = err;
+          this.state = defaultState();
+          return;
+        }
+        this.state = {
+          version: STATE_SCHEMA_VERSION,
+          recentProjects: parsed.recentProjects.slice(0, MAX_RECENT_PROJECTS),
+          windowBounds:
+            parsed.windowBounds && typeof parsed.windowBounds === "object"
+              ? parsed.windowBounds
+              : { width: 1440, height: 900 },
+          drafts: { ...parsed.drafts },
+        };
+        return;
+      } catch (reason) {
+        this.corrupted = true;
+        this.corruptReason = reason instanceof Error ? reason.message : "failed to parse desktop state JSON";
+        this.state = defaultState();
+        return;
+      }
+    }
+
+    // No v2 state yet: check legacy v1 without ever modifying or overwriting v1
+    if (legacy.exists) {
+      if (legacy.corrupted) {
+        this.corrupted = true;
+        this.corruptReason = legacy.reason || "legacy desktop state corrupted";
+        this.state = defaultState();
+        return;
+      }
+      if (legacy.parsed) {
+        this.state = {
+          version: STATE_SCHEMA_VERSION,
+          recentProjects: legacy.parsed.recentProjects.slice(0, MAX_RECENT_PROJECTS),
+          windowBounds:
+            legacy.parsed.windowBounds && typeof legacy.parsed.windowBounds === "object"
+              ? legacy.parsed.windowBounds
+              : { width: 1440, height: 900 },
+          // Never guess workspace ownership for legacy unbound drafts
+          drafts: {},
+        };
+      }
+    }
+  }
+
+  getStatus() {
+    return {
+      ok: true,
+      dataRoot: this.dataRoot,
+      filePath: this.filePath,
+      legacyFilePath: this.legacyFilePath,
+      version: STATE_SCHEMA_VERSION,
+      corrupted: this.corrupted,
+      corruptReason: this.corruptReason,
+      legacyUnboundDraftCount: this.legacyUnboundDraftCount,
+      legacyRecoveryNotice: this.legacyRecoveryNotice,
+    };
+  }
+
+  persistAtomic() {
+    if (this.corrupted) {
+      return {
+        ok: false,
+        code: "DESKTOP_STATE_CORRUPT",
+        message: `桌面状态文件已损坏（${this.corruptReason || "格式错误"}），已保留原文件未覆盖。`,
+      };
+    }
+    fs.mkdirSync(this.dataRoot, { recursive: true });
+    const tmpPath = path.join(
+      this.dataRoot,
+      `${STATE_FILENAME}.tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`,
+    );
+    const payload = JSON.stringify(this.state, null, 2);
+    try {
+      fs.writeFileSync(tmpPath, payload, "utf8");
+      fs.renameSync(tmpPath, this.filePath);
+      return { ok: true };
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore temp cleanup failure
+      }
+      return {
+        ok: false,
+        code: "DESKTOP_STATE_WRITE_FAILED",
+        message: err instanceof Error ? err.message : "atomic write failed",
+      };
+    }
+  }
+
+  getWindowBounds() {
+    return { ...this.state.windowBounds };
+  }
+
+  saveWindowBounds(bounds) {
+    if (!bounds || typeof bounds !== "object") return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid bounds" };
+    const width = Number(bounds.width);
+    const height = Number(bounds.height);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 320 || height < 400) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid window dimensions" };
+    }
+    this.state.windowBounds = {
+      width: Math.round(width),
+      height: Math.round(height),
+      ...(Number.isFinite(Number(bounds.x)) ? { x: Math.round(Number(bounds.x)) } : {}),
+      ...(Number.isFinite(Number(bounds.y)) ? { y: Math.round(Number(bounds.y)) } : {}),
+    };
+    return this.persistAtomic();
+  }
+
+  listRecentProjects() {
+    return {
+      ok: true,
+      corrupted: this.corrupted,
+      corruptReason: this.corruptReason,
+      legacyRecoveryNotice: this.legacyRecoveryNotice,
+      data: this.state.recentProjects.map((item) => ({
+        path: item.path,
+        projectId: item.projectId ?? null,
+        name: item.name,
+        lastOpenedAt: item.lastOpenedAt,
+      })),
+    };
+  }
+
+  recordRecentProject(input) {
+    if (!input || typeof input.path !== "string" || !input.path.trim()) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "project path is required" };
+    }
+    const canonical = canonicalizePath(input.path.trim());
+    if (!canonical) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "project path must be an absolute path" };
+    }
+    const normalized = path.resolve(input.path.trim());
+    const name = typeof input.name === "string" && input.name.trim() ? input.name.trim() : path.basename(normalized);
+    const projectId = typeof input.projectId === "string" && input.projectId.trim() ? input.projectId.trim() : null;
+    const filtered = this.state.recentProjects.filter((item) => item.canonicalPath !== canonical);
+    this.state.recentProjects = [
+      {
+        path: normalized,
+        canonicalPath: canonical,
+        projectId,
+        name,
+        lastOpenedAt: new Date().toISOString(),
+      },
+      ...filtered,
+    ].slice(0, MAX_RECENT_PROJECTS);
+    const saved = this.persistAtomic();
+    if (!saved.ok) return saved;
+    return { ok: true, data: this.state.recentProjects };
+  }
+
+  readDraft(arg1, arg2, arg3) {
+    let workspaceRoot;
+    let projectId;
+    let viewer;
+    if (arg1 && typeof arg1 === "object") {
+      workspaceRoot = arg1.workspaceRoot;
+      projectId = arg1.projectId;
+      viewer = arg1.viewer;
+    } else {
+      workspaceRoot = arg1;
+      projectId = arg2;
+      viewer = arg3;
+    }
+
+    const canonicalRoot = canonicalizePath(workspaceRoot);
+    if (!canonicalRoot) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "workspaceRoot must be a valid absolute path" };
+    }
+    const key = makeDraftKey(workspaceRoot, projectId, viewer);
+    if (!key) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "workspaceRoot and projectId are required" };
+    }
+    if (this.corrupted) {
+      return {
+        ok: false,
+        code: "DESKTOP_STATE_CORRUPT",
+        corrupted: true,
+        message: `桌面状态文件已损坏（${this.corruptReason || "格式错误"}），已保留原文件。`,
+      };
+    }
+    const normalizedRoot = path.resolve(String(workspaceRoot).trim());
+    const pid = String(projectId).trim();
+    const v = String(viewer || "owner").trim() || "owner";
+    const entry = this.state.drafts[key];
+    if (!entry) {
+      return {
+        ok: true,
+        legacyUnboundDraftCount: this.legacyUnboundDraftCount,
+        legacyRecoveryNotice: this.legacyRecoveryNotice,
+        data: {
+          workspaceRoot: normalizedRoot,
+          canonicalWorkspaceRoot: canonicalRoot,
+          projectId: pid,
+          viewer: v,
+          revision: 0,
+          body: "",
+          selectedRoleIds: [],
+          hadAttachments: false,
+          attachmentDescriptions: [],
+        },
+      };
+    }
+    return {
+      ok: true,
+      legacyUnboundDraftCount: this.legacyUnboundDraftCount,
+      legacyRecoveryNotice: this.legacyRecoveryNotice,
+      data: {
+        workspaceRoot: entry.workspaceRoot || normalizedRoot,
+        canonicalWorkspaceRoot: entry.canonicalWorkspaceRoot || canonicalRoot,
+        projectId: entry.projectId,
+        viewer: entry.viewer,
+        revision: Number(entry.revision) || 0,
+        body: typeof entry.body === "string" ? entry.body : "",
+        selectedRoleIds: Array.isArray(entry.selectedRoleIds) ? entry.selectedRoleIds.slice(0, 2) : [],
+        hadAttachments: Boolean(entry.hadAttachments),
+        attachmentDescriptions: Array.isArray(entry.attachmentDescriptions) ? entry.attachmentDescriptions : [],
+      },
+    };
+  }
+
+  writeDraft(input) {
+    if (!input || typeof input !== "object") {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "draft payload is required" };
+    }
+    const canonicalRoot = canonicalizePath(input.workspaceRoot);
+    if (!canonicalRoot) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "workspaceRoot must be a valid absolute path" };
+    }
+    const key = makeDraftKey(input.workspaceRoot, input.projectId, input.viewer);
+    if (!key) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "workspaceRoot and projectId are required" };
+    }
+    if (!isValidExpectedRevision(input.expectedRevision)) {
+      return {
+        ok: false,
+        code: "DESKTOP_INVALID_INPUT",
+        message: "expectedRevision must be a non-negative safe integer",
+      };
+    }
+    if (this.corrupted) {
+      return {
+        ok: false,
+        code: "DESKTOP_STATE_CORRUPT",
+        corrupted: true,
+        message: `桌面状态文件已损坏（${this.corruptReason || "格式错误"}），已保留原文件未覆盖。`,
+      };
+    }
+    const body = typeof input.body === "string" ? input.body : "";
+    if (Buffer.byteLength(body, "utf8") > MAX_DRAFT_BODY_BYTES) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "draft body exceeds size limit" };
+    }
+    const normalizedRoot = path.resolve(String(input.workspaceRoot).trim());
+    const pid = String(input.projectId).trim();
+    const v = String(input.viewer || "owner").trim() || "owner";
+    const current = this.state.drafts[key];
+    const currentRev = current ? Number(current.revision) || 0 : 0;
+    if (input.expectedRevision !== currentRev) {
+      return {
+        ok: false,
+        code: "DESKTOP_STATE_CONFLICT",
+        message: `draft revision conflict: expected ${input.expectedRevision}, actual ${currentRev}`,
+        data: current ?? {
+          workspaceRoot: normalizedRoot,
+          canonicalWorkspaceRoot: canonicalRoot,
+          projectId: pid,
+          viewer: v,
+          revision: 0,
+          body: "",
+          selectedRoleIds: [],
+          hadAttachments: false,
+          attachmentDescriptions: [],
+        },
+      };
+    }
+    const selectedRoleIds = Array.isArray(input.selectedRoleIds)
+      ? [...new Set(input.selectedRoleIds.filter((x) => typeof x === "string" && x.trim()))].slice(0, 2)
+      : [];
+    const attachmentDescriptions = Array.isArray(input.attachmentDescriptions)
+      ? input.attachmentDescriptions
+          .filter((a) => a && typeof a.name === "string" && a.name.trim())
+          .map((a) => ({
+            name: a.name.trim(),
+            ...(typeof a.size === "number" ? { size: a.size } : {}),
+            ...(typeof a.mime === "string" ? { mime: a.mime } : {}),
+          }))
+      : [];
+    const hadAttachments = Boolean(input.hadAttachments) || attachmentDescriptions.length > 0;
+    const nextRev = currentRev + 1;
+    const nextEntry = {
+      workspaceRoot: normalizedRoot,
+      canonicalWorkspaceRoot: canonicalRoot,
+      projectId: pid,
+      viewer: v,
+      revision: nextRev,
+      body,
+      selectedRoleIds,
+      hadAttachments,
+      attachmentDescriptions,
+      updatedAt: new Date().toISOString(),
+    };
+    const prevEntry = this.state.drafts[key];
+    this.state.drafts[key] = nextEntry;
+    const saved = this.persistAtomic();
+    if (!saved.ok) {
+      // Roll back in-memory mutation if atomic disk persistence failed
+      if (prevEntry === undefined) {
+        delete this.state.drafts[key];
+      } else {
+        this.state.drafts[key] = prevEntry;
+      }
+      return saved;
+    }
+    return { ok: true, data: nextEntry };
+  }
+}
+
+module.exports = {
+  DesktopStateStore,
+  STATE_SCHEMA_VERSION,
+  STATE_FILENAME,
+  LEGACY_STATE_FILENAME,
+  canonicalizePath,
+  makeDraftKey,
+  isValidExpectedRevision,
+};

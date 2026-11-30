@@ -5,6 +5,7 @@ export interface DraftTask {
   title: string;
   state: "draft";
   synthetic: true;
+  dependsOnTaskIds?: string[];
 }
 
 export interface DraftRound {
@@ -15,8 +16,13 @@ export interface DraftRound {
   synthetic: true;
 }
 
-export function draftTask(store: WorkspaceStore, title: string, requestId?: string): DraftTask {
-  return store.createDraftTask(title, requestId) as unknown as DraftTask;
+export function draftTask(
+  store: WorkspaceStore,
+  title: string,
+  requestId?: string,
+  dependsOnTaskIds?: string[],
+): DraftTask {
+  return store.createDraftTask(title, requestId, dependsOnTaskIds) as unknown as DraftTask;
 }
 
 export function draftRound(store: WorkspaceStore, taskId: string, title: string,

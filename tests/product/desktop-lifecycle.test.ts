@@ -1,0 +1,416 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts";
+import { HostLifecycle } from "../../apps/local-server/lifecycle.ts";
+
+const require = createRequire(import.meta.url);
+const { DesktopServiceHost } = require("../../apps/desktop/service-host.cjs");
+const {
+  DesktopStateStore,
+  STATE_FILENAME,
+  LEGACY_STATE_FILENAME,
+  makeDraftKey,
+} = require("../../apps/desktop/state-store.cjs");
+
+function makeTempDir(prefix: string): string {
+  const base = process.env.PA_TEST_ROOT ? path.resolve(process.env.PA_TEST_ROOT) : os.tmpdir();
+  fs.mkdirSync(base, { recursive: true });
+  return fs.mkdtempSync(path.join(base, prefix));
+}
+
+function writeFakeServerScript(dir: string, filename: string, body: string): string {
+  const scriptPath = path.join(dir, filename);
+  fs.writeFileSync(scriptPath, body, "utf8");
+  return scriptPath;
+}
+
+test("DesktopServiceHost starts over loopback IPC, serves authenticated state, and shuts down cleanly releasing port", async () => {
+  const tmp = makeTempDir("pa-desktop-life-");
+  const webDist = path.join(tmp, "web-dist");
+  fs.mkdirSync(webDist, { recursive: true });
+  fs.writeFileSync(path.join(webDist, "index.html"), "<!doctype html><html><body>ok</body></html>", "utf8");
+
+  const host = new DesktopServiceHost({
+    isPackaged: false,
+    nodeExecutable: process.execPath,
+    serverRoot: process.cwd(),
+    webDistDir: webDist,
+  });
+
+  try {
+    const started = await host.start();
+    assert.equal(started.ok, true);
+    assert.match(started.localUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.equal(typeof started.sessionToken, "string");
+    assert.ok(started.pid > 0);
+
+    // Unauthenticated request rejected
+    const unauth = await fetch(`${started.localUrl}/api/state`);
+    assert.ok([401, 403].includes(unauth.status));
+
+    // Authenticated lifecycle & state readback
+    const authRes = await fetch(`${started.localUrl}/api/lifecycle`, {
+      headers: { "x-pa-token": started.sessionToken },
+    });
+    assert.equal(authRes.status, 200);
+    const lc = (await authRes.json()) as { phase: string; activity: { busy: boolean } };
+    assert.equal(lc.phase, "running");
+    assert.equal(lc.activity.busy, false);
+
+    // Clean stop releases port and confirms shutdown-result + exit code 0
+    const stopped = await host.stop({ timeoutMs: 10_000 });
+    assert.equal(stopped.ok, true);
+    assert.equal(stopped.status, "stopped");
+    assert.equal(stopped.exitCode, 0);
+    assert.equal(stopped.shutdownResult?.ok, true);
+    assert.equal(host.getState().status, "stopped");
+
+    let refused = false;
+    try {
+      await fetch(`${started.localUrl}/api/state`);
+    } catch {
+      refused = true;
+    }
+    assert.equal(refused, true);
+  } finally {
+    await host.stop({ force: true, timeoutMs: 2_000 });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("DESK-F01: DesktopServiceHost.stop distinguishes cleanup failure, non-zero exit, missing result, disconnect, and forced timeout", async () => {
+  const tmp = makeTempDir("pa-desktop-f01-");
+  const webDist = path.join(tmp, "web-dist");
+  fs.mkdirSync(webDist, { recursive: true });
+  fs.writeFileSync(path.join(webDist, "index.html"), "<!doctype html><html><body>ok</body></html>", "utf8");
+
+  try {
+    // 1. Cleanup failure reported via shutdown-result (ok: false) + exit 1 -> first and repeated stops must all fail
+    const failCleanupScript = writeFakeServerScript(
+      tmp,
+      "fail-cleanup.cjs",
+      `
+      process.send({ type: "ready", protocolVersion: 1, pid: process.pid, url: "http://127.0.0.1:41001" });
+      process.on("message", (m) => {
+        if (m.type === "shutdown") {
+          process.send({ type: "shutdown-result", requestId: m.requestId, ok: false, phase: "failed", timedOut: false, error: "simulated cleanup failure" });
+          setTimeout(() => process.exit(1), 15);
+        }
+      });
+      `,
+    );
+    const host1 = new DesktopServiceHost({ isPackaged: false, nodeExecutable: process.execPath, serverRoot: tmp, serverEntry: failCleanupScript, webDistDir: webDist });
+    assert.equal((await host1.start()).ok, true);
+    const stop1 = await host1.stop({ timeoutMs: 5_000 });
+    assert.equal(stop1.ok, false);
+    assert.equal(stop1.status, "failed");
+    assert.equal(stop1.code, "DESKTOP_SHUTDOWN_FAILED");
+    assert.equal(stop1.exitCode, 1);
+
+    // Repeated stop after failure must NOT upgrade to ok=true/status=stopped
+    const stop1Repeat = await host1.stop({ timeoutMs: 5_000 });
+    assert.equal(stop1Repeat.ok, false);
+    assert.equal(stop1Repeat.status, "failed");
+    assert.equal(stop1Repeat.code, "DESKTOP_SHUTDOWN_FAILED");
+    assert.equal(stop1Repeat.repeated, true);
+    assert.equal(stop1Repeat.childPresent, false);
+    assert.match(stop1Repeat.message, /simulated cleanup failure/);
+    assert.equal(host1.getState().status, "failed");
+
+    // Repeated stop with force=true still preserves failure + forced semantics
+    const stop1ForceRepeat = await host1.stop({ timeoutMs: 5_000, force: true });
+    assert.equal(stop1ForceRepeat.ok, false);
+    assert.equal(stop1ForceRepeat.status, "failed");
+    assert.equal(stop1ForceRepeat.forced, true);
+    assert.equal(stop1ForceRepeat.terminated, true);
+    assert.equal(stop1ForceRepeat.repeated, true);
+
+    // 2. Non-zero exit despite ok shutdown-result -> first and repeated stops must fail
+    const nonZeroScript = writeFakeServerScript(
+      tmp,
+      "nonzero-exit.cjs",
+      `
+      process.send({ type: "ready", protocolVersion: 1, pid: process.pid, url: "http://127.0.0.1:41002" });
+      process.on("message", (m) => {
+        if (m.type === "shutdown") {
+          process.send({ type: "shutdown-result", requestId: m.requestId, ok: true, phase: "stopped", timedOut: false });
+          setTimeout(() => process.exit(2), 15);
+        }
+      });
+      `,
+    );
+    const host2 = new DesktopServiceHost({ isPackaged: false, nodeExecutable: process.execPath, serverRoot: tmp, serverEntry: nonZeroScript, webDistDir: webDist });
+    assert.equal((await host2.start()).ok, true);
+    const stop2 = await host2.stop({ timeoutMs: 5_000 });
+    assert.equal(stop2.ok, false);
+    assert.equal(stop2.code, "DESKTOP_SHUTDOWN_NONZERO_EXIT");
+    assert.equal(stop2.exitCode, 2);
+    const stop2Repeat = await host2.stop({ timeoutMs: 5_000 });
+    assert.equal(stop2Repeat.ok, false);
+    assert.equal(stop2Repeat.status, "failed");
+    assert.equal(stop2Repeat.code, "DESKTOP_SHUTDOWN_NONZERO_EXIT");
+    assert.equal(stop2Repeat.repeated, true);
+
+    // 3. Exit without sending shutdown-result -> first and repeated stops must fail (no evidence)
+    const noResultScript = writeFakeServerScript(
+      tmp,
+      "no-result.cjs",
+      `
+      process.send({ type: "ready", protocolVersion: 1, pid: process.pid, url: "http://127.0.0.1:41003" });
+      process.on("message", (m) => {
+        if (m.type === "shutdown") {
+          process.exit(0);
+        }
+      });
+      `,
+    );
+    const host3 = new DesktopServiceHost({ isPackaged: false, nodeExecutable: process.execPath, serverRoot: tmp, serverEntry: noResultScript, webDistDir: webDist });
+    assert.equal((await host3.start()).ok, true);
+    const stop3 = await host3.stop({ timeoutMs: 5_000 });
+    assert.equal(stop3.ok, false);
+    assert.equal(stop3.code, "DESKTOP_SHUTDOWN_NO_RESULT");
+    const stop3Repeat = await host3.stop({ timeoutMs: 5_000 });
+    assert.equal(stop3Repeat.ok, false);
+    assert.equal(stop3Repeat.status, "failed");
+    assert.equal(stop3Repeat.code, "DESKTOP_SHUTDOWN_NO_RESULT");
+
+    // 4. Hung shutdown -> timeout returns ok=false; forced kill and repeated stop after forced kill still return ok=false
+    const hungScript = writeFakeServerScript(
+      tmp,
+      "hung-shutdown.cjs",
+      `
+      process.send({ type: "ready", protocolVersion: 1, pid: process.pid, url: "http://127.0.0.1:41004" });
+      setInterval(() => {}, 10000);
+      `,
+    );
+    const host4 = new DesktopServiceHost({ isPackaged: false, nodeExecutable: process.execPath, serverRoot: tmp, serverEntry: hungScript, webDistDir: webDist });
+    assert.equal((await host4.start()).ok, true);
+    const stop4Timeout = await host4.stop({ timeoutMs: 250, force: false });
+    assert.equal(stop4Timeout.ok, false);
+    assert.equal(stop4Timeout.code, "DESKTOP_EXIT_BLOCKED");
+    assert.equal(stop4Timeout.timedOut, true);
+
+    const stop4Force = await host4.stop({ timeoutMs: 250, force: true });
+    assert.equal(stop4Force.ok, false);
+    assert.equal(stop4Force.forced, true);
+    assert.equal(stop4Force.terminated, true);
+    assert.equal(stop4Force.code, "DESKTOP_SHUTDOWN_FORCED");
+
+    const stop4RepeatAfterForce = await host4.stop({ timeoutMs: 250 });
+    assert.equal(stop4RepeatAfterForce.ok, false);
+    assert.equal(stop4RepeatAfterForce.status, "failed");
+    assert.equal(stop4RepeatAfterForce.forced, true);
+    assert.equal(stop4RepeatAfterForce.code, "DESKTOP_SHUTDOWN_FORCED");
+    assert.equal(stop4RepeatAfterForce.repeated, true);
+
+    // 5. Never-started host returns alreadyStopped, and new real start + clean shutdown recovers from prior failure
+    const idleHost = new DesktopServiceHost({ isPackaged: false, nodeExecutable: process.execPath, serverRoot: tmp, serverEntry: failCleanupScript, webDistDir: webDist });
+    const idleStop = await idleHost.stop({ timeoutMs: 1_000 });
+    assert.equal(idleStop.ok, true);
+    assert.equal(idleStop.status, "stopped");
+    assert.equal(idleStop.alreadyStopped, true);
+    assert.equal(idleStop.neverStarted, true);
+
+    const cleanScript = writeFakeServerScript(
+      tmp,
+      "clean-shutdown.cjs",
+      `
+      process.send({ type: "ready", protocolVersion: 1, pid: process.pid, url: "http://127.0.0.1:41005" });
+      process.on("message", (m) => {
+        if (m.type === "shutdown") {
+          process.send({ type: "shutdown-result", requestId: m.requestId, ok: true, phase: "stopped", timedOut: false });
+          setTimeout(() => process.exit(0), 15);
+        }
+      });
+      `,
+    );
+    host1.serverEntry = cleanScript;
+    assert.equal((await host1.start()).ok, true);
+    const cleanStop = await host1.stop({ timeoutMs: 5_000 });
+    assert.equal(cleanStop.ok, true);
+    assert.equal(cleanStop.status, "stopped");
+    assert.equal(cleanStop.exitCode, 0);
+    const cleanStopRepeat = await host1.stop({ timeoutMs: 5_000 });
+    assert.equal(cleanStopRepeat.ok, true);
+    assert.equal(cleanStopRepeat.status, "stopped");
+    assert.equal(cleanStopRepeat.alreadyStopped, true);
+    assert.equal(cleanStopRepeat.repeated, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("HostLifecycle rejects new mutations during shutdown and is idempotent", async () => {
+  const host: WorkspaceHost = { store: null };
+  const token = "lifecycle-test-token";
+  const running = await startServer(host, { token });
+  const lifecycle = new HostLifecycle(host, () => running.close());
+  host.hostLifecycle = lifecycle;
+
+  // Trigger shutdown twice concurrently — must share same idempotent cleanup
+  const p1 = lifecycle.shutdown({ timeoutMs: 5_000 });
+  assert.equal(lifecycle.isStoppingOrStopped(), true);
+  const p2 = lifecycle.shutdown({ timeoutMs: 5_000 });
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(lifecycle.getState().phase, "stopped");
+});
+
+test("DESK-F02: DesktopStateStore binds drafts to canonical workspaceRoot, rejects invalid expectedRevision, and preserves legacy v1 & corrupt files", () => {
+  const tmp = makeTempDir("pa-desktop-state-");
+  const rootA = path.join(tmp, "WorkspaceA");
+  const rootB = path.join(tmp, "WorkspaceB");
+  fs.mkdirSync(rootA, { recursive: true });
+  fs.mkdirSync(rootB, { recursive: true });
+
+  try {
+    // Delimiter collision immunity
+    assert.notEqual(
+      makeDraftKey(rootA, "proj::owner", "x"),
+      makeDraftKey(rootA, "proj", "owner::x"),
+    );
+
+    const store = new DesktopStateStore(tmp);
+
+    // Missing / invalid expectedRevision rejected before write
+    for (const badRev of [undefined, null, -1, 1.5, "0", Number.NaN]) {
+      const bad = store.writeDraft({
+        workspaceRoot: rootA,
+        projectId: "proj-same",
+        viewer: "owner",
+        expectedRevision: badRev,
+        body: "bad rev",
+        selectedRoleIds: [],
+        hadAttachments: false,
+      });
+      assert.equal(bad.ok, false);
+      assert.equal(bad.code, "DESKTOP_INVALID_INPUT");
+    }
+
+    // Valid initial write with expectedRevision = 0
+    const w1 = store.writeDraft({
+      workspaceRoot: rootA,
+      projectId: "proj-same",
+      viewer: "owner",
+      expectedRevision: 0,
+      body: "draft A",
+      selectedRoleIds: ["r1"],
+      hadAttachments: true,
+      attachmentDescriptions: [{ name: "spec.md", size: 120 }],
+    });
+    assert.equal(w1.ok, true);
+    assert.equal(w1.data.revision, 1);
+
+    // Same projectId in different workspaceRoot is strictly isolated
+    const readOtherDir = store.readDraft({ workspaceRoot: rootB, projectId: "proj-same", viewer: "owner" });
+    assert.equal(readOtherDir.ok, true);
+    assert.equal(readOtherDir.data.body, "");
+    assert.equal(readOtherDir.data.revision, 0);
+
+    // Windows path case/separator equivalence resolves to the exact same draft entry
+    const altRootA = `${rootA.toLowerCase().replaceAll("\\", "/")}/`;
+    const readEquiv = store.readDraft({ workspaceRoot: altRootA, projectId: "proj-same", viewer: "owner" });
+    assert.equal(readEquiv.ok, true);
+    assert.equal(readEquiv.data.body, "draft A");
+    assert.equal(readEquiv.data.revision, 1);
+
+    // Stale revision rejected
+    const stale = store.writeDraft({
+      workspaceRoot: rootA,
+      projectId: "proj-same",
+      viewer: "owner",
+      expectedRevision: 0,
+      body: "stale overwrite",
+      selectedRoleIds: [],
+      hadAttachments: false,
+    });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.code, "DESKTOP_STATE_CONFLICT");
+
+    // Reopen from disk preserves draft and attachment description
+    const reopened = new DesktopStateStore(tmp);
+    const readA = reopened.readDraft({ workspaceRoot: rootA, projectId: "proj-same", viewer: "owner" });
+    assert.equal(readA.ok, true);
+    assert.equal(readA.data.body, "draft A");
+    assert.equal(readA.data.hadAttachments, true);
+    assert.equal(readA.data.attachmentDescriptions[0].name, "spec.md");
+
+    // Legacy desktop-state.v1.json is preserved untouched and unbound drafts are never guessed
+    const legacyDir = makeTempDir("pa-desktop-legacy-");
+    try {
+      const legacyFile = path.join(legacyDir, LEGACY_STATE_FILENAME);
+      const legacyRaw = JSON.stringify(
+        {
+          version: 1,
+          recentProjects: [],
+          windowBounds: { width: 1440, height: 900 },
+          drafts: {
+            "proj-same::owner": {
+              projectId: "proj-same",
+              viewer: "owner",
+              revision: 2,
+              body: "legacy unbound draft",
+              selectedRoleIds: [],
+              hadAttachments: false,
+              attachmentDescriptions: [],
+            },
+          },
+        },
+        null,
+        2,
+      );
+      fs.writeFileSync(legacyFile, legacyRaw, "utf8");
+      const migratedStore = new DesktopStateStore(legacyDir);
+      assert.equal(migratedStore.getStatus().corrupted, false);
+      assert.equal(migratedStore.getStatus().legacyUnboundDraftCount, 1);
+      assert.ok(migratedStore.getStatus().legacyRecoveryNotice);
+
+      const legacyRead = migratedStore.readDraft({ workspaceRoot: rootA, projectId: "proj-same", viewer: "owner" });
+      assert.equal(legacyRead.ok, true);
+      assert.equal(legacyRead.data.body, "");
+      assert.ok(legacyRead.legacyRecoveryNotice);
+
+      // New write goes to v2; legacy v1 bytes remain identical
+      const newWrite = migratedStore.writeDraft({
+        workspaceRoot: rootA,
+        projectId: "proj-same",
+        viewer: "owner",
+        expectedRevision: 0,
+        body: "new v2 draft",
+        selectedRoleIds: [],
+        hadAttachments: false,
+      });
+      assert.equal(newWrite.ok, true);
+      assert.equal(fs.readFileSync(legacyFile, "utf8"), legacyRaw);
+    } finally {
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
+
+    // Corrupt file is preserved on disk and never overwritten
+    const stateFile = path.join(tmp, STATE_FILENAME);
+    const corruptRaw = "{corrupt-json-sentinel";
+    fs.writeFileSync(stateFile, corruptRaw, "utf8");
+
+    const corruptStore = new DesktopStateStore(tmp);
+    assert.equal(corruptStore.getStatus().corrupted, true);
+    const writeBlocked = corruptStore.writeDraft({
+      workspaceRoot: rootA,
+      projectId: "proj-same",
+      viewer: "owner",
+      expectedRevision: 0,
+      body: "should not overwrite",
+      selectedRoleIds: [],
+      hadAttachments: false,
+    });
+    assert.equal(writeBlocked.ok, false);
+    assert.equal(writeBlocked.code, "DESKTOP_STATE_CORRUPT");
+    assert.equal(fs.readFileSync(stateFile, "utf8"), corruptRaw);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

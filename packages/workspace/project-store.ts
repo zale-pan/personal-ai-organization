@@ -4,6 +4,15 @@ import {
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import {
+  COLLABORATION_TABLES,
+  CollaborationError,
+  normalizeStringArray,
+} from "../collaboration/contracts.ts";
+import {
+  normalizeLegacyRoleBackendConfig,
+  type RoleBackendId,
+} from "../execution/role-backends.ts";
 import { applySchema, LEGACY_SCHEMA_VERSION, openDatabase, SCHEMA_VERSION } from "../memory/database.ts";
 
 export type RoleKind = "implementation" | "review" | "discussion";
@@ -14,6 +23,11 @@ export interface RoleInput {
   name: string;
   kind: RoleKind;
   agentConfig?: string;
+  backend?: RoleBackendId | string;
+  provider?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  configVersion?: number;
 }
 
 export interface Role {
@@ -21,6 +35,11 @@ export interface Role {
   name: string;
   kind: RoleKind;
   agentConfig: string;
+  backend: RoleBackendId;
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+  configVersion: number;
   providerStatus: RoleProviderStatus;
 }
 
@@ -76,6 +95,7 @@ export interface MessageInput {
   author: string;
   body: string;
   audience?: string[];
+  mentions?: string[];
   attachments?: AttachmentInput[];
   requestId?: string;
   source?: MessageSourceRef;
@@ -87,6 +107,7 @@ export interface Message {
   author: string;
   body: string;
   createdAt: string;
+  mentions: string[];
   attachments: Array<{ name: string; mime: string; sha256: string }>;
   source?: MessageSourceRef;
 }
@@ -292,7 +313,7 @@ export class WorkspaceStore {
     return WorkspaceStore.open(projectRoot);
   }
 
-  static open(root: string): WorkspaceStore {
+  static open(root: string, options?: { readOnly?: boolean }): WorkspaceStore {
     const projectRoot = realpathSync.native(resolve(root));
     const dataPath = join(projectRoot, ".personal-agent");
     assertContained(projectRoot, dataPath);
@@ -312,7 +333,7 @@ export class WorkspaceStore {
     const projectId = meta.projectId;
     if (typeof projectId !== "string" || !projectId) throw new Error("workspace identity missing");
     const restoreReceipt = parseRestoreReceipt(projectRoot, dataPath, meta);
-    const readOnly = restoreReceipt !== null;
+    const readOnly = Boolean(options?.readOnly) || restoreReceipt !== null;
     const db = openDatabase(join(dataPath, "state.sqlite"), false, readOnly);
     db.exec("PRAGMA busy_timeout = 5000");
     const row = db.prepare("SELECT id FROM workspace LIMIT 1").get() as { id?: string } | undefined;
@@ -395,6 +416,13 @@ export class WorkspaceStore {
         db.close();
         throw new Error("restored database has incomplete agent provider extension tables");
       }
+      const collabTables = db.prepare(
+        `SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN (${COLLABORATION_TABLES.map(() => "?").join(", ")})`,
+      ).all(...COLLABORATION_TABLES) as Array<{ name?: string }>;
+      if (collabTables.length > 0 && collabTables.length < COLLABORATION_TABLES.length) {
+        db.close();
+        throw new Error("restored database has incomplete collaboration extension tables");
+      }
     }
     return new WorkspaceStore(
       projectRoot,
@@ -416,8 +444,67 @@ export class WorkspaceStore {
     if (!["implementation", "review", "discussion"].includes(role.kind)) {
       throw new Error("unsupported role kind");
     }
-    db.prepare("INSERT INTO roles (id, name, kind, agent_config, created_at) VALUES (?, ?, ?, ?, ?)")
-      .run(role.id ?? randomUUID(), role.name, role.kind, role.agentConfig ?? "none", now());
+    const base = normalizeLegacyRoleBackendConfig(role.backend ?? role.agentConfig ?? "none");
+    const backend = (role.backend ?? base.backend) as RoleBackendId;
+    const provider = role.provider !== undefined ? role.provider : base.provider;
+    const model = role.model !== undefined ? role.model : base.model;
+    const effort = role.effort !== undefined ? role.effort : base.effort;
+    const configVersion =
+      Number.isInteger(role.configVersion) && (role.configVersion ?? 0) > 0 ? role.configVersion! : 1;
+    const agentConfig = role.agentConfig ?? (backend === "none" ? "none" : backend);
+    db.prepare(
+      "INSERT INTO roles (id, name, kind, agent_config, backend, provider, model, effort, config_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(
+      role.id ?? randomUUID(),
+      role.name,
+      role.kind,
+      agentConfig,
+      backend,
+      provider,
+      model,
+      effort,
+      configVersion,
+      now(),
+    );
+  }
+
+  private hasRoleConfigColumns(): boolean {
+    const cols = this.db.prepare("PRAGMA table_info(roles)").all() as Array<{ name?: string }>;
+    return cols.some((c) => c.name === "backend") && cols.some((c) => c.name === "config_version");
+  }
+
+  private mapRoleRow(row: Record<string, unknown>, hasExtCols: boolean): Role {
+    const agentConfig = String(row.agent_config ?? "none");
+    if (!hasExtCols) {
+      const legacy = normalizeLegacyRoleBackendConfig(agentConfig);
+      return {
+        id: String(row.id),
+        name: String(row.name),
+        kind: row.kind as RoleKind,
+        agentConfig,
+        backend: legacy.backend,
+        provider: legacy.provider,
+        model: legacy.model,
+        effort: legacy.effort,
+        configVersion: 1,
+        providerStatus: (row.provider_status as RoleProviderStatus) || "disconnected",
+      };
+    }
+    const legacy = normalizeLegacyRoleBackendConfig(agentConfig);
+    const rawBackend = String(row.backend ?? "none");
+    const backend = (rawBackend === "none" && legacy.backend !== "none" ? legacy.backend : rawBackend) as RoleBackendId;
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      kind: row.kind as RoleKind,
+      agentConfig,
+      backend,
+      provider: row.provider !== null && row.provider !== undefined ? String(row.provider) : legacy.provider,
+      model: row.model !== null && row.model !== undefined ? String(row.model) : legacy.model,
+      effort: row.effort !== null && row.effort !== undefined ? String(row.effort) : legacy.effort,
+      configVersion: Number(row.config_version ?? 1),
+      providerStatus: (row.provider_status as RoleProviderStatus) || "disconnected",
+    };
   }
 
   info(): WorkspaceInfo {
@@ -436,29 +523,49 @@ export class WorkspaceStore {
   }
 
   listRoles(): Role[] {
-    return (this.db.prepare(
-      "SELECT id, name, kind, agent_config, provider_status FROM roles ORDER BY created_at, id",
-    ).all() as Array<Record<string, string>>).map((row) => ({
-      id: row.id,
-      name: row.name,
-      kind: row.kind as RoleKind,
-      agentConfig: row.agent_config,
-      providerStatus: (row.provider_status as RoleProviderStatus) || "disconnected",
-    }));
+    const hasExt = this.hasRoleConfigColumns();
+    const sql = hasExt
+      ? "SELECT id, name, kind, agent_config, backend, provider, model, effort, config_version, provider_status FROM roles ORDER BY created_at, id"
+      : "SELECT id, name, kind, agent_config, provider_status FROM roles ORDER BY created_at, id";
+    return (this.db.prepare(sql).all() as Array<Record<string, unknown>>).map((row) =>
+      this.mapRoleRow(row, hasExt),
+    );
   }
 
   getRole(roleId: string): Role | null {
-    const row = this.db.prepare(
-      "SELECT id, name, kind, agent_config, provider_status FROM roles WHERE id = ?",
-    ).get(roleId) as Record<string, string> | undefined;
+    const hasExt = this.hasRoleConfigColumns();
+    const sql = hasExt
+      ? "SELECT id, name, kind, agent_config, backend, provider, model, effort, config_version, provider_status FROM roles WHERE id = ?"
+      : "SELECT id, name, kind, agent_config, provider_status FROM roles WHERE id = ?";
+    const row = this.db.prepare(sql).get(roleId) as Record<string, unknown> | undefined;
     if (!row) return null;
-    return {
-      id: row.id,
-      name: row.name,
-      kind: row.kind as RoleKind,
-      agentConfig: row.agent_config,
-      providerStatus: (row.provider_status as RoleProviderStatus) || "disconnected",
-    };
+    return this.mapRoleRow(row, hasExt);
+  }
+
+  updateRoleConfig(
+    roleId: string,
+    patch: {
+      name?: string;
+      backend: RoleBackendId;
+      provider: string | null;
+      model: string | null;
+      effort: string | null;
+    },
+  ): Role {
+    this.assertWritable("updateRoleConfig");
+    const existing = this.getRole(roleId);
+    if (!existing) {
+      throw new Error(`role '${roleId}' not found`);
+    }
+    const nextVersion = existing.configVersion + 1;
+    const nextName = patch.name ?? existing.name;
+    const nextAgentConfig = patch.backend === "none" ? "none" : patch.backend;
+    this.db
+      .prepare(
+        "UPDATE roles SET name = ?, agent_config = ?, backend = ?, provider = ?, model = ?, effort = ?, config_version = ? WHERE id = ?",
+      )
+      .run(nextName, nextAgentConfig, patch.backend, patch.provider, patch.model, patch.effort, nextVersion, roleId);
+    return this.getRole(roleId)!;
   }
 
   updateRoleProviderStatus(roleId: string, status: RoleProviderStatus): void {
@@ -505,9 +612,18 @@ export class WorkspaceStore {
 
   sendMessage(input: MessageInput): Message {
     this.assertWritable("sendMessage");
+    const audience = normalizeStringArray(input.audience, "audience", { allowEmpty: true, unique: true });
+    const mentions = normalizeStringArray(input.mentions, "mentions", {
+      allowEmpty: true,
+      maxItems: 2,
+      unique: true,
+    });
     const print = fingerprint({
-      roleId: input.roleId, author: input.author, body: input.body,
-      audience: input.audience ?? [],
+      roleId: input.roleId,
+      author: input.author,
+      body: input.body,
+      audience,
+      ...(mentions.length > 0 ? { mentions } : {}),
       attachments: (input.attachments ?? []).map((item) => ({
         name: item.name, mime: item.mime, sha: sha256(item.bytes),
       })),
@@ -516,6 +632,11 @@ export class WorkspaceStore {
     if (previous) return previous as Message;
     if (!this.db.prepare("SELECT id FROM roles WHERE id = ?").get(input.roleId)) {
       throw new Error("message role is not configured");
+    }
+    for (const mention of mentions) {
+      if (!this.hasRole(mention)) {
+        throw new CollaborationError("invalid_input", `mentioned role is not configured: ${mention}`);
+      }
     }
     const prepared = (input.attachments ?? []).map((attachment) => {
       const digest = sha256(attachment.bytes);
@@ -530,14 +651,15 @@ export class WorkspaceStore {
     try {
       this.db.exec("BEGIN IMMEDIATE");
       this.db.prepare(
-        "INSERT INTO messages (id, role_id, author, body, audience, request_id, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO messages (id, role_id, author, body, audience, mentions, request_id, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(
         messageId,
         input.roleId,
         input.author,
         input.body,
-        (input.audience ?? []).join(","),
+        audience.join(","),
+        JSON.stringify(mentions),
         input.requestId ?? null,
         input.source?.sessionId ?? null,
         input.source?.turnId ?? null,
@@ -560,20 +682,41 @@ export class WorkspaceStore {
     }
   }
 
+  private messagesHasMentionsColumn: boolean | null = null;
+
+  private hasMessageMentionsColumn(): boolean {
+    if (this.messagesHasMentionsColumn === null) {
+      const cols = this.db.prepare("PRAGMA table_info(messages)").all() as Array<{ name?: string }>;
+      this.messagesHasMentionsColumn = cols.some((c) => c.name === "mentions");
+    }
+    return this.messagesHasMentionsColumn;
+  }
+
   getMessage(id: string): Message {
+    const hasMentions = this.hasMessageMentionsColumn();
     const row = this.db.prepare(
-      "SELECT id, role_id, author, body, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at FROM messages WHERE id = ?",
+      hasMentions
+        ? "SELECT id, role_id, author, body, mentions, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at FROM messages WHERE id = ?"
+        : "SELECT id, role_id, author, body, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at FROM messages WHERE id = ?",
     ).get(id) as Record<string, unknown> | undefined;
     if (!row) throw new Error("message not found");
     const attachments = this.db.prepare(
       "SELECT name, mime, object_sha FROM attachments WHERE message_id = ? ORDER BY created_at",
     ).all(id) as Array<Record<string, string>>;
+    let parsedMentions: string[] = [];
+    if (typeof row.mentions === "string" && row.mentions.trim().length > 0) {
+      const parsed = JSON.parse(row.mentions) as unknown;
+      if (Array.isArray(parsed)) {
+        parsedMentions = parsed.filter((item): item is string => typeof item === "string");
+      }
+    }
     const msg: Message = {
       id: String(row.id),
       roleId: String(row.role_id),
       author: String(row.author),
       body: String(row.body),
       createdAt: String(row.created_at),
+      mentions: parsedMentions,
       attachments: attachments.map((item) => ({
         name: item.name, mime: item.mime, sha256: item.object_sha,
       })),
@@ -620,18 +763,58 @@ export class WorkspaceStore {
     return rows.map((row) => this.getMessage(row.id));
   }
 
-  createDraftTask(title: string, requestId?: string): { id: string; title: string; state: string; synthetic: true } {
+  getMessageAudience(id: string): string[] | null {
+    const row = this.db.prepare("SELECT audience FROM messages WHERE id = ?").get(id) as
+      { audience?: string } | undefined;
+    if (!row) return null;
+    const raw = typeof row.audience === "string" ? row.audience.trim() : "";
+    return raw.length === 0 ? [] : raw.split(",").filter((entry) => entry.length > 0);
+  }
+
+  isMessageVisible(id: string, roleId?: string): boolean {
+    const audience = this.getMessageAudience(id);
+    if (audience === null) return false;
+    if (!roleId) return true;
+    return audience.length === 0 || audience.includes(roleId);
+  }
+
+  createDraftTask(
+    title: string,
+    requestId?: string,
+    dependsOnTaskIds?: string[],
+  ): { id: string; title: string; state: string; synthetic: true; dependsOnTaskIds: string[] } {
     this.assertWritable("createDraftTask");
-    const print = fingerprint({ title });
+    const depIds = normalizeDependsOnTaskIds(dependsOnTaskIds);
+    const print = depIds.length === 0 ? fingerprint({ title }) : fingerprint({ title, dependsOnTaskIds: depIds });
     const previous = this.requestResult(requestId, print);
-    if (previous) return previous as { id: string; title: string; state: string; synthetic: true };
+    if (previous) {
+      const prev = previous as { id: string; title: string; state: string; synthetic: true; dependsOnTaskIds?: string[] };
+      return { ...prev, dependsOnTaskIds: prev.dependsOnTaskIds ?? [] };
+    }
     const id = randomUUID();
+    const ts = now();
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      for (const depId of depIds) {
+        if (depId === id) {
+          throw new Error("task cannot depend on itself");
+        }
+        if (!this.db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(depId)) {
+          throw new Error(`dependency task '${depId}' not found in current project`);
+        }
+      }
       this.db.prepare(
         "INSERT INTO tasks (id, title, state, synthetic, created_at) VALUES (?, ?, 'draft', 1, ?)",
-      ).run(id, title, now());
-      const result = { id, title, state: "draft", synthetic: true as const };
+      ).run(id, title, ts);
+      if (depIds.length > 0) {
+        const insertDep = this.db.prepare(
+          "INSERT INTO task_dependencies (task_id, depends_on_task_id, created_at) VALUES (?, ?, ?)",
+        );
+        for (const depId of depIds) {
+          insertDep.run(id, depId, ts);
+        }
+      }
+      const result = { id, title, state: "draft", synthetic: true as const, dependsOnTaskIds: depIds };
       this.remember(requestId, print, result);
       this.db.exec("COMMIT");
       return result;
@@ -639,6 +822,21 @@ export class WorkspaceStore {
       this.db.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  listTaskDependencies(): Array<{ taskId: string; dependsOnTaskId: string }> {
+    const hasTable = Boolean(
+      this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_dependencies'").get(),
+    );
+    if (!hasTable) return [];
+    return (
+      this.db
+        .prepare("SELECT task_id, depends_on_task_id FROM task_dependencies ORDER BY depends_on_task_id, task_id")
+        .all() as Array<Record<string, unknown>>
+    ).map((row) => ({
+      taskId: String(row.task_id),
+      dependsOnTaskId: String(row.depends_on_task_id),
+    }));
   }
 
   createDraftRound(taskId: string, title: string, requestId?: string): {
@@ -669,8 +867,64 @@ export class WorkspaceStore {
     }
   }
 
+  private hasColumn(table: string, column: string): boolean {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>;
+    return cols.some((c) => c.name === column);
+  }
+
+  isSystemDiscussionTask(taskId: string): boolean {
+    if (!this.hasColumn("tasks", "container_kind")) return false;
+    const row = this.db
+      .prepare("SELECT container_kind FROM tasks WHERE id = ?")
+      .get(taskId) as { container_kind?: string } | undefined;
+    return row?.container_kind === "system_project_discussion";
+  }
+
+  isSystemDiscussionRound(roundId: string): boolean {
+    if (!this.hasColumn("rounds", "container_kind")) return false;
+    const row = this.db
+      .prepare("SELECT container_kind FROM rounds WHERE id = ?")
+      .get(roundId) as { container_kind?: string } | undefined;
+    return row?.container_kind === "system_project_discussion";
+  }
+
+  ensureSystemDiscussionTaskAndRound(): { taskId: string; roundId: string } {
+    this.assertWritable("ensureSystemDiscussionTaskAndRound");
+    const existingTask = this.db
+      .prepare("SELECT id FROM tasks WHERE container_kind = 'system_project_discussion' ORDER BY created_at ASC, id ASC LIMIT 1")
+      .get() as { id?: string } | undefined;
+    let taskId = existingTask?.id;
+    const ts = now();
+    if (!taskId) {
+      taskId = `sys-disc-task-${this.projectId}`;
+      this.db
+        .prepare(
+          "INSERT OR IGNORE INTO tasks (id, title, state, synthetic, origin, container_kind, created_at) " +
+            "VALUES (?, 'Project Discussion Environment', 'draft', 1, 'system', 'system_project_discussion', ?)",
+        )
+        .run(taskId, ts);
+    }
+    const existingRound = this.db
+      .prepare("SELECT id FROM rounds WHERE task_id = ? AND container_kind = 'system_project_discussion' ORDER BY created_at ASC, id ASC LIMIT 1")
+      .get(taskId) as { id?: string } | undefined;
+    let roundId = existingRound?.id;
+    if (!roundId) {
+      roundId = `sys-disc-round-${this.projectId}`;
+      this.db
+        .prepare(
+          "INSERT OR IGNORE INTO rounds (id, task_id, title, state, synthetic, origin, container_kind, created_at) " +
+            "VALUES (?, ?, 'Project Discussion Session Scope', 'draft', 1, 'system', 'system_project_discussion', ?)",
+        )
+        .run(roundId, taskId, ts);
+    }
+    return { taskId, roundId };
+  }
+
   listTasks(): Array<{ id: string; title: string; state: string; synthetic: boolean }> {
-    return (this.db.prepare("SELECT id, title, state, synthetic FROM tasks ORDER BY created_at, id")
+    const sql = this.hasColumn("tasks", "container_kind")
+      ? "SELECT id, title, state, synthetic FROM tasks WHERE COALESCE(container_kind, 'standard') != 'system_project_discussion' ORDER BY created_at, id"
+      : "SELECT id, title, state, synthetic FROM tasks ORDER BY created_at, id";
+    return (this.db.prepare(sql)
       .all() as Array<Record<string, unknown>>).map((row) => ({
         id: String(row.id), title: String(row.title), state: String(row.state),
         synthetic: row.synthetic === 1,
@@ -713,4 +967,26 @@ export class WorkspaceStore {
   close(): void {
     this.db.close();
   }
+}
+
+function normalizeDependsOnTaskIds(raw?: string[]): string[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    throw new Error("dependsOnTaskIds must be an array of task IDs");
+  }
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || item.trim().length === 0) {
+      throw new Error("dependsOnTaskIds entries must be non-empty strings");
+    }
+    const trimmed = item.trim();
+    if (seen.has(trimmed)) {
+      throw new Error(`duplicate dependency task '${trimmed}'`);
+    }
+    seen.add(trimmed);
+    normalized.push(trimmed);
+  }
+  normalized.sort();
+  return normalized;
 }

@@ -2,6 +2,9 @@
 /*
 !/.gitignore
 !/README.md
+!/LICENSE
+!/OPEN_SOURCE_STATUS.md
+!/design-prototype/
 !/AGENTS.md
 !/ARCHITECTURE_BOUNDARIES.md
 !/COLLABORATION_POLICY.json

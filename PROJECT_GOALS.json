@@ -331,6 +331,12 @@
           "round_id": "round-004",
           "evidence": "artifacts/verification/P1-T02-D02/round-004/acceptance-001/verification.json",
           "scope": "space-management-v1 candidate only; Windows synthetic legal providers; real producer integration pending"
+        },
+        {
+          "task_id": "P3-T03",
+          "round_id": "round-005",
+          "evidence": "artifacts/verification/P3-T03/round-005/final-001/verification.json",
+          "scope": "candidate context delta, rebuilding, isolation and interruption; three native providers initial/resume verified; no publication; broader G06 status unchanged"
         }
       ],
       "remaining_delivery_tasks": []

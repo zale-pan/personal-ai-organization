@@ -262,10 +262,16 @@ export class RunQueue {
     if (input.agentRequestId !== undefined && input.agentRequestId !== null) {
       agentRequestId = assertBoundedString(input.agentRequestId, "agentRequestId");
     }
-    if (backend === "codex-app-server" && agentRequestId === null) {
-      throw new QueueError("INVALID_INPUT", "agentRequestId is required for codex-app-server backend");
+    const isAgentBackend =
+      backend === "codex-app-server" ||
+      backend === "deepseek-harness" ||
+      backend === "agy" ||
+      backend === "openai-api" ||
+      backend === "deepseek-api";
+    if (isAgentBackend && agentRequestId === null) {
+      throw new QueueError("INVALID_INPUT", `agentRequestId is required for ${backend} backend`);
     }
-    if (backend !== "codex-app-server" && agentRequestId !== null) {
+    if (!isAgentBackend && agentRequestId !== null) {
       throw new QueueError("INVALID_INPUT", `agentRequestId is not supported for backend '${backend}'`);
     }
 
@@ -385,7 +391,7 @@ export class RunQueue {
     return this.submitResult(input).job;
   }
 
-  async startNext(): Promise<QueueJob | null> {
+  async startNext(expectedJobId?: string): Promise<QueueJob | null> {
     this.workspace.assertWritable("RunQueue.startNext");
     if (this.closed) {
       throw new QueueError("RESOURCE_BUSY", "queue instance is closed");
@@ -474,6 +480,9 @@ export class RunQueue {
         "SELECT * FROM run_queue_jobs WHERE project_id = ? AND state = 'queued' ORDER BY sequence ASC, id ASC LIMIT 1",
       ).get(this.workspace.projectId) as Record<string, unknown> | undefined;
       if (!nextRow) {
+        return null;
+      }
+      if (expectedJobId !== undefined && String(nextRow.id) !== expectedJobId) {
         return null;
       }
 
@@ -1264,6 +1273,70 @@ export class RunQueue {
           receiptClear.canClearUnknown,
         );
         return this.get(id);
+      }
+
+      // Model API checkpoint recovery: only re-queue when next outbound request was definitely not sent
+      const jobBackend = String(row.backend);
+      const agentReqId = typeof row.agent_request_id === "string" ? row.agent_request_id : null;
+      if (
+        stage === "after_spawn" &&
+        agentReqId &&
+        (jobBackend === "openai-api" || jobBackend === "deepseek-api")
+      ) {
+        const cp = this.workspace.db
+          .prepare("SELECT * FROM model_api_checkpoints WHERE agent_request_id = ? AND project_id = ? AND backend = ?")
+          .get(agentReqId, String(row.project_id), jobBackend) as
+          | {
+              session_id: string;
+              member_config_fingerprint: string | null;
+              phase: string;
+              tool_call_ids_json: string;
+              args_digests_json: string;
+            }
+          | undefined;
+        const reqRow = this.workspace.db
+          .prepare("SELECT member_config_fingerprint FROM agent_requests WHERE id = ? AND project_id = ?")
+          .get(agentReqId, String(row.project_id)) as { member_config_fingerprint?: string | null } | undefined;
+        const toolRows = this.workspace.db
+          .prepare("SELECT call_id, args_sha256 FROM model_api_tool_calls WHERE project_id = ? AND backend = ? AND agent_request_id = ? ORDER BY created_at ASC")
+          .all(String(row.project_id), jobBackend, agentReqId) as Array<{ call_id: string; args_sha256: string }>;
+        const idsMatch = cp?.tool_call_ids_json === JSON.stringify(toolRows.map((t) => t.call_id));
+        const digestsMatch = cp?.args_digests_json === JSON.stringify(toolRows.map((t) => t.args_sha256));
+        const fpMatch = (cp?.member_config_fingerprint ?? null) === (reqRow?.member_config_fingerprint ?? null);
+        if (
+          cp &&
+          reqRow &&
+          idsMatch &&
+          digestsMatch &&
+          fpMatch &&
+          (cp.phase === "tools_completed" || cp.phase === "awaiting_dispatch")
+        ) {
+          this.withTx(() => {
+            const fresh = this.getJobRow(id);
+            if (fresh.attempt !== attempt || fresh.owner_token !== ownerToken) return;
+            const ts = now();
+            this.workspace.db.prepare(
+              "UPDATE run_queue_jobs SET state = 'queued', run_id = NULL, owner_token = NULL, " +
+              "owner_pid = NULL, owner_started_at = NULL, stage = NULL, updated_at = ? " +
+              "WHERE id = ? AND attempt = ? AND owner_token = ?",
+            ).run(ts, id, attempt, ownerToken);
+            this.workspace.db.prepare(
+              "UPDATE run_queue_attempts SET state = 'rolled_back', ended_at = ?, end_reason = 'recovered at model_api_checkpoints' " +
+              "WHERE job_id = ? AND attempt = ?",
+            ).run(ts, id, attempt);
+            this.workspace.db.prepare(
+              "UPDATE agent_attempts SET state = 'failed', unknown_reason = 'recovered before next outbound request', updated_at = ? " +
+              "WHERE job_id = ? AND attempt = ? AND state IN ('starting','running')",
+            ).run(ts, id, attempt);
+            if (runId) {
+              this.workspace.db.prepare(
+                "UPDATE runs SET state = 'failed', ended_at = COALESCE(ended_at, ?), end_reason = 'recovered at model_api_checkpoints' " +
+                "WHERE id = ? AND state IN ('created','starting','running','interrupted_unknown')",
+              ).run(ts, runId);
+            }
+          });
+          return this.get(id);
+        }
       }
 
       // before_spawn / after_spawn without trusted receipt -> permanently interrupted_unknown

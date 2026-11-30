@@ -1,0 +1,325 @@
+export interface DesktopBootstrapInfo {
+  localUrl: string;
+  sessionToken: string;
+  desktopVersion: string;
+}
+
+export interface DirectoryPickResult {
+  ok: boolean;
+  cancelled?: boolean;
+  path?: string;
+  code?: string;
+  message?: string;
+}
+
+export interface DesktopAttachmentDesc {
+  name: string;
+  size?: number;
+  mime?: string;
+}
+
+export interface PersistedDraftRecord {
+  workspaceRoot?: string;
+  canonicalWorkspaceRoot?: string;
+  projectId: string;
+  viewer: string;
+  revision: number;
+  body: string;
+  selectedRoleIds: string[];
+  hadAttachments: boolean;
+  attachmentDescriptions: DesktopAttachmentDesc[];
+}
+
+export interface DraftReadResult {
+  ok: boolean;
+  corrupted?: boolean;
+  code?: string;
+  message?: string;
+  legacyUnboundDraftCount?: number;
+  legacyRecoveryNotice?: string | null;
+  data?: PersistedDraftRecord;
+}
+
+export interface DraftWriteResult {
+  ok: boolean;
+  corrupted?: boolean;
+  code?: string;
+  message?: string;
+  data?: PersistedDraftRecord;
+}
+
+export interface DraftFlushResult {
+  ok: boolean;
+  dirty: boolean;
+  saved: boolean;
+  error?: string;
+}
+
+export interface RecentProjectItem {
+  path: string;
+  projectId: string | null;
+  name: string;
+  lastOpenedAt: string;
+}
+
+export interface DesktopStateStatus {
+  ok: boolean;
+  corrupted?: boolean;
+  corruptReason?: string | null;
+  legacyUnboundDraftCount?: number;
+  legacyRecoveryNotice?: string | null;
+  dataRoot?: string;
+  filePath?: string;
+}
+
+export interface DesktopBridge {
+  bootstrap: () => Promise<DesktopBootstrapInfo | { ok: false; code?: string; message?: string }>;
+  pickDirectory: (purpose: "project" | "backup" | "restore") => Promise<DirectoryPickResult>;
+  draft: {
+    read: (params: { workspaceRoot: string; projectId: string; viewer: string }) => Promise<DraftReadResult>;
+    write: (params: {
+      workspaceRoot: string;
+      projectId: string;
+      viewer: string;
+      expectedRevision: number;
+      body: string;
+      selectedRoleIds: string[];
+      hadAttachments: boolean;
+      attachmentDescriptions?: DesktopAttachmentDesc[];
+    }) => Promise<DraftWriteResult>;
+    onFlushRequest?: (handler: () => Promise<DraftFlushResult> | DraftFlushResult) => () => void;
+  };
+  recent: {
+    list: () => Promise<{
+      ok: boolean;
+      corrupted?: boolean;
+      corruptReason?: string | null;
+      legacyRecoveryNotice?: string | null;
+      data?: RecentProjectItem[];
+    }>;
+    record: (params: { path: string; projectId?: string | null; name?: string }) => Promise<{ ok: boolean; code?: string; message?: string }>;
+  };
+  quit: {
+    request: (params: { intent: "cancelAndExit" | "forceExit" }) => Promise<{ ok: boolean; code?: string; message?: string; status?: string }>;
+  };
+  state?: {
+    getStatus: () => Promise<DesktopStateStatus>;
+  };
+}
+
+declare global {
+  interface Window {
+    desktopAPI?: DesktopBridge;
+  }
+}
+
+type DraftFlushHandler = () => Promise<DraftFlushResult> | DraftFlushResult;
+let activeDraftFlushHandler: DraftFlushHandler | null = null;
+
+export function registerDraftFlushHandler(handler: DraftFlushHandler): () => void {
+  activeDraftFlushHandler = handler;
+  return () => {
+    if (activeDraftFlushHandler === handler) {
+      activeDraftFlushHandler = null;
+    }
+  };
+}
+
+export function installDesktopDraftFlushBridge(): () => void {
+  if (!isDesktopPlatform() || !window.desktopAPI?.draft?.onFlushRequest) {
+    return () => {};
+  }
+  return window.desktopAPI.draft.onFlushRequest(async () => {
+    if (!activeDraftFlushHandler) {
+      return { ok: true, dirty: false, saved: false };
+    }
+    return await activeDraftFlushHandler();
+  });
+}
+
+export function isDesktopPlatform(): boolean {
+  return typeof window !== "undefined" && Boolean(window.desktopAPI && typeof window.desktopAPI.bootstrap === "function");
+}
+
+export async function bootstrapDesktop(): Promise<DesktopBootstrapInfo | null> {
+  if (!isDesktopPlatform() || !window.desktopAPI) return null;
+  const result = await window.desktopAPI.bootstrap();
+  if (result && "localUrl" in result && typeof result.localUrl === "string" && typeof result.sessionToken === "string") {
+    return result;
+  }
+  return null;
+}
+
+export async function pickNativeDirectory(purpose: "project" | "backup" | "restore"): Promise<DirectoryPickResult> {
+  if (!isDesktopPlatform() || !window.desktopAPI) {
+    return { ok: false, code: "DESKTOP_UNAVAILABLE", message: "当前为 Web 浏览器模式，请直接输入目录路径。" };
+  }
+  return await window.desktopAPI.pickDirectory(purpose);
+}
+
+export async function listDesktopRecentProjects(): Promise<{
+  items: RecentProjectItem[];
+  corrupted: boolean;
+  corruptReason: string | null;
+}> {
+  if (!isDesktopPlatform() || !window.desktopAPI) {
+    return { items: [], corrupted: false, corruptReason: null };
+  }
+  const res = await window.desktopAPI.recent.list();
+  return {
+    items: Array.isArray(res.data) ? res.data : [],
+    corrupted: Boolean(res.corrupted),
+    corruptReason: res.corruptReason ?? null,
+  };
+}
+
+export async function recordDesktopRecentProject(input: {
+  path: string;
+  projectId?: string | null;
+  name?: string;
+}): Promise<void> {
+  if (!isDesktopPlatform() || !window.desktopAPI) return;
+  try {
+    await window.desktopAPI.recent.record(input);
+  } catch {
+    // non-fatal metadata write
+  }
+}
+
+function webDraftStorageKey(workspaceRoot: string, projectId: string, viewer: string): string | null {
+  const pid = projectId.trim();
+  const root = workspaceRoot.trim().toLowerCase();
+  const v = viewer.trim() || "owner";
+  if (!pid) return null;
+  return `pa_composer_draft:v2:${encodeURIComponent(root)}:${encodeURIComponent(pid)}:${encodeURIComponent(v)}`;
+}
+
+export async function readPlatformDraft(
+  workspaceRoot: string,
+  projectId: string,
+  viewer: string,
+): Promise<DraftReadResult> {
+  const root = workspaceRoot.trim();
+  const pid = projectId.trim();
+  const v = viewer.trim() || "owner";
+  if (!pid) {
+    return {
+      ok: true,
+      data: { workspaceRoot: root, projectId: "", viewer: v, revision: 0, body: "", selectedRoleIds: [], hadAttachments: false, attachmentDescriptions: [] },
+    };
+  }
+  if (isDesktopPlatform() && window.desktopAPI) {
+    if (!root) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "缺少工作区目录，无法读取桌面草稿。" };
+    }
+    return await window.desktopAPI.draft.read({ workspaceRoot: root, projectId: pid, viewer: v });
+  }
+  const key = webDraftStorageKey(root, pid, v);
+  if (!key) {
+    return {
+      ok: true,
+      data: { workspaceRoot: root, projectId: pid, viewer: v, revision: 0, body: "", selectedRoleIds: [], hadAttachments: false, attachmentDescriptions: [] },
+    };
+  }
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) {
+      return {
+        ok: true,
+        data: { workspaceRoot: root, projectId: pid, viewer: v, revision: 0, body: "", selectedRoleIds: [], hadAttachments: false, attachmentDescriptions: [] },
+      };
+    }
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const body = typeof parsed.body === "string" ? parsed.body : "";
+    const selectedRoleIds = Array.isArray(parsed.selected)
+      ? [...new Set(parsed.selected.filter((x): x is string => typeof x === "string" && x.trim().length > 0))].slice(0, 2)
+      : [];
+    const hadAttachments = Boolean(parsed.hadAttachments);
+    const attachmentDescriptions = Array.isArray(parsed.attachmentDescriptions)
+      ? (parsed.attachmentDescriptions as DesktopAttachmentDesc[])
+      : [];
+    return {
+      ok: true,
+      data: { workspaceRoot: root, projectId: pid, viewer: v, revision: Number(parsed.revision) || 1, body, selectedRoleIds, hadAttachments, attachmentDescriptions },
+    };
+  } catch {
+    return {
+      ok: true,
+      data: { workspaceRoot: root, projectId: pid, viewer: v, revision: 0, body: "", selectedRoleIds: [], hadAttachments: false, attachmentDescriptions: [] },
+    };
+  }
+}
+
+export async function writePlatformDraft(params: {
+  workspaceRoot: string;
+  projectId: string;
+  viewer: string;
+  expectedRevision: number;
+  body: string;
+  selectedRoleIds: string[];
+  hadAttachments: boolean;
+  attachmentDescriptions?: DesktopAttachmentDesc[];
+}): Promise<DraftWriteResult> {
+  const root = params.workspaceRoot.trim();
+  const pid = params.projectId.trim();
+  const v = params.viewer.trim() || "owner";
+  if (!pid) return { ok: true };
+  if (isDesktopPlatform() && window.desktopAPI) {
+    if (!root) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "缺少工作区目录，无法写入桌面草稿。" };
+    }
+    return await window.desktopAPI.draft.write({
+      workspaceRoot: root,
+      projectId: pid,
+      viewer: v,
+      expectedRevision: params.expectedRevision,
+      body: params.body,
+      selectedRoleIds: params.selectedRoleIds.slice(0, 2),
+      hadAttachments: params.hadAttachments,
+      attachmentDescriptions: params.attachmentDescriptions ?? [],
+    });
+  }
+  const key = webDraftStorageKey(root, pid, v);
+  if (!key) return { ok: true };
+  try {
+    if (!params.body && params.selectedRoleIds.length === 0 && !params.hadAttachments) {
+      localStorage.removeItem(key);
+      return {
+        ok: true,
+        data: { workspaceRoot: root, projectId: pid, viewer: v, revision: params.expectedRevision + 1, body: "", selectedRoleIds: [], hadAttachments: false, attachmentDescriptions: [] },
+      };
+    }
+    const nextRev = params.expectedRevision + 1;
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        version: 2,
+        workspaceRoot: root,
+        revision: nextRev,
+        body: params.body,
+        selected: params.selectedRoleIds.slice(0, 2),
+        hadAttachments: params.hadAttachments,
+        attachmentDescriptions: params.attachmentDescriptions ?? [],
+      }),
+    );
+    return {
+      ok: true,
+      data: {
+        workspaceRoot: root,
+        projectId: pid,
+        viewer: v,
+        revision: nextRev,
+        body: params.body,
+        selectedRoleIds: params.selectedRoleIds.slice(0, 2),
+        hadAttachments: params.hadAttachments,
+        attachmentDescriptions: params.attachmentDescriptions ?? [],
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: "WEB_STORAGE_FAILED",
+      message: err instanceof Error ? err.message : "草稿保存失败",
+    };
+  }
+}

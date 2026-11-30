@@ -1,9 +1,3 @@
-Retention clarification: checks are actions, not permanent artifacts. Closed round process records end as ONE short Markdown. Legacy event ledgers are transitional only: follow the five exit conditions in templates/docs/STEWARD_STORAGE_VALIDATION.zh-CN.md. This applies after explicit migration; it does not alter an active frozen contract. Legacy text below requiring perpetual originals or append-only history ceases to apply to retired objects; do not replace it with a permanent event database.
-
-> 2026-11-12 默认路线：新项目采用 templates/docs/STEWARD_ORCHESTRATION_RULES.zh-CN.md 的轻量流程和 templates/docs/STEWARD_STORAGE_VALIDATION.zh-CN.md 的逐类清理条件。只检查当前任务、实际依赖与所需关闭摘要；不默认全历史原件验链、双副本或每项目重建P0治理平台。模板配置不等于宿主已实现。以下文件式协议属于 legacy 兼容说明，仅适用于明确仍使用该模式的项目；旧冻结合同必须经明确切换，不能自动跳过。实施权限、真实批准/dispatch和独立验收始终保留。
-
-本页后续旧P0启用步骤为legacy参考，不是新项目默认前置任务。新项目不继承任何来源项目的验收结论。
-
 # 双代理开发治理模板
 
 > 本模板只规定一条新项目路线：不可变 round package、JSON 事实源派生审阅页、

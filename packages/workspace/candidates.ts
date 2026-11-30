@@ -361,6 +361,7 @@ function validatePathList(rawList: unknown, field: string, allowEmpty: boolean):
 function validateRequestAndOptions(
   request: unknown,
   options: unknown,
+  allowEmptyInputs = false,
 ): {
   projectId: string;
   taskId: string;
@@ -404,7 +405,7 @@ function validateRequestAndOptions(
   const taskId = assertNonEmptyString(reqRecord.taskId, "taskId");
   const roundId = assertNonEmptyString(reqRecord.roundId, "roundId");
   const operationId = assertNonEmptyString(reqRecord.operationId, "operationId");
-  const inputs = validatePathList(reqRecord.inputs, "inputs", false);
+  const inputs = validatePathList(reqRecord.inputs, "inputs", allowEmptyInputs);
   const exclusions = validatePathList(reqRecord.exclusions, "exclusions", true);
 
   for (const ex of exclusions) {
@@ -861,9 +862,60 @@ export async function createCandidate(
   request: CandidateRequest,
   options?: CreateCandidateOptions,
 ): Promise<CandidateRecord> {
+  return createCandidateInternal(workspace, request, options, false);
+}
+
+export async function createProjectDiscussionCandidate(
+  workspace: WorkspaceStore,
+  input: { projectId: string; taskId: string; roundId: string; operationId: string },
+  options?: CreateCandidateOptions,
+): Promise<CandidateRecord> {
+  if (!workspace.isSystemDiscussionTask(input.taskId) || !workspace.isSystemDiscussionRound(input.roundId)) {
+    throw new WorkspaceError(
+      "IDENTITY_MISMATCH",
+      "project discussion candidate requires a system_project_discussion task and round",
+    );
+  }
+  return createCandidateInternal(
+    workspace,
+    {
+      projectId: input.projectId,
+      taskId: input.taskId,
+      roundId: input.roundId,
+      operationId: input.operationId,
+      inputs: [],
+      exclusions: [],
+    },
+    options,
+    true,
+  );
+}
+
+export function isSystemDiscussionCandidate(workspace: WorkspaceStore, candidateId: string): boolean {
+  const state = readCandidateState(workspace, candidateId);
+  if (!state) return false;
+  return workspace.isSystemDiscussionTask(state.taskId) || workspace.isSystemDiscussionRound(state.roundId);
+}
+
+export function isSystemDiscussionContainer(
+  workspace: WorkspaceStore,
+  refs: { taskId?: string | null; roundId?: string | null; candidateId?: string | null },
+): boolean {
+  if (refs.taskId && workspace.isSystemDiscussionTask(refs.taskId)) return true;
+  if (refs.roundId && workspace.isSystemDiscussionRound(refs.roundId)) return true;
+  if (refs.candidateId && isSystemDiscussionCandidate(workspace, refs.candidateId)) return true;
+  return false;
+}
+
+async function createCandidateInternal(
+  workspace: WorkspaceStore,
+  request: CandidateRequest,
+  options?: CreateCandidateOptions,
+  allowEmptyInputs = false,
+): Promise<CandidateRecord> {
   assertWorkspaceIntact(workspace);
   workspace.assertWritable("createCandidate");
-  const parsed = validateRequestAndOptions(request, options);
+  const parsed = validateRequestAndOptions(request, options, allowEmptyInputs);
 
   if (parsed.projectId !== workspace.projectId) {
     throw new WorkspaceError("IDENTITY_MISMATCH", "request projectId does not match bound workspace");

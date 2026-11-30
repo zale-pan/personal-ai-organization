@@ -74,6 +74,7 @@ export interface RoundLifecycleSnapshot {
   permission: "closed" | "active" | "suspended" | "unknown";
   adoption: "applied" | "discarded" | "not_applicable" | "pending" | "unknown";
   summary: {
+    roundId?: string;
     version: number;
     path: string;
     contentHash: string;
@@ -694,6 +695,15 @@ function validateLifecycleSnapshot(
       raw.adoption !== "pending" &&
       raw.adoption !== "unknown") ||
     !isPlainObject(raw.summary) ||
+    (raw.summary.roundId !== undefined &&
+      (typeof raw.summary.roundId !== "string" ||
+        raw.summary.roundId.trim().length === 0 ||
+        raw.summary.roundId.length > 128 ||
+        raw.summary.roundId.includes("/") ||
+        raw.summary.roundId.includes("\\") ||
+        raw.summary.roundId.includes("..") ||
+        /^[A-Za-z]:/.test(raw.summary.roundId) ||
+        raw.summary.roundId.includes("\0"))) ||
     typeof raw.summary.version !== "number" ||
     !Number.isSafeInteger(raw.summary.version) ||
     raw.summary.version < 1 ||
@@ -1457,6 +1467,38 @@ export class SpaceManager {
         taskId: consumer.taskId,
         roundId: consumer.roundId,
       });
+      if (snapshot.summary.roundId !== undefined && snapshot.summary.roundId !== consumer.roundId) {
+        const verifiedSummaryRoundId = this.resolveVerifiedSummaryRoundId(snapshot, {
+          projectId,
+          taskId: consumer.taskId,
+          roundId: consumer.roundId,
+        });
+        const summaryStore = new RoundSummaryStore(this.workspace);
+        let actualSummary: ReturnType<RoundSummaryStore["getSummary"]>;
+        try {
+          actualSummary = summaryStore.getSummary(verifiedSummaryRoundId);
+        } catch (error) {
+          if (error instanceof RoundSummaryError && error.code === "NOT_FOUND") {
+            throw new SpaceManagerError("CLOSURE_REQUIRED", `summary does not exist for round '${verifiedSummaryRoundId}'`);
+          }
+          throw error;
+        }
+        if (actualSummary.locator.projectId !== projectId || actualSummary.locator.taskId !== consumer.taskId) {
+          throw new SpaceManagerError("IDENTITY_MISMATCH", `summary identity mismatch for round '${consumer.roundId}'`);
+        }
+        if (snapshot.summary.version !== actualSummary.locator.version) {
+          throw new SpaceManagerError(
+            "STALE_VERSION",
+            `lifecycle summary version ${snapshot.summary.version} disagrees with stored summary version ${actualSummary.locator.version}`,
+          );
+        }
+        if (
+          snapshot.summary.path !== actualSummary.locator.path ||
+          snapshot.summary.contentHash !== actualSummary.locator.contentHash
+        ) {
+          throw new SpaceManagerError("IDENTITY_MISMATCH", `lifecycle summary binding disagrees with stored summary for round '${consumer.roundId}'`);
+        }
+      }
       if (snapshot.version !== expectedLifecycleVersion) {
         throw new SpaceManagerError(
           "STALE_VERSION",
@@ -1499,6 +1541,56 @@ export class SpaceManager {
     }
   }
 
+  private resolveVerifiedSummaryRoundId(
+    snapshot: RoundLifecycleSnapshot,
+    expected: { projectId: string; taskId: string; roundId: string },
+  ): string {
+    const requestedSummaryRoundId = snapshot.summary.roundId;
+    if (requestedSummaryRoundId === undefined || requestedSummaryRoundId === expected.roundId) {
+      return expected.roundId;
+    }
+    const tableRow = this.workspace.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'development_rounds'")
+      .get() as { name?: unknown } | undefined;
+    if (!tableRow) {
+      throw new SpaceManagerError(
+        "IDENTITY_MISMATCH",
+        `round '${expected.roundId}' cannot map summary identity '${requestedSummaryRoundId}' without development_rounds metadata`,
+      );
+    }
+    const matches = this.workspace.db
+      .prepare(
+        "SELECT id, project_id, task_id, round_id FROM development_rounds WHERE round_id = ? AND task_id = ? AND project_id = ? LIMIT 2",
+      )
+      .all(expected.roundId, expected.taskId, expected.projectId) as Array<{
+      id?: unknown;
+      project_id?: unknown;
+      task_id?: unknown;
+      round_id?: unknown;
+    }>;
+    if (matches.length !== 1) {
+      throw new SpaceManagerError(
+        "IDENTITY_MISMATCH",
+        matches.length === 0
+          ? `forged or unmapped summary roundId '${requestedSummaryRoundId}' for round '${expected.roundId}'`
+          : `ambiguous development round mapping for logical round '${expected.roundId}'`,
+      );
+    }
+    const match = matches[0];
+    if (
+      match.id !== requestedSummaryRoundId ||
+      match.project_id !== expected.projectId ||
+      match.task_id !== expected.taskId ||
+      match.round_id !== expected.roundId
+    ) {
+      throw new SpaceManagerError(
+        "IDENTITY_MISMATCH",
+        `summary roundId '${requestedSummaryRoundId}' does not match verified development round '${String(match.id)}' for logical round '${expected.roundId}'`,
+      );
+    }
+    return requestedSummaryRoundId;
+  }
+
   private createRoundVerifier(summaryStore: RoundSummaryStore) {
     const roundCache = new Map<string, {
       snapshot: RoundLifecycleSnapshot;
@@ -1527,18 +1619,26 @@ export class SpaceManager {
         taskId,
         roundId,
       });
+      const summaryRoundId = this.resolveVerifiedSummaryRoundId(snapshot, {
+        projectId: this.workspace.projectId,
+        taskId,
+        roundId,
+      });
 
       let actualSummary: ReturnType<RoundSummaryStore["getSummary"]>;
       try {
-        actualSummary = summaryStore.getSummary(roundId);
+        actualSummary = summaryStore.getSummary(summaryRoundId);
       } catch (error) {
         if (error instanceof RoundSummaryError && error.code === "NOT_FOUND") {
-          throw new SpaceManagerError("CLOSURE_REQUIRED", `summary does not exist for round '${roundId}'`);
+          throw new SpaceManagerError("CLOSURE_REQUIRED", `summary does not exist for round '${summaryRoundId}'`);
         }
         throw error;
       }
-      if (actualSummary.locator.taskId !== taskId) {
+      if (actualSummary.locator.projectId !== this.workspace.projectId || actualSummary.locator.taskId !== taskId) {
         throw new SpaceManagerError("IDENTITY_MISMATCH", `summary taskId mismatch for round '${roundId}'`);
+      }
+      if (actualSummary.locator.roundId !== summaryRoundId) {
+        throw new SpaceManagerError("IDENTITY_MISMATCH", `summary roundId mismatch for round '${roundId}'`);
       }
       if (snapshot.summary.version !== actualSummary.locator.version) {
         throw new SpaceManagerError(
@@ -1712,11 +1812,12 @@ export class SpaceManager {
         leaseInfo,
         readVerifiedRound,
         (item, roundData) => {
-          if (!bindingMap.has(item.roundId)) {
-            bindingMap.set(item.roundId, {
+          const summaryRoundId = roundData.summary.locator.roundId;
+          if (!bindingMap.has(summaryRoundId)) {
+            bindingMap.set(summaryRoundId, {
               projectId: this.workspace.projectId,
               taskId: item.taskId,
-              roundId: item.roundId,
+              roundId: summaryRoundId,
               baseVersion: roundData.summary.locator.version,
               basePath: roundData.summary.locator.path,
               baseContentHash: roundData.summary.locator.contentHash,
@@ -1860,14 +1961,15 @@ export class SpaceManager {
         leaseInfo,
         readVerifiedRound,
         (item, roundData) => {
-          const baseBinding = pending.summaryBindings.find((b) => b.roundId === item.roundId);
+          const summaryRoundId = roundData.summary.locator.roundId;
+          const baseBinding = pending.summaryBindings.find((b) => b.roundId === summaryRoundId);
           if (!baseBinding) {
-            throw new SpaceManagerError("IDENTITY_MISMATCH", `missing summary binding for round '${item.roundId}' in pending operation`);
+            throw new SpaceManagerError("IDENTITY_MISMATCH", `missing summary binding for round '${summaryRoundId}' in pending operation`);
           }
           if (roundData.summary.locator.version !== baseBinding.baseVersion) {
             throw new SpaceManagerError(
               "STALE_VERSION",
-              `summary version changed for round '${item.roundId}' before uncompleted deletion finished`,
+              `summary version changed for round '${summaryRoundId}' before uncompleted deletion finished`,
             );
           }
           if (
@@ -1876,7 +1978,7 @@ export class SpaceManager {
           ) {
             throw new SpaceManagerError(
               "IDENTITY_MISMATCH",
-              `summary content changed for round '${item.roundId}' before uncompleted deletion finished`,
+              `summary content changed for round '${summaryRoundId}' before uncompleted deletion finished`,
             );
           }
         },

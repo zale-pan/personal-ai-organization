@@ -24,6 +24,9 @@ export function applySchema(db: DatabaseSync): void {
     db.exec("BEGIN IMMEDIATE");
   }
   try {
+    if (tableExists(db, "model_api_calls")) {
+      ensureColumn(db, "model_api_calls", "authorization_id", "TEXT");
+    }
     db.exec(schemaSql);
     ensureColumn(db, "runs", "acknowledged_by_run_id", "TEXT");
     ensureColumn(db, "runs", "owner_pid", "INTEGER");
@@ -33,6 +36,45 @@ export function applySchema(db: DatabaseSync): void {
     ensureColumn(db, "messages", "agent_turn_id", "TEXT");
     ensureColumn(db, "messages", "agent_item_id", "TEXT");
     ensureColumn(db, "messages", "agent_attempt", "INTEGER");
+    ensureColumn(db, "messages", "mentions", "TEXT NOT NULL DEFAULT '[]'");
+    ensureColumn(db, "agent_requests", "purpose", "TEXT NOT NULL DEFAULT 'execute'");
+    ensureColumn(db, "agent_requests", "context_snapshot_id", "TEXT");
+    ensureColumn(db, "agent_requests", "visibility_json", "TEXT NOT NULL DEFAULT '[]'");
+    ensureColumn(db, "agent_sessions", "purpose", "TEXT NOT NULL DEFAULT 'execute'");
+    ensureColumn(db, "agent_sessions", "visibility_json", "TEXT NOT NULL DEFAULT '[]'");
+    ensureColumn(db, "collaboration_discussions", "elapsed_ms", "INTEGER NOT NULL DEFAULT 0");
+    ensureColumn(db, "collaboration_discussions", "participant_configs_json", "TEXT NOT NULL DEFAULT '[]'");
+    ensureColumn(db, "development_rounds", "review_job_id", "TEXT");
+    ensureColumn(db, "development_rounds", "review_session_id", "TEXT");
+    ensureColumn(db, "development_rounds", "implementation_session_id", "TEXT");
+    ensureColumn(db, "development_rounds", "apply_progress_json", "TEXT");
+    ensureColumn(db, "roles", "backend", "TEXT NOT NULL DEFAULT 'none'");
+    ensureColumn(db, "roles", "provider", "TEXT");
+    ensureColumn(db, "roles", "model", "TEXT");
+    ensureColumn(db, "roles", "effort", "TEXT");
+    ensureColumn(db, "roles", "config_version", "INTEGER NOT NULL DEFAULT 1");
+    ensureColumn(db, "agent_requests", "backend", "TEXT NOT NULL DEFAULT 'codex-app-server'");
+    ensureColumn(db, "agent_requests", "provider", "TEXT");
+    ensureColumn(db, "agent_requests", "effort", "TEXT");
+    ensureColumn(db, "agent_requests", "member_config_version", "INTEGER NOT NULL DEFAULT 1");
+    ensureColumn(db, "agent_requests", "member_config_fingerprint", "TEXT");
+    ensureColumn(db, "agent_sessions", "provider", "TEXT");
+    ensureColumn(db, "agent_sessions", "effort", "TEXT");
+    ensureColumn(db, "agent_sessions", "member_config_version", "INTEGER NOT NULL DEFAULT 1");
+    ensureColumn(db, "agent_sessions", "member_config_fingerprint", "TEXT");
+    ensureColumn(db, "agent_attempts", "actual_provider", "TEXT");
+    ensureColumn(db, "agent_attempts", "actual_model", "TEXT");
+    ensureColumn(db, "agent_attempts", "actual_effort", "TEXT");
+    ensureColumn(db, "model_api_calls", "provider_request_id", "TEXT");
+    ensureColumn(db, "model_api_calls", "estimated_cost_usd", "REAL");
+    ensureColumn(db, "model_api_calls", "authorization_id", "TEXT");
+    ensureColumn(db, "model_api_tool_calls", "result_json", "TEXT");
+    ensureColumn(db, "agent_requests", "context_delivery_id", "TEXT");
+    ensureColumn(db, "collaboration_steps", "context_delivery_id", "TEXT");
+    ensureColumn(db, "tasks", "origin", "TEXT NOT NULL DEFAULT 'user'");
+    ensureColumn(db, "tasks", "container_kind", "TEXT NOT NULL DEFAULT 'standard'");
+    ensureColumn(db, "rounds", "origin", "TEXT NOT NULL DEFAULT 'user'");
+    ensureColumn(db, "rounds", "container_kind", "TEXT NOT NULL DEFAULT 'standard'");
     if (savepoint) {
       db.exec(`RELEASE SAVEPOINT ${savepoint}`);
     } else {
@@ -51,6 +93,13 @@ export function applySchema(db: DatabaseSync): void {
     }
     throw error;
   }
+}
+
+function tableExists(db: DatabaseSync, table: string): boolean {
+  const row = db
+    .prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+    .get(table) as { found?: number } | undefined;
+  return Boolean(row?.found);
 }
 
 function ensureColumn(db: DatabaseSync, table: string, column: string, declaration: string): void {

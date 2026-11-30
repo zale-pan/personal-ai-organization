@@ -76,7 +76,17 @@
         "artifacts/**",
         "task_interactions/**/package/**"
       ],
-      "completion_report_exception": "Only the exact current-round completion_report_path authorized in the dispatched manifest."
+      "completion_report_exception": "Only the exact current-round completion_report_path authorized in the dispatched manifest.",
+      "exact_task_path_exceptions": [
+        {
+          "task_id": "P4-T03",
+          "round_id": "round-001",
+          "path": "docs/DESKTOP_STARTUP.zh-CN.md",
+          "operation": "add",
+          "condition": "current approved manifest and dispatch only",
+          "reason": "Explicit user-approved 30-path unified design; no directory authority"
+        }
+      ]
     },
     "discussion_agent": {
       "default_write_scopes": [],
@@ -267,28 +277,199 @@
         }
       },
       "P3-T01": {
-        "max_implementation_attempts": 2,
-        "authorized_round": "round-002",
-        "decision_record": "tasks/consultations/P3-T01-round-002-user_decision.zh-CN.md",
+        "max_implementation_attempts": 5,
+        "authorized_round": "round-005",
+        "decision_record": "tasks/consultations/P3-T01-round-005-user_decision.zh-CN.md",
         "next_retry_authorized": false,
         "provider_inference_tests_allowed": false,
         "inference_budget": {
           "status": "round_closed",
-          "provider": "codex-app-server",
-          "model": "gpt-6.1-sol",
-          "total_turns": 6,
-          "implementation_turns": 2,
-          "steward_turns": 4,
+          "total_turns": 0,
+          "implementation_turns": 0,
+          "steward_turns": 0,
+          "automatic_retries": false,
+          "used_turns": 0,
+          "remaining_turns": 0,
+          "consumption_ref": "artifacts/verification/P3-T01/round-005/acceptance-001/verification.json"
+        }
+      },
+      "P3-T02": {
+        "max_implementation_attempts": 8,
+        "authorized_round": "round-008",
+        "decision_record": "tasks/consultations/P3-T02-round-008-user_decision.zh-CN.md",
+        "next_retry_authorized": false,
+        "provider_inference_tests_allowed": false,
+        "inference_budget": {
+          "total_turns": 3,
+          "implementation_turns": 0,
+          "steward_turns": 3,
           "per_turn_seconds": 180,
-          "total_seconds": 1200,
-          "failures_count": true,
+          "total_seconds": 540,
+          "automatic_retries": false,
+          "status": "round_closed",
+          "used_turns": 3,
+          "remaining_turns": 0,
+          "consumption_ref": "artifacts/verification/P3-T02/round-008/acceptance-001/verification.json"
+        }
+      },
+      "P2-T02": {
+        "max_implementation_attempts": 10,
+        "authorized_round": "round-010",
+        "decision_record": "tasks/consultations/P2-T02-round-010-user_decision.zh-CN.md",
+        "next_retry_authorized": false,
+        "inference_budget": {
+          "total_turns": 1,
+          "implementation_turns": 0,
+          "steward_turns": 1,
+          "dsh_steward_turns": 0,
+          "codex_steward_turns": 1,
+          "per_turn_seconds": 180,
+          "total_seconds": 180,
+          "automatic_retries": false,
+          "failed_and_unknown_count": true,
+          "paid_api_fallback": false,
+          "status": "round_closed",
+          "used_turns": 1,
+          "remaining_turns": 0,
+          "consumption_ref": "artifacts/verification/P2-T02/round-010/acceptance-001/verification.json"
+        },
+        "provider_inference_tests_allowed": false
+      },
+      "P2-T02-R01": {
+        "max_implementation_attempts": 2,
+        "authorized_round": "round-002",
+        "decision_record": "tasks/consultations/P2-T02-R01-round-002-user_decision.zh-CN.md",
+        "next_retry_authorized": false,
+        "inference_budget": {
+          "total_turns": 0,
+          "implementation_turns": 0,
+          "steward_turns": 0,
+          "total_seconds": 0,
           "automatic_retries": false,
           "paid_api_fallback": false,
-          "preparation_or_dispatch_calls": 0,
-          "used_turns": 6,
+          "status": "round_closed",
+          "used_turns": 0,
           "remaining_turns": 0,
-          "consumption_ref": "artifacts/verification/P3-T01/round-002/acceptance-001/verification.json"
-        }
+          "consumption_ref": "artifacts/verification/P2-T02-R01/round-002/acceptance-001/verification.json"
+        },
+        "provider_inference_tests_allowed": false
+      },
+      "P2-T02-R02": {
+        "max_implementation_attempts": 1,
+        "authorized_round": "round-001",
+        "decision_record": "tasks/consultations/P2-T02-R02-round-001-user_decision.zh-CN.md",
+        "next_retry_authorized": false,
+        "inference_budget": {
+          "total_turns": 0,
+          "implementation_turns": 0,
+          "steward_turns": 0,
+          "total_seconds": 0,
+          "automatic_retries": false,
+          "paid_api_fallback": false,
+          "status": "round_closed",
+          "used_turns": 0,
+          "remaining_turns": 0,
+          "consumption_ref": "artifacts/verification/P2-T02-R02/round-001/acceptance-001/verification.json"
+        },
+        "provider_inference_tests_allowed": false
+      },
+      "P2-T03": {
+        "max_implementation_attempts": 6,
+        "authorized_round": "round-006",
+        "decision_record": "tasks/consultations/P2-T03-round-006-user_decision.zh-CN.md",
+        "next_retry_authorized": false,
+        "inference_budget": {
+          "total_turns": 1,
+          "implementation_turns": 0,
+          "steward_turns": 1,
+          "agy_steward_turns": 1,
+          "codex_steward_turns": 0,
+          "per_turn_seconds": 180,
+          "total_seconds": 180,
+          "failed_and_unknown_count": true,
+          "automatic_retries": false,
+          "paid_api_fallback": false,
+          "status": "round_closed",
+          "used_turns": 1,
+          "remaining_turns": 0,
+          "consumption_ref": "artifacts/verification/P2-T03/round-006/acceptance-001/verification.json"
+        },
+        "provider_inference_tests_allowed": false
+      },
+      "P2-T04": {
+        "max_implementation_attempts": 5,
+        "authorized_round": "round-005",
+        "decision_record": "tasks/consultations/P2-T04-round-005-user_decision.zh-CN.md",
+        "next_retry_authorized": false,
+        "inference_budget": {
+          "total_turns": 6,
+          "implementation_turns": 0,
+          "steward_turns": 6,
+          "openai_requests": 3,
+          "deepseek_requests": 3,
+          "total_cost_usd": 0.1,
+          "input_tokens_per_request": 4096,
+          "output_tokens_per_request": 1024,
+          "per_turn_seconds": 180,
+          "total_seconds": 1080,
+          "failed_and_unknown_count": true,
+          "automatic_retries": false,
+          "paid_api_fallback": false,
+          "gate": "submitted and synthetic gates passed",
+          "status": "suspended_by_user",
+          "used_requests": 3,
+          "remaining_requests": 0,
+          "remaining_turns": 0,
+          "consumption_ref": "artifacts/verification/P2-T04/round-005/acceptance-001/acceptance-checkpoint.json"
+        },
+        "provider_inference_tests_allowed": false
+      },
+      "P4-T01": {
+        "max_implementation_attempts": 7,
+        "authorized_round": "round-007",
+        "decision_record": "tasks/consultations/P4-T01-round-007-user_decision.zh-CN.md",
+        "next_retry_authorized": false,
+        "inference_budget": {
+          "total_turns": 0,
+          "implementation_turns": 0,
+          "steward_turns": 0,
+          "openai_requests": 0,
+          "deepseek_requests": 0,
+          "total_cost_usd": 0,
+          "status": "round_closed",
+          "used_turns": 0,
+          "remaining_turns": 0,
+          "consumption_ref": "artifacts/verification/P4-T01/round-007/acceptance-001/verification.json"
+        },
+        "provider_inference_tests_allowed": false
+      },
+      "P4-T02": {
+        "max_implementation_attempts": 4,
+        "authorized_round": "round-004",
+        "decision_record": "tasks/consultations/P4-T02-round-004-user_decision.zh-CN.md",
+        "next_retry_authorized": false,
+        "inference_budget": {
+          "total_turns": 0,
+          "implementation_turns": 0,
+          "steward_turns": 0,
+          "provider_limits": {
+            "deepseek-harness": 0,
+            "codex-app-server": 0,
+            "agy": 0
+          },
+          "per_turn_seconds": 0,
+          "total_seconds": 0,
+          "auto_retry": false,
+          "switch_paid_api": false,
+          "openai_api_requests": 0,
+          "deepseek_api_requests": 0,
+          "status": "round_closed",
+          "used_turns": 0,
+          "remaining_turns": 0,
+          "consumption_ref": "artifacts/verification/P4-T02/round-004/acceptance-001/verification.json"
+        },
+        "provider_inference_tests_allowed": false,
+        "implementation_provider_inference_allowed": false
       }
     }
   },
@@ -338,7 +519,18 @@
     "P1-T02-D02",
     "P1-T03",
     "P2-T01",
-    "P3-T01"
+    "P3-T01",
+    "P3-T02",
+    "P2-T02",
+    "P2-T02-R01",
+    "P2-T02-R02",
+    "P2-T03",
+    "P2-T04",
+    "P4-T01",
+    "P4-T02",
+    "P4-T03",
+    "P3-T03",
+    "P3-T04"
   ],
   "workspace_layout": {
     "user_open_root": "D:/PythonProject/personal agent",
@@ -529,6 +721,405 @@
       "effective_write_paths": [],
       "reason": "independent_verification_failed",
       "decision_ref": "artifacts/verification/P3-T01/round-002/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T01/round-003": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "independent_verification_failed",
+      "decision_ref": "artifacts/verification/P3-T01/round-003/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T01/round-004": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "independent_verification_failed",
+      "decision_ref": "artifacts/verification/P3-T01/round-004/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T01/round-005": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "independent_verification_passed",
+      "decision_ref": "artifacts/verification/P3-T01/round-005/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T02/round-001": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "independent_verification_failed",
+      "decision_ref": "artifacts/verification/P3-T02/round-001/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T02/round-002": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "independent_verification_failed",
+      "decision_ref": "artifacts/verification/P3-T02/round-002/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T02/round-003": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "independent_verification_failed",
+      "decision_ref": "artifacts/verification/P3-T02/round-003/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T02/round-004": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "independent_verification_failed",
+      "decision_ref": "artifacts/verification/P3-T02/round-004/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T02/round-005": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "independent_verification_failed",
+      "decision_ref": "artifacts/verification/P3-T02/round-005/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T02/round-006": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "independent_verification_failed",
+      "decision_ref": "artifacts/verification/P3-T02/round-006/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T02/round-007": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "independent_verification_failed",
+      "decision_ref": "artifacts/verification/P3-T02/round-007/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T02/round-008": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verified",
+      "decision_ref": "artifacts/verification/P3-T02/round-008/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T02/round-001": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T02/round-001/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T02/round-002": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T02/round-002/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T02/round-003": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T02/round-003/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T02/round-004": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T02/round-004/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T02/round-005": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T02/round-005/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T02/round-006": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T02/round-006/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T02/round-007": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T02/round-007/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T02/round-008": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T02/round-008/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T02/round-009": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T02/round-009/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T02/round-010": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verified",
+      "decision_ref": "artifacts/verification/P2-T02/round-010/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T02-R01/round-001": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T02-R01/round-001/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T02-R01/round-002": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verified",
+      "decision_ref": "artifacts/verification/P2-T02-R01/round-002/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T02-R02/round-001": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verified",
+      "decision_ref": "artifacts/verification/P2-T02-R02/round-001/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T03/round-001": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T03/round-001/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T03/round-002": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T03/round-002/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T03/round-003": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T03/round-003/acceptance-002/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T03/round-004": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T03/round-004/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T03/round-005": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T03/round-005/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T03/round-006": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verified",
+      "decision_ref": "artifacts/verification/P2-T03/round-006/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T04/round-001": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T04/round-001/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T04/round-002": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T04/round-002/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T04/round-003": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T04/round-003/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P2-T04/round-004": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P2-T04/round-004/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T01/round-001": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P4-T01/round-001/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T01/round-002": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P4-T01/round-002/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T01/round-003": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P4-T01/round-003/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T01/round-004": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P4-T01/round-004/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T01/round-005": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P4-T01/round-005/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T01/round-006": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P4-T01/round-006/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T01/round-007": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verified",
+      "decision_ref": "artifacts/verification/P4-T01/round-007/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T02/round-001": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "decision_ref": "artifacts/verification/P4-T02/round-001/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T02/round-002": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "decision_ref": "artifacts/verification/P4-T02/round-002/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T02/round-003": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "decision_ref": "artifacts/verification/P4-T02/round-003/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T02/round-004": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "decision_ref": "artifacts/verification/P4-T02/round-004/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T03/round-001": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P4-T03/round-001/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T03/round-002": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "verification_failed",
+      "decision_ref": "artifacts/verification/P4-T03/round-002/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P4-T03/round-003": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "acceptance_incomplete; no new implementation finding",
+      "decision_ref": "artifacts/verification/P4-T03/round-003/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T03/round-001": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "independent synthetic gate failed; unused six turns closed",
+      "decision_ref": "artifacts/verification/P3-T03/round-001/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T03/round-002": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "failed synthetic gate; unused6turn closed",
+      "decision_ref": "artifacts/verification/P3-T03/round-002/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T03/round-003": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "failed metadata tamper gate; unused6turn closed",
+      "decision_ref": "artifacts/verification/P3-T03/round-003/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T03/round-004": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "failed A5 mandatory review material gate; unused6turn closed",
+      "decision_ref": "artifacts/verification/P3-T03/round-004/acceptance-001/verification.json",
+      "next_round_authorized": false
+    },
+    "P3-T03/round-005": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "independent acceptance passed; six of six real turns consumed",
+      "decision_ref": "artifacts/verification/P3-T03/round-005/final-001/verification.json",
+      "inference_permission": "closed",
+      "next_round_authorized": false
+    },
+    "P3-T04/round-001": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "four independent synthetic failures; unused six turns closed",
+      "decision_ref": "artifacts/verification/P3-T04/round-001/acceptance-001/verification.json",
+      "inference_permission": "closed",
+      "next_round_authorized": false
+    },
+    "P3-T04/round-002": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "remaining receipt binding and concurrent prepare failures; unused six turns closed",
+      "decision_ref": "artifacts/verification/P3-T04/round-002/acceptance-001/verification.json",
+      "inference_permission": "closed",
+      "next_round_authorized": false
+    },
+    "P3-T04/round-003": {
+      "status": "closed",
+      "effective_write_paths": [],
+      "reason": "member consumer reentry failure and unknown regression reset; unused six turns closed",
+      "decision_ref": "artifacts/verification/P3-T04/round-003/acceptance-001/verification.json",
+      "inference_permission": "closed",
+      "next_round_authorized": false
+    },
+    "P3-T04/round-004": {
+      "status": "implementation_closed_pending_acceptance",
+      "effective_write_paths": [],
+      "inference_permission": "gated_pending_complete_synthetic_acceptance",
+      "decision_ref": "artifacts/verification/P3-T04/round-004/acceptance-001/progress-001.json",
       "next_round_authorized": false
     }
   }

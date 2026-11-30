@@ -2,8 +2,66 @@ import { createServer as createHttpServer, type IncomingMessage, type ServerResp
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, resolve } from "node:path";
-import { buildProjection } from "../../packages/graph/projection.ts";
+import {
+  buildProjection,
+  clearObservedSummaryFailure,
+  isRoundVisibleToViewer,
+  persistObservedSummaryFailure,
+  readSummaryLocatorMetadata,
+  type ObservedSummaryFailure,
+} from "../../packages/graph/projection.ts";
+import { CollaborationStore, validateAllowedJsonBody } from "../../packages/collaboration/collaboration-store.ts";
+import { CollaborationError, type CollaborationOptions } from "../../packages/collaboration/contracts.ts";
+import { DevelopmentLoopController } from "../../packages/collaboration/development-loop.ts";
 import { draftRound, draftTask } from "../../packages/collaboration/drafts.ts";
+import { CollaborationOrchestrator } from "../../packages/collaboration/orchestrator.ts";
+import {
+  ensureProjectDiscussionScope,
+  getActiveProjectDiscussionScope,
+  getMemberRuntimeSnapshot,
+  onMemberConfigOrRoleChanged,
+  prepareProjectMembers,
+  rebuildMemberSession,
+  type BackendProbeResult,
+} from "../../packages/collaboration/member-sessions.ts";
+import {
+  AGY_BACKEND_ID,
+  AgyBackend,
+  type AgyBackendOptions,
+  type AgyStatus,
+} from "../../packages/execution/agy-backend.ts";
+import {
+  createDshQueueBackend,
+  DSH_BACKEND_ID,
+  DshBackend,
+  type DshBackendOptions,
+} from "../../packages/execution/dsh-backend.ts";
+import {
+  DEFAULT_MODEL_API_MAX_COST_USD,
+  DEFAULT_MODEL_API_MAX_REQUESTS,
+  MODEL_API_BACKEND_VERSION,
+  ModelApiBackend,
+  type ModelApiBackendOptions,
+  resolveModelApiKey,
+} from "../../packages/execution/model-api-backend.ts";
+import {
+  computeMemberConfigFingerprint,
+  DEEPSEEK_API_BACKEND_ID,
+  getBackendCapabilities,
+  isRoleBackendConfigValid,
+  OPENAI_API_BACKEND_ID,
+  validateRoleBackendConfig,
+} from "../../packages/execution/role-backends.ts";
+import {
+  buildOrReuseContextSnapshot,
+  confirmKnowledge,
+  createKnowledge,
+  getContextDelivery,
+  invalidateKnowledge,
+  listContextDeliveries,
+  listKnowledge,
+  normalizeContextCursorQuery,
+} from "../../packages/memory/context.ts";
 import { postMessage } from "../../packages/memory/messages.ts";
 import { ResourceError, readAllStoredResources, type ResourceErrorCode } from "../../packages/memory/resource-store.ts";
 import {
@@ -59,15 +117,28 @@ import {
 } from "../../packages/execution/codex-backend.ts";
 import { CODEX_BACKEND_ID, CODEX_BACKEND_VERSION, type CodexApprovalDecision } from "../../packages/execution/codex-protocol.ts";
 import { ProviderStore } from "../../packages/execution/provider-store.ts";
+import type { HostLifecycle } from "./lifecycle.ts";
 
 export interface WorkspaceHost {
   store: WorkspaceStore | null;
+  hostLifecycle?: HostLifecycle;
   runs?: RunStore;
   runner?: LocalRunner;
   queue?: RunQueue;
   codex?: CodexBackend | null;
   codexConfig?: CodexBackendOptions | null;
   lifecycle?: LifecycleProvider;
+  orchestrator?: CollaborationOrchestrator;
+  developmentLoop?: DevelopmentLoopController;
+  collaborationOptions?: CollaborationOptions;
+  dsh?: DshBackend;
+  dshConfig?: DshBackendOptions;
+  agy?: AgyBackend | null;
+  agyConfig?: AgyBackendOptions | null;
+  openAiApi?: ModelApiBackend | null;
+  openAiApiConfig?: Omit<ModelApiBackendOptions, "backendId"> | null;
+  deepSeekApi?: ModelApiBackend | null;
+  deepSeekApiConfig?: Omit<ModelApiBackendOptions, "backendId"> | null;
 }
 
 export interface ServerOptions {
@@ -89,6 +160,7 @@ interface HostRuntimeState {
   instanceId: string;
   boundStore: WorkspaceStore | null;
   busyOperation: string | null;
+  summaryVerificationFailures: Map<string, ObservedSummaryFailure>;
 }
 
 const hostRuntimeMap = new WeakMap<WorkspaceHost, HostRuntimeState>();
@@ -101,14 +173,27 @@ function getHostRuntime(host: WorkspaceHost): HostRuntimeState {
       instanceId: randomUUID(),
       boundStore: host.store,
       busyOperation: null,
+      summaryVerificationFailures: new Map(),
     };
     hostRuntimeMap.set(host, state);
+    if (host.store) {
+      configureHostBackends(host);
+    }
   } else if (state.boundStore !== host.store) {
     state.epoch += 1;
     state.instanceId = randomUUID();
     state.boundStore = host.store;
+    state.summaryVerificationFailures.clear();
+    if (host.store) {
+      configureHostBackends(host);
+    }
   }
   return state;
+}
+
+function resolveLifecycleProvider(host: WorkspaceHost): LifecycleProvider {
+  if (host.lifecycle) return host.lifecycle;
+  return ensureDevelopmentLoop(host).createLifecycleProvider();
 }
 
 function getWorkspaceBinding(host: WorkspaceHost): WorkspaceBinding | null {
@@ -187,8 +272,15 @@ function unconfiguredCodexStatus(): CodexStatus {
 
 export function configureHostBackends(host: WorkspaceHost): void {
   if (!host.store) return;
-  ensureRuns(host);
-  ensureQueue(host);
+  new CollaborationStore(host.store).reconcileOnOpen();
+  try {
+    ensureRuns(host);
+    ensureQueue(host);
+    ensureOrchestrator(host);
+    ensureDevelopmentLoop(host);
+  } catch {
+    /* defer provider config errors to request handlers */
+  }
 }
 
 function isBackupOrRestoreRoute(pathname: string): boolean {
@@ -333,14 +425,960 @@ function ensureCodex(host: WorkspaceHost): CodexBackend | null {
   return host.codex;
 }
 
+function ensureDsh(host: WorkspaceHost): DshBackend {
+  if (!host.store) throw new Error("bind a workspace first");
+  if (host.dsh) return host.dsh;
+  host.dsh = new DshBackend({
+    dshHomeRoot: join(host.store.dataPath, "dsh-homes"),
+    ...host.dshConfig,
+  });
+  return host.dsh;
+}
+
+function ensureAgy(host: WorkspaceHost): AgyBackend {
+  if (host.agy) return host.agy;
+  host.agy = new AgyBackend(host.store, host.agyConfig ?? {});
+  return host.agy;
+}
+
+function deriveAgyStatus(host: WorkspaceHost): AgyStatus {
+  const agy = ensureAgy(host);
+  return agy.getStatus();
+}
+
+function ensureOpenAiApi(host: WorkspaceHost): ModelApiBackend | null {
+  if (!host.store) return null;
+  if (host.openAiApi) return host.openAiApi;
+  host.openAiApi = new ModelApiBackend(host.store, {
+    maxRequests: DEFAULT_MODEL_API_MAX_REQUESTS,
+    maxCostUsd: DEFAULT_MODEL_API_MAX_COST_USD,
+    ...(host.openAiApiConfig ?? {}),
+    backendId: OPENAI_API_BACKEND_ID,
+  });
+  return host.openAiApi;
+}
+
+function ensureDeepSeekApi(host: WorkspaceHost): ModelApiBackend | null {
+  if (!host.store) return null;
+  if (host.deepSeekApi) return host.deepSeekApi;
+  host.deepSeekApi = new ModelApiBackend(host.store, {
+    maxRequests: DEFAULT_MODEL_API_MAX_REQUESTS,
+    maxCostUsd: DEFAULT_MODEL_API_MAX_COST_USD,
+    ...(host.deepSeekApiConfig ?? {}),
+    backendId: DEEPSEEK_API_BACKEND_ID,
+  });
+  return host.deepSeekApi;
+}
+
+function hostCapabilities(host: WorkspaceHost) {
+  const codexStatus = deriveCodexStatus(host);
+  const dshStatus = host.store ? ensureDsh(host).getStatus() : new DshBackend(host.dshConfig).getStatus();
+  const agyStatus = deriveAgyStatus(host);
+  const discoveredCodexModels =
+    codexStatus.status === "ready" ? (codexStatus.discoveredModels ?? []) : [];
+  const openaiCred = Boolean(resolveModelApiKey(OPENAI_API_BACKEND_ID, host.openAiApiConfig ?? undefined));
+  const deepseekCred = Boolean(resolveModelApiKey(DEEPSEEK_API_BACKEND_ID, host.deepSeekApiConfig ?? undefined));
+  return getBackendCapabilities({
+    codexVersion: codexStatus.cliVersion ?? codexStatus.backendVersion,
+    codexAvailable: codexStatus.executableConfigured && codexStatus.status === "ready",
+    codexDiscoveredModels: discoveredCodexModels,
+    dshVersion: dshStatus.version,
+    dshAvailable: dshStatus.available,
+    agyVersion: agyStatus.cliVersion,
+    agyAvailable: agyStatus.available,
+    agyReason: agyStatus.reason,
+    agyProvider: agyStatus.provider,
+    agyModels: agyStatus.models,
+    openaiApiCredentialConfigured: openaiCred,
+    deepseekApiCredentialConfigured: deepseekCred,
+  });
+}
+
+async function ensureCodexCapabilitiesDiscovered(host: WorkspaceHost): Promise<void> {
+  if (!host.store || host.store.workspaceMode === "restored-read-only") return;
+  const codex = ensureCodex(host);
+  if (!codex) return;
+  if (codex.getStatus().checkedAt === null) {
+    await codex.check().catch(() => undefined);
+  }
+}
+
+async function ensureAgyCapabilitiesDiscovered(host: WorkspaceHost): Promise<void> {
+  if (!host.store || host.store.workspaceMode === "restored-read-only") return;
+  if (!host.agyConfig?.executable && !process.env.PA_AGY_EXECUTABLE) return;
+  const agy = ensureAgy(host);
+  if (agy.getStatus().checkedAt === null) {
+    await agy.check().catch(() => undefined);
+  }
+}
+
 function ensureQueue(host: WorkspaceHost): RunQueue {
   if (!host.store) throw new Error("bind a workspace first");
   const codex = ensureCodex(host);
+  const dsh = ensureDsh(host);
+  const agy = ensureAgy(host);
+  const openAiApi = ensureOpenAiApi(host);
+  const deepSeekApi = ensureDeepSeekApi(host);
+  const dshQueueBackend = createDshQueueBackend(host.store, dsh);
   if (!host.queue || host.queue.workspace !== host.store) {
-    const backends = [createLocalDiagnosticBackend(host.store.root), ...(codex ? [codex] : [])];
+    const backends = [
+      createLocalDiagnosticBackend(host.store.root),
+      dshQueueBackend,
+      ...(codex ? [codex] : []),
+      agy,
+      ...(openAiApi ? [openAiApi] : []),
+      ...(deepSeekApi ? [deepSeekApi] : []),
+    ];
     host.queue = new RunQueue(host.store, { backends });
   }
   return host.queue;
+}
+
+function ensureOrchestrator(host: WorkspaceHost): CollaborationOrchestrator {
+  if (!host.store) throw new Error("bind a workspace first");
+  if (!host.orchestrator || host.orchestrator.store !== host.store) {
+    if (host.orchestrator && host.orchestrator.store !== host.store) {
+      void host.orchestrator.close().catch(() => undefined);
+    }
+    const queue = ensureQueue(host);
+    const codex = ensureCodex(host);
+    const dsh = ensureDsh(host);
+    const agy = ensureAgy(host);
+    host.orchestrator = new CollaborationOrchestrator(
+      host.store,
+      new CollaborationStore(host.store),
+      queue,
+      new ProviderStore(host.store),
+      codex,
+      host.collaborationOptions,
+      dsh,
+      agy,
+    );
+  }
+  return host.orchestrator;
+}
+
+function ensureDevelopmentLoop(host: WorkspaceHost): DevelopmentLoopController {
+  if (!host.store) throw new Error("bind a workspace first");
+  if (!host.developmentLoop || host.developmentLoop.store !== host.store) {
+    if (host.developmentLoop && host.developmentLoop.store !== host.store) {
+      void host.developmentLoop.close().catch(() => undefined);
+    }
+    const queue = ensureQueue(host);
+    const codex = ensureCodex(host);
+    const dsh = ensureDsh(host);
+    const agy = ensureAgy(host);
+    const openAiApi = ensureOpenAiApi(host);
+    const deepSeekApi = ensureDeepSeekApi(host);
+    host.developmentLoop = new DevelopmentLoopController(
+      host.store,
+      new CollaborationStore(host.store),
+      queue,
+      new ProviderStore(host.store),
+      codex,
+      host.collaborationOptions,
+      dsh,
+      agy,
+      openAiApi,
+      deepSeekApi,
+    );
+  }
+  return host.developmentLoop;
+}
+
+function parseOptionalViewerRoleId(host: WorkspaceHost, url: URL): string | undefined {
+  const roleId = url.searchParams.get("roleId");
+  if (roleId === null) return undefined;
+  if (!roleId.trim() || !host.store?.hasRole(roleId)) {
+    throw new CollaborationError("forbidden", "unknown role");
+  }
+  return roleId;
+}
+
+function parseJsonStringArrayQuery(raw: string | null, field: string): string[] | undefined {
+  if (raw === null) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new CollaborationError("invalid_input", `${field} query parameter must be valid JSON array`);
+  }
+  if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string" || item.trim().length === 0)) {
+    throw new CollaborationError("invalid_input", `${field} must be a JSON array of non-empty strings`);
+  }
+  return parsed.map((item) => String(item).trim());
+}
+
+async function handleCollaborationGet(
+  host: WorkspaceHost,
+  url: URL,
+  response: ServerResponse,
+): Promise<boolean> {
+  if (!url.pathname.startsWith("/api/collaboration")) return false;
+  if (!host.store) {
+    json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" });
+    return true;
+  }
+  const collabStore = new CollaborationStore(host.store);
+
+  if (url.pathname === "/api/collaboration/config") {
+    json(response, 200, collabStore.getConfig());
+    return true;
+  }
+  if (url.pathname === "/api/collaboration/members/runtime") {
+    const bindingParam = url.searchParams.get("workspaceBinding");
+    if (bindingParam !== null) {
+      let parsedBinding: unknown;
+      try {
+        parsedBinding = JSON.parse(bindingParam);
+      } catch {
+        throw new CollaborationError("invalid_input", "workspaceBinding query parameter must be valid JSON");
+      }
+      if (!bindingsEqual(getWorkspaceBinding(host), parsedBinding)) {
+        json(response, 409, { error: "bound workspace has changed", code: "WORKSPACE_CHANGED" });
+        return true;
+      }
+    }
+    json(response, 200, getMemberRuntimeSnapshot(host.store));
+    return true;
+  }
+  if (url.pathname === "/api/collaboration/discussions") {
+    const viewerRoleId = parseOptionalViewerRoleId(host, url);
+    json(response, 200, collabStore.listDiscussions(viewerRoleId));
+    return true;
+  }
+  const discMatch = url.pathname.match(/^\/api\/collaboration\/discussions\/([^/]+)$/);
+  if (discMatch) {
+    const id = decodePathParam(discMatch[1], "discussionId");
+    const viewerRoleId = parseOptionalViewerRoleId(host, url);
+    json(response, 200, collabStore.getDiscussion(id, viewerRoleId));
+    return true;
+  }
+  if (url.pathname === "/api/collaboration/plans") {
+    const viewerRoleId = parseOptionalViewerRoleId(host, url);
+    json(response, 200, collabStore.listPlans(viewerRoleId));
+    return true;
+  }
+  const handoffMatch = url.pathname.match(/^\/api\/collaboration\/plans\/([^/]+)\/handoff$/);
+  if (handoffMatch) {
+    const planId = decodePathParam(handoffMatch[1], "planId");
+    const viewerRoleId = parseOptionalViewerRoleId(host, url);
+    const versionParam = url.searchParams.get("version");
+    const version = versionParam !== null ? Number(versionParam) : undefined;
+    if (version !== undefined && (!Number.isInteger(version) || version < 1)) {
+      throw new CollaborationError("invalid_input", "version query parameter must be a positive integer");
+    }
+    json(response, 200, collabStore.getPlanHandoff(planId, version, viewerRoleId));
+    return true;
+  }
+  const planMatch = url.pathname.match(/^\/api\/collaboration\/plans\/([^/]+)$/);
+  if (planMatch) {
+    const planId = decodePathParam(planMatch[1], "planId");
+    const viewerRoleId = parseOptionalViewerRoleId(host, url);
+    const versionParam = url.searchParams.get("version");
+    const version = versionParam !== null ? Number(versionParam) : undefined;
+    if (version !== undefined && (!Number.isInteger(version) || version < 1)) {
+      throw new CollaborationError("invalid_input", "version query parameter must be a positive integer");
+    }
+    json(response, 200, collabStore.getPlan(planId, version, viewerRoleId));
+    return true;
+  }
+  if (url.pathname === "/api/collaboration/context") {
+    const roleId = url.searchParams.get("roleId") ?? "";
+    const taskId = url.searchParams.get("taskId") ?? "";
+    const roundId = url.searchParams.get("roundId") ?? "";
+    const sourceIds = parseJsonStringArrayQuery(url.searchParams.get("sourceIds"), "sourceIds");
+    const cursor = normalizeContextCursorQuery(url.searchParams.get("cursor"));
+    const maxBytesRaw = url.searchParams.get("maxBytes");
+    const maxBytes = maxBytesRaw !== null ? Number(maxBytesRaw) : undefined;
+    if (maxBytes !== undefined && (!Number.isInteger(maxBytes) || maxBytes < 256)) {
+      throw new CollaborationError("invalid_input", "maxBytes must be an integer >= 256");
+    }
+    const snapshot = buildOrReuseContextSnapshot(host.store, {
+      roleId,
+      taskId,
+      roundId,
+      sourceIds,
+      cursor,
+      maxBytes,
+    });
+    json(response, 200, snapshot);
+    return true;
+  }
+  if (url.pathname === "/api/collaboration/context-deliveries") {
+    const bindingParam = url.searchParams.get("workspaceBinding");
+    if (bindingParam !== null && bindingParam.trim().length > 0) {
+      let parsedBinding: unknown;
+      try {
+        parsedBinding = JSON.parse(bindingParam);
+      } catch {
+        throw new CollaborationError("invalid_input", "workspaceBinding query parameter must be valid JSON");
+      }
+      if (!bindingsEqual(getWorkspaceBinding(host), parsedBinding)) {
+        json(response, 409, { error: "bound workspace has changed", code: "WORKSPACE_CHANGED" });
+        return true;
+      }
+    }
+    const roleIdRaw = url.searchParams.get("roleId");
+    const roleId = roleIdRaw !== null && roleIdRaw.trim().length > 0 ? roleIdRaw.trim() : undefined;
+    const taskIdRaw = url.searchParams.get("taskId");
+    const taskId = taskIdRaw !== null && taskIdRaw.trim().length > 0 ? taskIdRaw.trim() : undefined;
+    const roundIdRaw = url.searchParams.get("roundId");
+    const roundId = roundIdRaw !== null && roundIdRaw.trim().length > 0 ? roundIdRaw.trim() : undefined;
+    const limitRaw = url.searchParams.get("limit");
+    const limit = limitRaw !== null && limitRaw.trim().length > 0 ? Number(limitRaw) : 50;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+      throw new CollaborationError("invalid_input", "limit must be an integer between 1 and 50");
+    }
+    const result = listContextDeliveries(host.store, { roleId, taskId, roundId, limit });
+    json(response, 200, {
+      available: result.available,
+      items: result.items,
+      workspaceBinding: getWorkspaceBinding(host),
+    });
+    return true;
+  }
+  const deliveryMatch = url.pathname.match(/^\/api\/collaboration\/context-deliveries\/([^/]+)$/);
+  if (deliveryMatch) {
+    const bindingParam = url.searchParams.get("workspaceBinding");
+    if (bindingParam !== null && bindingParam.trim().length > 0) {
+      let parsedBinding: unknown;
+      try {
+        parsedBinding = JSON.parse(bindingParam);
+      } catch {
+        throw new CollaborationError("invalid_input", "workspaceBinding query parameter must be valid JSON");
+      }
+      if (!bindingsEqual(getWorkspaceBinding(host), parsedBinding)) {
+        json(response, 409, { error: "bound workspace has changed", code: "WORKSPACE_CHANGED" });
+        return true;
+      }
+    }
+    const deliveryId = decodePathParam(deliveryMatch[1], "deliveryId");
+    const roleIdRaw = url.searchParams.get("roleId") ?? url.searchParams.get("viewerRoleId");
+    const viewerRoleId = roleIdRaw !== null && roleIdRaw.trim().length > 0 ? roleIdRaw.trim() : undefined;
+    json(response, 200, getContextDelivery(host.store, deliveryId, viewerRoleId));
+    return true;
+  }
+  if (url.pathname === "/api/collaboration/knowledge") {
+    const viewerRoleId = parseOptionalViewerRoleId(host, url);
+    json(response, 200, listKnowledge(host.store, viewerRoleId));
+    return true;
+  }
+  return false;
+}
+
+async function handleCollaborationPost(
+  host: WorkspaceHost,
+  pathname: string,
+  data: Record<string, unknown>,
+  response: ServerResponse,
+): Promise<boolean> {
+  if (!pathname.startsWith("/api/collaboration")) return false;
+  if (!host.store) {
+    json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" });
+    return true;
+  }
+
+  const bindingRequired =
+    pathname === "/api/collaboration/config" ||
+    pathname === "/api/collaboration/discussions" ||
+    pathname === "/api/collaboration/plans" ||
+    pathname.endsWith("/versions") ||
+    pathname.endsWith("/review") ||
+    pathname.endsWith("/decision");
+  if ("workspaceBinding" in data || bindingRequired) {
+    const expectedBinding = getWorkspaceBinding(host);
+    if (!bindingsEqual(expectedBinding, data.workspaceBinding)) {
+      json(response, 409, { error: "bound workspace has changed", code: "WORKSPACE_CHANGED" });
+      return true;
+    }
+  }
+  if (host.store.workspaceMode === "restored-read-only") {
+    json(response, 403, { error: "workspace is restored read-only", code: "READ_ONLY_RESTORE" });
+    return true;
+  }
+
+  const collabStore = new CollaborationStore(host.store);
+
+  if (pathname === "/api/collaboration/config") {
+    const body = validateAllowedJsonBody(
+      data,
+      [
+        "workspaceBinding",
+        "expectedRevision",
+        "requestId",
+        "implementationRoleId",
+        "reviewRoleId",
+        "discussionRoleId",
+        "backendConfigVersion",
+      ],
+      "collaboration config",
+    );
+    const saved = collabStore.setConfig({
+      expectedRevision: body.expectedRevision as number,
+      requestId: body.requestId as string,
+      implementationRoleId: body.implementationRoleId as string | null,
+      reviewRoleId: body.reviewRoleId as string | null,
+      discussionRoleId: body.discussionRoleId as string | null | undefined,
+      backendConfigVersion: body.backendConfigVersion as string | undefined,
+    });
+    json(response, 200, saved);
+    return true;
+  }
+
+  if (pathname === "/api/collaboration/members/prepare") {
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "requestId", "expectedRevision"],
+      "prepare project members",
+    );
+    const probeBackend = async (backend: string): Promise<BackendProbeResult> => {
+      if (backend === CODEX_BACKEND_ID) {
+        await ensureCodexCapabilitiesDiscovered(host);
+        const st = deriveCodexStatus(host);
+        return st.executableConfigured
+          ? { available: true }
+          : { available: false, reason: "codex-app-server executable is not configured" };
+      }
+      if (backend === DSH_BACKEND_ID) {
+        const st = ensureDsh(host).getStatus();
+        return st.available
+          ? { available: true }
+          : { available: false, reason: "deepseek-harness is unavailable" };
+      }
+      if (backend === AGY_BACKEND_ID) {
+        await ensureAgyCapabilitiesDiscovered(host);
+        const st = deriveAgyStatus(host);
+        return st.available
+          ? { available: true }
+          : { available: false, reason: st.reason ?? "agy is unavailable" };
+      }
+      if (backend === OPENAI_API_BACKEND_ID || backend === DEEPSEEK_API_BACKEND_ID) {
+        const cfg = backend === OPENAI_API_BACKEND_ID ? host.openAiApiConfig : host.deepSeekApiConfig;
+        return resolveModelApiKey(backend, cfg ?? undefined)
+          ? { available: true }
+          : { available: false, reason: `missing API key credential for ${backend}` };
+      }
+      return { available: false, reason: `unsupported backend '${backend}'` };
+    };
+    const snapshot = await prepareProjectMembers(host.store, {
+      requestId: body.requestId as string,
+      expectedRevision: body.expectedRevision as number,
+      capabilities: () => hostCapabilities(host),
+      probeBackend,
+    });
+    json(response, 200, snapshot);
+    return true;
+  }
+
+  const memberRebuildMatch = pathname.match(/^\/api\/collaboration\/members\/([^/]+)\/rebuild$/);
+  if (memberRebuildMatch) {
+    const targetRoleId = decodePathParam(memberRebuildMatch[1], "roleId");
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "requestId", "expectedGeneration", "expectedConfigVersion"],
+      "rebuild member session",
+    );
+    const probeBackend = async (backend: string): Promise<BackendProbeResult> => {
+      if (backend === CODEX_BACKEND_ID) {
+        await ensureCodexCapabilitiesDiscovered(host);
+        const st = deriveCodexStatus(host);
+        return st.executableConfigured
+          ? { available: true }
+          : { available: false, reason: "codex-app-server executable is not configured" };
+      }
+      if (backend === DSH_BACKEND_ID) {
+        const st = ensureDsh(host).getStatus();
+        return st.available
+          ? { available: true }
+          : { available: false, reason: "deepseek-harness is unavailable" };
+      }
+      if (backend === AGY_BACKEND_ID) {
+        await ensureAgyCapabilitiesDiscovered(host);
+        const st = deriveAgyStatus(host);
+        return st.available
+          ? { available: true }
+          : { available: false, reason: st.reason ?? "agy is unavailable" };
+      }
+      if (backend === OPENAI_API_BACKEND_ID || backend === DEEPSEEK_API_BACKEND_ID) {
+        const cfg = backend === OPENAI_API_BACKEND_ID ? host.openAiApiConfig : host.deepSeekApiConfig;
+        return resolveModelApiKey(backend, cfg ?? undefined)
+          ? { available: true }
+          : { available: false, reason: `missing API key credential for ${backend}` };
+      }
+      return { available: false, reason: `unsupported backend '${backend}'` };
+    };
+    const result = await rebuildMemberSession(host.store, {
+      roleId: targetRoleId,
+      requestId: body.requestId as string,
+      expectedGeneration: body.expectedGeneration as number,
+      expectedConfigVersion: body.expectedConfigVersion as number,
+      capabilities: () => hostCapabilities(host),
+      probeBackend,
+    });
+    json(response, 200, result);
+    return true;
+  }
+
+  if (pathname === "/api/collaboration/discussions") {
+    const body = validateAllowedJsonBody(
+      data,
+      [
+        "workspaceBinding",
+        "requestId",
+        "messageId",
+        "taskId",
+        "roundId",
+        "candidateId",
+        "participantRoleIds",
+        "visibility",
+        "maxTurns",
+        "timeoutMs",
+        "totalTimeMs",
+      ],
+      "create discussion",
+    );
+    const created = await collabStore.createDiscussion({
+      requestId: body.requestId as string,
+      messageId: body.messageId as string,
+      taskId: body.taskId as string,
+      roundId: body.roundId as string,
+      candidateId: body.candidateId as string,
+      participantRoleIds: body.participantRoleIds as string[],
+      visibility: body.visibility as string[] | undefined,
+      maxTurns: body.maxTurns as number | undefined,
+      timeoutMs: body.timeoutMs as number | undefined,
+      totalTimeMs: body.totalTimeMs as number | undefined,
+    });
+    json(response, 201, created);
+    return true;
+  }
+
+  const discStartMatch = pathname.match(/^\/api\/collaboration\/discussions\/([^/]+)\/start$/);
+  if (discStartMatch) {
+    const id = decodePathParam(discStartMatch[1], "discussionId");
+    const body = validateAllowedJsonBody(data, ["workspaceBinding", "expectedRevision", "requestId"], "start discussion");
+    const orchestrator = ensureOrchestrator(host);
+    json(
+      response,
+      200,
+      orchestrator.startDiscussion(id, {
+        expectedRevision: body.expectedRevision as number,
+        requestId: body.requestId as string,
+      }),
+    );
+    return true;
+  }
+
+  const discResumeMatch = pathname.match(/^\/api\/collaboration\/discussions\/([^/]+)\/resume$/);
+  if (discResumeMatch) {
+    const id = decodePathParam(discResumeMatch[1], "discussionId");
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "expectedRevision", "requestId", "rebuildSession"],
+      "resume discussion",
+    );
+    const orchestrator = ensureOrchestrator(host);
+    json(
+      response,
+      200,
+      orchestrator.resumeDiscussion(id, {
+        expectedRevision: body.expectedRevision as number,
+        requestId: body.requestId as string,
+        rebuildSession: Boolean(body.rebuildSession),
+      }),
+    );
+    return true;
+  }
+
+  const discCancelMatch = pathname.match(/^\/api\/collaboration\/discussions\/([^/]+)\/cancel$/);
+  if (discCancelMatch) {
+    const id = decodePathParam(discCancelMatch[1], "discussionId");
+    const body = validateAllowedJsonBody(data, ["workspaceBinding", "expectedRevision", "requestId"], "cancel discussion");
+    const orchestrator = ensureOrchestrator(host);
+    json(
+      response,
+      200,
+      await orchestrator.cancelDiscussion(id, {
+        expectedRevision: body.expectedRevision as number,
+        requestId: body.requestId as string,
+      }),
+    );
+    return true;
+  }
+
+  if (pathname === "/api/collaboration/plans") {
+    const body = validateAllowedJsonBody(
+      data,
+      [
+        "workspaceBinding",
+        "requestId",
+        "taskId",
+        "roundId",
+        "candidateId",
+        "title",
+        "body",
+        "paths",
+        "inputs",
+        "acceptance",
+        "budget",
+        "visibility",
+      ],
+      "create plan",
+    );
+    const created = await collabStore.createPlan({
+      requestId: body.requestId as string,
+      taskId: body.taskId as string,
+      roundId: body.roundId as string,
+      candidateId: body.candidateId as string,
+      title: body.title as string,
+      body: body.body as string,
+      paths: body.paths as string[],
+      inputs: body.inputs as string[] | undefined,
+      acceptance: body.acceptance as string[],
+      budget: body.budget,
+      visibility: body.visibility as string[] | undefined,
+    });
+    json(response, 201, created);
+    return true;
+  }
+
+  const planVerMatch = pathname.match(/^\/api\/collaboration\/plans\/([^/]+)\/versions$/);
+  if (planVerMatch) {
+    const planId = decodePathParam(planVerMatch[1], "planId");
+    const body = validateAllowedJsonBody(
+      data,
+      [
+        "workspaceBinding",
+        "expectedVersion",
+        "requestId",
+        "taskId",
+        "roundId",
+        "candidateId",
+        "title",
+        "body",
+        "paths",
+        "inputs",
+        "acceptance",
+        "budget",
+        "visibility",
+      ],
+      "create plan version",
+    );
+    const created = await collabStore.createPlanVersion(planId, {
+      expectedVersion: body.expectedVersion as number,
+      requestId: body.requestId as string,
+      taskId: body.taskId as string,
+      roundId: body.roundId as string,
+      candidateId: body.candidateId as string,
+      title: body.title as string,
+      body: body.body as string,
+      paths: body.paths as string[],
+      inputs: body.inputs as string[] | undefined,
+      acceptance: body.acceptance as string[],
+      budget: body.budget,
+      visibility: body.visibility as string[] | undefined,
+    });
+    json(response, 201, created);
+    return true;
+  }
+
+  const planReviewMatch = pathname.match(/^\/api\/collaboration\/plans\/([^/]+)\/review$/);
+  if (planReviewMatch) {
+    const planId = decodePathParam(planReviewMatch[1], "planId");
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "requestId", "version", "fingerprint", "maxTurns", "timeoutMs", "totalTimeMs"],
+      "review plan",
+    );
+    const orchestrator = ensureOrchestrator(host);
+    const updated = await orchestrator.reviewPlan(planId, {
+      requestId: body.requestId as string,
+      version: body.version as number,
+      fingerprint: body.fingerprint as string,
+      maxTurns: body.maxTurns as number | undefined,
+      timeoutMs: body.timeoutMs as number | undefined,
+      totalTimeMs: body.totalTimeMs as number | undefined,
+    });
+    json(response, 200, updated);
+    return true;
+  }
+
+  const planDecisionMatch = pathname.match(/^\/api\/collaboration\/plans\/([^/]+)\/decision$/);
+  if (planDecisionMatch) {
+    const planId = decodePathParam(planDecisionMatch[1], "planId");
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "requestId", "version", "fingerprint", "expectedRevision", "decision", "reason", "viewerRoleId"],
+      "decide plan",
+    );
+    const updated = collabStore.decidePlan(planId, {
+      requestId: body.requestId as string,
+      version: body.version as number,
+      fingerprint: body.fingerprint as string,
+      expectedRevision: body.expectedRevision as number,
+      decision: body.decision as "approve" | "reject",
+      reason: body.reason as string | null | undefined,
+      viewerRoleId: body.viewerRoleId as string | undefined,
+    });
+    json(response, 200, updated);
+    return true;
+  }
+
+  if (pathname === "/api/collaboration/knowledge") {
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "text", "sourceRefs", "visibility", "requestId"],
+      "create knowledge",
+    );
+    const created = createKnowledge(host.store, {
+      text: body.text as string,
+      sourceRefs: body.sourceRefs as never,
+      visibility: body.visibility as string[] | undefined,
+      requestId: body.requestId as string,
+    });
+    json(response, 201, created);
+    return true;
+  }
+
+  const knConfirmMatch = pathname.match(/^\/api\/collaboration\/knowledge\/([^/]+)\/confirm$/);
+  if (knConfirmMatch) {
+    const id = decodePathParam(knConfirmMatch[1], "knowledgeId");
+    const body = validateAllowedJsonBody(data, ["workspaceBinding", "expectedVersion", "requestId"], "confirm knowledge");
+    json(
+      response,
+      200,
+      confirmKnowledge(host.store, id, {
+        expectedVersion: body.expectedVersion as number,
+        requestId: body.requestId as string,
+      }),
+    );
+    return true;
+  }
+
+  const knInvalidateMatch = pathname.match(/^\/api\/collaboration\/knowledge\/([^/]+)\/invalidate$/);
+  if (knInvalidateMatch) {
+    const id = decodePathParam(knInvalidateMatch[1], "knowledgeId");
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "expectedVersion", "requestId", "reason"],
+      "invalidate knowledge",
+    );
+    json(
+      response,
+      200,
+      invalidateKnowledge(host.store, id, {
+        expectedVersion: body.expectedVersion as number,
+        requestId: body.requestId as string,
+        reason: body.reason as string,
+      }),
+    );
+    return true;
+  }
+
+  return false;
+}
+
+async function handleDevelopmentGet(
+  host: WorkspaceHost,
+  url: URL,
+  response: ServerResponse,
+): Promise<boolean> {
+  if (!url.pathname.startsWith("/api/development")) return false;
+  if (!host.store) {
+    json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" });
+    return true;
+  }
+  const devLoop = ensureDevelopmentLoop(host);
+  await devLoop.waitForShortMutations();
+  const viewerRoleId = parseOptionalViewerRoleId(host, url);
+
+  if (url.pathname === "/api/development/rounds") {
+    json(response, 200, devLoop.listRounds(viewerRoleId));
+    return true;
+  }
+  const roundMatch = url.pathname.match(/^\/api\/development\/rounds\/([^/]+)$/);
+  if (roundMatch) {
+    const id = decodePathParam(roundMatch[1], "developmentRoundId");
+    json(response, 200, devLoop.getRound(id, viewerRoleId));
+    return true;
+  }
+  return false;
+}
+
+async function handleDevelopmentPost(
+  host: WorkspaceHost,
+  pathname: string,
+  data: Record<string, unknown>,
+  response: ServerResponse,
+): Promise<boolean> {
+  if (!pathname.startsWith("/api/development")) return false;
+  if (!host.store) {
+    json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" });
+    return true;
+  }
+
+  const expectedBinding = getWorkspaceBinding(host);
+  if (!bindingsEqual(expectedBinding, data.workspaceBinding)) {
+    json(response, 409, { error: "bound workspace has changed", code: "WORKSPACE_CHANGED" });
+    return true;
+  }
+  if (host.store.workspaceMode === "restored-read-only") {
+    json(response, 403, { error: "workspace is restored read-only", code: "READ_ONLY_RESTORE" });
+    return true;
+  }
+
+  const devLoop = ensureDevelopmentLoop(host);
+
+  if (pathname === "/api/development/rounds") {
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "requestId", "planId", "version", "fingerprint", "commands", "viewerRoleId"],
+      "freeze development round",
+    );
+    const { round, created } = await devLoop.freezeRound({
+      requestId: body.requestId as string,
+      planId: body.planId as string,
+      version: body.version as number,
+      fingerprint: body.fingerprint as string,
+      commands: body.commands,
+      viewerRoleId: body.viewerRoleId as string | undefined,
+    });
+    json(response, created ? 201 : 200, round);
+    return true;
+  }
+
+  const dispatchMatch = pathname.match(/^\/api\/development\/rounds\/([^/]+)\/dispatch$/);
+  if (dispatchMatch) {
+    const id = decodePathParam(dispatchMatch[1], "developmentRoundId");
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "requestId", "expectedRevision", "manifestHash", "viewerRoleId"],
+      "dispatch development round",
+    );
+    const updated = await devLoop.dispatchRound(id, {
+      requestId: body.requestId as string,
+      expectedRevision: body.expectedRevision as number,
+      manifestHash: body.manifestHash as string,
+      viewerRoleId: body.viewerRoleId as string | undefined,
+    });
+    json(response, 200, updated);
+    return true;
+  }
+
+  const submitMatch = pathname.match(/^\/api\/development\/rounds\/([^/]+)\/submit$/);
+  if (submitMatch) {
+    const id = decodePathParam(submitMatch[1], "developmentRoundId");
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "requestId", "expectedRevision", "manifestHash", "report", "viewerRoleId"],
+      "submit development round",
+    );
+    const updated = await devLoop.submitRound(id, {
+      requestId: body.requestId as string,
+      expectedRevision: body.expectedRevision as number,
+      manifestHash: body.manifestHash as string,
+      report: body.report,
+      viewerRoleId: body.viewerRoleId as string | undefined,
+    });
+    json(response, 200, updated);
+    return true;
+  }
+
+  const verifyMatch = pathname.match(/^\/api\/development\/rounds\/([^/]+)\/verify$/);
+  if (verifyMatch) {
+    const id = decodePathParam(verifyMatch[1], "developmentRoundId");
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "requestId", "expectedRevision", "manifestHash", "viewerRoleId"],
+      "verify development round",
+    );
+    const updated = await devLoop.verifyRound(id, {
+      requestId: body.requestId as string,
+      expectedRevision: body.expectedRevision as number,
+      manifestHash: body.manifestHash as string,
+      viewerRoleId: body.viewerRoleId as string | undefined,
+    });
+    json(response, 200, updated);
+    return true;
+  }
+
+  const retryMatch = pathname.match(/^\/api\/development\/rounds\/([^/]+)\/retry$/);
+  if (retryMatch) {
+    const id = decodePathParam(retryMatch[1], "developmentRoundId");
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "requestId", "expectedRevision", "manifestHash", "viewerRoleId"],
+      "retry development round",
+    );
+    const created = await devLoop.retryRound(id, {
+      requestId: body.requestId as string,
+      expectedRevision: body.expectedRevision as number,
+      manifestHash: body.manifestHash as string,
+      viewerRoleId: body.viewerRoleId as string | undefined,
+    });
+    json(response, 200, created);
+    return true;
+  }
+
+  const applyMatch = pathname.match(/^\/api\/development\/rounds\/([^/]+)\/apply$/);
+  if (applyMatch) {
+    const id = decodePathParam(applyMatch[1], "developmentRoundId");
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "requestId", "expectedRevision", "manifestHash", "confirmed", "viewerRoleId"],
+      "apply development round",
+    );
+    const applied = await devLoop.applyRound(id, {
+      requestId: body.requestId as string,
+      expectedRevision: body.expectedRevision as number,
+      manifestHash: body.manifestHash as string,
+      confirmed: body.confirmed,
+      viewerRoleId: body.viewerRoleId as string | undefined,
+    });
+    json(response, 200, applied);
+    return true;
+  }
+
+  const closeMatch = pathname.match(/^\/api\/development\/rounds\/([^/]+)\/close$/);
+  if (closeMatch) {
+    const id = decodePathParam(closeMatch[1], "developmentRoundId");
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "requestId", "expectedRevision", "manifestHash", "confirmed", "viewerRoleId"],
+      "close development round",
+    );
+    const closed = await devLoop.closeRound(id, {
+      requestId: body.requestId as string,
+      expectedRevision: body.expectedRevision as number,
+      manifestHash: body.manifestHash as string,
+      confirmed: body.confirmed,
+      viewerRoleId: body.viewerRoleId as string | undefined,
+    });
+    json(response, 200, closed);
+    return true;
+  }
+
+  const recoverCloseMatch = pathname.match(/^\/api\/development\/rounds\/([^/]+)\/close\/recover$/);
+  if (recoverCloseMatch) {
+    const id = decodePathParam(recoverCloseMatch[1], "developmentRoundId");
+    const body = validateAllowedJsonBody(
+      data,
+      ["workspaceBinding", "requestId", "expectedRevision", "manifestHash", "confirmed", "viewerRoleId"],
+      "recover development round closure",
+    );
+    const recovered = await devLoop.recoverRoundClosure(id, {
+      requestId: body.requestId as string,
+      expectedRevision: body.expectedRevision as number,
+      manifestHash: body.manifestHash as string,
+      confirmed: body.confirmed,
+      viewerRoleId: body.viewerRoleId as string | undefined,
+    });
+    json(response, 200, recovered);
+    return true;
+  }
+
+  return false;
 }
 
 function deriveCodexStatus(host: WorkspaceHost): CodexStatus {
@@ -355,6 +1393,7 @@ function deriveRolesWithProviderStatus(host: WorkspaceHost) {
   if (!host.store) return [];
   const roles = host.store.listRoles();
   const codexStatus = deriveCodexStatus(host);
+  const dshStatus = ensureDsh(host).getStatus();
   const queue = ensureQueue(host);
   const activeJobs = queue.list().filter((j) => j.state === "starting" || j.state === "running");
   const activeRoleIds = new Set<string>();
@@ -365,9 +1404,23 @@ function deriveRolesWithProviderStatus(host: WorkspaceHost) {
       if (req) activeRoleIds.add(req.roleId);
     }
   }
+  const capabilities = hostCapabilities(host);
   return roles.map((role) => {
-    if (role.agentConfig !== CODEX_BACKEND_ID && role.agentConfig !== "codex") {
-      return role;
+    const configCheck = isRoleBackendConfigValid(role, capabilities);
+    const configFields = {
+      configValid: configCheck.valid,
+      configReason: configCheck.reason ?? null,
+    };
+    if (role.backend === DSH_BACKEND_ID || role.agentConfig === DSH_BACKEND_ID) {
+      const providerStatus = !dshStatus.available
+        ? ("unconfigured" as const)
+        : activeRoleIds.has(role.id)
+          ? ("running" as const)
+          : ("ready" as const);
+      return { ...role, ...configFields, providerStatus };
+    }
+    if (role.agentConfig !== CODEX_BACKEND_ID && role.agentConfig !== "codex" && role.backend !== CODEX_BACKEND_ID) {
+      return { ...role, ...configFields };
     }
     const providerStatus = !codexStatus.executableConfigured
       ? ("unconfigured" as const)
@@ -376,9 +1429,269 @@ function deriveRolesWithProviderStatus(host: WorkspaceHost) {
         : codexStatus.status;
     return {
       ...role,
+      ...configFields,
       providerStatus,
     };
   });
+}
+
+async function dispatchChatMentions(
+  host: WorkspaceHost,
+  message: { id: string; audience?: string[]; mentions: string[]; requestId?: string | null },
+): Promise<Record<string, unknown>> {
+  if (!host.store) {
+    return { status: "blocked", code: "UNBOUND_WORKSPACE", reason: "bind a workspace first" };
+  }
+  const persisted = host.store.db
+    .prepare("SELECT * FROM message_dispatches WHERE message_id = ? AND project_id = ?")
+    .get(message.id, host.store.projectId) as Record<string, unknown> | undefined;
+  if (persisted) {
+    return {
+      status: String(persisted.status),
+      ...(persisted.mode ? { mode: String(persisted.mode) } : {}),
+      ...(persisted.code ? { code: String(persisted.code) } : {}),
+      ...(persisted.reason ? { reason: String(persisted.reason) } : {}),
+      messageId: String(persisted.message_id),
+      ...(persisted.discussion_id ? { discussionId: String(persisted.discussion_id) } : {}),
+      ...(persisted.candidate_id ? { candidateId: String(persisted.candidate_id) } : {}),
+      targets: JSON.parse(String(persisted.targets_json ?? "[]")) as unknown[],
+    };
+  }
+  const uniqueMentions = Array.from(new Set(message.mentions));
+  if (uniqueMentions.length > 2) {
+    return {
+      status: "blocked",
+      code: "TOO_MANY_MENTIONS",
+      reason: "bounded chat dispatch supports at most 2 @mentions per message",
+    };
+  }
+
+  await ensureCodexCapabilitiesDiscovered(host);
+  await ensureAgyCapabilitiesDiscovered(host);
+  const rolesById = new Map(host.store.listRoles().map((r) => [r.id, r]));
+  const capabilities = hostCapabilities(host);
+  const codexStatus = deriveCodexStatus(host);
+  const dshStatus = ensureDsh(host).getStatus();
+  const agyStatus = deriveAgyStatus(host);
+
+  const targets: Array<{
+    roleId: string;
+    backend: string;
+    provider: string | null;
+    model: string | null;
+    effort: string | null;
+    configVersion: number;
+    memberConfigFingerprint: string;
+    memberGeneration?: number;
+  }> = [];
+
+  for (const targetRoleId of uniqueMentions) {
+    const role = rolesById.get(targetRoleId);
+    if (!role) {
+      return {
+        status: "blocked",
+        code: "UNKNOWN_ROLE",
+        reason: `mentioned role '${targetRoleId}' does not exist`,
+      };
+    }
+    const effectiveBackend = role.backend || role.agentConfig || "none";
+    if (effectiveBackend === "none") {
+      return {
+        status: "blocked",
+        code: "PREREQUISITE_MISSING",
+        reason: `role '${role.id}' has no execution backend configured`,
+      };
+    }
+    const cfgCheck = isRoleBackendConfigValid(role, capabilities);
+    if (!cfgCheck.valid) {
+      return {
+        status: "blocked",
+        code: "INVALID_ROLE_CONFIG",
+        reason: `role '${role.id}' has invalid backend config: ${cfgCheck.reason ?? "invalid"}`,
+      };
+    }
+    if (effectiveBackend === CODEX_BACKEND_ID && !codexStatus.executableConfigured) {
+      return {
+        status: "blocked",
+        code: "BACKEND_UNAVAILABLE",
+        reason: `codex-app-server executable is not configured for role '${role.id}'`,
+      };
+    }
+    if (effectiveBackend === DSH_BACKEND_ID && !dshStatus.available) {
+      return {
+        status: "blocked",
+        code: "BACKEND_UNAVAILABLE",
+        reason: `deepseek-harness is unavailable for role '${role.id}'`,
+      };
+    }
+    if (effectiveBackend === AGY_BACKEND_ID && !agyStatus.available) {
+      return {
+        status: "blocked",
+        code: "BACKEND_UNAVAILABLE",
+        reason: agyStatus.reason ?? `agy is unavailable for role '${role.id}'`,
+      };
+    }
+
+    const normalizedCfg = validateRoleBackendConfig(role, capabilities);
+    const memberRuntime = getMemberRuntimeSnapshot(host.store).members.find((m) => m.roleId === role.id);
+    targets.push({
+      roleId: role.id,
+      backend: normalizedCfg.backend,
+      provider: normalizedCfg.provider,
+      model: normalizedCfg.model,
+      effort: normalizedCfg.effort,
+      configVersion: normalizedCfg.configVersion,
+      memberConfigFingerprint: computeMemberConfigFingerprint(normalizedCfg),
+      memberGeneration: memberRuntime && memberRuntime.generation > 0 ? memberRuntime.generation : 1,
+    });
+  }
+
+  const isModelApiTarget = targets.some(
+    (t) => t.backend === OPENAI_API_BACKEND_ID || t.backend === DEEPSEEK_API_BACKEND_ID,
+  );
+  if (isModelApiTarget) {
+    const readyCandidates = listWorkspaceCandidates(host.store).filter((c) => c.state === "ready" && !c.materialsCleaned);
+    const candidate = readyCandidates.at(-1);
+    if (!candidate) {
+      return {
+        status: "blocked",
+        code: "MISSING_CANDIDATE",
+        reason: "no ready candidate in workspace; create a task, round, and candidate before dispatching @mentions",
+      };
+    }
+    for (const target of targets) {
+      if (target.backend === OPENAI_API_BACKEND_ID || target.backend === DEEPSEEK_API_BACKEND_ID) {
+        const cfg = target.backend === OPENAI_API_BACKEND_ID ? host.openAiApiConfig : host.deepSeekApiConfig;
+        if (!resolveModelApiKey(target.backend, cfg ?? undefined)) {
+          return {
+            status: "blocked",
+            code: "BACKEND_UNAVAILABLE",
+            reason: `missing API key credential for ${target.backend} (role '${target.roleId}'); 0 outbound requests sent`,
+          };
+        }
+      }
+    }
+    const queue = ensureQueue(host);
+    const providerStore = new ProviderStore(host.store);
+    const msgRow = host.store.db.prepare("SELECT body FROM messages WHERE id = ?").get(message.id) as
+      | { body?: string }
+      | undefined;
+    const promptBody = msgRow?.body ?? "";
+    const jobs: string[] = [];
+    for (const target of targets) {
+      const { request } = await providerStore.createAgentRequest({
+        requestId: `chat-mention-req:${message.id}:${target.roleId}`,
+        taskId: candidate.taskId,
+        roundId: candidate.roundId,
+        roleId: target.roleId,
+        candidateId: candidate.candidateId,
+        sessionId: null,
+        prompt: promptBody,
+        backend: target.backend,
+        provider: target.provider,
+        model: target.model ?? "unknown",
+        effort: target.effort,
+        memberConfigVersion: target.configVersion,
+        memberConfigFingerprint: target.memberConfigFingerprint,
+        purpose: "execute",
+        visibility: Array.from(new Set([...uniqueMentions, ...(message.audience ?? [])])),
+      });
+      const job = queue.submit({
+        taskId: candidate.taskId,
+        roundId: candidate.roundId,
+        backend: target.backend,
+        backendVersion: MODEL_API_BACKEND_VERSION,
+        requestId: `chat-mention-job:${message.id}:${target.roleId}`,
+        agentRequestId: request.id,
+      });
+      jobs.push(job.id);
+      void queue.startNext().catch(() => undefined);
+    }
+    const mode = uniqueMentions.length === 1 ? "single_mention" : "bounded_discussion";
+    host.store.db.prepare(
+      "INSERT OR IGNORE INTO message_dispatches (" +
+      "message_id, project_id, request_id, status, mode, code, reason, discussion_id, candidate_id, targets_json, created_at" +
+      ") VALUES (?, ?, ?, 'dispatched', ?, NULL, NULL, NULL, ?, ?, ?)",
+    ).run(
+      message.id,
+      host.store.projectId,
+      message.requestId ?? null,
+      mode,
+      candidate.candidateId,
+      JSON.stringify(targets),
+      new Date().toISOString(),
+    );
+    return {
+      status: "dispatched",
+      mode,
+      candidateId: candidate.candidateId,
+      jobIds: jobs,
+      targets,
+    };
+  }
+
+  // P3-T04: Route normal project group chat @mentions through the dedicated read-only system_project_discussion scope
+  // instead of implicitly picking the last ready development candidate.
+  const discussionScope =
+    getActiveProjectDiscussionScope(host.store) ?? (await ensureProjectDiscussionScope(host.store));
+  const candidate = {
+    taskId: discussionScope.taskId,
+    roundId: discussionScope.roundId,
+    candidateId: discussionScope.candidateId,
+  };
+
+  try {
+    const orch = ensureOrchestrator(host);
+    const discussion = await orch.collabStore.createDiscussion({
+      requestId: `chat-mention-disc:${message.id}`,
+      messageId: message.id,
+      taskId: candidate.taskId,
+      roundId: candidate.roundId,
+      candidateId: candidate.candidateId,
+      participantRoleIds: uniqueMentions,
+      participantConfigs: targets,
+      visibility: Array.from(new Set([...uniqueMentions, ...(message.audience ?? [])])),
+      maxTurns: uniqueMentions.length,
+    });
+
+    if (discussion.state === "prepared") {
+      orch.startDiscussion(discussion.id, {
+        expectedRevision: discussion.revision,
+        requestId: `chat-mention-start:${message.id}`,
+      });
+    }
+
+    const mode = uniqueMentions.length === 1 ? "single_mention" : "bounded_discussion";
+    host.store.db.prepare(
+      "INSERT OR IGNORE INTO message_dispatches (" +
+      "message_id, project_id, request_id, status, mode, code, reason, discussion_id, candidate_id, targets_json, created_at" +
+      ") VALUES (?, ?, ?, 'dispatched', ?, NULL, NULL, ?, ?, ?, ?)",
+    ).run(
+      message.id,
+      host.store.projectId,
+      message.requestId ?? null,
+      mode,
+      discussion.id,
+      candidate.candidateId,
+      JSON.stringify(targets),
+      new Date().toISOString(),
+    );
+
+    return {
+      status: "dispatched",
+      mode,
+      messageId: message.id,
+      discussionId: discussion.id,
+      candidateId: candidate.candidateId,
+      targets,
+    };
+  } catch (err) {
+    return {
+      status: "blocked",
+      code: "DISPATCH_PREREQUISITE_ERROR",
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 function listWorkspaceCandidates(store: WorkspaceStore): Array<{
@@ -387,6 +1700,7 @@ function listWorkspaceCandidates(store: WorkspaceStore): Array<{
   roundId: string;
   state: string;
   sourcePath: string;
+  inputHashes?: Array<{ path: string; hash: string }>;
   materialsCleaned?: true;
 }> {
   const cleanedIds = new Set(
@@ -403,6 +1717,7 @@ function listWorkspaceCandidates(store: WorkspaceStore): Array<{
     roundId: string;
     state: string;
     sourcePath: string;
+    inputHashes?: Array<{ path: string; hash: string }>;
     materialsCleaned?: true;
   }> = [];
   for (const row of rows) {
@@ -415,6 +1730,20 @@ function listWorkspaceCandidates(store: WorkspaceStore): Array<{
         typeof parsed.roundId === "string" &&
         typeof parsed.state === "string"
       ) {
+        let inputHashes: Array<{ path: string; hash: string }> | undefined;
+        if (!cleanedIds.has(parsed.candidateId)) {
+          const basePath = join(store.dataPath, "workspaces", parsed.candidateId, "baseline.json");
+          if (existsSync(basePath)) {
+            const baseJson = JSON.parse(readFileSync(basePath, "utf8")) as {
+              entries?: Array<{ path?: string; sha256?: string }>;
+            };
+            if (Array.isArray(baseJson.entries)) {
+              inputHashes = baseJson.entries
+                .filter((e): e is { path: string; sha256: string } => typeof e.path === "string" && typeof e.sha256 === "string")
+                .map((e) => ({ path: e.path, hash: e.sha256 }));
+            }
+          }
+        }
         out.push({
           candidateId: parsed.candidateId,
           taskId: parsed.taskId,
@@ -424,6 +1753,7 @@ function listWorkspaceCandidates(store: WorkspaceStore): Array<{
             typeof parsed.sourcePath === "string"
               ? parsed.sourcePath
               : join(store.dataPath, "workspaces", parsed.candidateId, "source"),
+          ...(inputHashes ? { inputHashes } : {}),
           ...(cleanedIds.has(parsed.candidateId) ? { materialsCleaned: true as const } : {}),
         });
       }
@@ -653,6 +1983,7 @@ async function handleCodexPost(
 }
 
 export function createApp(host: WorkspaceHost, options: ServerOptions) {
+  configureHostBackends(host);
   const staticRoot = options.staticDir ?? resolve("apps/web/dist");
   return createHttpServer(async (request, response) => {
     try {
@@ -664,7 +1995,11 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         }
         return;
       }
-      if (isNewCodexRoute(url.pathname)) {
+      if (
+        isNewCodexRoute(url.pathname) ||
+        url.pathname.startsWith("/api/collaboration") ||
+        url.pathname.startsWith("/api/development")
+      ) {
         const providedToken = request.headers["x-pa-token"];
         if (providedToken === undefined || providedToken === "") {
           json(response, 403, { error: "missing local session token", code: "FORBIDDEN" });
@@ -683,6 +2018,24 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, authStatus, { error: "missing or invalid local session token" });
         return;
       }
+      if (request.method === "GET" && url.pathname === "/api/lifecycle") {
+        json(
+          response,
+          200,
+          host.hostLifecycle?.getState() ?? { phase: "running", error: null, activity: { busy: false, reasons: [] } },
+        );
+        return;
+      }
+      if (request.method !== "GET" && host.hostLifecycle?.isStoppingOrStopped()) {
+        json(response, 503, { error: "service is shutting down", code: "SERVICE_STOPPING" });
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/backends/capabilities") {
+        await ensureCodexCapabilitiesDiscovered(host);
+        await ensureAgyCapabilitiesDiscovered(host);
+        json(response, 200, { backends: hostCapabilities(host) });
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/state") {
         if (!host.store) {
           json(response, 200, {
@@ -692,6 +2045,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
             restoreInfo: null,
             capabilities: null,
             workspaceBinding: getWorkspaceBinding(host),
+            hostLifecycle: host.hostLifecycle?.getState() ?? null,
           });
           return;
         }
@@ -699,8 +2053,41 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         if (roleId && !host.store.hasRole(roleId)) {
           json(response, 403, { error: "unknown role" }); return;
         }
+        await ensureDevelopmentLoop(host).waitForShortMutations();
         const provider = new ProviderStore(host.store);
+        const collabStore = new CollaborationStore(host.store);
         const codexStatus = deriveCodexStatus(host);
+        const visibleAgentRequests = provider.listAgentRequests(roleId);
+        const visibleReqIds = new Set(visibleAgentRequests.map((r) => r.id));
+        const allQueueJobs = ensureQueue(host).list();
+        const hiddenRunIds = new Set<string>();
+        const visibleQueueJobs = roleId
+          ? allQueueJobs.filter((j) => {
+              if (j.agentRequestId && !visibleReqIds.has(j.agentRequestId)) {
+                if (j.runId) hiddenRunIds.add(j.runId);
+                return false;
+              }
+              return true;
+            })
+          : allQueueJobs;
+        const visibleRuns = roleId
+          ? ensureRuns(host).runs.list().filter((r) => !hiddenRunIds.has(r.id))
+          : ensureRuns(host).runs.list();
+        const runtimeState = getHostRuntime(host);
+        const observedSummaryFailures = new Map<string, ObservedSummaryFailure>();
+        for (const [key, failure] of runtimeState.summaryVerificationFailures.entries()) {
+          if (failure.projectId !== host.store.projectId) continue;
+          const currentMeta = readSummaryLocatorMetadata(host.store, failure.roundId);
+          if (
+            currentMeta &&
+            currentMeta.version === failure.locatorVersion &&
+            currentMeta.contentHash === failure.locatorContentHash
+          ) {
+            observedSummaryFailures.set(failure.roundId, failure);
+          } else {
+            runtimeState.summaryVerificationFailures.delete(key);
+          }
+        }
         json(response, 200, {
           bound: true,
           workspace: host.store.info(),
@@ -713,19 +2100,34 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           messages: host.store.listMessages(roleId),
           tasks: host.store.listTasks(),
           candidates: listWorkspaceCandidates(host.store),
-          graph: buildProjection(host.store),
-          runs: ensureRuns(host).runs.list(),
-          queue: ensureQueue(host).list(),
-          queueAcknowledgedIds: ensureQueue(host)
-            .list()
+          graph: buildProjection(host.store, { viewerRoleId: roleId, observedSummaryFailures }),
+          runs: visibleRuns,
+          queue: visibleQueueJobs,
+          queueAcknowledgedIds: visibleQueueJobs
             .filter((j) => j.state === "interrupted_unknown" && ensureQueue(host).isUnknownAcknowledged(j.id))
             .map((j) => j.id),
           codexStatus,
-          agentRequests: provider.listAgentRequests(),
-          agentSessions: provider.listSessions(),
-          agentApprovals: provider.listApprovals(),
-          spaceOperations: new SpaceManager(host.store, { lifecycle: host.lifecycle }).listOperations(),
+          agyStatus: deriveAgyStatus(host),
+          agentRequests: visibleAgentRequests,
+          agentSessions: provider.listSessions(undefined, roleId),
+          agentApprovals: provider.listApprovals(undefined, roleId),
+          collaboration: {
+            config: collabStore.getConfig(),
+            discussions: collabStore.listDiscussions(roleId),
+            plans: collabStore.listPlans(roleId),
+            knowledge: listKnowledge(host.store, roleId),
+            developmentRounds: ensureDevelopmentLoop(host).listRounds(roleId),
+          },
+          developmentRounds: ensureDevelopmentLoop(host).listRounds(roleId),
+          spaceOperations: new SpaceManager(host.store, { lifecycle: resolveLifecycleProvider(host) }).listOperations(),
+          hostLifecycle: host.hostLifecycle?.getState() ?? null,
         });
+        return;
+      }
+      if (request.method === "GET" && (await handleCollaborationGet(host, url, response))) {
+        return;
+      }
+      if (request.method === "GET" && (await handleDevelopmentGet(host, url, response))) {
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/workspace/lease") {
@@ -746,7 +2148,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           throw new SpaceManagerError("INVALID_INPUT", "GET /api/storage/manage does not accept query parameters");
         }
         if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
-        const snapshot = await new SpaceManager(host.store, { lifecycle: host.lifecycle }).inspect();
+        const snapshot = await new SpaceManager(host.store, { lifecycle: resolveLifecycleProvider(host) }).inspect();
         json(response, 200, {
           ...snapshot,
           workspaceBinding: getWorkspaceBinding(host),
@@ -765,22 +2167,92 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         } catch {
           throw new SpaceManagerError("INVALID_INPUT", "malformed operationId");
         }
-        json(response, 200, new SpaceManager(host.store, { lifecycle: host.lifecycle }).getOperation(decodedOpId));
+        json(response, 200, new SpaceManager(host.store, { lifecycle: resolveLifecycleProvider(host) }).getOperation(decodedOpId));
         return;
       }
       const roundSummaryMatch = url.pathname.match(/^\/api\/rounds\/([^/]+)\/summary$/);
       if (request.method === "GET" && roundSummaryMatch) {
-        if (url.search.length > 0) {
-          throw new RoundSummaryError("INVALID_INPUT", "GET /api/rounds/:roundId/summary does not accept query parameters");
+        const searchKeys = Array.from(url.searchParams.keys());
+        if (searchKeys.some((k) => k !== "roleId")) {
+          throw new RoundSummaryError("INVALID_INPUT", "GET /api/rounds/:roundId/summary only accepts optional roleId query parameter");
         }
         if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
+        const roleId = url.searchParams.get("roleId") ?? undefined;
+        if (roleId && !host.store.hasRole(roleId)) {
+          json(response, 403, { error: "unknown role" }); return;
+        }
         let decodedRoundId: string;
         try {
           decodedRoundId = decodeURIComponent(roundSummaryMatch[1]);
         } catch {
           throw new RoundSummaryError("INVALID_INPUT", "malformed round id");
         }
-        json(response, 200, new RoundSummaryStore(host.store).getSummary(decodedRoundId));
+        if (!isRoundVisibleToViewer(host.store, decodedRoundId, roleId)) {
+          json(response, 403, { error: "round summary is not visible to this role", code: "FORBIDDEN" });
+          return;
+        }
+        const runtimeState = getHostRuntime(host);
+        const failureKey = `${host.store.projectId}:${decodedRoundId}`;
+        let summaryRes;
+        try {
+          summaryRes = new RoundSummaryStore(host.store).getSummary(decodedRoundId);
+          runtimeState.summaryVerificationFailures.delete(failureKey);
+          clearObservedSummaryFailure(host.store, decodedRoundId);
+        } catch (err) {
+          if (err instanceof RoundSummaryError) {
+            const shouldRecordFailure =
+              err.code !== "RECOVERY_REQUIRED" &&
+              err.code !== "RESOURCE_BUSY" &&
+              err.code !== "INVALID_INPUT";
+            const failureStatus: ObservedSummaryFailure["status"] =
+              err.code === "NOT_FOUND" || /file is missing/i.test(err.message)
+                ? "missing"
+                : /content\s*hash mismatch/i.test(err.message)
+                  ? "tampered"
+                  : "identity_mismatch";
+            let failurePersisted = false;
+            if (shouldRecordFailure) {
+              const locatorMeta = readSummaryLocatorMetadata(host.store, decodedRoundId);
+              if (locatorMeta) {
+                const failureRecord: ObservedSummaryFailure = {
+                  projectId: host.store.projectId,
+                  roundId: decodedRoundId,
+                  locatorVersion: locatorMeta.version,
+                  locatorContentHash: locatorMeta.contentHash,
+                  status: failureStatus,
+                  reason: err.message,
+                };
+                runtimeState.summaryVerificationFailures.set(failureKey, failureRecord);
+                failurePersisted = persistObservedSummaryFailure(host.store, failureRecord);
+              }
+            }
+            json(response, statusForCode(err.code), {
+              error: err.message,
+              code: err.code,
+              summaryStatus: failureStatus,
+              failurePersisted,
+            });
+            return;
+          }
+          throw err;
+        }
+        if (roleId) {
+          json(response, 200, {
+            locator: {
+              projectId: summaryRes.locator.projectId,
+              taskId: summaryRes.locator.taskId,
+              roundId: summaryRes.locator.roundId,
+              version: summaryRes.locator.version,
+              contentHash: summaryRes.locator.contentHash,
+              result: summaryRes.locator.result,
+              lastOperationId: summaryRes.locator.lastOperationId,
+              requestFingerprint: summaryRes.locator.requestFingerprint,
+            },
+            markdown: summaryRes.markdown,
+          });
+          return;
+        }
+        json(response, 200, summaryRes);
         return;
       }
       const candidateDiffMatch = url.pathname.match(/^\/api\/candidates\/([^/]+)\/diff$/);
@@ -841,6 +2313,15 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, 200, deriveCodexStatus(host));
         return;
       }
+      if (request.method === "GET" && url.pathname === "/api/providers/agy") {
+        if (url.search.length > 0) {
+          throw new QueueError("INVALID_INPUT", "GET /api/providers/agy does not accept query parameters");
+        }
+        if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
+        await ensureAgyCapabilitiesDiscovered(host);
+        json(response, 200, deriveAgyStatus(host));
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/agent-sessions") {
         if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
         const keys = [...url.searchParams.keys()];
@@ -893,7 +2374,14 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       if (request.method !== "POST") { json(response, 405, { error: "read-only" }); return; }
-      if (!sameOrigin(request, options)) { json(response, 403, { error: "origin rejected" }); return; }
+      if (
+        !url.pathname.startsWith("/api/collaboration") &&
+        !url.pathname.startsWith("/api/development") &&
+        !sameOrigin(request, options)
+      ) {
+        json(response, 403, { error: "origin rejected" });
+        return;
+      }
       const data = await body(request);
       const runtimeState = getHostRuntime(host);
       if (url.pathname === "/api/workspace") {
@@ -924,14 +2412,20 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
             ? WorkspaceStore.open(root)
             : WorkspaceStore.initialize(root, name, [{ name: "Implementation", kind: "implementation" }]);
         if (prevStore && prevStore !== nextStore) {
+          await host.developmentLoop?.close();
+          await host.orchestrator?.close();
           await host.queue?.close();
           await host.codex?.close();
+          await host.agy?.close();
           await host.runner?.close();
           prevStore.close();
+          host.developmentLoop = undefined;
+          host.orchestrator = undefined;
           host.runs = undefined;
           host.runner = undefined;
           host.queue = undefined;
           host.codex = undefined;
+          host.agy = undefined;
         }
         host.store = nextStore;
         configureHostBackends(host);
@@ -951,6 +2445,12 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       if (await handleCodexPost(host, url.pathname, data, response)) {
+        return;
+      }
+      if (await handleCollaborationPost(host, url.pathname, data, response)) {
+        return;
+      }
+      if (await handleDevelopmentPost(host, url.pathname, data, response)) {
         return;
       }
       if (isBackupOrRestoreRoute(url.pathname)) {
@@ -1076,7 +2576,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           json(response, 409, { error: `operation '${runtimeState.busyOperation}' is in progress`, code: "RESOURCE_BUSY" });
           return;
         }
-        const manager = new SpaceManager(host.store, { lifecycle: host.lifecycle });
+        const manager = new SpaceManager(host.store, { lifecycle: resolveLifecycleProvider(host) });
         runtimeState.busyOperation = url.pathname;
         try {
           if (url.pathname === "/api/storage/release") {
@@ -1179,27 +2679,132 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, 200, released);
         return;
       }
+      if (url.pathname === "/api/providers/agy/check") {
+        assertExactRequestFields(data, [], "agy check request");
+        const agyStatus = await ensureAgy(host).check(true);
+        json(response, 200, { agyStatus, backends: hostCapabilities(host) });
+        return;
+      }
+      if (url.pathname === "/api/providers/agy/config") {
+        assertExactRequestFields(data, ["executable"], "agy config request");
+        const execVal = data.executable === null ? null : typeof data.executable === "string" ? data.executable.trim() || null : undefined;
+        if (execVal === undefined) {
+          json(response, 400, { error: "executable must be a string or null" });
+          return;
+        }
+        host.agyConfig = { ...(host.agyConfig ?? {}), executable: execVal };
+        const agyStatus = ensureAgy(host).setExecutable(execVal);
+        json(response, 200, { agyStatus, backends: hostCapabilities(host) });
+        return;
+      }
       if (url.pathname === "/api/roles") {
+        if ((data.backend ?? data.agentConfig) === CODEX_BACKEND_ID) {
+          await ensureCodexCapabilitiesDiscovered(host);
+        } else if ((data.backend ?? data.agentConfig) === AGY_BACKEND_ID) {
+          await ensureAgyCapabilitiesDiscovered(host);
+        }
+        let validated: ReturnType<typeof validateRoleBackendConfig>;
+        try {
+          validated = validateRoleBackendConfig(
+            {
+              backend: typeof data.backend === "string" ? data.backend : undefined,
+              agentConfig: typeof data.agentConfig === "string" ? data.agentConfig : undefined,
+              provider: typeof data.provider === "string" || data.provider === null ? data.provider : undefined,
+              model: typeof data.model === "string" || data.model === null ? data.model : undefined,
+              effort: typeof data.effort === "string" || data.effort === null ? data.effort : undefined,
+            },
+            hostCapabilities(host),
+          );
+        } catch (err) {
+          json(response, 400, { error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
         json(response, 201, host.store.addRole({
-          name: String(data.name ?? ""), kind: data.kind as "implementation" | "review" | "discussion",
-          agentConfig: typeof data.agentConfig === "string" ? data.agentConfig : "none",
+          name: String(data.name ?? ""),
+          kind: data.kind as "implementation" | "review" | "discussion",
+          agentConfig: validated.backend === "none" ? "none" : validated.backend,
+          backend: validated.backend,
+          provider: validated.provider,
+          model: validated.model,
+          effort: validated.effort,
+          configVersion: validated.configVersion,
         }));
+        return;
+      }
+      const roleConfigMatch = url.pathname.match(/^\/api\/roles\/([^/]+)\/config$/);
+      if (roleConfigMatch) {
+        const targetRoleId = decodePathParam(roleConfigMatch[1], "roleId");
+        if ((data.backend ?? data.agentConfig) === CODEX_BACKEND_ID) {
+          await ensureCodexCapabilitiesDiscovered(host);
+        } else if ((data.backend ?? data.agentConfig) === AGY_BACKEND_ID) {
+          await ensureAgyCapabilitiesDiscovered(host);
+        }
+        let validated: ReturnType<typeof validateRoleBackendConfig>;
+        try {
+          validated = validateRoleBackendConfig(
+            {
+              backend: typeof data.backend === "string" ? data.backend : undefined,
+              agentConfig: typeof data.agentConfig === "string" ? data.agentConfig : undefined,
+              provider: typeof data.provider === "string" || data.provider === null ? data.provider : undefined,
+              model: typeof data.model === "string" || data.model === null ? data.model : undefined,
+              effort: typeof data.effort === "string" || data.effort === null ? data.effort : undefined,
+            },
+            hostCapabilities(host),
+          );
+        } catch (err) {
+          json(response, 400, { error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+        const updated = host.store.updateRoleConfig(targetRoleId, {
+          name: typeof data.name === "string" && data.name.trim() ? data.name.trim() : undefined,
+          backend: validated.backend,
+          provider: validated.provider,
+          model: validated.model,
+          effort: validated.effort,
+        });
+        onMemberConfigOrRoleChanged(host.store, targetRoleId, "updated");
+        json(response, 200, updated);
         return;
       }
       if (url.pathname === "/api/messages") {
         const attachments = attachmentBytes(data.attachments);
+        const author = String(data.author ?? "");
         const message = postMessage(host.store, {
-          roleId: String(data.roleId ?? ""), author: String(data.author ?? ""),
-          body: String(data.body ?? ""), audience: Array.isArray(data.audience) ? data.audience.map(String) : [],
+          roleId: String(data.roleId ?? ""),
+          author,
+          body: String(data.body ?? ""),
+          audience: Array.isArray(data.audience) ? data.audience.map(String) : [],
+          mentions: data.mentions as string[] | undefined,
           requestId: typeof data.requestId === "string" ? data.requestId : undefined,
           attachments,
         });
+        if (author.trim().toLowerCase() === "user" && message.mentions.length > 0) {
+          const dispatch = await dispatchChatMentions(host, message);
+          json(response, 201, { ...message, dispatch });
+          return;
+        }
         json(response, 201, message);
         return;
       }
       if (url.pathname === "/api/tasks") {
-        json(response, 201, draftTask(host.store, String(data.title ?? ""),
-          typeof data.requestId === "string" ? data.requestId : undefined));
+        const dependsOnTaskIds =
+          data.dependsOnTaskIds === undefined
+            ? undefined
+            : Array.isArray(data.dependsOnTaskIds)
+              ? (data.dependsOnTaskIds as string[])
+              : (() => {
+                  throw new WorkspaceError("INVALID_INPUT", "dependsOnTaskIds must be an array of task IDs");
+                })();
+        json(
+          response,
+          201,
+          draftTask(
+            host.store,
+            String(data.title ?? ""),
+            typeof data.requestId === "string" ? data.requestId : undefined,
+            dependsOnTaskIds,
+          ),
+        );
         return;
       }
       if (url.pathname === "/api/rounds") {
@@ -1231,6 +2836,10 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       }
       json(response, 404, { error: "not found" });
     } catch (error) {
+      if (error instanceof CollaborationError) {
+        json(response, error.status, { error: error.message, code: error.code });
+        return;
+      }
       if (
         error instanceof WorkspaceError ||
         error instanceof ResourceError ||
@@ -1258,7 +2867,14 @@ export function startServer(host: WorkspaceHost | WorkspaceStore, options: Serve
       if (!address || typeof address === "string") throw new Error("no address");
       resolveServer({
         url: `http://127.0.0.1:${address.port}`,
-        close: () => new Promise<void>((done) => server.close(() => done())),
+        close: async () => {
+          await effective.developmentLoop?.close();
+          effective.developmentLoop = undefined;
+          await effective.orchestrator?.close();
+          effective.orchestrator = undefined;
+          await effective.queue?.close();
+          await new Promise<void>((done) => server.close(() => done()));
+        },
       });
     });
   });

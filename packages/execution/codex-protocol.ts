@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { extname, isAbsolute, resolve } from "node:path";
 
 export const CODEX_BACKEND_ID = "codex-app-server";
 export const CODEX_BACKEND_VERSION = "0.169.0-alpha.11.1-adapter.1";
@@ -17,12 +17,52 @@ export type CodexApprovalDecision = "accept" | "decline" | "cancel";
 
 export interface EffectiveAgentPolicy {
   roleKind: "implementation" | "review" | "discussion";
+  purpose?: "execute" | "planning";
   sandbox: CodexSandboxMode;
   sandboxPolicyType: "workspaceWrite" | "readOnly";
   writableRoot: string;
   networkAccess: false;
   approvalPolicy: CodexApprovalPolicy;
   approvalsReviewer: "user";
+}
+
+export function resolveEffectiveAgentPolicy(
+  roleKind: "implementation" | "review" | "discussion",
+  writableRoot: string,
+  purpose: "execute" | "planning" = "execute",
+): EffectiveAgentPolicy {
+  if (purpose === "planning") {
+    return {
+      roleKind,
+      purpose: "planning",
+      sandbox: "read-only",
+      sandboxPolicyType: "readOnly",
+      writableRoot,
+      networkAccess: false,
+      approvalPolicy: "on-request",
+      approvalsReviewer: "user",
+    };
+  }
+  if (roleKind === "implementation") {
+    return {
+      roleKind: "implementation",
+      sandbox: "workspace-write",
+      sandboxPolicyType: "workspaceWrite",
+      writableRoot,
+      networkAccess: false,
+      approvalPolicy: "on-request",
+      approvalsReviewer: "user",
+    };
+  }
+  return {
+    roleKind,
+    sandbox: "read-only",
+    sandboxPolicyType: "readOnly",
+    writableRoot,
+    networkAccess: false,
+    approvalPolicy: "on-request",
+    approvalsReviewer: "user",
+  };
 }
 
 export type JsonRpcId = string | number;
@@ -264,7 +304,7 @@ export function buildThreadResumeParams(input: {
 export function validateThreadPolicyResponse(
   result: unknown,
   expected: { cwd: string; model: string; policy: EffectiveAgentPolicy; expectedThreadId?: string },
-): { threadId: string; model: string; cwd: string } {
+): { threadId: string; model: string; cwd: string; threadPath?: string } {
   if (!isPlainObject(result) || !isPlainObject(result.thread)) {
     throw new Error("invalid thread response: missing thread object");
   }
@@ -323,6 +363,9 @@ export function validateThreadPolicyResponse(
     threadId: thread.id,
     model: result.model,
     cwd: result.cwd,
+    ...(typeof thread.path === "string" && thread.path.trim().length > 0
+      ? { threadPath: thread.path.trim() }
+      : {}),
   };
 }
 
@@ -331,6 +374,7 @@ export function buildTurnStartParams(input: {
   prompt: string;
   cwd: string;
   model: string;
+  effort?: string | null;
   policy: EffectiveAgentPolicy;
 }) {
   return {
@@ -344,6 +388,7 @@ export function buildTurnStartParams(input: {
     ],
     cwd: input.cwd,
     model: input.model,
+    ...(input.effort ? { effort: input.effort } : {}),
     approvalPolicy: input.policy.approvalPolicy,
     approvalsReviewer: "user" as const,
     sandboxPolicy:
@@ -410,6 +455,139 @@ export function buildApprovalRpcResult(kind: CodexApprovalKind, decision: CodexA
   return { decision };
 }
 
+export interface NormalizedFileChangeItem {
+  path: string;
+  operation: "add" | "modify";
+}
+
+function parseSingleOpToken(rawVal: unknown): "add" | "modify" | null {
+  if (typeof rawVal !== "string") return null;
+  const lowered = rawVal.trim().toLowerCase();
+  if (lowered === "add" || lowered === "create") return "add";
+  if (lowered === "modify" || lowered === "update") return "modify";
+  return null;
+}
+
+function normalizeChangeOperation(raw: Record<string, unknown>): "add" | "modify" | null {
+  const candidates: Array<"add" | "modify"> = [];
+  if (raw.operation !== undefined) {
+    const parsed = parseSingleOpToken(raw.operation);
+    if (!parsed) return null;
+    candidates.push(parsed);
+  }
+  if (raw.kind !== undefined) {
+    const kindToken =
+      typeof raw.kind === "string"
+        ? raw.kind
+        : isPlainObject(raw.kind) && typeof raw.kind.type === "string"
+          ? raw.kind.type
+          : null;
+    const parsed = parseSingleOpToken(kindToken);
+    if (!parsed) return null;
+    candidates.push(parsed);
+  }
+  if (raw.type !== undefined) {
+    const parsed = parseSingleOpToken(raw.type);
+    if (!parsed) return null;
+    candidates.push(parsed);
+  }
+  if (candidates.length === 0) return null;
+  const first = candidates[0];
+  for (let i = 1; i < candidates.length; i += 1) {
+    if (candidates[i] !== first) return null;
+  }
+  return first;
+}
+
+function normalizeStructuredChangeList(
+  rawList: unknown[],
+  label: string,
+  normalizedRoot: string,
+): { ok: true; items: NormalizedFileChangeItem[] } | { ok: false; reason: string } {
+  if (rawList.length === 0) {
+    return { ok: false, reason: `${label} must not be empty` };
+  }
+  const items: NormalizedFileChangeItem[] = [];
+  for (let i = 0; i < rawList.length; i += 1) {
+    const entry = rawList[i];
+    if (!isPlainObject(entry)) {
+      return { ok: false, reason: `${label}[${i}] must be an object` };
+    }
+    if (typeof entry.path !== "string" || entry.path.trim().length === 0 || entry.path.includes("\0")) {
+      return { ok: false, reason: `${label}[${i}].path is missing or invalid` };
+    }
+    const op = normalizeChangeOperation(entry);
+    if (!op) {
+      return { ok: false, reason: `${label}[${i}] lacks verifiable consistent add/modify operation` };
+    }
+    let relPath: string;
+    const rawPath = entry.path.trim();
+    if (/^[A-Za-z]:/.test(rawPath) || rawPath.startsWith("/") || rawPath.startsWith("\\")) {
+      const absTarget = resolve(rawPath);
+      if (!pathIsInsideOrEqual(absTarget, normalizedRoot)) {
+        return { ok: false, reason: `${label}[${i}].path escapes candidate root` };
+      }
+      const prefixLen = normalizedRoot.endsWith("\\") || normalizedRoot.endsWith("/")
+        ? normalizedRoot.length
+        : normalizedRoot.length + 1;
+      relPath = absTarget.slice(prefixLen).replace(/\\/g, "/");
+    } else {
+      relPath = rawPath.replace(/\\/g, "/").replace(/^\.\//, "");
+    }
+    if (
+      !relPath ||
+      relPath === "." ||
+      relPath.endsWith("/") ||
+      relPath.includes("*") ||
+      relPath.includes("?") ||
+      relPath.includes("//") ||
+      relPath.split("/").some((seg) => seg === "" || seg === "." || seg === "..")
+    ) {
+      return { ok: false, reason: `${label}[${i}].path is ambiguous or invalid: ${rawPath}` };
+    }
+    items.push({ path: relPath, operation: op });
+  }
+  return { ok: true, items };
+}
+
+export function extractStructuredFileChangeItems(
+  payload: Record<string, unknown>,
+  candidateSourcePath: string,
+): { ok: true; items: NormalizedFileChangeItem[] } | { ok: false; reason: string } {
+  const hasChanges = payload.changes !== undefined && payload.changes !== null;
+  const hasItemChanges = payload.itemChanges !== undefined && payload.itemChanges !== null;
+  if (!hasChanges && !hasItemChanges) {
+    return { ok: false, reason: "file approval lacks verifiable structured changes" };
+  }
+  if (hasChanges && !Array.isArray(payload.changes)) {
+    return { ok: false, reason: "changes must be an array" };
+  }
+  if (hasItemChanges && !Array.isArray(payload.itemChanges)) {
+    return { ok: false, reason: "itemChanges must be an array" };
+  }
+
+  const normalizedRoot = resolve(candidateSourcePath);
+  const parsedChanges = hasChanges
+    ? normalizeStructuredChangeList(payload.changes as unknown[], "changes", normalizedRoot)
+    : null;
+  if (parsedChanges && !parsedChanges.ok) return parsedChanges;
+
+  const parsedItemChanges = hasItemChanges
+    ? normalizeStructuredChangeList(payload.itemChanges as unknown[], "itemChanges", normalizedRoot)
+    : null;
+  if (parsedItemChanges && !parsedItemChanges.ok) return parsedItemChanges;
+
+  if (parsedChanges?.ok && parsedItemChanges?.ok) {
+    const sigA = parsedChanges.items.map((x) => `${x.operation}:${x.path}`).sort();
+    const sigB = parsedItemChanges.items.map((x) => `${x.operation}:${x.path}`).sort();
+    if (sigA.length !== sigB.length || sigA.some((v, idx) => v !== sigB[idx])) {
+      return { ok: false, reason: "conflicting changes and itemChanges lists" };
+    }
+    return parsedChanges;
+  }
+  return parsedChanges ?? parsedItemChanges!;
+}
+
 export function mapTurnCompletionStatus(
   params: Record<string, unknown>,
   expectedThreadId: string,
@@ -439,4 +617,255 @@ export function mapTurnCompletionStatus(
     state: "interrupted_unknown",
     errorMessage: errorMessage ?? `unknown turn status: ${String(status)}`,
   };
+}
+
+export interface CodexDiscoveredModel {
+  id: string;
+  efforts: string[];
+  defaultEffort: string | null;
+}
+
+export const DEFAULT_VALID_CODEX_EFFORTS: ReadonlySet<string> = new Set([
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+]);
+
+export function isValidCodexEffort(effort: string, allowedEfforts?: ReadonlySet<string>): boolean {
+  const trimmed = effort.trim();
+  if (!trimmed || trimmed === "unknown" || trimmed === "unspecified") {
+    return false;
+  }
+  if (allowedEfforts && allowedEfforts.size > 0) {
+    return allowedEfforts.has(trimmed);
+  }
+  return DEFAULT_VALID_CODEX_EFFORTS.has(trimmed);
+}
+
+export function extractTurnActualEfforts(
+  payload: unknown,
+  allowedEfforts?: ReadonlySet<string>,
+): { efforts: string[]; invalid: boolean; conflict: boolean } {
+  if (!isPlainObject(payload)) return { efforts: [], invalid: false, conflict: false };
+  const turnObj = isPlainObject(payload.turn) ? payload.turn : null;
+  const candidates = [
+    turnObj?.effort,
+    turnObj?.reasoningEffort,
+    payload.effort,
+    payload.reasoningEffort,
+  ];
+  const validSet = new Set<string>();
+  let invalid = false;
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim().length > 0) {
+      const trimmed = c.trim();
+      if (isValidCodexEffort(trimmed, allowedEfforts)) {
+        validSet.add(trimmed);
+      } else {
+        invalid = true;
+      }
+    }
+  }
+  const efforts = Array.from(validSet);
+  return {
+    efforts,
+    invalid,
+    conflict: efforts.length > 1,
+  };
+}
+
+export function extractTurnActualEffort(
+  payload: unknown,
+  allowedEfforts?: ReadonlySet<string>,
+): string | null {
+  const res = extractTurnActualEfforts(payload, allowedEfforts);
+  if (res.invalid || res.conflict || res.efforts.length !== 1) {
+    return null;
+  }
+  return res.efforts[0]!;
+}
+
+export function extractThreadPathFromThreadReadResponse(
+  result: unknown,
+  expectedThreadId: string,
+): string | null {
+  if (!isPlainObject(result) || !isPlainObject(result.thread)) {
+    return null;
+  }
+  const thread = result.thread;
+  if (thread.id !== expectedThreadId) {
+    return null;
+  }
+  if (typeof thread.path === "string" && thread.path.trim().length > 0) {
+    return thread.path.trim();
+  }
+  return null;
+}
+
+export function isTrustedOfficialThreadRecordPath(threadPath: string, codexHome: string): boolean {
+  const trimmedPath = threadPath.trim();
+  const trimmedHome = codexHome.trim();
+  if (!trimmedPath || !trimmedHome || !isAbsolute(trimmedPath)) {
+    return false;
+  }
+  if (extname(trimmedPath).toLowerCase() !== ".jsonl") {
+    return false;
+  }
+  const normTarget = resolve(trimmedPath);
+  const normHome = resolve(trimmedHome);
+  if (pathEqualsCaseAware(normTarget, normHome)) {
+    return false;
+  }
+  return pathIsInsideOrEqual(normTarget, normHome);
+}
+
+export type CodexRolloutEffortResult =
+  | { status: "matched"; effort: string; evidenceType: "session_meta+turn_context" }
+  | { status: "missing"; effort: null; reason: string }
+  | { status: "conflict"; effort: null; reason: string }
+  | { status: "invalid"; effort: null; reason: string };
+
+export function parseCodexRolloutTurnEffort(
+  content: string,
+  expected: {
+    threadId: string;
+    turnId: string;
+    model?: string;
+    cwd?: string;
+    allowedEfforts?: ReadonlySet<string>;
+  },
+): CodexRolloutEffortResult {
+  const lines = content.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length === 0) {
+    return { status: "missing", effort: null, reason: "empty thread rollout record" };
+  }
+  const sessionMetaIds = new Set<string>();
+  const matchingTurnEfforts = new Set<string>();
+  let sawMatchingTurnContext = false;
+  let sawMatchingTurnContextWithoutEffort = false;
+
+  for (const line of lines) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return { status: "invalid", effort: null, reason: "malformed JSON line in thread rollout record" };
+    }
+    if (!isPlainObject(parsed)) {
+      return { status: "invalid", effort: null, reason: "non-object JSON line in thread rollout record" };
+    }
+    const rowType = parsed.type;
+    const payload = isPlainObject(parsed.payload) ? parsed.payload : null;
+    if (rowType === "session_meta") {
+      const metaId = typeof payload?.id === "string" ? payload.id.trim() : "";
+      if (!metaId) {
+        return { status: "invalid", effort: null, reason: "session_meta missing payload.id" };
+      }
+      sessionMetaIds.add(metaId);
+      if (typeof payload?.cwd === "string" && payload.cwd.trim().length > 0 && expected.cwd) {
+        if (!pathEqualsCaseAware(payload.cwd, expected.cwd)) {
+          return { status: "invalid", effort: null, reason: "session_meta.cwd mismatch" };
+        }
+      }
+    } else if (rowType === "turn_context") {
+      const turnId = typeof payload?.turn_id === "string" ? payload.turn_id.trim() : "";
+      if (!turnId || turnId !== expected.turnId) {
+        continue;
+      }
+      sawMatchingTurnContext = true;
+      if (typeof payload?.cwd === "string" && payload.cwd.trim().length > 0 && expected.cwd) {
+        if (!pathEqualsCaseAware(payload.cwd, expected.cwd)) {
+          return { status: "invalid", effort: null, reason: "turn_context.cwd mismatch" };
+        }
+      }
+      if (typeof payload?.model === "string" && payload.model.trim().length > 0 && expected.model) {
+        if (payload.model.trim() !== expected.model) {
+          return { status: "invalid", effort: null, reason: "turn_context.model mismatch" };
+        }
+      }
+      const rawEffort = payload?.effort;
+      if (typeof rawEffort === "string" && rawEffort.trim().length > 0) {
+        const trimmedEffort = rawEffort.trim();
+        if (!isValidCodexEffort(trimmedEffort, expected.allowedEfforts)) {
+          return { status: "invalid", effort: null, reason: `invalid turn_context.payload.effort '${trimmedEffort}'` };
+        }
+        matchingTurnEfforts.add(trimmedEffort);
+      } else {
+        sawMatchingTurnContextWithoutEffort = true;
+      }
+    }
+  }
+
+  if (sessionMetaIds.size !== 1 || !sessionMetaIds.has(expected.threadId)) {
+    return {
+      status: "invalid",
+      effort: null,
+      reason:
+        sessionMetaIds.size === 0
+          ? "missing session_meta.id in thread rollout record"
+          : "session_meta.id does not uniquely match bound threadId",
+    };
+  }
+  if (!sawMatchingTurnContext || matchingTurnEfforts.size === 0) {
+    return { status: "missing", effort: null, reason: "no matching turn_context.payload.effort for bound turnId" };
+  }
+  if (matchingTurnEfforts.size > 1 || sawMatchingTurnContextWithoutEffort) {
+    return { status: "conflict", effort: null, reason: "conflicting turn_context.payload.effort values for bound turnId" };
+  }
+  return {
+    status: "matched",
+    effort: Array.from(matchingTurnEfforts)[0]!,
+    evidenceType: "session_meta+turn_context",
+  };
+}
+
+export function validateModelListResponse(raw: unknown): CodexDiscoveredModel[] {
+  if (!isPlainObject(raw)) {
+    throw new Error("model/list response must be an object");
+  }
+  const rawList = Array.isArray(raw.models)
+    ? raw.models
+    : Array.isArray(raw.data)
+      ? raw.data
+      : null;
+  if (!rawList) {
+    throw new Error("model/list response missing models/data array");
+  }
+  const out: CodexDiscoveredModel[] = [];
+  for (const item of rawList) {
+    if (!isPlainObject(item)) continue;
+    const id = typeof item.id === "string"
+      ? item.id.trim()
+      : typeof item.model === "string"
+        ? item.model.trim()
+        : "";
+    if (!id) continue;
+
+    let efforts: string[] = [];
+    if (Array.isArray(item.efforts)) {
+      efforts = item.efforts.filter((e): e is string => typeof e === "string" && e.trim().length > 0).map((e) => e.trim());
+    } else if (Array.isArray(item.supportedReasoningEfforts)) {
+      efforts = item.supportedReasoningEfforts
+        .map((entry) => {
+          if (typeof entry === "string") return entry.trim();
+          if (isPlainObject(entry) && typeof entry.reasoningEffort === "string") return entry.reasoningEffort.trim();
+          return "";
+        })
+        .filter((e) => e.length > 0);
+    }
+    const defaultEffortRaw = typeof item.defaultEffort === "string"
+      ? item.defaultEffort.trim()
+      : typeof item.defaultReasoningEffort === "string"
+        ? item.defaultReasoningEffort.trim()
+        : "";
+    const defaultEffort = defaultEffortRaw && (efforts.length === 0 || efforts.includes(defaultEffortRaw))
+      ? defaultEffortRaw
+      : (efforts[0] ?? null);
+    out.push({ id, efforts, defaultEffort });
+  }
+  return out;
 }

@@ -2198,3 +2198,131 @@ test("backs up agent_* extension tables, blocks on pending approval, and rejects
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("backs up P3 collaboration tables, blocks on running/review_pending, and rejects tampered fingerprint", async () => {
+  const { CollaborationStore } = await import("../../packages/collaboration/collaboration-store.ts");
+  const { createKnowledge, confirmKnowledge, buildOrReuseContextSnapshot } = await import("../../packages/memory/context.ts");
+  const base = makeTempDir("pa-bk-collab-");
+  const projectRoot = join(base, "proj");
+  const destRoot = join(base, "backups");
+  fs.mkdirSync(projectRoot, { recursive: true });
+  fs.mkdirSync(destRoot, { recursive: true });
+  fs.writeFileSync(join(projectRoot, "app.ts"), "export const x = 1;\n", "utf8");
+
+  const store = WorkspaceStore.initialize(projectRoot, "Collab Backup", [
+    { name: "Impl", kind: "implementation", agentConfig: CODEX_BACKEND_ID },
+    { name: "Review", kind: "review", agentConfig: CODEX_BACKEND_ID },
+  ]);
+  const roles = store.listRoles();
+  const impl = roles.find((r) => r.kind === "implementation")!;
+  const review = roles.find((r) => r.kind === "review")!;
+  const collab = new CollaborationStore(store);
+
+  try {
+    collab.setConfig({
+      expectedRevision: 0,
+      requestId: "bk-cfg-1",
+      implementationRoleId: impl.id,
+      reviewRoleId: review.id,
+      discussionRoleId: null,
+    });
+    const task = store.createDraftTask("P3 backup task", "bk-t-1");
+    const round = store.createDraftRound(task.id, "round-1", "bk-r-1");
+    const cand = await createCandidate(store, {
+      projectId: store.projectId,
+      taskId: task.id,
+      roundId: round.id,
+      inputs: ["app.ts"],
+      exclusions: [],
+      operationId: "bk-cand-1",
+    });
+    const msg = store.sendMessage({
+      roleId: impl.id,
+      author: "user",
+      body: "Plan message",
+      mentions: [impl.id, review.id],
+      requestId: "bk-msg-1",
+    });
+    const disc = await collab.createDiscussion({
+      requestId: "bk-disc-1",
+      messageId: msg.id,
+      taskId: task.id,
+      roundId: round.id,
+      candidateId: cand.candidateId,
+      participantRoleIds: [impl.id, review.id],
+      maxTurns: 2,
+    });
+    const appHash = sha256File(join(projectRoot, "app.ts"));
+    const plan = await collab.createPlan({
+      requestId: "bk-plan-1",
+      taskId: task.id,
+      roundId: round.id,
+      candidateId: cand.candidateId,
+      title: "Plan A",
+      body: "Body A",
+      paths: [{ path: "app.ts", operation: "modify" }],
+      inputs: [{ path: "app.ts", hash: appHash }],
+      acceptance: [{ id: "A1", assertion: "Verify A" }],
+    });
+    const kn = createKnowledge(store, {
+      text: "Confirmed knowledge",
+      sourceRefs: [{ kind: "message", id: msg.id, version: 1 }],
+      requestId: "bk-kn-1",
+    });
+    confirmKnowledge(store, kn.id, { expectedVersion: 1, requestId: "bk-kn-confirm-1" });
+    buildOrReuseContextSnapshot(store, { roleId: impl.id, taskId: task.id, roundId: round.id });
+
+    store.db.prepare("UPDATE collaboration_discussions SET state = 'running' WHERE id = ?").run(disc.id);
+    await assert.rejects(
+      () => createBackup(store, {
+        projectId: store.projectId,
+        operationId: "bk-collab-running",
+        destinationRoot: destRoot,
+        includeProjectPaths: ["app.ts"],
+      }),
+      (err: unknown) => err instanceof WorkspaceBackupError && err.code === "RESOURCE_BUSY",
+    );
+    store.db.prepare("UPDATE collaboration_discussions SET state = 'prepared' WHERE id = ?").run(disc.id);
+
+    store.db.prepare("UPDATE collaboration_plans SET state = 'review_pending' WHERE plan_id = ?").run(plan.planId);
+    await assert.rejects(
+      () => createBackup(store, {
+        projectId: store.projectId,
+        operationId: "bk-collab-review",
+        destinationRoot: destRoot,
+        includeProjectPaths: ["app.ts"],
+      }),
+      (err: unknown) => err instanceof WorkspaceBackupError && err.code === "RESOURCE_BUSY",
+    );
+    store.db.prepare("UPDATE collaboration_plans SET state = 'draft' WHERE plan_id = ?").run(plan.planId);
+
+    const okBk = await createBackup(store, {
+      projectId: store.projectId,
+      operationId: "bk-collab-ok",
+      destinationRoot: destRoot,
+      includeProjectPaths: ["app.ts"],
+    });
+    assert.equal(
+      verifyBackup({
+        backupPath: okBk.backupPath,
+        expectedProjectId: store.projectId,
+        expectedManifestHash: okBk.manifestHash,
+      }).verified,
+      true,
+    );
+
+    store.db.prepare("UPDATE collaboration_plans SET fingerprint = ? WHERE plan_id = ?").run("0".repeat(64), plan.planId);
+    await assert.rejects(
+      () => createBackup(store, {
+        projectId: store.projectId,
+        operationId: "bk-collab-tamper",
+        destinationRoot: destRoot,
+        includeProjectPaths: ["app.ts"],
+      }),
+      (err: unknown) => err instanceof WorkspaceBackupError && err.code === "IDENTITY_MISMATCH",
+    );
+  } finally {
+    store.close();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

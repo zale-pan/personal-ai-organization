@@ -1,14 +1,31 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import {
+  canonicalJson,
+  CollaborationError,
+  isVisibleToRole,
+  normalizeStringArray,
+  type AgentPurpose,
+} from "../collaboration/contracts.ts";
+import {
+  bindContextDeliveryToRequest,
+  hasRebuildRequiredDelivery,
+  markContextDeliveryInFlight,
+  markContextDeliveryRebuildRequired,
+  reconcileDeliveryByAgentRequestId,
+  releaseContextDeliveryResourcesForSession,
+  verifyBoundDeliveryForExecution,
+} from "../memory/context.ts";
 import { ResourceStore } from "../memory/resource-store.ts";
-import { getCandidate } from "../workspace/candidates.ts";
+import { getCandidate, isSystemDiscussionContainer } from "../workspace/candidates.ts";
 import type { Message, RoleKind, WorkspaceStore } from "../workspace/project-store.ts";
 import { QueueError } from "./backend.ts";
-import type {
-  CodexApprovalDecision,
-  CodexApprovalKind,
-  EffectiveAgentPolicy,
-  JsonRpcId,
+import {
+  type CodexApprovalDecision,
+  type CodexApprovalKind,
+  type EffectiveAgentPolicy,
+  type JsonRpcId,
+  resolveEffectiveAgentPolicy,
 } from "./codex-protocol.ts";
 
 const ID_CONTROL_RE = /[\u0000-\u001f\u007f]/;
@@ -23,7 +40,16 @@ export interface CreateAgentRequestInput {
   candidateId: string;
   sessionId: string | null;
   prompt: string;
+  backend?: string;
+  provider?: string | null;
   model: string;
+  effort?: string | null;
+  memberConfigVersion?: number;
+  memberConfigFingerprint?: string | null;
+  purpose?: AgentPurpose;
+  contextSnapshotId?: string | null;
+  contextDeliveryId?: string | null;
+  visibility?: string[];
 }
 
 export interface AgentRequestRecord {
@@ -35,8 +61,17 @@ export interface AgentRequestRecord {
   roleId: string;
   candidateId: string;
   sessionId: string | null;
+  purpose: AgentPurpose;
+  contextSnapshotId: string | null;
+  contextDeliveryId: string | null;
+  visibility: string[];
   prompt: string;
+  backend: string;
+  provider: string | null;
   model: string;
+  effort: string | null;
+  memberConfigVersion: number;
+  memberConfigFingerprint: string | null;
   effectivePolicy: EffectiveAgentPolicy;
   candidateBaselineHash: string;
   inputVersion: number;
@@ -53,7 +88,13 @@ export interface AgentSessionRecord {
   backend: string;
   backendVersion: string;
   threadId: string;
+  provider: string | null;
   model: string;
+  effort: string | null;
+  memberConfigVersion: number;
+  memberConfigFingerprint: string | null;
+  purpose: AgentPurpose;
+  visibility: string[];
   policyKey: string;
   status: "active" | "closed" | "unavailable";
   nativeAvailable: boolean;
@@ -75,6 +116,9 @@ export interface AgentAttemptRecord {
   resultMessageId: string | null;
   lastItemId: string | null;
   unknownReason: string | null;
+  actualProvider: string | null;
+  actualModel: string | null;
+  actualEffort: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -150,31 +194,17 @@ export function assertValidPrompt(value: unknown): string {
   return value;
 }
 
-export function computeEffectivePolicy(roleKind: RoleKind, writableRoot: string): EffectiveAgentPolicy {
-  if (roleKind === "implementation") {
-    return {
-      roleKind: "implementation",
-      sandbox: "workspace-write",
-      sandboxPolicyType: "workspaceWrite",
-      writableRoot,
-      networkAccess: false,
-      approvalPolicy: "on-request",
-      approvalsReviewer: "user",
-    };
-  }
-  return {
-    roleKind,
-    sandbox: "read-only",
-    sandboxPolicyType: "readOnly",
-    writableRoot,
-    networkAccess: false,
-    approvalPolicy: "on-request",
-    approvalsReviewer: "user",
-  };
+export function computeEffectivePolicy(
+  roleKind: RoleKind,
+  writableRoot: string,
+  purpose: AgentPurpose = "execute",
+): EffectiveAgentPolicy {
+  return resolveEffectiveAgentPolicy(roleKind, writableRoot, purpose);
 }
 
 export function computePolicyKey(policy: EffectiveAgentPolicy): string {
-  return `${policy.roleKind}:${policy.sandbox}:${policy.approvalPolicy}:${policy.approvalsReviewer}:${policy.networkAccess ? "net" : "nonet"}`;
+  const base = `${policy.roleKind}:${policy.sandbox}:${policy.approvalPolicy}:${policy.approvalsReviewer}:${policy.networkAccess ? "net" : "nonet"}`;
+  return policy.purpose === "planning" ? `${base}:planning` : base;
 }
 
 export function computeAgentRequestInputHash(input: {
@@ -187,28 +217,40 @@ export function computeAgentRequestInputHash(input: {
   roleId: string;
   candidateId: string;
   sessionId: string | null;
+  purpose?: AgentPurpose;
+  contextSnapshotId?: string | null;
+  visibility?: string[];
   prompt: string;
+  backend?: string;
+  provider?: string | null;
   model: string;
+  effort?: string | null;
+  memberConfigVersion?: number;
+  memberConfigFingerprint?: string | null;
   effectivePolicy: EffectiveAgentPolicy;
   candidateBaselineHash: string;
 }): string {
-  return sha256Text(
-    stableJson({
-      schemaVersion: input.schemaVersion,
-      inputVersion: input.inputVersion,
-      projectId: input.projectId,
-      requestId: input.requestId,
-      taskId: input.taskId,
-      roundId: input.roundId,
-      roleId: input.roleId,
-      candidateId: input.candidateId,
-      sessionId: input.sessionId,
-      prompt: input.prompt,
-      model: input.model,
-      effectivePolicy: input.effectivePolicy,
-      candidateBaselineHash: input.candidateBaselineHash,
-    }),
-  );
+  const payload: Record<string, unknown> = {
+    schemaVersion: input.schemaVersion,
+    inputVersion: input.inputVersion,
+    projectId: input.projectId,
+    requestId: input.requestId,
+    taskId: input.taskId,
+    roundId: input.roundId,
+    roleId: input.roleId,
+    candidateId: input.candidateId,
+    sessionId: input.sessionId,
+    prompt: input.prompt,
+    model: input.model,
+    effectivePolicy: input.effectivePolicy,
+    candidateBaselineHash: input.candidateBaselineHash,
+  };
+  if (input.inputVersion >= 2) {
+    payload.purpose = input.purpose ?? "execute";
+    payload.contextSnapshotId = input.contextSnapshotId ?? null;
+    payload.visibility = input.visibility ?? [];
+  }
+  return sha256Text(stableJson(payload));
 }
 
 export class ProviderStore {
@@ -260,6 +302,8 @@ export class ProviderStore {
   }
 
   private rowToRequest(row: Record<string, unknown>): AgentRequestRecord {
+    const rawPurpose = typeof row.purpose === "string" ? row.purpose : "execute";
+    const visibility = typeof row.visibility_json === "string" ? (JSON.parse(row.visibility_json) as string[]) : [];
     return {
       id: String(row.id),
       projectId: String(row.project_id),
@@ -269,8 +313,17 @@ export class ProviderStore {
       roleId: String(row.role_id),
       candidateId: String(row.candidate_id),
       sessionId: row.session_id === null ? null : String(row.session_id),
+      purpose: rawPurpose === "planning" ? "planning" : "execute",
+      contextSnapshotId: row.context_snapshot_id == null ? null : String(row.context_snapshot_id),
+      contextDeliveryId: row.context_delivery_id == null ? null : String(row.context_delivery_id),
+      visibility,
       prompt: String(row.prompt),
+      backend: typeof row.backend === "string" && row.backend ? row.backend : "codex-app-server",
+      provider: row.provider == null ? null : String(row.provider),
       model: String(row.model),
+      effort: row.effort == null ? null : String(row.effort),
+      memberConfigVersion: Number(row.member_config_version ?? 1),
+      memberConfigFingerprint: row.member_config_fingerprint == null ? null : String(row.member_config_fingerprint),
       effectivePolicy: JSON.parse(String(row.effective_policy)) as EffectiveAgentPolicy,
       candidateBaselineHash: String(row.candidate_baseline_hash),
       inputVersion: Number(row.input_version),
@@ -281,6 +334,8 @@ export class ProviderStore {
   }
 
   private rowToSession(row: Record<string, unknown>): AgentSessionRecord {
+    const rawPurpose = typeof row.purpose === "string" ? row.purpose : "execute";
+    const visibility = typeof row.visibility_json === "string" ? (JSON.parse(row.visibility_json) as string[]) : [];
     return {
       id: String(row.id),
       projectId: String(row.project_id),
@@ -289,7 +344,13 @@ export class ProviderStore {
       backend: String(row.backend),
       backendVersion: String(row.backend_version),
       threadId: String(row.thread_id),
+      provider: row.provider == null ? null : String(row.provider),
       model: String(row.model),
+      effort: row.effort == null ? null : String(row.effort),
+      memberConfigVersion: Number(row.member_config_version ?? 1),
+      memberConfigFingerprint: row.member_config_fingerprint == null ? null : String(row.member_config_fingerprint),
+      purpose: rawPurpose === "planning" ? "planning" : "execute",
+      visibility,
       policyKey: String(row.policy_key),
       status: String(row.status) as AgentSessionRecord["status"],
       nativeAvailable: Number(row.native_available) === 1,
@@ -313,6 +374,9 @@ export class ProviderStore {
       resultMessageId: row.result_message_id === null ? null : String(row.result_message_id),
       lastItemId: row.last_item_id === null ? null : String(row.last_item_id),
       unknownReason: row.unknown_reason === null ? null : String(row.unknown_reason),
+      actualProvider: row.actual_provider == null ? null : String(row.actual_provider),
+      actualModel: row.actual_model == null ? null : String(row.actual_model),
+      actualEffort: row.actual_effort == null ? null : String(row.actual_effort),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     };
@@ -380,7 +444,29 @@ export class ProviderStore {
     }
 
     const candidateBaselineHash = sha256Text(readFileSync(candidate.baselinePath, "utf8"));
-    const effectivePolicy = computeEffectivePolicy(role.kind, candidate.sourcePath);
+    const purpose: AgentPurpose = input.purpose ?? "execute";
+    if (purpose !== "execute" && purpose !== "planning") {
+      throw new QueueError("INVALID_INPUT", `invalid agent request purpose '${String(purpose)}'`);
+    }
+    if (
+      isSystemDiscussionContainer(this.workspace, { taskId, roundId, candidateId }) &&
+      purpose !== "planning"
+    ) {
+      throw new QueueError(
+        "REQUEST_CONFLICT",
+        "system_project_discussion container is strictly read-only planning; execute purpose is forbidden",
+      );
+    }
+    const contextSnapshotId = input.contextSnapshotId ?? null;
+    if (contextSnapshotId !== null) {
+      assertBoundedIdString(contextSnapshotId, "contextSnapshotId", 256);
+    }
+    const contextDeliveryId = input.contextDeliveryId ?? null;
+    if (contextDeliveryId !== null) {
+      assertBoundedIdString(contextDeliveryId, "contextDeliveryId", 256);
+    }
+    const visibility = normalizeStringArray(input.visibility, "visibility", { allowEmpty: true, unique: true });
+    const effectivePolicy = computeEffectivePolicy(role.kind, candidate.sourcePath, purpose);
 
     if (input.sessionId !== null) {
       const existingSession = this.getSession(input.sessionId);
@@ -397,6 +483,8 @@ export class ProviderStore {
         existingSession.projectId !== this.workspace.projectId ||
         existingSession.roleId !== roleId ||
         existingSession.candidateId !== candidateId ||
+        existingSession.purpose !== purpose ||
+        canonicalJson(existingSession.visibility) !== canonicalJson(visibility) ||
         existingSession.policyKey !== computePolicyKey(effectivePolicy)
       ) {
         throw new QueueError(
@@ -406,7 +494,12 @@ export class ProviderStore {
       }
     }
 
-    const inputVersion = 1;
+    const backend = input.backend ?? role.backend ?? "codex-app-server";
+    const provider = input.provider !== undefined ? input.provider : role.provider;
+    const effort = input.effort !== undefined ? input.effort : role.effort;
+    const memberConfigVersion = input.memberConfigVersion ?? role.configVersion ?? 1;
+    const memberConfigFingerprint = input.memberConfigFingerprint ?? null;
+    const inputVersion = purpose === "planning" || contextSnapshotId !== null || visibility.length > 0 ? 2 : 1;
     const schemaVersion = 1;
     const inputHash = computeAgentRequestInputHash({
       schemaVersion,
@@ -418,58 +511,107 @@ export class ProviderStore {
       roleId,
       candidateId,
       sessionId: input.sessionId,
+      purpose,
+      contextSnapshotId,
+      visibility,
       prompt,
+      backend,
+      provider,
       model,
+      effort,
+      memberConfigVersion,
+      memberConfigFingerprint,
       effectivePolicy,
       candidateBaselineHash,
     });
 
-    return this.withTx(() => {
-      const existing = this.workspace.db
-        .prepare("SELECT * FROM agent_requests WHERE request_id = ?")
-        .get(requestId) as Record<string, unknown> | undefined;
-      if (existing) {
-        if (
-          existing.project_id !== this.workspace.projectId ||
-          existing.input_hash !== inputHash
-        ) {
-          throw new QueueError("REQUEST_CONFLICT", `agent request '${requestId}' reused with different content or policy`);
+    let staleDeliveryReason: string | null = null;
+    try {
+      return this.withTx(() => {
+        const existing = this.workspace.db
+          .prepare("SELECT * FROM agent_requests WHERE request_id = ?")
+          .get(requestId) as Record<string, unknown> | undefined;
+        if (existing) {
+          if (
+            existing.project_id !== this.workspace.projectId ||
+            existing.input_hash !== inputHash
+          ) {
+            throw new QueueError("REQUEST_CONFLICT", `agent request '${requestId}' reused with different content or policy`);
+          }
+          return { request: this.rowToRequest(existing), created: false };
         }
-        return { request: this.rowToRequest(existing), created: false };
-      }
 
-      const id = randomUUID();
-      const createdAt = now();
-      this.workspace.db
-        .prepare(
-          "INSERT INTO agent_requests (" +
-            "id, project_id, request_id, task_id, round_id, role_id, candidate_id, session_id, " +
-            "prompt, model, effective_policy, candidate_baseline_hash, input_version, schema_version, input_hash, created_at" +
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .run(
-          id,
-          this.workspace.projectId,
-          requestId,
-          taskId,
-          roundId,
-          roleId,
-          candidateId,
-          input.sessionId,
-          prompt,
-          model,
-          JSON.stringify(effectivePolicy),
-          candidateBaselineHash,
-          inputVersion,
-          schemaVersion,
-          inputHash,
-          createdAt,
-        );
-      const inserted = this.workspace.db
-        .prepare("SELECT * FROM agent_requests WHERE id = ?")
-        .get(id) as Record<string, unknown>;
-      return { request: this.rowToRequest(inserted), created: true };
-    });
+        const id = randomUUID();
+        const createdAt = now();
+        this.workspace.db
+          .prepare(
+            "INSERT INTO agent_requests (" +
+              "id, project_id, request_id, task_id, round_id, role_id, candidate_id, session_id, purpose, context_snapshot_id, context_delivery_id, visibility_json, " +
+              "prompt, backend, provider, model, effort, member_config_version, member_config_fingerprint, " +
+              "effective_policy, candidate_baseline_hash, input_version, schema_version, input_hash, created_at" +
+              ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          )
+          .run(
+            id,
+            this.workspace.projectId,
+            requestId,
+            taskId,
+            roundId,
+            roleId,
+            candidateId,
+            input.sessionId,
+            purpose,
+            contextSnapshotId,
+            contextDeliveryId,
+            JSON.stringify(visibility),
+            prompt,
+            backend,
+            provider,
+            model,
+            effort,
+            memberConfigVersion,
+            memberConfigFingerprint,
+            JSON.stringify(effectivePolicy),
+            candidateBaselineHash,
+            inputVersion,
+            schemaVersion,
+            inputHash,
+            createdAt,
+          );
+        if (contextDeliveryId !== null) {
+          try {
+            bindContextDeliveryToRequest(this.workspace, contextDeliveryId, {
+              agentRequestId: id,
+              prompt,
+              projectId: this.workspace.projectId,
+              roleId,
+              taskId,
+              roundId,
+              candidateId,
+              purpose,
+              sessionId: input.sessionId,
+              backend,
+              memberConfigVersion,
+              memberConfigFingerprint,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            const m = msg.match(/is stale \(([^)]+)\)/);
+            if (m) staleDeliveryReason = m[1];
+            throw new QueueError("REQUEST_CONFLICT", msg);
+          }
+        }
+        const inserted = this.workspace.db
+          .prepare("SELECT * FROM agent_requests WHERE id = ?")
+          .get(id) as Record<string, unknown>;
+        return { request: this.rowToRequest(inserted), created: true };
+      });
+    } catch (err) {
+      if (contextDeliveryId !== null && staleDeliveryReason) {
+        markContextDeliveryRebuildRequired(this.workspace, contextDeliveryId, staleDeliveryReason);
+      }
+      throw err;
+    }
   }
 
   getAgentRequest(id: string): AgentRequestRecord | null {
@@ -480,13 +622,14 @@ export class ProviderStore {
     return row ? this.rowToRequest(row) : null;
   }
 
-  listAgentRequests(): AgentRequestRecord[] {
+  listAgentRequests(viewerRoleId?: string): AgentRequestRecord[] {
     if (!this.hasProviderTables()) return [];
-    return (
+    const rows = (
       this.workspace.db
         .prepare("SELECT * FROM agent_requests WHERE project_id = ? ORDER BY created_at ASC, id ASC")
         .all(this.workspace.projectId) as Array<Record<string, unknown>>
     ).map((r) => this.rowToRequest(r));
+    return viewerRoleId ? rows.filter((item) => isVisibleToRole(item.visibility, viewerRoleId)) : rows;
   }
 
   async verifyAgentRequestForExecution(agentRequestId: string): Promise<{
@@ -506,6 +649,19 @@ export class ProviderStore {
     if (!this.workspace.hasTask(req.taskId) || !this.workspace.hasRound(req.taskId, req.roundId)) {
       throw new QueueError("IDENTITY_MISMATCH", `agent request '${agentRequestId}' task/round is missing`);
     }
+    if (
+      isSystemDiscussionContainer(this.workspace, {
+        taskId: req.taskId,
+        roundId: req.roundId,
+        candidateId: req.candidateId,
+      }) &&
+      req.purpose !== "planning"
+    ) {
+      throw new QueueError(
+        "REQUEST_CONFLICT",
+        "system_project_discussion container is strictly read-only planning; execute purpose is forbidden",
+      );
+    }
     const candidate = await getCandidate(this.workspace, req.candidateId);
     if (
       candidate.projectId !== this.workspace.projectId ||
@@ -519,7 +675,7 @@ export class ProviderStore {
       throw new QueueError("RESOURCE_BUSY", `candidate '${req.candidateId}' is unavailable or cleaned`);
     }
     const candidateBaselineHash = sha256Text(readFileSync(candidate.baselinePath, "utf8"));
-    const effectivePolicy = computeEffectivePolicy(role.kind, candidate.sourcePath);
+    const effectivePolicy = computeEffectivePolicy(role.kind, candidate.sourcePath, req.purpose);
     const recomputedHash = computeAgentRequestInputHash({
       schemaVersion: req.schemaVersion,
       inputVersion: req.inputVersion,
@@ -530,8 +686,16 @@ export class ProviderStore {
       roleId: req.roleId,
       candidateId: req.candidateId,
       sessionId: req.sessionId,
+      purpose: req.purpose,
+      contextSnapshotId: req.contextSnapshotId,
+      visibility: req.visibility,
       prompt: req.prompt,
+      backend: req.backend,
+      provider: req.provider,
       model: req.model,
+      effort: req.effort,
+      memberConfigVersion: req.memberConfigVersion,
+      memberConfigFingerprint: req.memberConfigFingerprint,
       effectivePolicy,
       candidateBaselineHash,
     });
@@ -549,6 +713,14 @@ export class ProviderStore {
         session.projectId !== this.workspace.projectId ||
         session.roleId !== req.roleId ||
         session.candidateId !== req.candidateId ||
+        session.backend !== req.backend ||
+        (session.provider ?? null) !== (req.provider ?? null) ||
+        session.model !== req.model ||
+        (session.effort ?? null) !== (req.effort ?? null) ||
+        session.memberConfigVersion !== req.memberConfigVersion ||
+        (session.memberConfigFingerprint ?? null) !== (req.memberConfigFingerprint ?? null) ||
+        session.purpose !== req.purpose ||
+        canonicalJson(session.visibility) !== canonicalJson(req.visibility) ||
         session.status !== "active" ||
         !session.nativeAvailable ||
         session.policyKey !== computePolicyKey(effectivePolicy)
@@ -557,6 +729,16 @@ export class ProviderStore {
           "REQUEST_CONFLICT",
           `agent session '${req.sessionId}' cannot be resumed (status=${session.status}, native=${session.nativeAvailable})`,
         );
+      }
+    }
+    if (req.contextDeliveryId !== null) {
+      try {
+        verifyBoundDeliveryForExecution(this.workspace, req.contextDeliveryId, req);
+      } catch (err) {
+        if (err instanceof CollaborationError) {
+          throw new QueueError("REQUEST_CONFLICT", err.message);
+        }
+        throw err;
       }
     }
     return {
@@ -575,7 +757,7 @@ export class ProviderStore {
     return row ? this.rowToSession(row) : null;
   }
 
-  listSessions(roleId?: string): AgentSessionRecord[] {
+  listSessions(roleId?: string, viewerRoleId?: string): AgentSessionRecord[] {
     if (!this.hasProviderTables()) return [];
     const rows = roleId
       ? (this.workspace.db
@@ -584,7 +766,64 @@ export class ProviderStore {
       : (this.workspace.db
           .prepare("SELECT * FROM agent_sessions WHERE project_id = ? ORDER BY created_at ASC, id ASC")
           .all(this.workspace.projectId) as Array<Record<string, unknown>>);
-    return rows.map((row) => this.rowToSession(row));
+    const sessions = rows.map((row) => this.rowToSession(row));
+    return viewerRoleId ? sessions.filter((s) => isVisibleToRole(s.visibility, viewerRoleId)) : sessions;
+  }
+
+  findReusablePlanningSession(input: {
+    roleId: string;
+    roleKind: RoleKind;
+    candidateId: string;
+    candidatePath: string;
+    backend?: string;
+    provider?: string | null;
+    model: string;
+    effort?: string | null;
+    memberConfigVersion?: number;
+    memberConfigFingerprint?: string | null;
+    visibility: string[];
+    preferredSessionId?: string | null;
+  }): AgentSessionRecord | null {
+    if (!this.hasProviderTables()) return null;
+    const expectedPolicyKey = computePolicyKey(computeEffectivePolicy(input.roleKind, input.candidatePath, "planning"));
+    const rows = this.workspace.db
+      .prepare(
+        "SELECT * FROM agent_sessions WHERE project_id = ? AND role_id = ? AND candidate_id = ? AND model = ? " +
+        "AND purpose = 'planning' AND policy_key = ? AND status = 'active' AND native_available = 1 ORDER BY created_at DESC, id DESC",
+      )
+      .all(
+        this.workspace.projectId,
+        input.roleId,
+        input.candidateId,
+        input.model,
+        expectedPolicyKey,
+      ) as Array<Record<string, unknown>>;
+    const targetVisibility = canonicalJson(input.visibility);
+    const orderedRows =
+      input.preferredSessionId
+        ? [
+            ...rows.filter((r) => String(r.id) === input.preferredSessionId),
+            ...rows.filter((r) => String(r.id) !== input.preferredSessionId),
+          ]
+        : rows;
+    for (const row of orderedRows) {
+      const session = this.rowToSession(row);
+      if (hasRebuildRequiredDelivery(this.workspace, session.id, "planning")) {
+        continue;
+      }
+      if (
+        canonicalJson(session.visibility) === targetVisibility &&
+        (!input.backend || session.backend === input.backend) &&
+        (input.provider === undefined || (session.provider ?? null) === (input.provider ?? null)) &&
+        (input.effort === undefined || (session.effort ?? null) === (input.effort ?? null)) &&
+        (input.memberConfigVersion === undefined || session.memberConfigVersion === input.memberConfigVersion) &&
+        (input.memberConfigFingerprint === undefined ||
+          (session.memberConfigFingerprint ?? null) === (input.memberConfigFingerprint ?? null))
+      ) {
+        return session;
+      }
+    }
+    return null;
   }
 
   createSession(input: {
@@ -596,19 +835,27 @@ export class ProviderStore {
     backend: string;
     backendVersion: string;
     threadId: string;
+    provider?: string | null;
     model: string;
+    effort?: string | null;
+    memberConfigVersion?: number;
+    memberConfigFingerprint?: string | null;
+    purpose?: AgentPurpose;
+    visibility?: string[];
     effectivePolicy: EffectiveAgentPolicy;
   }): AgentSessionRecord {
     this.workspace.assertWritable("ProviderStore.createSession");
     const id = input.id ?? randomUUID();
     const createdAt = now();
+    const purpose: AgentPurpose = input.purpose ?? (input.effectivePolicy.purpose === "planning" ? "planning" : "execute");
+    const visibility = normalizeStringArray(input.visibility, "visibility", { allowEmpty: true, unique: true });
     const policyKey = computePolicyKey(input.effectivePolicy);
     return this.withTx(() => {
       this.workspace.db
         .prepare(
           "INSERT INTO agent_sessions (" +
-            "id, project_id, role_id, candidate_id, backend, backend_version, thread_id, model, policy_key, effective_policy, status, native_available, created_at" +
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?)",
+            "id, project_id, role_id, candidate_id, backend, backend_version, thread_id, provider, model, effort, member_config_version, member_config_fingerprint, purpose, visibility_json, policy_key, effective_policy, status, native_available, created_at" +
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?)",
         )
         .run(
           id,
@@ -618,7 +865,13 @@ export class ProviderStore {
           input.backend,
           input.backendVersion,
           input.threadId,
+          input.provider ?? null,
           input.model,
+          input.effort ?? null,
+          input.memberConfigVersion ?? 1,
+          input.memberConfigFingerprint ?? null,
+          purpose,
+          JSON.stringify(visibility),
           policyKey,
           JSON.stringify(input.effectivePolicy),
           createdAt,
@@ -740,6 +993,7 @@ export class ProviderStore {
         .prepare("UPDATE agent_sessions SET status = 'closed', closed_at = COALESCE(closed_at, ?) WHERE id = ? AND project_id = ?")
         .run(closedAt, sessionId, this.workspace.projectId);
       this.releaseCandidateForSession(sessionId, session.candidateId, "close");
+      releaseContextDeliveryResourcesForSession(this.workspace, sessionId);
     });
     return this.getSession(sessionId)!;
   }
@@ -789,6 +1043,12 @@ export class ProviderStore {
           ts,
           ts,
         );
+      markContextDeliveryInFlight(this.workspace, {
+        agentRequestId: input.agentRequestId,
+        sessionId: input.sessionId,
+        threadId: input.threadId,
+        attemptId: id,
+      });
     });
     return this.getAttempt(input.jobId, input.attempt)!;
   }
@@ -807,6 +1067,9 @@ export class ProviderStore {
     resultMessageId?: string | null;
     lastItemId?: string | null;
     unknownReason?: string | null;
+    actualProvider?: string | null;
+    actualModel?: string | null;
+    actualEffort?: string | null;
   }): void {
     if (this.workspace.workspaceMode === "restored-read-only" || !this.hasProviderTables()) return;
     const ts = now();
@@ -814,7 +1077,9 @@ export class ProviderStore {
       this.workspace.db
         .prepare(
           "UPDATE agent_attempts SET state = ?, result_message_id = COALESCE(?, result_message_id), " +
-            "last_item_id = COALESCE(?, last_item_id), unknown_reason = COALESCE(?, unknown_reason), updated_at = ? " +
+            "last_item_id = COALESCE(?, last_item_id), unknown_reason = COALESCE(?, unknown_reason), " +
+            "actual_provider = COALESCE(?, actual_provider), actual_model = COALESCE(?, actual_model), " +
+            "actual_effort = COALESCE(?, actual_effort), updated_at = ? " +
             "WHERE job_id = ? AND attempt = ? AND project_id = ?",
         )
         .run(
@@ -822,12 +1087,21 @@ export class ProviderStore {
           input.resultMessageId ?? null,
           input.lastItemId ?? null,
           input.unknownReason ?? null,
+          input.actualProvider ?? null,
+          input.actualModel ?? null,
+          input.actualEffort ?? null,
           ts,
           input.jobId,
           input.attempt,
           this.workspace.projectId,
         );
       this.expirePendingApprovalsForAttempt(input.jobId, input.attempt);
+      const attemptLookup = this.workspace.db
+        .prepare("SELECT agent_request_id FROM agent_attempts WHERE job_id = ? AND attempt = ? AND project_id = ?")
+        .get(input.jobId, input.attempt, this.workspace.projectId) as { agent_request_id?: string | null } | undefined;
+      if (attemptLookup?.agent_request_id) {
+        reconcileDeliveryByAgentRequestId(this.workspace, String(attemptLookup.agent_request_id));
+      }
     });
   }
 
@@ -851,6 +1125,7 @@ export class ProviderStore {
     roleId: string;
     author: string;
     body: string;
+    audience?: string[];
     sessionId: string;
     turnId: string;
     itemId: string;
@@ -862,7 +1137,7 @@ export class ProviderStore {
       roleId: input.roleId,
       author: input.author,
       body: input.body,
-      audience: [],
+      audience: input.audience ?? [],
       requestId,
       source: {
         sessionId: input.sessionId,
@@ -938,7 +1213,7 @@ export class ProviderStore {
     return row ? this.rowToApproval(row) : null;
   }
 
-  listApprovals(stateFilter?: "pending" | "decided" | "expired"): AgentApprovalRecord[] {
+  listApprovals(stateFilter?: "pending" | "decided" | "expired", viewerRoleId?: string): AgentApprovalRecord[] {
     if (!this.hasProviderTables()) return [];
     const rows = stateFilter
       ? (this.workspace.db
@@ -947,7 +1222,13 @@ export class ProviderStore {
       : (this.workspace.db
           .prepare("SELECT * FROM agent_approvals WHERE project_id = ? ORDER BY created_at ASC, id ASC")
           .all(this.workspace.projectId) as Array<Record<string, unknown>>);
-    return rows.map((r) => this.rowToApproval(r));
+    const approvals = rows.map((r) => this.rowToApproval(r));
+    if (!viewerRoleId) return approvals;
+    const sessionVisibility = new Map<string, string[]>();
+    for (const s of this.listSessions()) {
+      sessionVisibility.set(s.id, s.visibility);
+    }
+    return approvals.filter((a) => isVisibleToRole(sessionVisibility.get(a.sessionId) ?? [], viewerRoleId));
   }
 
   expirePendingApprovalsForAttempt(jobId: string, attempt: number): void {
@@ -1048,5 +1329,17 @@ export class ProviderStore {
 
       return { approval: this.getApproval(approvalId)!, replay: false };
     });
+  }
+
+  listModelApiCalls(agentRequestId: string): Array<Record<string, unknown>> {
+    return this.workspace.db
+      .prepare("SELECT * FROM model_api_calls WHERE project_id = ? AND agent_request_id = ? ORDER BY step_index ASC, started_at ASC")
+      .all(this.workspace.projectId, agentRequestId) as Array<Record<string, unknown>>;
+  }
+
+  listModelApiToolCalls(agentRequestId: string): Array<Record<string, unknown>> {
+    return this.workspace.db
+      .prepare("SELECT * FROM model_api_tool_calls WHERE project_id = ? AND agent_request_id = ? ORDER BY created_at ASC")
+      .all(this.workspace.projectId, agentRequestId) as Array<Record<string, unknown>>;
   }
 }

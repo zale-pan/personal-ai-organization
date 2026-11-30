@@ -1,13 +1,3 @@
-Retention clarification: checks are actions, not permanent artifacts. Closed round process records end as ONE short Markdown. Legacy event ledgers are transitional only: follow the five exit conditions in templates/docs/STEWARD_STORAGE_VALIDATION.zh-CN.md. This applies after explicit migration; it does not alter an active frozen contract. Legacy text below requiring perpetual originals or append-only history ceases to apply to retired objects; do not replace it with a permanent event database.
-
-# 新项目 Task Steward 启动提示词
-
-请按 templates/docs/STEWARD_ORCHESTRATION_RULES.zh-CN.md 与 STEWARD_STORAGE_VALIDATION.zh-CN.md 启用轻量流程。先识别已有项目/当前任务与真实权限，再核对宿主已有能力；不要求每项目先建设P0治理平台。没有自动化时明确手动验证覆盖。
-
-一份实质合同绑定当前输入、精确写路径/操作和验收命令；真实批准并下发后才可实施。核对实际差异及用户原有改动，独立验收、发布读回、关闭权限、一轮一份摘要、释放后按具体类别清理。已关闭历史承接结论，不永久复制旧包/报告或每轮重扫原件。Steward不修改实现/测试；Implementation Agent不得自批或自验通过。既有项目未明确切换前执行冻结合同。
-
-以下旧提示仅供仍明确采用legacy协议的项目参考，不要对新项目执行其平台建设要求。
-
 # 新项目 Task Steward 启动提示词
 
 将以下内容交给新项目中的 Task Steward。先把本模板的 `templates/` 目录复制到新

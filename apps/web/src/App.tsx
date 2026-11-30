@@ -1,5 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
+import { ChatTimeline } from "./components/ChatTimeline.tsx";
+import { ProjectNavigation } from "./components/ProjectNavigation.tsx";
+import { type PlanSummary } from "./components/PlanCard.tsx";
+import { type DevelopmentRoundSummary } from "./components/DevelopmentRound.tsx";
+import type { LoadedRoundSummary, TaskFlowGraph } from "./components/TaskFlow.tsx";
+import {
+  bootstrapDesktop,
+  installDesktopDraftFlushBridge,
+  isDesktopPlatform,
+  listDesktopRecentProjects,
+  pickNativeDirectory,
+  recordDesktopRecentProject,
+  type RecentProjectItem,
+} from "./platform.ts";
 import {
   GroupSettings,
   providerStatusLabel,
@@ -7,22 +21,39 @@ import {
   type AgentApprovalSummary,
   type AgentRequestSummary,
   type AgentSessionSummary,
+  type BackendCapabilityItem,
   type BackupRestoreLocator,
   type CandidateSummary,
   type CodexStatusSummary,
+  type CollaborationConfigSummary,
+  type DiscussionSummary,
+  type KnowledgeSummary,
+  type MemberRuntimeSnapshotSummary,
   type PersistedSpaceOperation,
   type QueueJob,
+  type SettingsTabId,
   type SpaceExecutionResult,
   type SpacePlan,
   type SpaceSnapshot,
 } from "./components/GroupSettings.tsx";
 
-interface Role { id: string; name: string; kind: string; agentConfig: string; providerStatus: string }
+interface Role {
+  id: string;
+  name: string;
+  kind: string;
+  agentConfig: string;
+  backend?: string;
+  provider?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  configVersion?: number;
+  providerStatus: string;
+}
 interface Attachment { name: string; mime: string; sha256: string }
 interface MessageSourceRef { sessionId?: string; turnId?: string; itemId?: string; attempt?: number }
 interface Message { id: string; author: string; body: string; roleId: string; attachments: Attachment[]; source?: MessageSourceRef | null }
 interface Task { id: string; title: string; state: string; synthetic: boolean }
-interface Graph { nodes: Array<{ id: string; label: string; kind: string }>; edges: Array<{ from: string; to: string }> }
+type Graph = TaskFlowGraph;
 interface Run {
   id: string;
   taskId: string;
@@ -41,6 +72,37 @@ interface WorkspaceBinding {
   projectId: string;
   root: string;
   workspaceMode: "read-write" | "restored-read-only";
+}
+export interface ContextDeliveryProjectionItem {
+  id: string;
+  roleId: string;
+  taskId: string;
+  roundId: string;
+  purpose: string;
+  sessionId: string | null;
+  threadId: string | null;
+  generationId: string;
+  backend: string;
+  mode: "initial" | "delta" | "rebuild";
+  state: "planned" | "in_flight" | "acknowledged" | "failed" | "unknown" | "rebuild_required";
+  rebuildReason: string | null;
+  contextBytes: number;
+  promptBytes: number | null;
+  payloadHash: string | null;
+  sources: Array<{
+    kind: string;
+    id: string;
+    version: number;
+    effectiveStatus: string;
+    changeType: string;
+    segmentStart: number;
+    segmentEnd: number;
+    totalBytes: number;
+    complete: boolean;
+  }>;
+  omissions: Array<{ kind?: string; id?: string; version?: number; reason: string }>;
+  createdAt: string;
+  acknowledgedAt: string | null;
 }
 interface RestoreInfoSummary {
   restoreId: string;
@@ -67,6 +129,14 @@ interface State {
   queue?: QueueJob[];
   queueAcknowledgedIds?: string[];
   spaceOperations?: PersistedSpaceOperation[];
+  developmentRounds?: DevelopmentRoundSummary[];
+  collaboration?: {
+    config: CollaborationConfigSummary;
+    discussions: DiscussionSummary[];
+    plans: PlanSummary[];
+    knowledge: KnowledgeSummary[];
+    developmentRounds?: DevelopmentRoundSummary[];
+  };
 }
 
 const tokenKey = "pa_token";
@@ -122,8 +192,14 @@ function bindingKey(binding?: WorkspaceBinding | null): string {
 }
 
 export function App() {
-  const [token, setToken] = useState(() => localStorage.getItem(tokenKey) ?? "");
+  const desktopMode = isDesktopPlatform();
+  const [token, setToken] = useState(() => (desktopMode ? "" : localStorage.getItem(tokenKey) ?? ""));
   const [tokenInput, setTokenInput] = useState(token);
+  const [desktopBootstrapping, setDesktopBootstrapping] = useState(desktopMode);
+  const [navOpen, setNavOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>("members");
+  const [recentProjects, setRecentProjects] = useState<RecentProjectItem[]>([]);
+  const [desktopCorruptWarning, setDesktopCorruptWarning] = useState<string | null>(null);
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState("");
   const [settings, setSettings] = useState(false);
@@ -134,6 +210,8 @@ export function App() {
   const [selectedRun, setSelectedRun] = useState("");
   const [runLogs, setRunLogs] = useState("");
   const [roundTask, setRoundTask] = useState("");
+  const [selectedTaskId, setSelectedTaskId] = useState("");
+  const [selectedRoundId, setSelectedRoundId] = useState("");
   const [runTask, setRunTask] = useState("");
   const [runRound, setRunRound] = useState("");
   const [ack, setAck] = useState("");
@@ -143,6 +221,13 @@ export function App() {
   const [queueStatus, setQueueStatus] = useState("");
   const [codexBusy, setCodexBusy] = useState(false);
   const [codexStatusMessage, setCodexStatusMessage] = useState("");
+  const [collabBusy, setCollabBusy] = useState(false);
+  const [collabStatusMessage, setCollabStatusMessage] = useState("");
+  const [contextDeliveries, setContextDeliveries] = useState<{
+    available: boolean;
+    items: ContextDeliveryProjectionItem[];
+  }>({ available: true, items: [] });
+  const [memberRuntime, setMemberRuntime] = useState<MemberRuntimeSnapshotSummary | null>(null);
   const [locator, setLocator] = useState<BackupRestoreLocator>(() => loadInitialLocator());
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupStatus, setBackupStatus] = useState("");
@@ -154,6 +239,7 @@ export function App() {
   const [spaceStatus, setSpaceStatus] = useState("");
   const [spaceBusy, setSpaceBusy] = useState(false);
   const [selectedRecoveryOpId, setSelectedRecoveryOpId] = useState("");
+  const [backendCapabilities, setBackendCapabilities] = useState<BackendCapabilityItem[]>([]);
   const loadSeq = useRef(0);
   const viewerRef = useRef("owner");
   const selectedRef = useRef("");
@@ -161,8 +247,13 @@ export function App() {
   const runInFlight = useRef(false);
   const spaceSeq = useRef(0);
   const queueSeq = useRef(0);
+  const [loadedViewer, setLoadedViewer] = useState("owner");
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
   const bindingRef = useRef<WorkspaceBinding | null>(null);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const settingsOpenerRef = useRef<HTMLElement | null>(null);
+  const prevSettingsRef = useRef(false);
 
   const updateLocator = useCallback((patch: Partial<BackupRestoreLocator>) => {
     setLocator((previous) => {
@@ -172,14 +263,14 @@ export function App() {
     });
   }, []);
 
-  const load = async (activeToken = token, role = viewerRef.current) => {
-    if (role !== viewerRef.current) return;
+  const load = async (activeToken = tokenRef.current, role = viewerRef.current) => {
+    if (!activeToken || role !== viewerRef.current || activeToken !== tokenRef.current) return;
     const seq = ++loadSeq.current;
     try {
       const query = role === "owner" ? "" : `?roleId=${encodeURIComponent(role)}`;
       const response = await fetch(`/api/state${query}`, { headers: { "x-pa-token": activeToken } });
       const payload = await response.json() as State & { error?: string };
-      if (seq !== loadSeq.current || viewerRef.current !== role) return;
+      if (seq !== loadSeq.current || viewerRef.current !== role || tokenRef.current !== activeToken) return;
       if (!response.ok) throw new Error(payload.error ?? "加载失败");
       const prevKey = bindingKey(bindingRef.current);
       const nextKey = bindingKey(payload.workspaceBinding ?? null);
@@ -200,11 +291,75 @@ export function App() {
         setQueueBusy(false);
         setCodexStatusMessage("");
         setCodexBusy(false);
+        setCollabStatusMessage("");
+        setCollabBusy(false);
+        setContextDeliveries({ available: true, items: [] });
+        setMemberRuntime(null);
       }
       setState(payload);
+      setLoadedViewer(role);
+      if (payload.bound) {
+        const delParams = new URLSearchParams();
+        if (role !== "owner") delParams.set("roleId", role);
+        if (payload.workspaceBinding) {
+          delParams.set("workspaceBinding", JSON.stringify(payload.workspaceBinding));
+        }
+        const delQs = delParams.toString() ? `?${delParams.toString()}` : "";
+        void fetch(`/api/collaboration/context-deliveries${delQs}`, {
+          headers: { "x-pa-token": activeToken },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((delData: { available?: boolean; items?: ContextDeliveryProjectionItem[] } | null) => {
+            if (!delData) return;
+            if (seq !== loadSeq.current || bindingKey(bindingRef.current) !== nextKey || viewerRef.current !== role) {
+              return;
+            }
+            setContextDeliveries({
+              available: delData.available !== false,
+              items: Array.isArray(delData.items) ? delData.items : [],
+            });
+          })
+          .catch(() => {
+            /* ignore non-fatal projection fetch error */
+          });
+        const rtParams = new URLSearchParams();
+        if (payload.workspaceBinding) {
+          rtParams.set("workspaceBinding", JSON.stringify(payload.workspaceBinding));
+        }
+        const rtQs = rtParams.toString() ? `?${rtParams.toString()}` : "";
+        void fetch(`/api/collaboration/members/runtime${rtQs}`, {
+          headers: { "x-pa-token": activeToken },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((rtData: MemberRuntimeSnapshotSummary | null) => {
+            if (!rtData) return;
+            if (seq !== loadSeq.current || bindingKey(bindingRef.current) !== nextKey || viewerRef.current !== role) {
+              return;
+            }
+            setMemberRuntime(rtData);
+          })
+          .catch(() => {
+            /* ignore non-fatal member runtime fetch error */
+          });
+      } else {
+        setContextDeliveries({ available: true, items: [] });
+        setMemberRuntime(null);
+      }
       if (payload.bound) {
         if (payload.workspaceMode === "read-write" && payload.workspaceBinding?.root) {
           updateLocator({ originalRoot: payload.workspaceBinding.root });
+          if (desktopMode) {
+            void recordDesktopRecentProject({
+              path: payload.workspaceBinding.root,
+              projectId: payload.workspace?.projectId ?? null,
+              name: payload.workspace?.name,
+            }).then(() =>
+              listDesktopRecentProjects().then((r) => {
+                setRecentProjects(r.items);
+                if (r.corrupted) setDesktopCorruptWarning(`桌面状态文件已损坏（${r.corruptReason ?? "格式错误"}），已保留原文件。`);
+              }),
+            );
+          }
         } else if (payload.workspaceMode === "restored-read-only" && payload.restoreInfo) {
           updateLocator({
             originalRoot: payload.restoreInfo.sourceRoot,
@@ -214,12 +369,58 @@ export function App() {
       }
       setError("");
     } catch (reason) {
-      if (seq !== loadSeq.current) return;
+      if (seq !== loadSeq.current || viewerRef.current !== role || tokenRef.current !== activeToken) return;
       setError(reason instanceof Error ? reason.message : "加载失败");
     }
   };
 
-  useEffect(() => { if (token) void load(token); }, []);
+  useEffect(() => {
+    if (desktopMode) {
+      let active = true;
+      const uninstallFlushBridge = installDesktopDraftFlushBridge();
+      void (async () => {
+        try {
+          const boot = await bootstrapDesktop();
+          const recent = await listDesktopRecentProjects();
+          if (!active) return;
+          setRecentProjects(recent.items);
+          if (recent.corrupted) {
+            setDesktopCorruptWarning(`桌面状态文件已损坏（${recent.corruptReason ?? "格式错误"}），已保留原文件。`);
+          }
+          if (boot?.sessionToken) {
+            tokenRef.current = boot.sessionToken;
+            setToken(boot.sessionToken);
+            await load(boot.sessionToken);
+          } else {
+            setError("桌面宿主未能返回本地服务启动信息，请重新启动应用。");
+          }
+        } catch (reason) {
+          if (active) setError(reason instanceof Error ? reason.message : "桌面初始化失败");
+        } finally {
+          if (active) setDesktopBootstrapping(false);
+        }
+      })();
+      return () => {
+        active = false;
+        uninstallFlushBridge();
+      };
+    }
+    if (token) void load(token);
+  }, []);
+
+  const isBoundWorkspace = Boolean(token && state?.bound && state?.workspaceBinding);
+  useEffect(() => {
+    if (!isBoundWorkspace) return;
+    const handleOnline = () => {
+      const activeToken = tokenRef.current;
+      if (!activeToken || !bindingRef.current) return;
+      void load(activeToken, viewerRef.current);
+    };
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+    };
+  }, [isBoundWorkspace, token, state?.workspaceBinding?.epoch, state?.workspaceBinding?.projectId]);
 
   const hasActiveQueueJob = Boolean(
     state?.bound &&
@@ -277,6 +478,39 @@ export function App() {
     };
   }, [hasActiveQueueJob, token, state?.workspaceBinding?.epoch, state?.workspaceBinding?.projectId]);
 
+  const hasActiveCollaboration = Boolean(
+    state?.bound &&
+      ((state.collaboration?.discussions ?? []).some((d) => d.state === "running") ||
+        (state.collaboration?.plans ?? []).some((p) => p.state === "review_pending") ||
+        (state.developmentRounds ?? state.collaboration?.developmentRounds ?? []).some(
+          (dr) =>
+            dr.state === "dispatched" ||
+            dr.state === "running" ||
+            dr.state === "verifying" ||
+            dr.state === "applying",
+        )),
+  );
+
+  useEffect(() => {
+    if (!token || !state?.bound) return;
+    let active = true;
+    void fetch("/api/backends/capabilities", { headers: { "x-pa-token": token } })
+      .then((res) => (res.ok ? (res.json() as Promise<{ backends?: BackendCapabilityItem[] }>) : null))
+      .then((payload) => {
+        if (active && payload?.backends) setBackendCapabilities(payload.backends);
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [token, settings, state?.workspaceBinding?.projectId]);
+
+  useEffect(() => {
+    if (!token || !hasActiveCollaboration || !state?.workspaceBinding) return;
+    const timer = setInterval(() => {
+      void load(token, viewerRef.current);
+    }, 150);
+    return () => clearInterval(timer);
+  }, [hasActiveCollaboration, token, state?.workspaceBinding?.epoch, state?.workspaceBinding?.projectId]);
+
   useEffect(() => {
     selectedRef.current = selectedRun;
     runSeq.current += 1;
@@ -323,7 +557,10 @@ export function App() {
   }, [selectedRun, token]);
 
   const connect = async () => {
-    localStorage.setItem(tokenKey, tokenInput);
+    if (!desktopMode) {
+      localStorage.setItem(tokenKey, tokenInput);
+    }
+    tokenRef.current = tokenInput;
     setToken(tokenInput);
     viewerRef.current = viewer;
     await load(tokenInput);
@@ -332,6 +569,7 @@ export function App() {
   const post = async (path: string, payload: unknown) => {
     const response = await fetch(path, {
       method: "POST",
+      keepalive: true,
       headers: { "content-type": "application/json", "x-pa-token": token },
       body: JSON.stringify(payload),
     });
@@ -344,17 +582,30 @@ export function App() {
     return parsed as unknown;
   };
 
-  const bind = async () => {
-    try { await post("/api/workspace", { path: projectPath, name: projectName }); await load(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "绑定失败"); }
+  const bind = async (overridePath?: string, overrideName?: string) => {
+    try {
+      await post("/api/workspace", {
+        path: overridePath ?? projectPath,
+        name: overrideName ?? projectName,
+      });
+      await load();
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : "绑定失败";
+      setError(message);
+      throw new Error(message);
+    }
   };
 
   const send = async (message: ComposerMessage, requestId: string): Promise<boolean> => {
     setSending(true);
     try {
       await post("/api/messages", {
-        roleId: message.roleId, author: "user", body: message.body,
-        requestId, attachments: message.attachments,
+        roleId: message.roleId,
+        author: "user",
+        body: message.body,
+        mentions: message.mentions,
+        requestId,
+        attachments: message.attachments,
       });
       await load();
       return true;
@@ -364,13 +615,66 @@ export function App() {
     } finally { setSending(false); }
   };
 
-  const addRole = async (name: string, kind: string, agentConfig: string) => {
-    try { await post("/api/roles", { name, kind, agentConfig }); await load(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "添加角色失败"); }
+  const addRole = async (name: string, kind: string, agentConfig: string, model?: string, effort?: string) => {
+    try {
+      await post("/api/roles", {
+        name,
+        kind,
+        agentConfig,
+        ...(agentConfig !== "none" ? { backend: agentConfig } : {}),
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+      });
+      await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "添加角色失败"); }
   };
-  const createTask = async (title: string) => {
-    try { await post("/api/tasks", { title, requestId: crypto.randomUUID() }); await load(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "创建任务失败"); }
+  const updateRoleConfig = async (
+    roleId: string,
+    config: { backend: string; provider?: string | null; model?: string | null; effort?: string | null },
+  ) => {
+    try {
+      await post(`/api/roles/${encodeURIComponent(roleId)}/config`, config);
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "更新角色配置失败");
+    }
+  };
+  const createTask = async (title: string, dependsOnTaskIds?: string[]) => {
+    try {
+      const payload: Record<string, unknown> = { title, requestId: crypto.randomUUID() };
+      if (dependsOnTaskIds && dependsOnTaskIds.length > 0) {
+        payload.dependsOnTaskIds = dependsOnTaskIds;
+      }
+      await post("/api/tasks", payload);
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "创建任务失败");
+    }
+  };
+  const fetchRoundSummary = async (roundId: string): Promise<LoadedRoundSummary> => {
+    const requestViewer = viewerRef.current;
+    const query = requestViewer === "owner" ? "" : `?roleId=${encodeURIComponent(requestViewer)}`;
+    const response = await fetch(`/api/rounds/${encodeURIComponent(roundId)}/summary${query}`, {
+      headers: { "x-pa-token": token },
+    });
+    const body = (await response.json()) as {
+      locator?: { roundId: string; version: number; result: string };
+      markdown?: string;
+      error?: string;
+    };
+    if (!response.ok || !body.locator || typeof body.markdown !== "string") {
+      if (viewerRef.current === requestViewer) {
+        await load(token, requestViewer);
+      }
+      throw new Error(body.error ?? `读取摘要失败 (${response.status})`);
+    }
+    return {
+      roundId: body.locator.roundId,
+      version: body.locator.version,
+      result: body.locator.result,
+      markdown: body.markdown,
+      verifiedBody: true,
+    };
   };
   const createRound = async (taskId: string, title: string) => {
     try { await post("/api/rounds", { taskId, title, requestId: crypto.randomUUID() }); await load(); }
@@ -413,6 +717,313 @@ export function App() {
       }
     }
   };
+
+  const runCollabAction = async (label: string, fn: () => Promise<void>) => {
+    if (!state?.workspaceBinding) return;
+    const expectedKey = bindingKey(state.workspaceBinding);
+    setCollabBusy(true);
+    setCollabStatusMessage("");
+    try {
+      await fn();
+      if (bindingKey(bindingRef.current) !== expectedKey) return;
+      setCollabStatusMessage(`${label}完成`);
+      await load();
+    } catch (reason) {
+      if (bindingKey(bindingRef.current) !== expectedKey) return;
+      const msg = reason instanceof Error ? reason.message : `${label}失败`;
+      setCollabStatusMessage(msg);
+      setError(msg);
+      await load();
+    } finally {
+      if (bindingKey(bindingRef.current) === expectedKey) {
+        setCollabBusy(false);
+      }
+    }
+  };
+
+  const saveCollabConfig = (input: {
+    implementationRoleId: string;
+    reviewRoleId: string;
+    discussionRoleId: string | null;
+  }) =>
+    runCollabAction("保存协作配置并准备成员", async () => {
+      const saved = await post("/api/collaboration/config", {
+        workspaceBinding: state?.workspaceBinding,
+        expectedRevision: state?.collaboration?.config.revision ?? 0,
+        requestId: crypto.randomUUID(),
+        implementationRoleId: input.implementationRoleId,
+        reviewRoleId: input.reviewRoleId,
+        discussionRoleId: input.discussionRoleId,
+      }) as { revision?: number };
+      const prepared = await post("/api/collaboration/members/prepare", {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        expectedRevision: typeof saved?.revision === "number" ? saved.revision : (state?.collaboration?.config.revision ?? 0) + 1,
+      }) as MemberRuntimeSnapshotSummary;
+      if (prepared && prepared.projectId === state?.workspaceBinding?.projectId) {
+        setMemberRuntime(prepared);
+      }
+    });
+
+  const prepareMembersAction = () =>
+    runCollabAction("准备项目成员讨论环境", async () => {
+      const prepared = await post("/api/collaboration/members/prepare", {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        expectedRevision: memberRuntime?.configRevision ?? state?.collaboration?.config.revision ?? 0,
+      }) as MemberRuntimeSnapshotSummary;
+      if (prepared && prepared.projectId === state?.workspaceBinding?.projectId) {
+        setMemberRuntime(prepared);
+      }
+    });
+
+  const rebuildMemberAction = (input: {
+    roleId: string;
+    expectedGeneration: number;
+    expectedConfigVersion: number;
+  }) =>
+    runCollabAction("重建成员会话", async () => {
+      const res = await post(`/api/collaboration/members/${encodeURIComponent(input.roleId)}/rebuild`, {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        expectedGeneration: input.expectedGeneration,
+        expectedConfigVersion: input.expectedConfigVersion,
+      }) as { runtime?: MemberRuntimeSnapshotSummary };
+      if (res?.runtime && res.runtime.projectId === state?.workspaceBinding?.projectId) {
+        setMemberRuntime(res.runtime);
+      }
+    });
+
+  const createDiscussionAction = (input: {
+    taskId: string;
+    roundId: string;
+    candidateId: string;
+    participantRoleIds: string[];
+    maxTurns: number;
+    body: string;
+  }) =>
+    runCollabAction("创建只读讨论", async () => {
+      const msg = await post("/api/messages", {
+        roleId: input.participantRoleIds[0],
+        author: "user",
+        body: input.body,
+        mentions: input.participantRoleIds,
+        requestId: crypto.randomUUID(),
+      }) as { id: string };
+      await post("/api/collaboration/discussions", {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        messageId: msg.id,
+        taskId: input.taskId,
+        roundId: input.roundId,
+        candidateId: input.candidateId,
+        participantRoleIds: input.participantRoleIds,
+        visibility: [],
+        maxTurns: input.maxTurns,
+      });
+    });
+
+  const startDiscussionAction = (disc: DiscussionSummary) =>
+    runCollabAction("启动协作", async () => {
+      await post(`/api/collaboration/discussions/${encodeURIComponent(disc.id)}/start`, {
+        workspaceBinding: state?.workspaceBinding,
+        expectedRevision: disc.revision,
+        requestId: crypto.randomUUID(),
+      });
+    });
+
+  const resumeDiscussionAction = (disc: DiscussionSummary, rebuildSession: boolean) =>
+    runCollabAction("继续协作", async () => {
+      await post(`/api/collaboration/discussions/${encodeURIComponent(disc.id)}/resume`, {
+        workspaceBinding: state?.workspaceBinding,
+        expectedRevision: disc.revision,
+        requestId: crypto.randomUUID(),
+        rebuildSession,
+      });
+    });
+
+  const cancelDiscussionAction = (disc: DiscussionSummary) =>
+    runCollabAction("取消协作", async () => {
+      await post(`/api/collaboration/discussions/${encodeURIComponent(disc.id)}/cancel`, {
+        workspaceBinding: state?.workspaceBinding,
+        expectedRevision: disc.revision,
+        requestId: crypto.randomUUID(),
+      });
+    });
+
+  const createPlanAction = (input: {
+    taskId: string;
+    roundId: string;
+    candidateId: string;
+    title: string;
+    body: string;
+    paths: string[];
+    acceptance: string[];
+  }) =>
+    runCollabAction("创建方案草案", async () => {
+      const cand = state?.candidates?.find((c) => c.candidateId === input.candidateId);
+      const inputHashes = cand?.inputHashes ?? [];
+      await post("/api/collaboration/plans", {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        taskId: input.taskId,
+        roundId: input.roundId,
+        candidateId: input.candidateId,
+        title: input.title,
+        body: input.body,
+        paths: input.paths.map((p) => ({ path: p, operation: "modify" as const })),
+        inputs: inputHashes,
+        acceptance: input.acceptance.map((a, idx) => ({ id: `A${idx + 1}`, assertion: a })),
+        visibility: [],
+      });
+    });
+
+  const reviewPlanAction = (plan: PlanSummary) =>
+    runCollabAction("提交独立审核", async () => {
+      await post(`/api/collaboration/plans/${encodeURIComponent(plan.planId)}/review`, {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        version: plan.version,
+        fingerprint: plan.fingerprint,
+        maxTurns: 1,
+      });
+    });
+
+  const decidePlanAction = (plan: PlanSummary, decision: "approve" | "reject", reason?: string) =>
+    runCollabAction(decision === "approve" ? "批准方案" : "驳回方案", async () => {
+      await post(`/api/collaboration/plans/${encodeURIComponent(plan.planId)}/decision`, {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        version: plan.version,
+        fingerprint: plan.fingerprint,
+        expectedRevision: plan.revision,
+        decision,
+        ...(reason && reason.trim() ? { reason: reason.trim() } : {}),
+        viewerRoleId: viewerRef.current,
+      });
+    });
+
+  const createKnowledgeAction = (text: string) =>
+    runCollabAction("记录经验草稿", async () => {
+      const firstMsg = state?.messages?.[0];
+      if (!firstMsg) throw new Error("请先发送至少一条消息后再引用为经验来源");
+      await post("/api/collaboration/knowledge", {
+        workspaceBinding: state?.workspaceBinding,
+        text,
+        sourceRefs: [{ kind: "message", id: firstMsg.id, version: 1 }],
+        visibility: [],
+        requestId: crypto.randomUUID(),
+      });
+    });
+
+  const confirmKnowledgeAction = (item: KnowledgeSummary) =>
+    runCollabAction("确认经验生效", async () => {
+      await post(`/api/collaboration/knowledge/${encodeURIComponent(item.id)}/confirm`, {
+        workspaceBinding: state?.workspaceBinding,
+        expectedVersion: item.version,
+        requestId: crypto.randomUUID(),
+      });
+    });
+
+  const invalidateKnowledgeAction = (item: KnowledgeSummary, reason: string) =>
+    runCollabAction("作废经验", async () => {
+      await post(`/api/collaboration/knowledge/${encodeURIComponent(item.id)}/invalidate`, {
+        workspaceBinding: state?.workspaceBinding,
+        expectedVersion: item.version,
+        requestId: crypto.randomUUID(),
+        reason,
+      });
+    });
+
+  const freezeAndDispatchPlanAction = (plan: PlanSummary) =>
+    runCollabAction("冻结并下发开发轮次", async () => {
+      const frozen = await post("/api/development/rounds", {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        planId: plan.planId,
+        version: plan.version,
+        fingerprint: plan.fingerprint,
+        viewerRoleId: viewerRef.current,
+      }) as DevelopmentRoundSummary;
+      await post(`/api/development/rounds/${encodeURIComponent(frozen.id)}/dispatch`, {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        expectedRevision: frozen.revision,
+        manifestHash: frozen.manifestHash,
+        viewerRoleId: viewerRef.current,
+      });
+    });
+
+  const dispatchDevelopmentRoundAction = (round: DevelopmentRoundSummary) =>
+    runCollabAction("下发实施", async () => {
+      await post(`/api/development/rounds/${encodeURIComponent(round.id)}/dispatch`, {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        expectedRevision: round.revision,
+        manifestHash: round.manifestHash,
+        viewerRoleId: viewerRef.current,
+      });
+    });
+
+  const verifyDevelopmentRoundAction = (round: DevelopmentRoundSummary) =>
+    runCollabAction("执行独立验收", async () => {
+      await post(`/api/development/rounds/${encodeURIComponent(round.id)}/verify`, {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        expectedRevision: round.revision,
+        manifestHash: round.manifestHash,
+        viewerRoleId: viewerRef.current,
+      });
+    });
+
+  const retryDevelopmentRoundAction = (round: DevelopmentRoundSummary) =>
+    runCollabAction("开启修正轮", async () => {
+      await post(`/api/development/rounds/${encodeURIComponent(round.id)}/retry`, {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        expectedRevision: round.revision,
+        manifestHash: round.manifestHash,
+        viewerRoleId: viewerRef.current,
+      });
+    });
+
+  const applyDevelopmentRoundAction = (round: DevelopmentRoundSummary) =>
+    runCollabAction("确认回写", async () => {
+      await post(`/api/development/rounds/${encodeURIComponent(round.id)}/apply`, {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        expectedRevision: round.revision,
+        manifestHash: round.manifestHash,
+        confirmed: true,
+        viewerRoleId: viewerRef.current,
+      });
+    });
+
+  const closeDevelopmentRoundAction = (round: DevelopmentRoundSummary) =>
+    runCollabAction("收尾关轮", async () => {
+      await post(`/api/development/rounds/${encodeURIComponent(round.id)}/close`, {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: crypto.randomUUID(),
+        expectedRevision: round.revision,
+        manifestHash: round.manifestHash,
+        confirmed: true,
+        viewerRoleId: viewerRef.current,
+      });
+    });
+
+  const recoverDevelopmentRoundClosureAction = (round: DevelopmentRoundSummary) =>
+    runCollabAction("恢复收尾", async () => {
+      const opId = round.closure?.operationId;
+      if (!opId) throw new Error("当前轮次没有可恢复的收尾操作");
+      await post(`/api/development/rounds/${encodeURIComponent(round.id)}/close/recover`, {
+        workspaceBinding: state?.workspaceBinding,
+        requestId: opId,
+        expectedRevision: round.revision,
+        manifestHash: round.manifestHash,
+        confirmed: true,
+        viewerRoleId: viewerRef.current,
+      });
+    });
 
   const submitCodexTask = async (input: {
     taskId: string;
@@ -1043,9 +1654,36 @@ export function App() {
     }
   };
 
+  const openSettingsFrom = useCallback(
+    (opener: HTMLElement | null, target?: { taskId: string; roundId?: string; tab?: SettingsTabId }) => {
+      settingsOpenerRef.current = opener ?? settingsBtnRef.current;
+      if (target?.taskId) {
+        setSelectedTaskId(target.taskId);
+        setSelectedRoundId(target.roundId ?? "");
+        setSettingsTab("tasks");
+      } else if (target?.tab) {
+        setSettingsTab(target.tab);
+      }
+      setSettings(true);
+    },
+    [],
+  );
+
+  useLayoutEffect(() => {
+    if (prevSettingsRef.current && !settings) {
+      const active = document.activeElement;
+      if (!active || active === document.body || !document.contains(active)) {
+        const opener = settingsOpenerRef.current && document.contains(settingsOpenerRef.current)
+          ? settingsOpenerRef.current
+          : settingsBtnRef.current;
+        opener?.focus();
+      }
+    }
+    prevSettingsRef.current = settings;
+  }, [settings]);
+
   const closeSettings = useCallback(() => {
     setSettings(false);
-    requestAnimationFrame(() => { settingsBtnRef.current?.focus(); });
   }, []);
 
   const download = async (attachment: Attachment) => {
@@ -1058,10 +1696,18 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
+  if (desktopBootstrapping) {
+    return (
+      <main className="login">
+        <h1>Personal AI Organization</h1>
+        <p>正在连接本地受控服务…</p>
+      </main>
+    );
+  }
   if (!token) {
     return (
       <main className="login">
-        <h1>Personal Agent 工作区</h1>
+        <h1>Personal AI Organization 工作区</h1>
         <p>首次使用：输入本机会话令牌。令牌只保存在浏览器本地，不写入 URL、日志或数据库。</p>
         {error && <p role="alert" className="error">{error}</p>}
         <input aria-label="session-token" value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} />
@@ -1072,7 +1718,7 @@ export function App() {
   if (!state) {
     return (
       <main className="login">
-        <h1>Personal Agent 工作区</h1>
+        <h1>Personal AI Organization 工作区</h1>
         {error && <p role="alert" className="error">{error}</p>}
         <p>令牌可能无效，可直接更正后重试。</p>
         <input aria-label="session-token" value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} />
@@ -1085,88 +1731,208 @@ export function App() {
       <main className="login">
         <h1>绑定本地工作区</h1>
         <p>仅访问你明确选择并初始化的项目目录；不会扫描源码。</p>
+        {desktopCorruptWarning && <p role="alert" className="error">{desktopCorruptWarning}</p>}
         {error && <p role="alert" className="error">{error}</p>}
+        {desktopMode && (
+          <button
+            type="button"
+            onClick={() => {
+              void pickNativeDirectory("project").then((picked) => {
+                if (picked.ok && !picked.cancelled && picked.path) {
+                  setProjectPath(picked.path);
+                } else if (!picked.ok && picked.message) {
+                  setError(picked.message);
+                }
+              });
+            }}
+          >
+            选择项目目录
+          </button>
+        )}
         <input aria-label="project-path" value={projectPath} onChange={(event) => setProjectPath(event.target.value)} placeholder="项目目录绝对路径" />
         <input aria-label="workspace-name" value={projectName} onChange={(event) => setProjectName(event.target.value)} />
-        <button onClick={() => void bind()}>初始化或打开工作区</button>
+        <button onClick={() => void bind().catch(() => undefined)}>初始化或打开工作区</button>
+        {recentProjects.length > 0 && (
+          <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
+            <div className="meta">最近打开的项目</div>
+            {recentProjects.map((item) => (
+              <button
+                key={item.path}
+                type="button"
+                className="btn btn-soft"
+                onClick={() => void bind(item.path, item.name).catch(() => undefined)}
+              >
+                {item.name} · {item.path}
+              </button>
+            ))}
+          </div>
+        )}
       </main>
     );
   }
 
   const isRestoredReadOnly = state.workspaceMode === "restored-read-only";
+  const latestPlanById = new Map<string, PlanSummary>();
+  for (const plan of state.collaboration?.plans ?? []) {
+    latestPlanById.set(plan.planId, plan);
+  }
+  const latestPlans = [...latestPlanById.values()];
+  const developmentRounds = state.developmentRounds ?? state.collaboration?.developmentRounds ?? [];
+  const discussions = state.collaboration?.discussions ?? [];
+  const pendingApprovalsCount = (state.agentApprovals ?? []).filter((a) => a.state === "pending").length;
+  const viewerRole = viewer === "owner" ? null : state.roles?.find((r) => r.id === viewer);
+  const viewerDisplayName =
+    viewer === "owner" ? "群主" : viewerRole?.name ?? `未知成员#${viewer.slice(0, 6)}`;
+  const hasBanner = Boolean(isRestoredReadOnly || error || desktopCorruptWarning || viewer !== "owner");
+  const isHostBusy = Boolean(
+    hasActiveQueueJob ||
+      hasActiveCollaboration ||
+      (state.runs ?? []).some((r) => r.state === "created" || r.state === "running"),
+  );
 
   return (
-    <main className="workbench">
-      <aside className="sessions" aria-label="sessions">
-        <h2>会话</h2>
-        <button className="session active">{state.workspace?.name}</button>
-        <p className="meta">{state.workspace?.dataPath}</p>
-        <p className="meta">项目 {state.workspace?.projectId.slice(0, 8)}</p>
-        {isRestoredReadOnly && <p className="meta">模式：恢复副本（只读）</p>}
-      </aside>
-      <section className="chat">
-        <header className="chat-header">
-          <div>
-            <h1>{state.workspace?.name}</h1>
-            <p>
-              {isRestoredReadOnly
-                ? "恢复副本（只读模式） · 禁止写入与诊断运行"
-                : `本地群聊 · Codex ${providerStatusLabel(state.codexStatus?.status ?? "unconfigured")}${state.codexStatus?.running ? "（运行中）" : ""}`}
-            </p>
-          </div>
-          <button ref={settingsBtnRef} type="button" onClick={() => setSettings(true)}>群设置</button>
-        </header>
-        {isRestoredReadOnly && (
-          <div className="readonly-banner" role="status">
-            <span>当前为恢复副本（只读模式），可查看消息、附件、关系图与历史 Run，并可校验备份；可在“群设置”中返回原工作区。</span>
-          </div>
-        )}
-        {error && <p role="alert" className="error">{error}</p>}
-        <div className="messages" aria-label="messages">
-          {state.messages?.length === 0 && <p className="empty">还没有消息。发送第一条消息，或先在群设置配置角色。</p>}
-          {state.messages?.map((message) => {
-            const mine = message.author === "user";
-            const role = state.roles?.find((item) => item.id === message.roleId);
-            return (
-              <article key={message.id} className={`message ${mine ? "right" : "left"}`}>
-                <div className="avatar">{mine ? "我" : message.author.slice(0, 1)}</div>
-                <div className="bubble">
-                  <strong>{mine ? "用户" : message.author}</strong>
-                  {!mine && role && <span className="role-meta">{role.name} · {role.kind}</span>}
-                  {message.source?.turnId && (
-                    <span className="meta">
-                      {" "}· thread/session {message.source.sessionId?.slice(0, 8) ?? "-"} · turn {message.source.turnId}
-                      {message.source.attempt ? ` · attempt ${message.source.attempt}` : ""}
-                    </span>
-                  )}
-                  <p>{message.body}</p>
-                  {message.attachments.map((attachment) => (
-                    <button key={attachment.sha256} className="attachment" onClick={() => void download(attachment)}>{attachment.name}</button>
-                  ))}
-                </div>
-              </article>
-            );
-          })}
+    <main className={`workbench ${settings ? "settings-open" : ""}`}>
+      <header className="float-top">
+        <div className="float-top-left">
+          <button
+            type="button"
+            className="pill-btn"
+            aria-label="项目导航"
+            onClick={() => setNavOpen((prev) => !prev)}
+          >
+            <span aria-hidden="true">☰</span>
+            <h1 className="pill-title">{state.workspace?.name}</h1>
+          </button>
         </div>
+        <div className="float-top-right">
+          {isRestoredReadOnly && (
+            <span className="pill-status-tag warn" aria-label="恢复副本只读标识">
+              恢复副本 · 只读
+            </span>
+          )}
+          {viewer !== "owner" && (
+            <span className="pill-status-tag info" aria-label="当前视角标识">
+              视角：{viewerDisplayName}
+            </span>
+          )}
+          <button
+            ref={settingsBtnRef}
+            type="button"
+            className="pill-btn"
+            aria-label={pendingApprovalsCount > 0 ? `群设置（${pendingApprovalsCount} 项待审批）` : "群设置"}
+            onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
+          >
+            <span>群设置</span>
+            {pendingApprovalsCount > 0 && (
+              <span className="pill-badge warn">待审批 {pendingApprovalsCount}</span>
+            )}
+          </button>
+        </div>
+      </header>
+
+      <ProjectNavigation
+        open={navOpen}
+        currentName={state.workspace?.name ?? "当前工作区"}
+        currentRoot={state.workspaceBinding?.root ?? state.workspace?.dataPath ?? ""}
+        currentMode={state.workspaceMode ?? null}
+        recentProjects={recentProjects}
+        corruptWarning={desktopCorruptWarning}
+        viewer={viewer}
+        roles={state.roles ?? []}
+        busy={isHostBusy}
+        onClose={() => setNavOpen(false)}
+        onSwitchProject={(p, n) => bind(p, n)}
+        onViewerChange={changeViewer}
+        onOpenSettingsTab={(tab) => openSettingsFrom(null, { taskId: "", tab })}
+      />
+
+      {hasBanner && (
+        <div className="float-notice-wrap">
+          {isRestoredReadOnly && (
+            <div className="readonly-banner" role="status">
+              <span>当前为恢复副本（只读模式），可查看消息、附件、关系图与历史 Run，并可校验备份；可在“群设置”中返回原工作区。</span>
+            </div>
+          )}
+          {viewer !== "owner" && (
+            <div className="float-notice" role="status">
+              <span>当前为角色视角（{state.roles?.find((r) => r.id === viewer)?.name ?? viewer}），仅群主可批准方案或执行回写。</span>
+              <button type="button" className="btn btn-soft" onClick={() => changeViewer("owner")}>切回群主</button>
+            </div>
+          )}
+          {desktopCorruptWarning && <p role="alert" className="error">{desktopCorruptWarning}</p>}
+          {error && <p role="alert" className="error">{error}</p>}
+        </div>
+      )}
+
+      <section className="chat">
+        <ChatTimeline
+          messages={state.messages ?? []}
+          discussions={discussions}
+          plans={latestPlans}
+          developmentRounds={developmentRounds}
+          roles={state.roles ?? []}
+          messageBindings={state.graph?.messageBindings}
+          viewer={viewer}
+          readOnly={isRestoredReadOnly}
+          busy={collabBusy}
+          hasBanner={hasBanner}
+          onDownloadAttachment={download}
+          onOpenTaskFlow={(opener, binding) => openSettingsFrom(opener, binding)}
+          onStartDiscussion={startDiscussionAction}
+          onResumeDiscussion={resumeDiscussionAction}
+          onCancelDiscussion={cancelDiscussionAction}
+          onReviewPlan={reviewPlanAction}
+          onDecidePlan={decidePlanAction}
+          onFreezeAndDispatchPlan={freezeAndDispatchPlanAction}
+          onDispatchRound={dispatchDevelopmentRoundAction}
+          onVerifyRound={verifyDevelopmentRoundAction}
+          onRetryRound={retryDevelopmentRoundAction}
+          onApplyRound={applyDevelopmentRoundAction}
+          onCloseRound={closeDevelopmentRoundAction}
+          onRecoverRoundClosure={recoverDevelopmentRoundClosureAction}
+        />
+
         {selectedRun && (
           <section className="run-detail" aria-label="run-detail">
             <header>
               <strong>本地诊断 Run {selectedRun.slice(0, 8)}</strong>
-              <span>{state.runs?.find((run) => run.id === selectedRun)?.state ?? ""} · exit {state.runs?.find((run) => run.id === selectedRun)?.exitCode ?? "null"} · {state.runs?.find((run) => run.id === selectedRun)?.endReason ?? "pending"}{state.runs?.find((run) => run.id === selectedRun)?.materialsCleaned ? ` · ${state.runs?.find((run) => run.id === selectedRun)?.cleanupNote ?? "原运行材料已清理"}` : ""}</span>
-              <button onClick={() => setSelectedRun("")}>关闭</button>
+              <span>
+                {state.runs?.find((run) => run.id === selectedRun)?.state ?? ""} · exit{" "}
+                {state.runs?.find((run) => run.id === selectedRun)?.exitCode ?? "null"} ·{" "}
+                {state.runs?.find((run) => run.id === selectedRun)?.endReason ?? "pending"}
+                {state.runs?.find((run) => run.id === selectedRun)?.materialsCleaned
+                  ? ` · ${state.runs?.find((run) => run.id === selectedRun)?.cleanupNote ?? "原运行材料已清理"}`
+                  : ""}
+              </span>
+              <button type="button" className="btn btn-soft" onClick={() => setSelectedRun("")}>关闭</button>
             </header>
             <pre aria-label="run-logs">{runLogs}</pre>
           </section>
         )}
-        <ChatComposer roles={state.roles ?? []} sending={sending} readOnly={isRestoredReadOnly} onSend={send} />
+
+        <ChatComposer
+          workspaceRoot={state.workspaceBinding?.root ?? ""}
+          projectId={state.workspace?.projectId ?? ""}
+          viewer={viewer}
+          roles={state.roles ?? []}
+          sending={sending}
+          readOnly={isRestoredReadOnly}
+          onSend={send}
+        />
       </section>
       {settings && (
         <GroupSettings
-          state={state}
+          initialTab={settingsTab}
+          state={loadedViewer === viewer ? state : { ...state, graph: undefined }}
           viewer={viewer}
           onViewer={changeViewer}
           roundTask={roundTask}
           onRoundTask={setRoundTask}
+          selectedTaskId={selectedTaskId}
+          selectedRoundId={selectedRoundId}
+          onSelectTask={setSelectedTaskId}
+          onSelectRound={setSelectedRoundId}
+          onFetchRoundSummary={fetchRoundSummary}
           runTask={runTask}
           onRunTask={setRunTask}
           runRound={runRound}
@@ -1179,6 +1945,8 @@ export function App() {
           backupStatus={backupStatus}
           restoreStatus={restoreStatus}
           onAddRole={addRole}
+          onUpdateRoleConfig={updateRoleConfig}
+          backendCapabilities={backendCapabilities}
           onCreateTask={createTask}
           onCreateRound={createRound}
           onStartRun={startRun}
@@ -1225,6 +1993,24 @@ export function App() {
           onSubmitCodexTask={submitCodexTask}
           onDecideApproval={decideApproval}
           onCloseAgentSession={closeAgentSession}
+          collabBusy={collabBusy}
+          collabStatusMessage={collabStatusMessage}
+          contextDeliveries={contextDeliveries}
+          memberRuntime={memberRuntime}
+          onPrepareMembers={prepareMembersAction}
+          onRebuildMember={rebuildMemberAction}
+          onSaveCollabConfig={saveCollabConfig}
+          onCreateDiscussion={createDiscussionAction}
+          onStartDiscussion={startDiscussionAction}
+          onResumeDiscussion={resumeDiscussionAction}
+          onCancelDiscussion={cancelDiscussionAction}
+          onCreatePlan={createPlanAction}
+          onReviewPlan={reviewPlanAction}
+          onCreateKnowledge={createKnowledgeAction}
+          onConfirmKnowledge={confirmKnowledgeAction}
+          onInvalidateKnowledge={invalidateKnowledgeAction}
+          onCloseDevelopmentRound={closeDevelopmentRoundAction}
+          onRecoverDevelopmentRoundClosure={recoverDevelopmentRoundClosureAction}
         />
       )}
     </main>

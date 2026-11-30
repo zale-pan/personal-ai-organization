@@ -1810,7 +1810,7 @@
       "status": "planned",
       "progress": {
         "completed_items": 0,
-        "total_items": 4,
+        "total_items": 6,
         "phase_gate_passed": false
       },
       "completed_details": [],
@@ -1957,23 +1957,88 @@
             "关闭一个角色不伤其他角色。"
           ],
           "owner_role": "implementation_agent",
-          "execution_status": "draft",
-          "consultation_status": "not_started",
-          "consultation_ref": null,
-          "task_doc": null,
-          "task_manifest": null,
-          "round_id": null,
-          "dispatch_status": "not_dispatched",
-          "allowed_write_paths": [],
-          "readiness": "waiting_for_dependencies",
+          "execution_status": "verified",
+          "consultation_status": "agreed",
+          "consultation_ref": "tasks/consultations/P2-T02.zh-CN.md",
+          "task_doc": "tasks/active/P2-T02.en.md",
+          "task_manifest": "tasks/active/P2-T02.task.json",
+          "round_id": "round-010",
+          "dispatch_status": "dispatched",
+          "allowed_write_paths": [
+            "packages/execution/codex-backend.ts",
+            "packages/execution/codex-protocol.ts",
+            "tests/product/codex-backend.test.ts",
+            "tests/product/fixtures/codex-app-server.ts",
+            "task_interactions/P2-T02/round-010/completion-report.yaml"
+          ],
+          "readiness": "verified_slice_published_with_limits",
           "blockers": [],
-          "evidence": [],
+          "evidence": [
+            "artifacts/verification/P2-T02/round-001/acceptance-001/verification.json",
+            "task_interactions/P2-T02/round-001/review.zh-CN.md",
+            "artifacts/verification/P2-T02/round-002/acceptance-001/verification.json",
+            "task_interactions/P2-T02/round-002/review.zh-CN.md",
+            "artifacts/verification/P2-T02/round-003/acceptance-001/verification.json",
+            "task_interactions/P2-T02/round-003/review.zh-CN.md",
+            "artifacts/verification/P2-T02/round-004/acceptance-001/verification.json",
+            "task_interactions/P2-T02/round-004/review.zh-CN.md",
+            "artifacts/verification/P2-T02/round-005/acceptance-001/verification.json",
+            "task_interactions/P2-T02/round-005/review.zh-CN.md",
+            "artifacts/verification/P2-T02/round-006/acceptance-001/verification.json",
+            "task_interactions/P2-T02/round-006/review.zh-CN.md",
+            "artifacts/verification/P2-T02/round-007/acceptance-001/verification.json",
+            "task_interactions/P2-T02/round-007/review.zh-CN.md",
+            "artifacts/verification/P2-T02/round-008/acceptance-001/verification.json",
+            "task_interactions/P2-T02/round-008/review.zh-CN.md",
+            "artifacts/verification/P2-T02/round-009/acceptance-001/verification.json",
+            "task_interactions/P2-T02/round-009/review.zh-CN.md",
+            "artifacts/verification/P2-T02/round-010/acceptance-001/verification.json",
+            "task_interactions/P2-T02/round-010/review.zh-CN.md"
+          ],
           "provider_entry_gate": {
-            "status": "required_not_proven_by_plan",
+            "status": "production_witness_verified_live_receipt_pending",
             "requires": "当前版本真实协议/权限/取消/恢复独立证据与真实用量授权；可在本任务内先验证后接入",
-            "legacy_P0_T02_result_unchanged": true
+            "legacy_P0_T02_result_unchanged": true,
+            "evidence": [
+              "task_interactions/P2-T02/round-010/entry-evidence/entry-001/runtime-lock.json",
+              "task_interactions/P2-T02/round-010/entry-evidence/entry-002/bound-native/native.json",
+              "task_interactions/P2-T02/round-010/entry-evidence/entry-002/bound-native/probe.json",
+              "task_interactions/P2-T02/round-010/entry-evidence/entry-003/scoped/restricted.yml",
+              "task_interactions/P2-T02/round-010/entry-evidence/entry-003/scoped/probe.json"
+            ]
           },
-          "product_design_ref": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#全流程设计复核与交接约定2026-11-12产品设计"
+          "product_design_ref": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#全流程设计复核与交接约定2026-11-12产品设计",
+          "effective_write_paths": [],
+          "implementation_attempt": 10,
+          "implementation_permission": "closed_after_independent_verification",
+          "user_decision": "tasks/consultations/P2-T02-round-010-user_decision.zh-CN.md",
+          "acceptance_plan": "tasks/acceptance-plans/P2-T02.round-010.json",
+          "completion_report": "task_interactions/P2-T02/round-010/completion-report.yaml",
+          "dispatch_evidence": "artifacts/dispatch/P2-T02-round-010.json",
+          "automatic_retry_allowed": false,
+          "inference_usage": {
+            "turns": 1,
+            "steward": 1,
+            "dsh": 0,
+            "codex": 1,
+            "seconds": 7.77,
+            "remaining_after_close": 0
+          },
+          "resolved_findings": [
+            "DSH-F01",
+            "DSH-F02",
+            "DSH-F03",
+            "DSH-F04",
+            "DSH-F05",
+            "DSH-LIVE-01"
+          ],
+          "unresolved_findings": [],
+          "last_verification": "artifacts/verification/P2-T02/round-010/acceptance-001/verification.json",
+          "summary_ref": "task_interactions/P2-T02/round-010/review.zh-CN.md",
+          "product_assertions_result": "{'unit_pass': 19, 'unit_fail': 0, 'types': 'pass', 'independent_queue_checks': [{'scenario': 'rollout-mismatch', 'reqEffort': 'low', 'expectedActual': 'high', 'actual': 'high', 'source': 'codex_local_runtime_rollout', 'status': 'matched', 'thread': 'thr-rollout-mismatch-1795418684195-fbe24572', 'turn': 'turn-59624-ae3898f0-1', 'passed': True}, {'scenario': 'rollout-old-turn-only', 'reqEffort': 'low', 'expectedActual': 'unknown', 'actual': 'unknown', 'source': 'codex_local_runtime_rollout', 'status': 'missing', 'thread': 'thr-rollout-old-turn-only-1795418687757-77297d60', 'turn': 'turn-55468-532f46f9-1', 'passed': True}, {'scenario': 'rollout-other-thread', 'reqEffort': 'low', 'expectedActual': 'unknown', 'actual': 'unknown', 'source': 'codex_local_runtime_rollout', 'status': 'invalid', 'thread': 'thr-rollout-other-thread-1795418691294-f72ca585', 'turn': 'turn-29432-998da050-1', 'passed': True}, {'scenario': 'rollout-conflict', 'reqEffort': 'low', 'expectedActual': 'unknown', 'actual': 'unknown', 'source': 'codex_local_runtime_rollout', 'status': 'conflict', 'thread': 'thr-rollout-conflict-1795418694931-ed1dac0e', 'turn': 'turn-56896-73333869-1', 'passed': True}, {'scenario': 'rollout-invalid', 'reqEffort': 'low', 'expectedActual': 'unknown', 'actual': 'unknown', 'source': 'codex_local_runtime_rollout', 'status': 'invalid', 'thread': 'thr-rollout-invalid-1795418698516-5a86b356', 'turn': 'turn-60520-d505eee0-1', 'passed': True}, {'scenario': 'rpc-alias-conflict', 'reqEffort': 'low', 'expectedActual': 'unknown', 'actual': 'unknown', 'source': 'rpc_turn_receipt', 'status': 'conflict', 'thread': 'thr-rpc-alias-conflict-1795418703175-de6e67f8', 'turn': 'turn-60684-19e6289b-1', 'passed': True}, {'scenario': 'rollout-mismatch', 'reqEffort': None, 'expectedActual': None, 'actual': None, 'source': 'none', 'status': 'no_effort_requested', 'thread': 'thr-rollout-mismatch-1795418707577-8f4fcbee', 'turn': 'turn-50040-957f0b1b-1', 'passed': True}], 'real_model': 'verified_codex_effort', 'reuse': 'artifacts/verification/P2-T02/round-009/acceptance-001/verification.json', 'real_writeback_reuse': 'artifacts/verification/P2-T02/round-008/acceptance-001/verification.json'}",
+          "repair_findings": [],
+          "product_publication": "artifacts/releases/P2-dsh-codex-release-003/publication-receipt.json",
+          "local_demo_evidence": "artifacts/releases/P2-dsh-codex-release-003/startup-verification.json"
         },
         {
           "id": "P2-T03",
@@ -2002,23 +2067,73 @@
             "显式会话恢复与进程树退出。"
           ],
           "owner_role": "implementation_agent",
-          "execution_status": "draft",
-          "consultation_status": "not_started",
-          "consultation_ref": null,
-          "task_doc": null,
-          "task_manifest": null,
-          "round_id": null,
-          "dispatch_status": "not_dispatched",
-          "allowed_write_paths": [],
-          "readiness": "waiting_for_dependencies",
+          "execution_status": "verified",
+          "consultation_status": "agreed",
+          "consultation_ref": "tasks/consultations/P2-T03.zh-CN.md",
+          "task_doc": "tasks/active/P2-T03.en.md",
+          "task_manifest": "tasks/active/P2-T03.task.json",
+          "round_id": "round-006",
+          "dispatch_status": "dispatched",
+          "allowed_write_paths": [
+            "tests/product/agy-backend.test.ts",
+            "tests/product/development-loop.test.ts",
+            "tests/product/fixtures/agy-stream.ts",
+            "packages/execution/agy-backend.ts",
+            "packages/collaboration/development-loop.ts",
+            "task_interactions/P2-T03/round-006/completion-report.yaml"
+          ],
+          "readiness": "agy_slice_verified_awaiting_release",
           "blockers": [],
-          "evidence": [],
+          "evidence": [
+            "artifacts/verification/P2-T03/round-001/acceptance-001/verification.json",
+            "task_interactions/P2-T03/round-001/review.zh-CN.md",
+            "artifacts/verification/P2-T03/round-002/acceptance-001/verification.json",
+            "task_interactions/P2-T03/round-002/review.zh-CN.md",
+            "artifacts/verification/P2-T03/round-003/acceptance-001/verification.json",
+            "task_interactions/P2-T03/round-003/review.zh-CN.md",
+            "artifacts/verification/P2-T03/round-003/acceptance-002/verification.json",
+            "task_interactions/P2-T03/round-003/review-live.zh-CN.md",
+            "artifacts/verification/P2-T03/round-004/acceptance-001/verification.json",
+            "task_interactions/P2-T03/round-004/review.zh-CN.md",
+            "artifacts/verification/P2-T03/round-005/acceptance-001/verification.json",
+            "task_interactions/P2-T03/round-005/review.zh-CN.md",
+            "artifacts/verification/P2-T03/round-006/acceptance-001/verification.json",
+            "task_interactions/P2-T03/round-006/review.zh-CN.md"
+          ],
           "provider_entry_gate": {
-            "status": "required_not_proven_by_plan",
-            "requires": "当前版本真实协议/权限/取消/恢复独立证据与真实用量授权；可在本任务内先验证后接入",
-            "legacy_P0_T02_result_unchanged": true
+            "status": "daily_cli_compatible",
+            "version": "1.5.15",
+            "live_denial": "verified"
           },
-          "product_design_ref": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#全流程设计复核与交接约定2026-11-12产品设计"
+          "product_design_ref": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#全流程设计复核与交接约定2026-11-12产品设计",
+          "effective_write_paths": [],
+          "implementation_attempt": 6,
+          "implementation_permission": "closed_after_independent_verification",
+          "user_decision": "tasks/consultations/P2-T03-round-006-user_decision.zh-CN.md",
+          "acceptance_plan": "tasks/acceptance-plans/P2-T03.round-006.json",
+          "completion_report": "task_interactions/P2-T03/round-006/completion-report.yaml",
+          "dispatch_evidence": "artifacts/dispatch/P2-T03-round-006.json",
+          "automatic_retry_allowed": false,
+          "resolved_findings": [
+            "AGY-F01",
+            "AGY-F02",
+            "ENOTEMPTY",
+            "DSH implementation / agy review",
+            "AGY-LIVE-01"
+          ],
+          "unresolved_findings": [],
+          "last_verification": "artifacts/verification/P2-T03/round-006/acceptance-001/verification.json",
+          "summary_ref": "task_interactions/P2-T03/round-006/review.zh-CN.md",
+          "product_assertions_result": "正式回归 25/25，类型检查退出 0；独立两项观察判定 0。真实原生工具拒绝确认：True。P3-F03 本次通过：True；历史失败的原因仍待证。",
+          "inference_usage": {
+            "turns": 1,
+            "agy": 1,
+            "codex": 0,
+            "authorized": 1,
+            "seconds": 14.406,
+            "remaining_after_close": 0
+          },
+          "repair_findings": []
         },
         {
           "id": "P2-T04",
@@ -2049,23 +2164,211 @@
             "请求/工具分离取消。"
           ],
           "owner_role": "implementation_agent",
-          "execution_status": "draft",
-          "consultation_status": "not_started",
-          "consultation_ref": null,
-          "task_doc": null,
-          "task_manifest": null,
-          "round_id": null,
-          "dispatch_status": "not_dispatched",
-          "allowed_write_paths": [],
-          "readiness": "waiting_for_dependencies",
+          "execution_status": "implementation_submitted",
+          "consultation_status": "agreed",
+          "consultation_ref": "tasks/consultations/P2-T04.zh-CN.md",
+          "task_doc": "tasks/active/P2-T04.en.md",
+          "task_manifest": "tasks/active/P2-T04.task.json",
+          "round_id": "round-005",
+          "dispatch_status": "dispatched",
+          "allowed_write_paths": [
+            "packages/memory/database.ts",
+            "tests/product/model-api-backend.test.ts",
+            "task_interactions/P2-T04/round-005/completion-report.yaml"
+          ],
+          "readiness": "deferred_by_user",
           "blockers": [],
-          "evidence": [],
+          "evidence": [
+            "artifacts/verification/P2-T04/round-001/acceptance-001/verification.json",
+            "task_interactions/P2-T04/round-001/review.zh-CN.md",
+            "artifacts/verification/P2-T04/round-002/acceptance-001/verification.json",
+            "task_interactions/P2-T04/round-002/review.zh-CN.md",
+            "artifacts/verification/P2-T04/round-003/acceptance-001/verification.json",
+            "task_interactions/P2-T04/round-003/review.zh-CN.md",
+            "artifacts/verification/P2-T04/round-004/acceptance-001/verification.json",
+            "task_interactions/P2-T04/round-004/review.zh-CN.md",
+            "artifacts/verification/P2-T04/round-005/acceptance-001/acceptance-checkpoint.json",
+            "task_interactions/P2-T04/round-005/review-deferred.zh-CN.md"
+          ],
           "provider_entry_gate": {
-            "status": "required_not_proven_by_plan",
-            "requires": "当前版本真实协议/权限/取消/恢复独立证据与真实用量授权；可在本任务内先验证后接入",
-            "legacy_P0_T02_result_unchanged": true
+            "status": "await_submission_and_synthetic_gates"
           },
-          "product_design_ref": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#全流程设计复核与交接约定2026-11-12产品设计"
+          "product_design_ref": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#全流程设计复核与交接约定2026-11-12产品设计",
+          "effective_write_paths": [],
+          "implementation_attempt": 5,
+          "implementation_permission": "suspended_after_submission",
+          "user_decision": "tasks/consultations/P2-T04-round-005-user_decision.zh-CN.md",
+          "acceptance_plan": "tasks/acceptance-plans/P2-T04.round-005.json",
+          "completion_report": "task_interactions/P2-T04/round-005/completion-report.yaml",
+          "dispatch_evidence": "artifacts/dispatch/P2-T04-round-005.json",
+          "automatic_retry_allowed": false,
+          "resolved_findings": [
+            "API-F01",
+            "API-F03",
+            "API-F04"
+          ],
+          "unresolved_findings": [
+            "API-F02"
+          ],
+          "last_verification": "artifacts/verification/P2-T04/round-004/acceptance-001/verification.json",
+          "summary_ref": "task_interactions/P2-T04/round-005/review-deferred.zh-CN.md",
+          "product_assertions_result": "Migration and DeepSeek live verified; OpenAI live deferred.",
+          "inference_usage": {
+            "openai_requests": 0,
+            "deepseek_requests": 0,
+            "cost_usd": 0,
+            "authorized_requests": 6,
+            "remaining_after_close": 0
+          },
+          "repair_findings": [
+            "API-F02"
+          ]
+        },
+        {
+          "id": "P2-T02-R01",
+          "summary": "历史恢复副本的只读群聊消息兼容",
+          "priority": "high",
+          "goal_refs": [
+            "G02"
+          ],
+          "acceptance_refs": [
+            "G02-AC01"
+          ],
+          "dependencies": [
+            "P2-T02"
+          ],
+          "component_refs": [
+            "workspace",
+            "memory"
+          ],
+          "in_scope": "缺少 mentions 的合法只读恢复库",
+          "out_of_scope": "发布、数据库迁移、模型接入",
+          "acceptance": "旧消息可读、mentions 为空、原字节保留，当前提及正常",
+          "verification_method": "合法备份恢复、只读 SQL 对照与正式测试",
+          "test_matrix": [
+            "旧格式",
+            "当前格式",
+            "只读与字节保持"
+          ],
+          "owner_role": "implementation_agent",
+          "execution_status": "verified",
+          "consultation_status": "agreed",
+          "evidence": [
+            "artifacts/verification/P2-T02-R01/round-001/acceptance-001/verification.json",
+            "task_interactions/P2-T02-R01/round-001/review.zh-CN.md",
+            "artifacts/verification/P2-T02-R01/round-002/acceptance-001/verification.json",
+            "task_interactions/P2-T02-R01/round-002/review.zh-CN.md"
+          ],
+          "round_id": "round-002",
+          "dispatch_status": "dispatched",
+          "consultation_ref": "tasks/consultations/P2-T02-R01.zh-CN.md",
+          "task_doc": "tasks/active/P2-T02-R01.en.md",
+          "task_manifest": "tasks/active/P2-T02-R01.task.json",
+          "allowed_write_paths": [
+            "tests/product/workspace-restore.test.ts",
+            "task_interactions/P2-T02-R01/round-002/completion-report.yaml"
+          ],
+          "effective_write_paths": [],
+          "readiness": "verified_slice_published_with_limits",
+          "implementation_attempt": 2,
+          "implementation_permission": "closed_after_independent_verification",
+          "user_decision": "tasks/consultations/P2-T02-R01-round-002-user_decision.zh-CN.md",
+          "acceptance_plan": "tasks/acceptance-plans/P2-T02-R01.round-002.json",
+          "completion_report": "task_interactions/P2-T02-R01/round-002/completion-report.yaml",
+          "dispatch_evidence": "artifacts/dispatch/P2-T02-R01-round-002.json",
+          "automatic_retry_allowed": false,
+          "blockers": [],
+          "provider_entry_gate": {
+            "status": "not_applicable_zero_inference"
+          },
+          "resolved_findings": [
+            "R01-F01"
+          ],
+          "unresolved_findings": [],
+          "last_verification": "artifacts/verification/P2-T02-R01/round-002/acceptance-001/verification.json",
+          "summary_ref": "task_interactions/P2-T02-R01/round-002/review.zh-CN.md",
+          "product_assertions_result": "{'formal_tests_passed': 11, 'formal_tests_failed': 0, 'formal_legacy_coverage': 'passed', 'history_reuse': {'path': 'artifacts/verification/P2-T02-R01/round-001/acceptance-001/verification.json', 'sha256': 'b40849dc19d11b261946d68b235b6242f1312fba1353df6b7af1a94a5816ccf6'}, 'scope_delta': ['tests/product/workspace-restore.test.ts']}",
+          "inference_usage": {
+            "turns": 0,
+            "used_turns": 0,
+            "remaining_after_close": 0
+          },
+          "repair_findings": [],
+          "product_publication": "artifacts/releases/P2-dsh-codex-release-003/publication-receipt.json",
+          "local_demo_evidence": "artifacts/releases/P2-dsh-codex-release-003/startup-verification.json"
+        },
+        {
+          "id": "P2-T02-R02",
+          "summary": "历史恢复副本知识列表与群聊打开兼容",
+          "priority": "high",
+          "goal_refs": [
+            "G02"
+          ],
+          "acceptance_refs": [
+            "G02-AC01"
+          ],
+          "dependencies": [
+            "P2-T02-R01"
+          ],
+          "component_refs": [
+            "workspace",
+            "memory"
+          ],
+          "in_scope": "缺少可选知识扩展的合法只读恢复库",
+          "out_of_scope": "发布、数据库迁移、模型接入",
+          "acceptance": "旧恢复副本 HTTP 状态可读，知识列表为空；可见原消息、只读提示，既有权限与数据保留",
+          "verification_method": "合法备份恢复、只读 SQL 对照与正式测试",
+          "test_matrix": [
+            "旧格式状态和知识列表",
+            "当前格式与可见性",
+            "候选正式入口和浏览器",
+            "只读与字节保持"
+          ],
+          "owner_role": "implementation_agent",
+          "execution_status": "verified",
+          "consultation_status": "agreed",
+          "evidence": [
+            "artifacts/verification/P2-T02-R02/round-001/acceptance-001/verification.json",
+            "task_interactions/P2-T02-R02/round-001/review.zh-CN.md"
+          ],
+          "round_id": "round-001",
+          "dispatch_status": "dispatched",
+          "consultation_ref": "tasks/consultations/P2-T02-R02.zh-CN.md",
+          "task_doc": "tasks/active/P2-T02-R02.en.md",
+          "task_manifest": "tasks/active/P2-T02-R02.task.json",
+          "allowed_write_paths": [
+            "packages/memory/context.ts",
+            "tests/product/backup-restore-http.test.ts",
+            "task_interactions/P2-T02-R02/round-001/completion-report.yaml"
+          ],
+          "effective_write_paths": [],
+          "readiness": "verified_slice_published_with_limits",
+          "implementation_attempt": 1,
+          "implementation_permission": "closed_after_independent_verification",
+          "user_decision": "tasks/consultations/P2-T02-R02-round-001-user_decision.zh-CN.md",
+          "acceptance_plan": "tasks/acceptance-plans/P2-T02-R02.round-001.json",
+          "completion_report": "task_interactions/P2-T02-R02/round-001/completion-report.yaml",
+          "dispatch_evidence": "artifacts/dispatch/P2-T02-R02-round-001.json",
+          "automatic_retry_allowed": false,
+          "blockers": [],
+          "provider_entry_gate": {
+            "status": "not_applicable_zero_inference"
+          },
+          "resolved_findings": [
+            "legacy-readonly-missing-project_knowledge"
+          ],
+          "unresolved_findings": [],
+          "last_verification": "artifacts/verification/P2-T02-R02/round-001/acceptance-001/verification.json",
+          "summary_ref": "task_interactions/P2-T02-R02/round-001/review.zh-CN.md",
+          "product_assertions_result": "{'formal_tests_passed': 2, 'http_status': 200, 'browser': {'historyVisible': True, 'readOnlyVisible': True, 'messageId': 'f7c12b7a-d6a8-4d0b-bb20-f379381445a8'}, 'preservation': {'backupFiles': 13, 'same': True, 'restoredSame': True}, 'history_reuse': {'path': 'artifacts/verification/P2-T02-R01/round-002/acceptance-001/verification.json', 'sha256': '13aff81e3b651c863e59602829b10fe1af3148f2582db90e8781dba3c3179ffd'}, 'service_running': False, 'static_assets': [{'path': 'index.html', 'status': 200, 'sha256': 'a9fc99dc5661bfaab7c1f07a4f410d188aab810af47cc0035e7a4127d6713dc5', 'matches': True}, {'path': 'assets/index-D4zssqer.js', 'status': 200, 'sha256': '917632429b0fc9dff154bcfe0e6b3d066a5536ca8b8e55517369de281a94f728', 'matches': True}, {'path': 'assets/index-t607HPS4.css', 'status': 200, 'sha256': '9053fa4d6e66e37061b77d8f7993bbca2ea618bdd6bf836d19f630de487732b2', 'matches': True}]}",
+          "inference_usage": {
+            "turns": 0,
+            "used_turns": 0,
+            "remaining_after_close": 0
+          },
+          "repair_findings": [],
+          "product_publication": "artifacts/releases/P2-dsh-codex-release-003/publication-receipt.json",
+          "local_demo_evidence": "artifacts/releases/P2-dsh-codex-release-003/startup-verification.json"
         }
       ],
       "readiness": "waiting_for_dependencies",
@@ -2124,42 +2427,24 @@
             "过期记忆反例。"
           ],
           "owner_role": "implementation_agent",
-          "execution_status": "verification_failed",
+          "execution_status": "verified",
           "consultation_status": "agreed",
           "consultation_ref": "tasks/consultations/P3-T01.zh-CN.md",
           "task_doc": "tasks/active/P3-T01.en.md",
           "task_manifest": "tasks/active/P3-T01.task.json",
-          "round_id": "round-002",
+          "round_id": "round-005",
           "dispatch_status": "dispatched",
           "allowed_write_paths": [
             "apps/local-server/http.ts",
-            "apps/web/src/App.tsx",
-            "apps/web/src/components/GroupSettings.tsx",
-            "apps/web/src/components/PlanCard.tsx",
-            "packages/workspace/project-store.ts",
-            "packages/memory/schema.sql",
-            "packages/memory/database.ts",
-            "packages/memory/context.ts",
-            "packages/memory/workspace-backup.ts",
-            "packages/memory/workspace-restore.ts",
-            "packages/collaboration/contracts.ts",
             "packages/collaboration/collaboration-store.ts",
             "packages/collaboration/orchestrator.ts",
-            "packages/execution/provider-store.ts",
-            "packages/execution/codex-backend.ts",
-            "packages/execution/run-queue.ts",
             "tests/product/collaboration.test.ts",
             "tests/product/collaboration-http.test.ts",
-            "tests/product/collaboration-flow.spec.ts",
             "tests/product/fixtures/codex-app-server.ts",
-            "tests/product/workspace-backup.test.ts",
-            "tests/product/workspace-restore.test.ts",
-            "task_interactions/P3-T01/round-002/completion-report.yaml"
+            "task_interactions/P3-T01/round-005/completion-report.yaml"
           ],
-          "readiness": "requires_scoped_correction_authorization",
-          "blockers": [
-            "P3-F03"
-          ],
+          "readiness": "single_backend_slice_published_with_limits",
+          "blockers": [],
           "evidence": [
             "artifacts/verification/P3-T01/round-001/acceptance-001/verification.json",
             "artifacts/verification/P3-T01/round-001/acceptance-001/findings.json",
@@ -2177,54 +2462,50 @@
             "requires": "已有任务精确切片合同显式绑定实际后端、能力证据、范围/预算/独立会话；Steward核对，不由现有检查器隐式推断",
             "full_task_dependencies_preserved": true,
             "full_task_completion_from_slice_forbidden": true,
-            "binding": "task_interactions/P3-T01/round-002/early-slice-gate.json"
+            "binding": "task_interactions/P3-T01/round-005/early-slice-gate.json"
           },
           "product_design_ref": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#全流程设计复核与交接约定2026-11-12产品设计",
           "effective_write_paths": [],
-          "implementation_attempt": 2,
-          "implementation_permission": "closed_after_independent_verification_failure",
-          "user_decision": "tasks/consultations/P3-T01-round-002-user_decision.zh-CN.md",
-          "acceptance_plan": "tasks/acceptance-plans/P3-T01.round-002.json",
-          "completion_report": "task_interactions/P3-T01/round-002/completion-report.yaml",
-          "dispatch_evidence": "artifacts/dispatch/P3-T01-round-002.json",
+          "implementation_attempt": 5,
+          "implementation_permission": "closed_after_independent_verification",
+          "user_decision": "tasks/consultations/P3-T01-round-005-user_decision.zh-CN.md",
+          "acceptance_plan": "tasks/acceptance-plans/P3-T01.round-005.json",
+          "completion_report": "task_interactions/P3-T01/round-005/completion-report.yaml",
+          "dispatch_evidence": "artifacts/dispatch/P3-T01-round-005.json",
           "automatic_retry_allowed": false,
           "completion_scope": "single_codex_backend_early_slice",
           "full_scope_complete": false,
           "inference_usage": {
-            "turns": 6,
-            "steward": 4,
-            "seconds": 106.965,
+            "turns": 0,
+            "steward": 0,
+            "seconds": 0,
             "remaining_after_close": 0
           },
-          "unresolved_findings": [
-            "P3-F03"
-          ],
+          "unresolved_findings": [],
           "resolved_findings": [
             "P3-F01",
             "P3-F02",
-            "P3-F04",
-            "P3-F05"
-          ],
-          "last_verification": "artifacts/verification/P3-T01/round-002/acceptance-001/verification.json",
-          "summary_ref": "task_interactions/P3-T01/round-002/review.zh-CN.md",
-          "verification_limitations": [
-            "RELEASE-L01: backup locator origin-local retained.",
-            "REG-F07 historical first failure and cause unknown retained; selected browser union 21 pass does not prove historical cause fixed.",
-            "P3-T01 candidate failed; not published, not full multi-backend P3 completion; P3-T02 not dispatched.",
-            "Windows OS sandbox enforcement unproven; read-only provider policy observed, no credentials or ACL changes.",
-            "CO10 full structured-plan backup and CO11 four-width new decision paths blocked by P3-F01; existing backup/restore tests passed.",
-            "CO13 native plan review blocked; native discussion and explicit rebuild separately observed. Unknown-resume fixture is a state-control negative, not a real orphan-process demonstration.",
-            "Only tracked release/demo 168 files and formal59 sources checked for preservation; no general scan of all historical user data.",
-            "No cleanup executed; retirement compatibility not newly verified; evidence is temporarily retained for current verdict/debug consumers, not permanent per-round archive."
-          ],
-          "product_assertions_result": "main110/110; independent20/24; browser25/25; F03 restart state remains running",
-          "repair_findings": [
-            "P3-F01",
-            "P3-F02",
             "P3-F03",
+            "P3-F03-A",
+            "P3-F03-B",
             "P3-F04",
             "P3-F05"
-          ]
+          ],
+          "last_verification": "artifacts/verification/P3-T01/round-005/acceptance-001/verification.json",
+          "summary_ref": "task_interactions/P3-T01/round-005/review.zh-CN.md",
+          "verification_limitations": [
+            "RELEASE-L01",
+            "REG-F07 cause unknown",
+            "Windows OS sandbox unproven",
+            "zero native inference; old native result historical only",
+            "single Codex backend slice only; full multi-provider dependencies retained",
+            "no publication, deletion or next dispatch"
+          ],
+          "product_assertions_result": "round005 fixed suite passed; restored three formal checkpoint controls and removed budget padding; synthetic-only current verification",
+          "repair_findings": [],
+          "product_publication": "artifacts/releases/P3-planning-release-001/publication-receipt.json",
+          "local_demo_evidence": "artifacts/releases/P3-planning-release-001/startup-verification.json",
+          "publication_scope": "verified single-Codex planning slice only"
         },
         {
           "id": "P3-T02",
@@ -2247,7 +2528,8 @@
           "component_refs": [
             "collaboration",
             "governance",
-            "workspace"
+            "workspace",
+            "execution"
           ],
           "in_scope": "冻结派工、候选验证、失败新轮、独立审核、冲突检测回写。",
           "out_of_scope": "自动提交合并或覆盖用户并发改动。",
@@ -2261,17 +2543,24 @@
             "LIFE-06全链路；一次获准主回归、状态与清理结果分离、普通失败集中反馈。"
           ],
           "owner_role": "implementation_agent",
-          "execution_status": "draft",
-          "consultation_status": "not_started",
-          "consultation_ref": null,
-          "task_doc": null,
-          "task_manifest": null,
-          "round_id": null,
-          "dispatch_status": "not_dispatched",
-          "allowed_write_paths": [],
-          "readiness": "waiting_for_dependencies",
+          "execution_status": "verified",
+          "consultation_status": "agreed",
+          "consultation_ref": "tasks/consultations/P3-T02.zh-CN.md",
+          "task_doc": "tasks/active/P3-T02.en.md",
+          "task_manifest": "tasks/active/P3-T02.task.json",
+          "round_id": "round-008",
+          "dispatch_status": "dispatched",
+          "allowed_write_paths": [
+            "packages/collaboration/development-loop.ts",
+            "tests/product/development-loop.test.ts",
+            "task_interactions/P3-T02/round-008/completion-report.yaml"
+          ],
+          "readiness": "verified_slice_published_with_limits",
           "blockers": [],
-          "evidence": [],
+          "evidence": [
+            "artifacts/verification/P3-T02/round-008/acceptance-001/verification.json",
+            "task_interactions/P3-T02/round-008/review.zh-CN.md"
+          ],
           "planned_product_lifecycle": {
             "status": "planned",
             "spec": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#最终产品的开发编排与数据生命周期2026-11-12",
@@ -2282,7 +2571,7 @@
             "deletion_authorized": false
           },
           "early_slice_gate": {
-            "status": "planned_not_dispatched",
+            "status": "explicitly_authorized_single_backend_slice",
             "mode": "one_independently_verified_backend",
             "provider_options": [
               "P2-T01",
@@ -2292,9 +2581,240 @@
             ],
             "requires": "已有任务精确切片合同显式绑定实际后端、能力证据、范围/预算/独立会话；Steward核对，不由现有检查器隐式推断",
             "full_task_dependencies_preserved": true,
-            "full_task_completion_from_slice_forbidden": true
+            "full_task_completion_from_slice_forbidden": true,
+            "binding": "task_interactions/P3-T02/round-008/early-slice-gate.json"
           },
-          "product_design_ref": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#全流程设计复核与交接约定2026-11-12产品设计"
+          "product_design_ref": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#全流程设计复核与交接约定2026-11-12产品设计",
+          "effective_write_paths": [],
+          "implementation_attempt": 8,
+          "implementation_permission": "closed_after_independent_verification",
+          "user_decision": "tasks/consultations/P3-T02-round-008-user_decision.zh-CN.md",
+          "acceptance_plan": "tasks/acceptance-plans/P3-T02.round-008.json",
+          "completion_report": "task_interactions/P3-T02/round-008/completion-report.yaml",
+          "dispatch_evidence": "artifacts/dispatch/P3-T02-round-008.json",
+          "automatic_retry_allowed": false,
+          "completion_scope": "single_codex_backend_early_slice",
+          "full_scope_complete": false,
+          "inference_usage": {
+            "turns": 3,
+            "steward": 3,
+            "seconds": 24.039,
+            "remaining_after_close": 0
+          },
+          "unresolved_findings": [],
+          "last_verification": "artifacts/verification/P3-T02/round-008/acceptance-001/verification.json",
+          "summary_ref": "task_interactions/P3-T02/round-008/review.zh-CN.md",
+          "product_assertions_result": "{'main': {'pass': 58, 'fail': 0}, 'independent': {'pass': 35, 'fail': 0}, 'browser': {'pass': 3, 'fail': 0}}",
+          "repair_findings": [],
+          "resolved_findings": [
+            "T02-F01",
+            "T02-F02",
+            "T02-F03",
+            "R004-REPORT",
+            "R007-REPORT",
+            "T02-NATIVE-REVIEW"
+          ],
+          "product_publication": "artifacts/releases/P2-dsh-codex-release-003/publication-receipt.json",
+          "local_demo_evidence": "artifacts/releases/P2-dsh-codex-release-003/startup-verification.json"
+        },
+        {
+          "id": "P3-T03",
+          "summary": "项目上下文增量交付与会话重建",
+          "priority": "high",
+          "goal_refs": [
+            "G06"
+          ],
+          "acceptance_refs": [
+            "G06-AC02",
+            "G06-AC03"
+          ],
+          "dependencies": [
+            "P3-T01",
+            "P3-T02"
+          ],
+          "component_refs": [
+            "memory",
+            "collaboration",
+            "execution"
+          ],
+          "owner_role": "implementation_agent",
+          "execution_status": "verified",
+          "consultation_status": "agreed",
+          "consultation_ref": "tasks/consultations/P3-T03.zh-CN.md",
+          "task_doc": "tasks/active/P3-T03.en.md",
+          "task_manifest": "tasks/active/P3-T03.task.json",
+          "round_id": "round-005",
+          "dispatch_status": "dispatched",
+          "effective_write_paths": [],
+          "implementation_permission": "closed",
+          "readiness": "independent_acceptance_passed",
+          "acceptance_plan": "tasks/acceptance-plans/P3-T03.round-005/plan.json",
+          "evidence": [
+            "tasks/acceptance-plans/P3-T03.round-001/precheck.json",
+            "artifacts/verification/P3-T03/round-001/acceptance-001/verification.json",
+            "task_interactions/P3-T03/round-001/review.zh-CN.md",
+            "artifacts/verification/P3-T03/round-002/acceptance-001/verification.json",
+            "task_interactions/P3-T03/round-002/review.zh-CN.md",
+            "artifacts/verification/P3-T03/round-003/acceptance-001/verification.json",
+            "task_interactions/P3-T03/round-003/review.zh-CN.md",
+            "artifacts/verification/P3-T03/round-004/acceptance-001/verification.json",
+            "task_interactions/P3-T03/round-004/review.zh-CN.md",
+            "artifacts/verification/P3-T03/round-005/acceptance-001/verification.json",
+            "task_interactions/P3-T03/round-005/review.zh-CN.md",
+            "artifacts/verification/P3-T03/round-005/field-001/verification.json",
+            "task_interactions/P3-T03/round-005/review-field-001.zh-CN.md",
+            "artifacts/verification/P3-T03/round-005/final-001/verification.json",
+            "task_interactions/P3-T03/round-005/round-005.md"
+          ],
+          "inference_budget": {
+            "approved": true,
+            "implementation": 0,
+            "codex": 2,
+            "dsh": 2,
+            "agy": 2,
+            "per_turn_seconds": 180,
+            "total_seconds": 1080,
+            "failure_unknown_count": true,
+            "auto_retry": false,
+            "activation": "implementation submitted AND synthetic gates pass",
+            "used": 6,
+            "user_authorization": "2026-11-29 current user reply approved 3 exact paths and 6 independent turns",
+            "permission": "closed"
+          },
+          "blockers": [],
+          "in_scope": "2 modify + 1 report add exact paths",
+          "out_of_scope": "API, desktop shutdown, release, data deletion",
+          "verification_method": "independent oracle and Steward direct capture",
+          "acceptance": "A1-A9 synthetic; A10 real initial/resume after gates",
+          "allowed_write_paths": [
+            "packages/collaboration/development-loop.ts",
+            "tests/product/development-loop.test.ts",
+            "task_interactions/P3-T03/round-005/completion-report.yaml"
+          ],
+          "user_decision": "tasks/consultations/P3-T03-round-005-user_decision.zh-CN.md",
+          "dispatch_evidence": "artifacts/dispatch/P3-T03-round-005.json",
+          "last_verification": "artifacts/verification/P3-T03/round-005/final-001/verification.json",
+          "summary_ref": "task_interactions/P3-T03/round-005/round-005.md",
+          "unresolved_findings": [],
+          "inference_usage": {
+            "approved": 6,
+            "used": 6,
+            "remaining": 0,
+            "codex_used": 2,
+            "dsh_used": 2,
+            "agy_used": 2,
+            "permission": "closed",
+            "automatic_retry": false
+          },
+          "automatic_retry_allowed": false,
+          "resolved_findings": [
+            "CTX-F01",
+            "CTX-F02",
+            "CTX-F03",
+            "CTX-F04",
+            "CTX-T01"
+          ],
+          "uncompleted_controls": []
+        },
+        {
+          "id": "P3-T04",
+          "summary": "项目成员会话就绪与连续群聊",
+          "priority": "high",
+          "goal_refs": [
+            "G06"
+          ],
+          "acceptance_refs": [
+            "G06-AC02",
+            "G06-AC03"
+          ],
+          "dependencies": [
+            "P3-T01",
+            "P3-T02",
+            "P3-T03"
+          ],
+          "component_refs": [
+            "memory",
+            "collaboration",
+            "execution",
+            "graph"
+          ],
+          "owner_role": "implementation_agent",
+          "execution_status": "implementation_submitted",
+          "consultation_status": "agreed",
+          "consultation_ref": "tasks/consultations/P3-T04.zh-CN.md",
+          "task_doc": "tasks/active/P3-T04.en.md",
+          "task_manifest": "tasks/active/P3-T04.task.json",
+          "round_id": "round-004",
+          "dispatch_status": "dispatched",
+          "effective_write_paths": [],
+          "implementation_permission": "closed_pending_independent_acceptance",
+          "acceptance_plan": "tasks/acceptance-plans/P3-T04.round-004/plan.json",
+          "inference_budget": {
+            "approved": true,
+            "implementation": 0,
+            "codex": 2,
+            "dsh": 2,
+            "agy": 2,
+            "per_turn_seconds": 180,
+            "total_seconds": 1080,
+            "failure_unknown_count": true,
+            "auto_retry": false,
+            "activation": "report submitted AND M01-M09 synthetic gate passed",
+            "used": 0
+          },
+          "inference_usage": {
+            "approved": 6,
+            "used": 0,
+            "remaining": 6,
+            "codex_remaining": 2,
+            "dsh_remaining": 2,
+            "agy_remaining": 2,
+            "permission": "gated_pending_complete_synthetic_acceptance",
+            "implementation": 0,
+            "automatic_retry": false
+          },
+          "evidence": [
+            "tasks/acceptance-plans/P3-T04.round-001/precheck.json",
+            "artifacts/verification/P3-T04/round-001/acceptance-001/verification.json",
+            "task_interactions/P3-T04/round-001/round-001.md",
+            "tasks/acceptance-plans/P3-T04.round-002/precheck.json",
+            "tasks/acceptance-plans/P3-T04.round-002/precheck.json",
+            "artifacts/verification/P3-T04/round-002/acceptance-001/verification.json",
+            "task_interactions/P3-T04/round-002/round-002.md",
+            "tasks/acceptance-plans/P3-T04.round-003/precheck.json",
+            "artifacts/verification/P3-T04/round-003/acceptance-001/verification.json",
+            "task_interactions/P3-T04/round-003/round-003.md",
+            "tasks/acceptance-plans/P3-T04.round-004/precheck.json",
+            "artifacts/verification/P3-T04/round-004/acceptance-001/progress-001.json",
+            "task_interactions/P3-T04/round-004/round-004.md"
+          ],
+          "blockers": [],
+          "in_scope": "T04-F06 interrupted prepare resource reconciliation;3 exact paths; preserve passed and pending controls",
+          "out_of_scope": "API, desktop exit, vendor adapter protocol/install, release, deletion",
+          "verification_method": "Steward independently captured HTTP/protocol/SQL/browser observations",
+          "acceptance": "M01-M09 synthetic, M10 three native providers via product HTTP",
+          "allowed_write_paths": [
+            "packages/collaboration/member-sessions.ts",
+            "tests/product/member-sessions.test.ts",
+            "task_interactions/P3-T04/round-004/completion-report.yaml"
+          ],
+          "automatic_retry_allowed": false,
+          "user_decision": "tasks/consultations/P3-T04-round-004-user_decision.zh-CN.md",
+          "readiness": "remaining_independent_acceptance",
+          "dispatch_evidence": "artifacts/dispatch/P3-T04-round-004.json",
+          "last_verification": "artifacts/verification/P3-T04/round-004/acceptance-001/progress-001.json",
+          "summary_ref": "task_interactions/P3-T04/round-004/round-004.md",
+          "unresolved_findings": [
+            "T04-T01 root cause unknown"
+          ],
+          "uncompleted_controls": [
+            "M04 full identity/dual-role/visibility independent field matrix",
+            "M05 complete five host-operation independent matrix and authorized positive control",
+            "M06 complete native-missing/unknown/running/removal-readd field combinations",
+            "M08 complete keyboard/error-state/late-response field matrix",
+            "M09 last-consumer release/eligible preview and remaining lifecycle controls",
+            "M10 three-provider first/resume real calls; gated pending complete synthetic matrix"
+          ]
         }
       ],
       "readiness": "waiting_for_dependencies",
@@ -2309,7 +2829,7 @@
       "status": "planned",
       "progress": {
         "completed_items": 0,
-        "total_items": 2,
+        "total_items": 3,
         "phase_gate_passed": false
       },
       "completed_details": [],
@@ -2344,17 +2864,36 @@
             "已退休日志显示不可逐字复验；旧fail/unknown不转pass；不建第二份轮次报告。"
           ],
           "owner_role": "implementation_agent",
-          "execution_status": "draft",
-          "consultation_status": "not_started",
-          "consultation_ref": null,
-          "task_doc": null,
-          "task_manifest": null,
-          "round_id": null,
-          "dispatch_status": "not_dispatched",
-          "allowed_write_paths": [],
-          "readiness": "waiting_for_dependencies",
+          "execution_status": "verified",
+          "consultation_status": "agreed",
+          "consultation_ref": "tasks/consultations/P4-T01.zh-CN.md",
+          "task_doc": "tasks/active/P4-T01.en.md",
+          "task_manifest": "tasks/active/P4-T01.task.json",
+          "round_id": "round-007",
+          "dispatch_status": "dispatched",
+          "allowed_write_paths": [
+            "apps/web/src/App.tsx",
+            "tests/product/workspace-flow.spec.ts",
+            "task_interactions/P4-T01/round-007/completion-report.yaml"
+          ],
+          "readiness": "task_flow_verified_awaiting_candidate_release",
           "blockers": [],
-          "evidence": [],
+          "evidence": [
+            "artifacts/verification/P4-T01/round-001/acceptance-001/verification.json",
+            "task_interactions/P4-T01/round-001/review.zh-CN.md",
+            "artifacts/verification/P4-T01/round-002/acceptance-001/verification.json",
+            "task_interactions/P4-T01/round-002/review.zh-CN.md",
+            "artifacts/verification/P4-T01/round-003/acceptance-001/verification.json",
+            "task_interactions/P4-T01/round-003/review.zh-CN.md",
+            "artifacts/verification/P4-T01/round-004/acceptance-001/verification.json",
+            "task_interactions/P4-T01/round-004/review.zh-CN.md",
+            "artifacts/verification/P4-T01/round-005/acceptance-001/verification.json",
+            "task_interactions/P4-T01/round-005/review.zh-CN.md",
+            "artifacts/verification/P4-T01/round-006/acceptance-001/verification.json",
+            "task_interactions/P4-T01/round-006/review.zh-CN.md",
+            "artifacts/verification/P4-T01/round-007/acceptance-001/verification.json",
+            "task_interactions/P4-T01/round-007/review.zh-CN.md"
+          ],
           "planned_product_lifecycle": {
             "status": "planned",
             "spec": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#最终产品的开发编排与数据生命周期2026-11-12",
@@ -2364,7 +2903,36 @@
             "implementation_authorized": false,
             "deletion_authorized": false
           },
-          "product_design_ref": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#全流程设计复核与交接约定2026-11-12产品设计"
+          "product_design_ref": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#全流程设计复核与交接约定2026-11-12产品设计",
+          "effective_write_paths": [],
+          "implementation_attempt": 7,
+          "implementation_permission": "closed_after_independent_verification",
+          "user_decision": "tasks/consultations/P4-T01-round-007-user_decision.zh-CN.md",
+          "acceptance_plan": "tasks/acceptance-plans/P4-T01.round-007.json",
+          "completion_report": "task_interactions/P4-T01/round-007/completion-report.yaml",
+          "dispatch_evidence": "artifacts/dispatch/P4-T01-round-007.json",
+          "automatic_retry_allowed": false,
+          "provider_entry_gate": {
+            "status": "no_live_requests_authorized"
+          },
+          "resolved_findings": [
+            "FLOW-F01",
+            "FLOW-F02",
+            "FLOW-F03",
+            "FLOW-F04",
+            "FLOW-F05",
+            "FLOW-F06",
+            "FLOW-F07"
+          ],
+          "unresolved_findings": [],
+          "last_verification": "artifacts/verification/P4-T01/round-007/acceptance-001/verification.json",
+          "summary_ref": "task_interactions/P4-T01/round-007/review.zh-CN.md",
+          "product_assertions_result": "P4-T01候选验收通过。FLOW-F07空闲在线恢复自动获取当前状态及v2摘要，F01-F06回归/有效证据复用通过。Node16/16、类型、构建及浏览器19/19通过；剩余自引用、双宽度键盘/遮挡/滚动和跨工作区迟到响应已补齐。A1-A6依据当前独立命令和定点绑定历史证据合并覆盖；不代表候选已发布或正式版本已升级。",
+          "inference_usage": {
+            "requests": 0,
+            "remaining_after_close": 0
+          },
+          "repair_findings": []
         },
         {
           "id": "P4-T02",
@@ -2411,17 +2979,37 @@
             "LIFE-01–06必须有目标产品独立证据；配置/模拟/宿主接入/真实运行分级报告。"
           ],
           "owner_role": "implementation_agent",
-          "execution_status": "draft",
-          "consultation_status": "not_started",
-          "consultation_ref": null,
-          "task_doc": null,
-          "task_manifest": null,
-          "round_id": null,
-          "dispatch_status": "not_dispatched",
-          "allowed_write_paths": [],
-          "readiness": "waiting_for_dependencies",
+          "execution_status": "verified",
+          "consultation_status": "agreed",
+          "consultation_ref": "tasks/consultations/P4-T02.zh-CN.md",
+          "task_doc": "tasks/active/P4-T02.en.md",
+          "task_manifest": "tasks/active/P4-T02.task.json",
+          "round_id": "round-004",
+          "dispatch_status": "dispatched",
+          "allowed_write_paths": [
+            "packages/collaboration/development-loop.ts",
+            "packages/memory/space-manager.ts",
+            "tests/product/development-loop.test.ts",
+            "tests/product/space-management-http.test.ts",
+            "task_interactions/P4-T02/round-004/completion-report.yaml"
+          ],
+          "readiness": "candidate_published_startup_verified_formal_activation_pending",
           "blockers": [],
-          "evidence": [],
+          "evidence": [
+            "artifacts/verification/P4-T02/round-001/acceptance-001/verification.json",
+            "task_interactions/P4-T02/round-001/review.zh-CN.md",
+            "artifacts/verification/P4-T02/round-002/acceptance-001/verification.json",
+            "task_interactions/P4-T02/round-002/review.zh-CN.md",
+            "artifacts/verification/P4-T02/round-003/acceptance-001/verification.json",
+            "task_interactions/P4-T02/round-003/review.zh-CN.md",
+            "artifacts/verification/P4-T02/round-004/acceptance-001/verification.json",
+            "task_interactions/P4-T02/round-004/review.zh-CN.md",
+            "artifacts/verification/P4-T02/round-004/matrix-completion-001/verification.json",
+            "task_interactions/P4-T02/round-004/review-supplement-001.zh-CN.md",
+            "tasks/acceptance-plans/P4-T02.round-004.matrix-supplement-001.json",
+            "artifacts/releases/P4-delivery-candidate-001/verification.json",
+            "artifacts/releases/P4-delivery-candidate-001/review.zh-CN.md"
+          ],
           "planned_product_lifecycle": {
             "status": "planned",
             "spec": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#最终产品的开发编排与数据生命周期2026-11-12",
@@ -2431,7 +3019,205 @@
             "implementation_authorized": false,
             "deletion_authorized": false
           },
-          "product_design_ref": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#全流程设计复核与交接约定2026-11-12产品设计"
+          "product_design_ref": "docs/MVP_WORKFLOW_AND_PERSISTENCE.zh-CN.md#全流程设计复核与交接约定2026-11-12产品设计",
+          "delivery_acceptance": {
+            "status": "verification_failed",
+            "scope": "existing Agent delivery; API deferred; full P4-T02 not complete",
+            "contract_ref": "tasks/consultations/P4-T02-delivery.contract.zh-CN.md",
+            "verification_ref": "artifacts/verification/P4-T02/delivery-acceptance-001/verification.json",
+            "summary_ref": "task_interactions/P4-T02/delivery-acceptance-001/review.zh-CN.md",
+            "counted_turns": 9,
+            "unused_closed": 2,
+            "permission": "closed",
+            "implementation_write_paths": [],
+            "findings": [
+              "DEL-F01",
+              "DEL-F02",
+              "DEL-F03"
+            ],
+            "steward_fixture_errors_retained": true,
+            "publication": false
+          },
+          "effective_write_paths": [],
+          "implementation_attempt": 4,
+          "implementation_permission": "closed_after_independent_verification",
+          "user_decision": "tasks/consultations/P4-T02-round-004-user_decision.zh-CN.md",
+          "acceptance_plan": "tasks/acceptance-plans/P4-T02.round-004.json",
+          "completion_report": "task_interactions/P4-T02/round-004/completion-report.yaml",
+          "dispatch_evidence": "artifacts/dispatch/P4-T02-round-004.json",
+          "automatic_retry_allowed": false,
+          "provider_entry_gate": {
+            "status": "all_real_inference_disabled; synthetic_fixtures_only"
+          },
+          "resolved_findings": [
+            "LC-F01",
+            "LC-F02"
+          ],
+          "unresolved_findings": [],
+          "last_verification": "artifacts/verification/P4-T02/round-004/matrix-completion-001/verification.json",
+          "summary_ref": "task_interactions/P4-T02/round-002/review.zh-CN.md",
+          "inference_usage": {
+            "used_turns": 8,
+            "approved_turns": 8,
+            "provider_counts": {
+              "deepseek-harness": 3,
+              "codex-app-server": 4,
+              "agy": 1
+            },
+            "measured_seconds": 153.832,
+            "remaining_turns": 0,
+            "auto_retries": 0
+          },
+          "delivery_observation_limits": [
+            "CODEX-EFFORT-UNKNOWN: two real final reviews; do not replace with requested low"
+          ],
+          "full_product_delivery_status": "not_unconditionally_verified",
+          "product_assertions_result": "DEL-F02 and A/B routes passed; runtime effort unknown retained; not published",
+          "verification_summary": "task_interactions/P4-T02/round-004/review-supplement-001.zh-CN.md",
+          "remaining_acceptance_scope": {
+            "LC01": "passed; supplemental field evidence plus explicit prior reuse",
+            "LC02": "passed; supplemental field evidence plus explicit prior reuse",
+            "LC03": "passed; supplemental field evidence plus explicit prior reuse",
+            "LC04": "passed; supplemental field evidence plus explicit prior reuse",
+            "LC05": "passed; supplemental field evidence plus explicit prior reuse",
+            "LC06": "passed; supplemental field evidence plus explicit prior reuse",
+            "LC07": "passed; supplemental field evidence plus explicit prior reuse",
+            "LC08": "passed; supplemental field evidence plus explicit prior reuse",
+            "LC09": "passed; supplemental field evidence plus explicit prior reuse",
+            "LC10": "passed; supplemental field evidence plus explicit prior reuse",
+            "LC11": "passed; supplemental field evidence plus explicit prior reuse"
+          },
+          "lifecycle_acceptance": {
+            "status": "verified",
+            "scope": "LC01-LC11 independent matrix; bounded I/O metrics; synthetic providers",
+            "verification_ref": "artifacts/verification/P4-T02/round-004/matrix-completion-001/verification.json",
+            "real_turns": 0,
+            "publication": false
+          },
+          "candidate_release": {
+            "id": "P4-delivery-candidate-001",
+            "status": "candidate_published_startup_verified",
+            "verification_ref": "artifacts/releases/P4-delivery-candidate-001/verification.json",
+            "summary_ref": "artifacts/releases/P4-delivery-candidate-001/review.zh-CN.md",
+            "formal_activation": false
+          }
+        },
+        {
+          "id": "P4-T03",
+          "summary": "Electron 桌面底座与群聊界面统一交付",
+          "priority": "high",
+          "goal_refs": [
+            "G01",
+            "G02",
+            "G03",
+            "G04",
+            "G05",
+            "G06",
+            "G07"
+          ],
+          "acceptance_refs": [
+            "G01-AC01",
+            "G01-AC02",
+            "G02-AC01",
+            "G02-AC02",
+            "G03-AC01",
+            "G03-AC02",
+            "G04-AC01",
+            "G04-AC02",
+            "G05-AC01",
+            "G05-AC02",
+            "G06-AC01",
+            "G06-AC02",
+            "G06-AC03",
+            "G07-AC01",
+            "G06-AC07"
+          ],
+          "dependencies": [
+            "P4-T02"
+          ],
+          "component_refs": [
+            "delivery"
+          ],
+          "owner_role": "implementation_agent",
+          "execution_status": "verification_failed",
+          "consultation_status": "agreed",
+          "consultation_ref": "tasks/consultations/P4-T03.zh-CN.md",
+          "task_doc": "tasks/active/P4-T03.en.md",
+          "task_manifest": "tasks/active/P4-T03.task.json",
+          "round_id": "round-003",
+          "dispatch_status": "dispatched",
+          "in_scope": "Approved desktop-chat-design-001, exact scope.json; Windows x64 desktop plus existing chat UI",
+          "out_of_scope": "API, schema migration, installer/updater, publishing, data deletion, live inference",
+          "acceptance": "Frozen E01-E05 U01-U05 D01-D02 R01-R02 independent matrix",
+          "verification_method": "synthetic regression plus packaged desktop and Web independent field checks",
+          "test_matrix": [
+            "tasks/acceptance-plans/P4-T03.round-001/matrix.json"
+          ],
+          "blockers": [],
+          "evidence": [
+            "artifacts/verification/P4-T03/round-001/acceptance-001/verification.json",
+            "task_interactions/P4-T03/round-001/review.zh-CN.md",
+            "artifacts/verification/P4-T03/round-002/acceptance-001/verification.json",
+            "task_interactions/P4-T03/round-002/review.zh-CN.md",
+            "artifacts/verification/P4-T03/round-003/acceptance-001/verification.json",
+            "task_interactions/P4-T03/round-003/review.zh-CN.md",
+            "artifacts/verification/P4-T03/round-003/field-003/verification.json",
+            "task_interactions/P4-T03/round-003/review-supplement-003.zh-CN.md",
+            "artifacts/verification/P4-T03/round-003/field-004/verification.json",
+            "task_interactions/P4-T03/round-003/review-supplement-004.zh-CN.md",
+            "artifacts/verification/P4-T03/round-003/field-005/attribution.json",
+            "task_interactions/P4-T03/round-003/attribution-005.zh-CN.md",
+            "artifacts/verification/P4-T03/round-003/field-006/attribution.json",
+            "task_interactions/P4-T03/round-003/attribution-006.zh-CN.md",
+            "artifacts/verification/P4-T03/round-003/field-007/attribution.json",
+            "task_interactions/P4-T03/round-003/attribution-007.zh-CN.md",
+            "task_interactions/P4-T03/round-003/closure.zh-CN.md"
+          ],
+          "allowed_write_paths": [
+            "apps/desktop/service-host.cjs",
+            "apps/desktop/main.cjs",
+            "tests/product/desktop-lifecycle.test.ts",
+            "task_interactions/P4-T03/round-003/completion-report.yaml"
+          ],
+          "effective_write_paths": [],
+          "implementation_permission": "closed_after_independent_verification",
+          "implementation_attempt": 3,
+          "readiness": "investigation_closed_unresolved_release_blocked",
+          "user_decision": "tasks/consultations/P4-T03-round-003-user_decision.zh-CN.md",
+          "acceptance_plan": "tasks/acceptance-plans/P4-T03.round-003/plan.json",
+          "completion_report": "task_interactions/P4-T03/round-003/completion-report.yaml",
+          "automatic_retry_allowed": false,
+          "dispatch_evidence": "artifacts/dispatch/P4-T03-round-003.json",
+          "last_verification": "artifacts/verification/P4-T03/round-003/field-004/verification.json",
+          "summary_ref": "task_interactions/P4-T03/round-003/closure.zh-CN.md",
+          "unresolved_findings": [
+            "DESK-FIELD-01"
+          ],
+          "inference_usage": {
+            "requests": 0,
+            "remaining_after_close": 0
+          },
+          "uncompleted_controls": [],
+          "repair_verdict": "DESK-F01_verified",
+          "failed_controls": [
+            "E04/explicit_cancel_only"
+          ],
+          "attribution_ref": "artifacts/verification/P4-T03/round-003/field-007/attribution.json",
+          "investigation_closure": {
+            "status": "closed_by_user",
+            "finding": "DESK-FIELD-01",
+            "finding_status": "unresolved",
+            "root_cause": "unknown",
+            "summary_ref": "task_interactions/P4-T03/round-003/closure.zh-CN.md",
+            "repeat_validation_authorized": false,
+            "publication_exception_approved": false,
+            "release_gate": "fix_and_verify_or_explicit_user_risk_exception",
+            "reopen_triggers": [
+              "natural_recurrence",
+              "concrete_new_evidence",
+              "material_shutdown_code_change"
+            ]
+          }
         }
       ],
       "readiness": "waiting_for_dependencies",
@@ -2444,8 +3230,8 @@
   "next_actions": [
     {
       "order": 1,
-      "task_id": "P3-T01",
-      "action": "P3-F03 reopen recovery unresolved. Await explicit correction authorization; preserve passed controls and data. No automatic dispatch/publication/cleanup."
+      "task_id": "P3-T04",
+      "action": "Complete pending independent matrix in round004 reusing passed controls, then gated six live turns; no new repair round or whole regression rerun without new change/failure."
     }
   ],
   "risks": [
@@ -2495,21 +3281,15 @@
     "current_route": "P1-T02-D02/round-004"
   },
   "product_release": {
-    "release_id": "P2-codex-release-001",
-    "status": "published_zero_inference_smoke_completed_with_limitations",
-    "evidence": "artifacts/releases/P2-codex-release-001/startup-verification.json",
-    "guide": "tasks/releases/P2-codex-release-001/RUN_LOCAL.zh-CN.md",
+    "release_id": "P2-agy-release-001",
+    "status": "published_zero_inference_smoke_passed",
+    "evidence": "artifacts/releases/P2-agy-release-001/startup-verification.json",
+    "guide": "tasks/releases/P2-agy-release-001/review.zh-CN.md",
     "service_running": false,
-    "demo_root": "D:\\PythonProject\\personal agent\\.agent-local\\demo\\P2-codex-release-001\\示例项目",
+    "demo_root": "D:\\PythonProject\\personal agent\\.agent-local\\demo\\P2-agy-release-001",
     "known_limitations": [
-      "RELEASE-L01: backup locators remain origin-local; manual path/hash supplied.",
-      "REG-F07: historical filechooser timeout cause unknown; no rerun.",
-      "Native role sessions/write/review/cancel behavior reused from accepted P2 evidence; this release does not invoke a model.",
-      "Codex check readiness is process-local; reopening requires explicit check, initially status error/not checked.",
-      "Windows OS sandbox enforcement and graceful signal shutdown not demonstrated.",
-      "P3 multi-role discussion and development loop not implemented; other P2 providers pending.",
-      "Old unknown execution evidence is not retired by this release.",
-      "Existing node_modules junction remains an active dependency."
+      "RELEASE-L01",
+      "REG-F07"
     ],
     "next_task_dispatched": false
   }
