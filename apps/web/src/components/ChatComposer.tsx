@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AtIcon, PlusIcon, SendIcon } from "./Icons.tsx";
 import {
   readPlatformDraft,
   registerDraftFlushHandler,
@@ -538,7 +539,7 @@ export function ChatComposer({
             aria-label="添加附件"
             onClick={() => fileInput.current?.click()}
           >
-            ＋
+            <PlusIcon size={17} />
           </button>
           <button
             type="button"
@@ -552,7 +553,7 @@ export function ChatComposer({
               area.current?.focus();
             }}
           >
-            @
+            <AtIcon size={16} />
           </button>
           <textarea
             ref={area}
@@ -602,7 +603,7 @@ export function ChatComposer({
             title={sending ? "发送中…" : "发送"}
             onClick={() => void submit()}
           >
-            {sending ? "…" : "↑"}
+            {sending ? "…" : <SendIcon size={17} />}
           </button>
         </div>
 

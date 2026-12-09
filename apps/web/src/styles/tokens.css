@@ -1,0 +1,162 @@
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* Layered Surfaces — Silver-Mist Light */
+  --bg-canvas: #f3f6f8;
+  --bg-surface: #ffffff;
+  --bg-surface-subtle: #eaf0f3;
+  --bg-surface-hover: #dde5ea;
+  --bg-user-bubble: #dfe6eb;
+  --bg-code: #f7f9fb;
+  --bg-code-header: #ecf1f4;
+  --bg-glass: rgba(255, 255, 255, 0.86);
+  --bg-glass-strong: rgba(255, 255, 255, 0.96);
+  --bg-backdrop: rgba(20, 30, 38, 0.28);
+  --bg-backdrop-soft: rgba(20, 30, 38, 0.16);
+  --bg-terminal: #141920;
+  --ink-terminal: #e5ebf1;
+
+  /* Borders & Hairlines */
+  --line-hair: rgba(15, 23, 42, 0.08);
+  --line-soft: rgba(15, 23, 42, 0.14);
+  --line-strong: rgba(15, 23, 42, 0.22);
+
+  /* Typography & Ink */
+  --ink-primary: #1e262b;
+  --ink-secondary: #475461;
+  --ink-muted: #6c7a86;
+  --ink-on-accent: #ffffff;
+
+  /* Accent & Focus */
+  --accent: #4f5bd5;
+  --accent-soft: rgba(79, 91, 213, 0.12);
+  --focus-ring: rgba(79, 91, 213, 0.26);
+
+  /* Interactive Controls */
+  --btn-primary-hover: #111619;
+  --btn-soft-bg: rgba(15, 23, 42, 0.06);
+  --btn-soft-hover: rgba(15, 23, 42, 0.12);
+  --danger-bg: #dc2626;
+  --danger-ink: #ffffff;
+
+  /* Semantic Status */
+  --ok-bg: #ecfdf5;
+  --ok-ink: #047857;
+  --ok-border: rgba(4, 120, 87, 0.2);
+  --ok-surface: #f2fbf7;
+
+  --err-bg: #fef2f2;
+  --err-ink: #b91c1c;
+  --err-border: rgba(185, 28, 28, 0.2);
+  --err-surface: #fff6f6;
+
+  --warn-bg: #fffbeb;
+  --warn-ink: #b45309;
+  --warn-border: rgba(217, 119, 6, 0.24);
+  --warn-surface: #fffcf0;
+
+  --info-bg: #eff6ff;
+  --info-ink: #1d4ed8;
+  --info-border: rgba(37, 99, 235, 0.2);
+
+  /* Diff Highlighting */
+  --diff-add-bg: rgba(16, 185, 129, 0.13);
+  --diff-add-ink: #065f46;
+  --diff-del-bg: rgba(239, 68, 68, 0.11);
+  --diff-del-ink: #991b1b;
+  --diff-hunk-bg: rgba(79, 91, 213, 0.09);
+  --diff-hunk-ink: #434bb3;
+
+  /* Member Role Identity */
+  --role-impl: #6366d1;
+  --role-rev: #3d9194;
+  --role-disc: #b99038;
+  --role-sys: #6c7a86;
+
+  /* Elevation */
+  --shadow-pill: 0 4px 16px rgba(15, 23, 42, 0.06);
+  --shadow-float: 0 10px 32px rgba(15, 23, 42, 0.09);
+  --shadow-drawer: 0 20px 56px rgba(15, 23, 42, 0.16);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Layered Surfaces — Calm Slate-Charcoal Dark */
+  --bg-canvas: #13171b;
+  --bg-surface: #1b2127;
+  --bg-surface-subtle: #222a32;
+  --bg-surface-hover: #2b3540;
+  --bg-user-bubble: #26313c;
+  --bg-code: #161b20;
+  --bg-code-header: #1f262e;
+  --bg-glass: rgba(27, 33, 39, 0.86);
+  --bg-glass-strong: rgba(27, 33, 39, 0.96);
+  --bg-backdrop: rgba(0, 0, 0, 0.56);
+  --bg-backdrop-soft: rgba(0, 0, 0, 0.42);
+  --bg-terminal: #0f1317;
+  --ink-terminal: #dde5ed;
+
+  /* Borders & Hairlines */
+  --line-hair: rgba(255, 255, 255, 0.08);
+  --line-soft: rgba(255, 255, 255, 0.14);
+  --line-strong: rgba(255, 255, 255, 0.24);
+
+  /* Typography & Ink */
+  --ink-primary: #e7edf2;
+  --ink-secondary: #b0bcc8;
+  --ink-muted: #7f8d9b;
+  --ink-on-accent: #13171b;
+
+  /* Accent & Focus */
+  --accent: #7c87f0;
+  --accent-soft: rgba(124, 135, 240, 0.18);
+  --focus-ring: rgba(124, 135, 240, 0.34);
+
+  /* Interactive Controls */
+  --btn-primary-hover: #f4f7fa;
+  --btn-soft-bg: rgba(255, 255, 255, 0.08);
+  --btn-soft-hover: rgba(255, 255, 255, 0.15);
+  --danger-bg: #dc2626;
+  --danger-ink: #ffffff;
+
+  /* Semantic Status */
+  --ok-bg: rgba(16, 185, 129, 0.16);
+  --ok-ink: #6ee7b7;
+  --ok-border: rgba(52, 211, 153, 0.28);
+  --ok-surface: rgba(16, 185, 129, 0.10);
+
+  --err-bg: rgba(239, 68, 68, 0.16);
+  --err-ink: #fca5a5;
+  --err-border: rgba(248, 113, 113, 0.28);
+  --err-surface: rgba(239, 68, 68, 0.10);
+
+  --warn-bg: rgba(245, 158, 11, 0.16);
+  --warn-ink: #fcd34d;
+  --warn-border: rgba(251, 191, 36, 0.28);
+  --warn-surface: rgba(245, 158, 11, 0.10);
+
+  --info-bg: rgba(59, 130, 246, 0.18);
+  --info-ink: #93c5fd;
+  --info-border: rgba(96, 165, 250, 0.28);
+
+  /* Diff Highlighting */
+  --diff-add-bg: rgba(16, 185, 129, 0.18);
+  --diff-add-ink: #6ee7b7;
+  --diff-del-bg: rgba(239, 68, 68, 0.18);
+  --diff-del-ink: #fca5a5;
+  --diff-hunk-bg: rgba(124, 135, 240, 0.18);
+  --diff-hunk-ink: #b4bbf8;
+
+  /* Member Role Identity */
+  --role-impl: #858ae8;
+  --role-rev: #52b1b4;
+  --role-disc: #d6ad52;
+  --role-sys: #8a98a6;
+
+  /* Elevation */
+  --shadow-pill: 0 4px 16px rgba(0, 0, 0, 0.28);
+  --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.42);
+  --shadow-drawer: 0 24px 64px rgba(0, 0, 0, 0.56);
+}
