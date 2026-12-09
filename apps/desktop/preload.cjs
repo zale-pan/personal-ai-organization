@@ -70,6 +70,12 @@ const desktopAPI = Object.freeze({
   state: Object.freeze({
     getStatus: () => ipcRenderer.invoke("desktop:state:status"),
   }),
+
+  credentials: Object.freeze({
+    status: () => ipcRenderer.invoke("desktop:credentials:status"),
+    save: (params) => ipcRenderer.invoke("desktop:credentials:save", params),
+    clear: (params) => ipcRenderer.invoke("desktop:credentials:clear", params),
+  }),
 });
 
 contextBridge.exposeInMainWorld("desktopAPI", desktopAPI);

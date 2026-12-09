@@ -16,6 +16,12 @@ const {
   validateRecentRecordRequest,
 } = require("../../apps/desktop/main.cjs");
 const { verifyPackagedResources, sha256File } = require("../../apps/desktop/service-host.cjs");
+const {
+  DesktopCredentialsStore,
+  CREDENTIALS_FILENAME,
+  validateCredentialSaveRequest,
+  validateCredentialClearRequest,
+} = require("../../apps/desktop/credentials-store.cjs");
 
 test("navigation guard allows only exact loopback service origin and rejects remote or file URLs", () => {
   const origin = "http://127.0.0.1:43210";
@@ -140,6 +146,77 @@ test("verifyPackagedResources rejects missing files and tampered hashes", () => 
     const missing = verifyPackagedResources(tmp);
     assert.equal(missing.ok, false);
     assert.equal(missing.code, "DESKTOP_RESOURCE_MISSING");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("DesktopCredentialsStore encrypts keys at rest, masks status, and refuses persistence when safeStorage is unavailable", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pa-cred-store-"));
+  const rawSecret = "sk-desktop-super-secret-7a8b";
+  // Simple reversible XOR mock for Electron safeStorage
+  const mockSafeStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (plain: string) => Buffer.from(Buffer.from(plain, "utf8").map((b) => b ^ 0x5a)),
+    decryptString: (buf: Buffer) => Buffer.from(buf.map((b) => b ^ 0x5a)).toString("utf8"),
+  };
+
+  try {
+    const store = new DesktopCredentialsStore({ dataRoot: tmp, safeStorage: mockSafeStorage });
+    const saved = store.save({
+      backend: "openai-api",
+      apiKey: rawSecret,
+      baseUrl: "https://proxy.example.com/v1/",
+    });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.encryptionAvailable, true);
+    assert.equal(saved.credentials["openai-api"].configured, true);
+    assert.equal(saved.credentials["openai-api"].maskedKey, "sk-***7a8b");
+    assert.equal(saved.credentials["openai-api"].baseUrl, "https://proxy.example.com/v1");
+    assert.equal(JSON.stringify(saved).includes(rawSecret), false, "status output must never leak raw key");
+
+    // Disk file must exist and must NOT contain plaintext secret
+    const encFile = path.join(tmp, CREDENTIALS_FILENAME);
+    assert.equal(fs.existsSync(encFile), true);
+    const diskContent = fs.readFileSync(encFile, "utf8");
+    assert.equal(diskContent.includes(rawSecret), false, "encrypted file on disk must never contain plaintext key");
+
+    // Reload from disk in a fresh instance and verify round-trip env overrides
+    const reloaded = new DesktopCredentialsStore({ dataRoot: tmp, safeStorage: mockSafeStorage });
+    const status = reloaded.getStatus();
+    assert.equal(status.credentials["openai-api"].configured, true);
+    assert.equal(status.credentials["openai-api"].maskedKey, "sk-***7a8b");
+    const overrides = reloaded.resolveEnvOverrides();
+    assert.equal(overrides.env.OPENAI_API_KEY, rawSecret);
+    assert.equal(overrides.env.OPENAI_API_BASE_URL, "https://proxy.example.com/v1");
+    assert.deepEqual(overrides.secrets, [rawSecret]);
+
+    // Clear removes entry
+    const cleared = reloaded.clear("openai-api");
+    assert.equal(cleared.ok, true);
+    assert.equal(cleared.credentials["openai-api"].configured, false);
+    assert.equal(cleared.credentials["openai-api"].maskedKey, null);
+
+    // Unavailable safeStorage refuses disk save cleanly
+    const tmpNoEnc = fs.mkdtempSync(path.join(os.tmpdir(), "pa-cred-noenc-"));
+    try {
+      const noEncStore = new DesktopCredentialsStore({
+        dataRoot: tmpNoEnc,
+        safeStorage: { isEncryptionAvailable: () => false },
+      });
+      const refused = noEncStore.save({ backend: "deepseek-api", apiKey: "sk-deepseek-1234567890" });
+      assert.equal(refused.ok, false);
+      assert.equal(refused.code, "DESKTOP_ENCRYPTION_UNAVAILABLE");
+      assert.equal(fs.existsSync(path.join(tmpNoEnc, CREDENTIALS_FILENAME)), false);
+    } finally {
+      fs.rmSync(tmpNoEnc, { recursive: true, force: true });
+    }
+
+    // IPC payload validator checks
+    assert.equal(validateCredentialSaveRequest({ backend: "codex-app-server", apiKey: "abc" }).ok, false);
+    assert.equal(validateCredentialSaveRequest({ backend: "openai-api", baseUrl: "ftp://bad" }).ok, false);
+    assert.equal(validateCredentialClearRequest({ backend: "deepseek-api" }).ok, true);
+    assert.equal(validateCredentialClearRequest({ backend: "agy" }).ok, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

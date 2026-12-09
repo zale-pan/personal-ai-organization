@@ -677,3 +677,47 @@ pre { background: #111827; color: #e5e7eb; padding: 10px 12px; border-radius: 10
   overflow-wrap: anywhere;
 }
 .history-toggle { align-self: center; font-size: 12px; }
+
+/* Model Credentials & Backend Probe */
+.cred-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+}
+.cred-item {
+  border: 1px solid #dbe1e4;
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cred-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cred-fields {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+.probe-result-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.probe-summary-list {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed #dbe1e4;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

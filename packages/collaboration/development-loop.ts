@@ -545,8 +545,8 @@ export class DevelopmentLoopController {
   readonly codexBackend: CodexBackend | null;
   readonly dshBackend: DshBackend | null;
   readonly agyBackend: AgyBackend | null;
-  readonly openAiApiBackend: ModelApiBackend | null;
-  readonly deepSeekApiBackend: ModelApiBackend | null;
+  openAiApiBackend: ModelApiBackend | null;
+  deepSeekApiBackend: ModelApiBackend | null;
   readonly options: CollaborationOptions;
 
   private readonly roundLocks = new Map<string, Promise<unknown>>();

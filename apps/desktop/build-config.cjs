@@ -16,6 +16,7 @@ function createBuildConfig({ outputRoot, stagingRoot }) {
       "apps/desktop/preload.cjs",
       "apps/desktop/service-host.cjs",
       "apps/desktop/state-store.cjs",
+      "apps/desktop/credentials-store.cjs",
       "apps/desktop/build-config.cjs",
     ],
     extraResources: [

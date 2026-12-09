@@ -105,6 +105,19 @@ export function resolveModelApiKey(
   return typeof val === "string" && val.trim() ? val.trim() : null;
 }
 
+export function resolveModelApiBaseUrl(
+  backendId: ModelApiBackendId,
+  options?: Pick<ModelApiBackendOptions, "baseUrl" | "env">,
+): string | null {
+  if (typeof options?.baseUrl === "string" && options.baseUrl.trim()) {
+    return options.baseUrl.trim();
+  }
+  const env = options?.env ?? process.env;
+  const envName = backendId === "openai-api" ? "OPENAI_API_BASE_URL" : "DEEPSEEK_API_BASE_URL";
+  const val = env[envName];
+  return typeof val === "string" && val.trim() ? val.trim() : null;
+}
+
 function sanitizeErrorText(raw: string, apiKey: string | null): string {
   let out = raw.slice(0, 512);
   if (apiKey) {
@@ -178,7 +191,8 @@ export class ModelApiBackend implements Backend {
 
     let endpoint: { url: string; origin: string };
     try {
-      endpoint = resolveModelApiEndpoint(this.id, this.options.baseUrl);
+      const resolvedBaseUrl = resolveModelApiBaseUrl(this.id, this.options);
+      endpoint = resolveModelApiEndpoint(this.id, resolvedBaseUrl);
     } catch (err) {
       return {
         sessionId: existingSession?.id ?? `${this.id}-bad-url`,
