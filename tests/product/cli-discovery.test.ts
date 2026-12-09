@@ -96,6 +96,73 @@ test("discoverInstalledCli finds executables in extraDirs, PATH, common_dir, and
   }
 });
 
+test("discoverInstalledCli finds codex in .codex/.sandbox-bin, .plugin-appserver, vscode extension, and pnpm/bin", () => {
+  const dir = createTempTestDir("pa-codex-extra-dirs-");
+  try {
+    // 1. %USERPROFILE%\.codex\.sandbox-bin
+    const homeSandbox = join(dir, "home-sandbox");
+    const sandboxBin = join(homeSandbox, ".codex", ".sandbox-bin");
+    mkdirSync(sandboxBin, { recursive: true });
+    const sandboxCodex = join(sandboxBin, fakeCliFilename("codex"));
+    writeFileSync(sandboxCodex, "@echo off\r\necho codex-cli 0.171.0-alpha.13\r\n", "utf8");
+
+    const fromSandbox = discoverInstalledCli("codex", {
+      env: { USERPROFILE: homeSandbox },
+      skipPathLookup: true,
+    });
+    assert.equal(fromSandbox.found, true);
+    assert.equal(fromSandbox.source, "common_dir");
+    assert.equal(fromSandbox.executable, resolve(sandboxCodex));
+
+    // 2. %USERPROFILE%\.codex\plugins\.plugin-appserver
+    const homePlugin = join(dir, "home-plugin");
+    const pluginBin = join(homePlugin, ".codex", "plugins", ".plugin-appserver");
+    mkdirSync(pluginBin, { recursive: true });
+    const pluginCodex = join(pluginBin, fakeCliFilename("codex"));
+    writeFileSync(pluginCodex, "@echo off\r\necho codex-cli 0.171.0\r\n", "utf8");
+
+    const fromPlugin = discoverInstalledCli("codex", {
+      env: { USERPROFILE: homePlugin },
+      skipPathLookup: true,
+    });
+    assert.equal(fromPlugin.found, true);
+    assert.equal(fromPlugin.source, "common_dir");
+    assert.equal(fromPlugin.executable, resolve(pluginCodex));
+
+    // 3. %USERPROFILE%\.vscode\extensions\openai.chatgpt-*\bin\windows-x86_64
+    const homeVscode = join(dir, "home-vscode");
+    const vscodeBin = join(homeVscode, ".vscode", "extensions", "openai.chatgpt-0.5.12-win32-x64", "bin", "windows-x86_64");
+    mkdirSync(vscodeBin, { recursive: true });
+    const vscodeCodex = join(vscodeBin, fakeCliFilename("codex"));
+    writeFileSync(vscodeCodex, "@echo off\r\necho codex-cli 0.171.0\r\n", "utf8");
+
+    const fromVscode = discoverInstalledCli("codex", {
+      env: { USERPROFILE: homeVscode },
+      skipPathLookup: true,
+    });
+    assert.equal(fromVscode.found, true);
+    assert.equal(fromVscode.source, "common_dir");
+    assert.equal(fromVscode.executable, resolve(vscodeCodex));
+
+    // 4. %LOCALAPPDATA%\pnpm\bin (for all CLIs)
+    const localAppData = join(dir, "localappdata-pnpm");
+    const pnpmBin = join(localAppData, "pnpm", "bin");
+    mkdirSync(pnpmBin, { recursive: true });
+    const pnpmDsh = join(pnpmBin, fakeCliFilename("dsh"));
+    writeFileSync(pnpmDsh, "@echo off\r\necho dsh 1.0.0\r\n", "utf8");
+
+    const fromPnpm = discoverInstalledCli("dsh", {
+      env: { LOCALAPPDATA: localAppData },
+      skipPathLookup: true,
+    });
+    assert.equal(fromPnpm.found, true);
+    assert.equal(fromPnpm.source, "common_dir");
+    assert.equal(fromPnpm.executable, resolve(pnpmDsh));
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
 test("discoverInstalledCli returns found: false cleanly when executable is missing", () => {
   const dir = createTempTestDir("pa-cli-missing-");
   try {

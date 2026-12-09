@@ -83,7 +83,12 @@ function parsePathDirs(env: NodeJS.ProcessEnv): string[] {
   return dirs;
 }
 
-function buildCommonDirs(env: NodeJS.ProcessEnv, useProcessFallback: boolean, extraDirs?: string[]): string[] {
+function buildCommonDirs(
+  kind: CliKind,
+  env: NodeJS.ProcessEnv,
+  useProcessFallback: boolean,
+  extraDirs?: string[],
+): string[] {
   const dirs: string[] = [];
 
   if (Array.isArray(extraDirs)) {
@@ -113,6 +118,18 @@ function buildCommonDirs(env: NodeJS.ProcessEnv, useProcessFallback: boolean, ex
     env.HOME?.trim() ||
     (useProcessFallback ? homedir() : "");
   if (userProfile) {
+    if (kind === "codex") {
+      dirs.push(join(userProfile, ".codex", ".sandbox-bin"));
+      dirs.push(join(userProfile, ".codex", "plugins", ".plugin-appserver"));
+      const vscodeExtDir = join(userProfile, ".vscode", "extensions");
+      const chatgptExts = safeListSubdirectories(vscodeExtDir)
+        .filter((subdir) => subdir.toLowerCase().startsWith("openai.chatgpt-"))
+        .sort()
+        .reverse();
+      for (const subdir of chatgptExts) {
+        dirs.push(join(vscodeExtDir, subdir, "bin", "windows-x86_64"));
+      }
+    }
     dirs.push(join(userProfile, ".local", "bin"));
     dirs.push(join(userProfile, ".cargo", "bin"));
     dirs.push(join(userProfile, "scoop", "shims"));
@@ -120,6 +137,7 @@ function buildCommonDirs(env: NodeJS.ProcessEnv, useProcessFallback: boolean, ex
 
   const localAppData = env.LOCALAPPDATA?.trim() ?? "";
   if (localAppData) {
+    dirs.push(join(localAppData, "pnpm", "bin"));
     dirs.push(join(localAppData, "Microsoft", "WinGet", "Links"));
     const programsDir = join(localAppData, "Programs");
     dirs.push(programsDir);
@@ -199,7 +217,7 @@ export function discoverInstalledCli(
   }
 
   // 3. Common installation directories (+ extraDirs)
-  const commonDirs = buildCommonDirs(env, useProcessFallback, options?.extraDirs);
+  const commonDirs = buildCommonDirs(kind, env, useProcessFallback, options?.extraDirs);
   for (const dir of commonDirs) {
     let key: string;
     try {

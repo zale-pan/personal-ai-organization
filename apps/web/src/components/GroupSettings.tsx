@@ -533,6 +533,7 @@ export function GroupSettings({
   onViewer,
   onAddRole,
   onUpdateRoleConfig,
+  onDeleteRole,
   backendCapabilities,
   modelCredentials,
   credentialsBusy = false,
@@ -653,6 +654,7 @@ export function GroupSettings({
   restoreStatus: string;
   onAddRole: (name: string, kind: string, agent: string, model?: string, effort?: string) => Promise<void>;
   onUpdateRoleConfig?: (roleId: string, config: { backend: string; provider?: string | null; model?: string | null; effort?: string | null }) => Promise<void>;
+  onDeleteRole?: (roleId: string) => Promise<void>;
   backendCapabilities?: BackendCapabilityItem[];
   modelCredentials?: Record<"openai-api" | "deepseek-api", ModelApiCredentialView> | null;
   credentialsBusy?: boolean;
@@ -778,6 +780,8 @@ export function GroupSettings({
   const [roleModel, setRoleModel] = useState("");
   const [roleEffort, setRoleEffort] = useState("medium");
   const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
+  const [confirmDeleteRoleId, setConfirmDeleteRoleId] = useState<string | null>(null);
+  const [deletingRoleId, setDeletingRoleId] = useState<string | null>(null);
   const [editAgent, setEditAgent] = useState("none");
   const [editModel, setEditModel] = useState("");
   const [editEffort, setEditEffort] = useState("low");
@@ -1207,6 +1211,7 @@ export function GroupSettings({
                                 onClick={() => {
                                   const curBackend = role.backend ?? role.agentConfig ?? "none";
                                   const opts = resolveBackendOptions(curBackend, role.model ?? undefined);
+                                  setConfirmDeleteRoleId(null);
                                   setEditingRoleId(role.id);
                                   setEditAgent(curBackend);
                                   setEditModel(opts.selectedModel?.id ?? "");
@@ -1217,6 +1222,46 @@ export function GroupSettings({
                               >
                                 编辑配置
                               </button>
+                            )}
+                            {onDeleteRole && !isEditing && (
+                              confirmDeleteRoleId === role.id ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger-soft"
+                                    aria-label={`confirm-delete-role-${role.id}`}
+                                    disabled={isRestoredReadOnly || deletingRoleId === role.id}
+                                    onClick={() => {
+                                      setDeletingRoleId(role.id);
+                                      void onDeleteRole(role.id).finally(() => {
+                                        setDeletingRoleId(null);
+                                        setConfirmDeleteRoleId((prev) => (prev === role.id ? null : prev));
+                                      });
+                                    }}
+                                  >
+                                    {deletingRoleId === role.id ? "删除中..." : "确认删除"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-soft"
+                                    aria-label={`cancel-delete-role-${role.id}`}
+                                    disabled={deletingRoleId === role.id}
+                                    onClick={() => setConfirmDeleteRoleId(null)}
+                                  >
+                                    取消
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost"
+                                  aria-label={`delete-role-${role.id}`}
+                                  disabled={isRestoredReadOnly || Boolean(deletingRoleId)}
+                                  onClick={() => setConfirmDeleteRoleId(role.id)}
+                                >
+                                  删除
+                                </button>
+                              )
                             )}
                           </div>
                         </div>

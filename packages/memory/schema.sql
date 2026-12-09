@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS roles (
   effort TEXT,
   config_version INTEGER NOT NULL DEFAULT 1,
   provider_status TEXT NOT NULL DEFAULT 'disconnected',
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  deleted_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS messages (
