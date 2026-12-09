@@ -118,6 +118,7 @@ import {
 import { CODEX_BACKEND_ID, CODEX_BACKEND_VERSION, type CodexApprovalDecision } from "../../packages/execution/codex-protocol.ts";
 import { ProviderStore } from "../../packages/execution/provider-store.ts";
 import type { HostLifecycle } from "./lifecycle.ts";
+import { SseHub, type SseStateSnapshot } from "./sse.ts";
 
 export interface WorkspaceHost {
   store: WorkspaceStore | null;
@@ -1982,10 +1983,48 @@ async function handleCodexPost(
   return true;
 }
 
+const serverSseHubMap = new WeakMap<ReturnType<typeof createHttpServer>, SseHub>();
+
+function readSseStateSnapshot(host: WorkspaceHost): SseStateSnapshot | null {
+  const store = host.store;
+  if (!store) return null;
+  const pid = store.projectId;
+  const row = store.db.prepare(`
+    SELECT
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), '') || ':' || COALESCE(SUM(last_sequence), 0) || ':' || COALESCE(SUM(CASE WHEN state IN ('starting','running') THEN 1 ELSE 0 END), 0) FROM run_queue_jobs WHERE project_id = ?) AS q_jobs,
+      (SELECT COALESCE(SUM(CASE WHEN state IN ('starting','running') THEN 1 ELSE 0 END), 0) FROM run_queue_jobs WHERE project_id = ?) AS active_jobs,
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(COALESCE(decided_at, expired_at, created_at)), '') FROM agent_approvals WHERE project_id = ?) AS approvals,
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(COALESCE(closed_at, created_at)), '') FROM agent_sessions WHERE project_id = ?) AS sessions,
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(COALESCE(ended_at, started_at, created_at)), '') || ':' || COALESCE(SUM(CASE WHEN state IN ('created','starting','running') THEN 1 ELSE 0 END), 0) FROM runs WHERE project_id = ?) AS runs,
+      (SELECT COALESCE(SUM(CASE WHEN state IN ('created','starting','running') THEN 1 ELSE 0 END), 0) FROM runs WHERE project_id = ?) AS active_runs,
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(created_at), '') FROM messages WHERE project_id = ?) AS msgs,
+      (SELECT COUNT(*) || ':' || COALESCE(SUM(revision), 0) || ':' || COALESCE(MAX(updated_at), '') FROM collaboration_discussions WHERE project_id = ?) AS discs,
+      (SELECT COALESCE(SUM(CASE WHEN state = 'running' THEN 1 ELSE 0 END), 0) FROM collaboration_discussions WHERE project_id = ?) AS active_discs,
+      (SELECT COUNT(*) || ':' || COALESCE(SUM(revision), 0) || ':' || COALESCE(MAX(updated_at), '') FROM collaboration_plans WHERE project_id = ?) AS plans,
+      (SELECT COALESCE(SUM(CASE WHEN state = 'review_pending' THEN 1 ELSE 0 END), 0) FROM collaboration_plans WHERE project_id = ?) AS active_plans,
+      (SELECT COUNT(*) || ':' || COALESCE(SUM(revision), 0) || ':' || COALESCE(MAX(updated_at), '') FROM development_rounds WHERE project_id = ?) AS dev_rounds,
+      (SELECT COALESCE(SUM(CASE WHEN state IN ('dispatched','running','verifying','applying') THEN 1 ELSE 0 END), 0) FROM development_rounds WHERE project_id = ?) AS active_dev,
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), '') FROM collaboration_steps WHERE project_id = ?) AS steps
+  `).get(pid, pid, pid, pid, pid, pid, pid, pid, pid, pid, pid, pid, pid, pid) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  const hasActiveWork =
+    Number(row.active_jobs ?? 0) > 0 ||
+    Number(row.active_runs ?? 0) > 0 ||
+    Number(row.active_discs ?? 0) > 0 ||
+    Number(row.active_plans ?? 0) > 0 ||
+    Number(row.active_dev ?? 0) > 0;
+  const queueFingerprint = `${String(row.q_jobs ?? "")}|${String(row.approvals ?? "")}|${String(row.sessions ?? "")}`;
+  const stateFingerprint = `${queueFingerprint}|${String(row.runs ?? "")}|${String(row.msgs ?? "")}|${String(row.discs ?? "")}|${String(row.plans ?? "")}|${String(row.dev_rounds ?? "")}|${String(row.steps ?? "")}`;
+  return { hasActiveWork, queueFingerprint, stateFingerprint };
+}
+
 export function createApp(host: WorkspaceHost, options: ServerOptions) {
   configureHostBackends(host);
   const staticRoot = options.staticDir ?? resolve("apps/web/dist");
-  return createHttpServer(async (request, response) => {
+  const sseHub = new SseHub({
+    getSnapshot: () => readSseStateSnapshot(host),
+  });
+  const server = createHttpServer(async (request, response) => {
     try {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
       if (request.method === "GET" && !url.pathname.startsWith("/api/")) {
@@ -2017,6 +2056,46 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         const authStatus = isBackupOrRestoreRoute(url.pathname) ? 403 : 401;
         json(response, authStatus, { error: "missing or invalid local session token" });
         return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/events") {
+        if (request.headers.origin !== undefined && !sameOrigin(request, options)) {
+          json(response, 403, { error: "origin rejected", code: "FORBIDDEN" });
+          return;
+        }
+        const localPort = request.socket?.localPort;
+        if (!options.origin && localPort && request.headers.host && request.headers.host !== `127.0.0.1:${localPort}`) {
+          json(response, 403, { error: "host rejected", code: "FORBIDDEN" });
+          return;
+        }
+        if (host.hostLifecycle?.isStoppingOrStopped()) {
+          json(response, 503, { error: "service is shutting down", code: "SERVICE_STOPPING" });
+          return;
+        }
+        sseHub.addClient(request, response);
+        return;
+      }
+      if (
+        request.method === "POST" ||
+        request.method === "PUT" ||
+        request.method === "PATCH" ||
+        request.method === "DELETE"
+      ) {
+        response.on("finish", () => {
+          if (response.statusCode >= 200 && response.statusCode < 300) {
+            if (url.pathname === "/api/storage/preview" || url.pathname === "/api/backups/verify") {
+              return;
+            }
+            if (
+              url.pathname === "/api/queue" ||
+              url.pathname.startsWith("/api/queue/") ||
+              url.pathname.startsWith("/api/agent-approvals") ||
+              url.pathname.startsWith("/api/agent-sessions")
+            ) {
+              sseHub.emitQueueChanged(url.pathname);
+            }
+            sseHub.emitStateChanged(url.pathname);
+          }
+        });
       }
       if (request.method === "GET" && url.pathname === "/api/lifecycle") {
         json(
@@ -2856,6 +2935,11 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       json(response, 400, { error: error instanceof Error ? error.message : "request failed", code: "INVALID_INPUT" });
     }
   });
+  serverSseHubMap.set(server, sseHub);
+  server.on("close", () => {
+    sseHub.close();
+  });
+  return server;
 }
 
 export function startServer(host: WorkspaceHost | WorkspaceStore, options: ServerOptions) {
@@ -2868,12 +2952,16 @@ export function startServer(host: WorkspaceHost | WorkspaceStore, options: Serve
       resolveServer({
         url: `http://127.0.0.1:${address.port}`,
         close: async () => {
+          serverSseHubMap.get(server)?.close();
           await effective.developmentLoop?.close();
           effective.developmentLoop = undefined;
           await effective.orchestrator?.close();
           effective.orchestrator = undefined;
           await effective.queue?.close();
-          await new Promise<void>((done) => server.close(() => done()));
+          await new Promise<void>((done) => {
+            server.close(() => done());
+            server.closeIdleConnections?.();
+          });
         },
       });
     });

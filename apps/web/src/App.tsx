@@ -15,6 +15,7 @@ import {
   recordDesktopRecentProject,
   type RecentProjectItem,
 } from "./platform.ts";
+import { connectSse } from "./sse.ts";
 import {
   GroupSettings,
   providerStatusLabel,
@@ -142,6 +143,13 @@ interface State {
 
 const tokenKey = "pa_token";
 const locatorKey = "pa_backup_restore_locator";
+const TERMINAL_RUN_STATES = new Set([
+  "succeeded",
+  "failed",
+  "cancelled",
+  "timed_out",
+  "interrupted_unknown",
+]);
 
 function makeOpId(prefix: string): string {
   return `${prefix}-${crypto.randomUUID().slice(0, 12)}`;
@@ -244,12 +252,16 @@ export function App() {
   const [selectedRecoveryOpId, setSelectedRecoveryOpId] = useState("");
   const [backendCapabilities, setBackendCapabilities] = useState<BackendCapabilityItem[]>([]);
   const loadSeq = useRef(0);
+  const loadInFlightRef = useRef(false);
+  const loadPendingRef = useRef(false);
   const viewerRef = useRef("owner");
   const selectedRef = useRef("");
   const runSeq = useRef(0);
-  const runInFlight = useRef(false);
   const spaceSeq = useRef(0);
   const queueSeq = useRef(0);
+  const queueInFlightRef = useRef(false);
+  const queuePendingRef = useRef(false);
+  const [sseConnected, setSseConnected] = useState(false);
   const [loadedViewer, setLoadedViewer] = useState("owner");
   const tokenRef = useRef(token);
   tokenRef.current = token;
@@ -433,57 +445,6 @@ export function App() {
       (state.queue ?? []).some((job) => job.state === "starting" || job.state === "running"),
   );
 
-  useEffect(() => {
-    if (!token || !hasActiveQueueJob || !state?.workspaceBinding) return;
-    const expectedKey = bindingKey(state.workspaceBinding);
-    const generation = queueSeq.current;
-    let active = true;
-    let inFlight = false;
-    const refreshQueue = async () => {
-      if (!active || inFlight) return;
-      inFlight = true;
-      try {
-        const [queueRes, approvalsRes, sessionsRes, codexRes] = await Promise.all([
-          fetch("/api/queue", { headers: { "x-pa-token": token } }),
-          fetch("/api/agent-approvals", { headers: { "x-pa-token": token } }),
-          fetch("/api/agent-sessions", { headers: { "x-pa-token": token } }),
-          fetch("/api/providers/codex", { headers: { "x-pa-token": token } }),
-        ]);
-        if (!queueRes.ok) return;
-        const latest = await queueRes.json() as QueueJob[];
-        const latestApprovals = approvalsRes.ok ? (await approvalsRes.json() as AgentApprovalSummary[]) : undefined;
-        const latestSessions = sessionsRes.ok ? (await sessionsRes.json() as AgentSessionSummary[]) : undefined;
-        const latestCodex = codexRes.ok ? (await codexRes.json() as CodexStatusSummary) : undefined;
-        if (!active || queueSeq.current !== generation || bindingKey(bindingRef.current) !== expectedKey) {
-          return;
-        }
-        setState((previous) => (previous ? {
-          ...previous,
-          queue: latest,
-          ...(latestApprovals !== undefined ? { agentApprovals: latestApprovals } : {}),
-          ...(latestSessions !== undefined ? { agentSessions: latestSessions } : {}),
-          ...(latestCodex !== undefined ? { codexStatus: latestCodex } : {}),
-        } : previous));
-        if (!latest.some((job) => job.state === "starting" || job.state === "running")) {
-          active = false;
-          await load();
-        }
-      } catch {
-        // transient polling error ignored until next tick
-      } finally {
-        inFlight = false;
-      }
-    };
-    void refreshQueue();
-    const timer = setInterval(() => {
-      void refreshQueue();
-    }, 120);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [hasActiveQueueJob, token, state?.workspaceBinding?.epoch, state?.workspaceBinding?.projectId]);
-
   const hasActiveCollaboration = Boolean(
     state?.bound &&
       ((state.collaboration?.discussions ?? []).some((d) => d.state === "running") ||
@@ -496,6 +457,113 @@ export function App() {
             dr.state === "applying",
         )),
   );
+
+  const requestLoad = () => {
+    const activeToken = tokenRef.current;
+    if (!activeToken) return;
+    if (loadInFlightRef.current) {
+      loadPendingRef.current = true;
+      return;
+    }
+    loadInFlightRef.current = true;
+    void load(activeToken, viewerRef.current).finally(() => {
+      loadInFlightRef.current = false;
+      if (loadPendingRef.current) {
+        loadPendingRef.current = false;
+        requestLoad();
+      }
+    });
+  };
+
+  const refreshQueue = async () => {
+    const activeToken = tokenRef.current;
+    const currentBinding = bindingRef.current;
+    if (!activeToken || !currentBinding) return;
+    const expectedKey = bindingKey(currentBinding);
+    const generation = queueSeq.current;
+    try {
+      const [queueRes, approvalsRes, sessionsRes, codexRes] = await Promise.all([
+        fetch("/api/queue", { headers: { "x-pa-token": activeToken } }),
+        fetch("/api/agent-approvals", { headers: { "x-pa-token": activeToken } }),
+        fetch("/api/agent-sessions", { headers: { "x-pa-token": activeToken } }),
+        fetch("/api/providers/codex", { headers: { "x-pa-token": activeToken } }),
+      ]);
+      if (!queueRes.ok) return;
+      const latest = await queueRes.json() as QueueJob[];
+      const latestApprovals = approvalsRes.ok ? (await approvalsRes.json() as AgentApprovalSummary[]) : undefined;
+      const latestSessions = sessionsRes.ok ? (await sessionsRes.json() as AgentSessionSummary[]) : undefined;
+      const latestCodex = codexRes.ok ? (await codexRes.json() as CodexStatusSummary) : undefined;
+      if (queueSeq.current !== generation || bindingKey(bindingRef.current) !== expectedKey) {
+        return;
+      }
+      setState((previous) => (previous ? {
+        ...previous,
+        queue: latest,
+        ...(latestApprovals !== undefined ? { agentApprovals: latestApprovals } : {}),
+        ...(latestSessions !== undefined ? { agentSessions: latestSessions } : {}),
+        ...(latestCodex !== undefined ? { codexStatus: latestCodex } : {}),
+      } : previous));
+      if (!latest.some((job) => job.state === "starting" || job.state === "running")) {
+        requestLoad();
+      }
+    } catch {
+      // transient refresh error ignored
+    }
+  };
+
+  const requestRefreshQueue = () => {
+    if (!tokenRef.current || !bindingRef.current) return;
+    if (queueInFlightRef.current) {
+      queuePendingRef.current = true;
+      return;
+    }
+    queueInFlightRef.current = true;
+    void refreshQueue().finally(() => {
+      queueInFlightRef.current = false;
+      if (queuePendingRef.current) {
+        queuePendingRef.current = false;
+        requestRefreshQueue();
+      }
+    });
+  };
+
+  const requestLoadRef = useRef(requestLoad);
+  requestLoadRef.current = requestLoad;
+  const requestRefreshQueueRef = useRef(requestRefreshQueue);
+  requestRefreshQueueRef.current = requestRefreshQueue;
+
+  useEffect(() => {
+    if (!token) {
+      setSseConnected(false);
+      return;
+    }
+    let seenReady = false;
+    const disconnect = connectSse({
+      token,
+      onStatusChange: (connected) => {
+        setSseConnected(connected);
+      },
+      onEvent: (frame) => {
+        if (frame.event === "ready") {
+          if (seenReady) {
+            requestLoadRef.current();
+          }
+          seenReady = true;
+          return;
+        }
+        if (frame.event === "queue-changed") {
+          requestRefreshQueueRef.current();
+          return;
+        }
+        if (frame.event === "state-changed") {
+          requestLoadRef.current();
+        }
+      },
+    });
+    return () => {
+      disconnect();
+    };
+  }, [token]);
 
   useEffect(() => {
     if (!token || !state?.bound) return;
@@ -510,56 +578,119 @@ export function App() {
   }, [token, settings, state?.workspaceBinding?.projectId]);
 
   useEffect(() => {
-    if (!token || !hasActiveCollaboration || !state?.workspaceBinding) return;
+    if (!token || sseConnected || !state?.workspaceBinding) return;
+    if (!hasActiveQueueJob && !hasActiveCollaboration) return;
     const timer = setInterval(() => {
-      void load(token, viewerRef.current);
-    }, 150);
+      if (hasActiveQueueJob) {
+        requestRefreshQueueRef.current();
+      }
+      if (hasActiveCollaboration) {
+        requestLoadRef.current();
+      }
+    }, 2000);
     return () => clearInterval(timer);
-  }, [hasActiveCollaboration, token, state?.workspaceBinding?.epoch, state?.workspaceBinding?.projectId]);
+  }, [
+    token,
+    sseConnected,
+    hasActiveQueueJob,
+    hasActiveCollaboration,
+    state?.workspaceBinding?.epoch,
+    state?.workspaceBinding?.projectId,
+  ]);
 
   useEffect(() => {
     selectedRef.current = selectedRun;
     runSeq.current += 1;
     const generation = runSeq.current;
-    if (!selectedRun) return;
+    setRunLogs("");
+    if (!selectedRun || !token) return;
+
+    let active = true;
+    let inFlight = false;
+    let stopped = false;
+    let logOffset = 0;
+    const decoder = new TextDecoder("utf-8");
+    let timer: ReturnType<typeof setInterval> | null = null;
+
+    const stopPolling = () => {
+      stopped = true;
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+
     const read = async () => {
-      if (runInFlight.current) return;
-      runInFlight.current = true;
+      if (!active || stopped || inFlight) return;
+      inFlight = true;
       try {
         const runsRequest = fetch("/api/runs", { headers: { "x-pa-token": token } });
-        const logsRequest = fetch(`/api/runs/${selectedRun}/logs?stream=stdout&offset=0`,
-          { headers: { "x-pa-token": token } });
+        const logsRequest = fetch(
+          `/api/runs/${encodeURIComponent(selectedRun)}/logs?stream=stdout&offset=${logOffset}`,
+          { headers: { "x-pa-token": token } },
+        );
         const runsResponse = await runsRequest;
         if (!runsResponse.ok) throw new Error("Run 列表读取失败");
         const latest = await runsResponse.json() as Run[];
-        if (generation === runSeq.current && selectedRef.current === selectedRun) {
-          setState((previous) => previous ? { ...previous, runs: latest } : previous);
-        }
+        if (!active || generation !== runSeq.current || selectedRef.current !== selectedRun) return;
+        setState((previous) => previous ? { ...previous, runs: latest } : previous);
+
         const response = await logsRequest;
         if (!response.ok) throw new Error("日志读取失败");
         const data = await response.json() as {
           bytes_base64: string;
+          next_offset?: number;
           materialsCleaned?: boolean;
           cleanupNote?: string;
         };
-        if (generation === runSeq.current && selectedRef.current === selectedRun) {
-          if (data.materialsCleaned) {
-            setRunLogs(data.cleanupNote ?? "原运行材料已清理");
-          } else {
-            setRunLogs(new TextDecoder().decode(Uint8Array.from(atob(data.bytes_base64), (c) => c.charCodeAt(0))));
+        if (!active || generation !== runSeq.current || selectedRef.current !== selectedRun) return;
+
+        if (data.materialsCleaned) {
+          setRunLogs(data.cleanupNote ?? "原运行材料已清理");
+          stopPolling();
+          return;
+        }
+
+        const bytes = data.bytes_base64
+          ? Uint8Array.from(atob(data.bytes_base64), (c) => c.charCodeAt(0))
+          : new Uint8Array(0);
+        if (bytes.length > 0) {
+          const chunkText = decoder.decode(bytes, { stream: true });
+          if (chunkText) {
+            setRunLogs((previous) => previous + chunkText);
           }
         }
+        if (typeof data.next_offset === "number" && data.next_offset >= logOffset) {
+          logOffset = data.next_offset;
+        } else {
+          logOffset += bytes.length;
+        }
+
+        const currentRun = latest.find((r) => r.id === selectedRun);
+        if (currentRun && TERMINAL_RUN_STATES.has(currentRun.state) && bytes.length === 0) {
+          const tail = decoder.decode();
+          if (tail) {
+            setRunLogs((previous) => previous + tail);
+          }
+          stopPolling();
+        }
       } catch (reason) {
-        if (generation === runSeq.current) {
+        if (active && generation === runSeq.current) {
           setError(reason instanceof Error ? reason.message : "Run 读取失败");
         }
       } finally {
-        runInFlight.current = false;
+        inFlight = false;
       }
     };
+
     void read();
-    const timer = setInterval(() => { void read(); }, 500);
-    return () => { clearInterval(timer); };
+    timer = setInterval(() => {
+      void read();
+    }, 500);
+    return () => {
+      active = false;
+      stopPolling();
+    };
   }, [selectedRun, token]);
 
   const connect = async () => {
