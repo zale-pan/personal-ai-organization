@@ -10,6 +10,7 @@ interface RoleSummary {
 
 export function ProjectNavigation({
   open,
+  bound = true,
   currentName,
   currentRoot,
   currentMode,
@@ -24,6 +25,7 @@ export function ProjectNavigation({
   onOpenSettingsTab,
 }: {
   open: boolean;
+  bound?: boolean;
   currentName: string;
   currentRoot: string;
   currentMode: "read-write" | "restored-read-only" | null;
@@ -111,12 +113,20 @@ export function ProjectNavigation({
               <CloseIcon size={16} />
             </button>
           </div>
-          <div className="nav-item active">
-            <span>
-              {currentName} {currentMode === "restored-read-only" ? "（恢复只读）" : ""}
-            </span>
-            <details className="sub-fold"><summary>项目位置</summary><span className="nav-item-sub mono">{currentRoot}</span></details>
-          </div>
+          {bound ? (
+            <div className="nav-item active">
+              <span>
+                {currentName} {currentMode === "restored-read-only" ? "（恢复只读）" : ""}
+              </span>
+              {currentRoot && (
+                <details className="sub-fold"><summary>项目位置</summary><span className="nav-item-sub mono">{currentRoot}</span></details>
+              )}
+            </div>
+          ) : (
+            <div className="nav-item">
+              <span className="meta">尚未打开本地项目</span>
+            </div>
+          )}
           {corruptWarning && (
             <div className="error" role="alert">
               {corruptWarning}
@@ -145,18 +155,24 @@ export function ProjectNavigation({
           </div>
           {recentProjects.length > 0 && (
             <div className="nav-recent-list" aria-label="最近项目列表">
-              {recentProjects.filter((item) => item.path.toLowerCase() !== currentRoot.toLowerCase()).map((item) => (
-                <button
-                  key={item.path}
-                  type="button"
-                  className="nav-item"
-                  disabled={switching}
-                  onClick={() => void handleOpenPath(item.path, item.name)}
-                >
-                  <span>{item.name}</span>
-
-                </button>
-              ))}
+              {recentProjects
+                .filter(
+                  (item) =>
+                    Boolean(item && typeof item.path === "string" && item.path.trim()) &&
+                    (!bound || !currentRoot || item.path.toLowerCase() !== currentRoot.toLowerCase()),
+                )
+                .map((item) => (
+                  <button
+                    key={item.path}
+                    type="button"
+                    className="nav-item"
+                    disabled={switching}
+                    onClick={() => void handleOpenPath(item.path, item.name)}
+                  >
+                    <span>{item.name?.trim() || item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path}</span>
+                    <span className="nav-item-sub mono" title={item.path}>{item.path}</span>
+                  </button>
+                ))}
             </div>
           )}
           <details className="sub-fold" open={!desktop}><summary>通过路径打开</summary><div className="nav-manual-open">

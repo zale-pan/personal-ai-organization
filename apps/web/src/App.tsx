@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
-import { BuildIcon, MenuIcon, MoonIcon, SettingsIcon, SunIcon, TasksIcon, UsersIcon } from "./components/Icons.tsx";
+import { BuildIcon, FolderIcon, MenuIcon, MoonIcon, SettingsIcon, SunIcon, TasksIcon, UsersIcon } from "./components/Icons.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { ChatTimeline, type TimelineMessage } from "./components/ChatTimeline.tsx";
 import { ProjectNavigation } from "./components/ProjectNavigation.tsx";
@@ -132,12 +132,15 @@ function bindingKey(binding?: WorkspaceBinding | null): string {
 }
 
 export function App() {
-  const { resolved: theme, toggleTheme } = useTheme();
+  const { preference: themePreference, resolved: theme, setTheme, toggleTheme } = useTheme();
   const desktopMode = isDesktopPlatform();
   const [token, setToken] = useState(() => (desktopMode ? "" : localStorage.getItem(tokenKey) ?? ""));
   const [tokenInput, setTokenInput] = useState(token);
   const [desktopBootstrapping, setDesktopBootstrapping] = useState(desktopMode);
   const [navOpen, setNavOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(!desktopMode);
+  const [bindingBusy, setBindingBusy] = useState(false);
+  const projectPathInputRef = useRef<HTMLInputElement | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("members");
   const [inspectorOverlay, setInspectorOverlay] = useState(false);
   const [isWideViewport, setIsWideViewport] = useState(() => {
@@ -360,8 +363,9 @@ export function App() {
     };
   }, []);
 
+  const hasActiveSession = Boolean(token && state);
   useEffect(() => {
-    if (!isBoundWorkspace) return;
+    if (!hasActiveSession) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -372,7 +376,7 @@ export function App() {
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [isBoundWorkspace]);
+  }, [hasActiveSession]);
 
   useEffect(() => {
     if (!isBoundWorkspace) return;
@@ -535,9 +539,9 @@ export function App() {
   }, [api, desktopMode]);
 
   useEffect(() => {
-    if (!token || !state?.bound) return;
+    if (!token) return;
     void refreshCapabilitiesAndCredentials(token);
-  }, [token, settings, state?.workspaceBinding?.projectId, refreshCapabilitiesAndCredentials]);
+  }, [token, settings, state?.bound, state?.workspaceBinding?.projectId, refreshCapabilitiesAndCredentials]);
 
   const saveCredentialAction = async (input: {
     backend: ModelApiBackendId;
@@ -742,16 +746,23 @@ export function App() {
   const post = (path: string, payload: unknown) => api.postJson(path, payload);
 
   const bind = async (overridePath?: string, overrideName?: string) => {
+    setBindingBusy(true);
     try {
+      const targetPath = overridePath ?? projectPath;
+      const derivedName = overridePath
+        ? (overrideName?.trim() || targetPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || projectName)
+        : (overrideName ?? projectName);
       await post("/api/workspace", {
-        path: overridePath ?? projectPath,
-        name: overrideName ?? projectName,
+        path: targetPath,
+        name: derivedName,
       });
       await load();
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "绑定失败";
       setError(message);
       throw new Error(message);
+    } finally {
+      setBindingBusy(false);
     }
   };
 
@@ -1911,52 +1922,28 @@ export function App() {
       </main>
     );
   }
-  if (!state.bound) {
-    return (
-      <main className="login">
-        <h1>绑定本地工作区</h1>
-        <p>仅访问你明确选择并初始化的项目目录；不会扫描源码。</p>
-        {desktopCorruptWarning && <p role="alert" className="error">{desktopCorruptWarning}</p>}
-        {error && <p role="alert" className="error">{error}</p>}
-        {desktopMode && (
-          <button
-            type="button"
-            onClick={() => {
-              void pickNativeDirectory("project").then((picked) => {
-                if (picked.ok && !picked.cancelled && picked.path) {
-                  setProjectPath(picked.path);
-                } else if (!picked.ok && picked.message) {
-                  setError(picked.message);
-                }
-              });
-            }}
-          >
-            选择项目目录
-          </button>
-        )}
-        <input aria-label="project-path" value={projectPath} onChange={(event) => setProjectPath(event.target.value)} placeholder="项目目录绝对路径" />
-        <input aria-label="workspace-name" value={projectName} onChange={(event) => setProjectName(event.target.value)} />
-        <button onClick={() => void bind().catch(() => undefined)}>初始化或打开工作区</button>
-        {recentProjects.length > 0 && (
-          <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
-            <div className="meta">最近打开的项目</div>
-            {recentProjects.map((item) => (
-              <button
-                key={item.path}
-                type="button"
-                className="btn btn-soft"
-                onClick={() => void bind(item.path, item.name).catch(() => undefined)}
-              >
-                {item.name} · {item.path}
-              </button>
-            ))}
-          </div>
-        )}
-      </main>
-    );
-  }
-
-  const isRestoredReadOnly = state.workspaceMode === "restored-read-only";
+  const isBound = Boolean(state.bound);
+  const validRecentProjects = recentProjects.filter(
+    (item) => Boolean(item && typeof item.path === "string" && item.path.trim()),
+  );
+  const isRestoredReadOnly = isBound && state.workspaceMode === "restored-read-only";
+  const handleOpenProjectFolder = () => {
+    if (desktopMode) {
+      void pickNativeDirectory("project").then((picked) => {
+        if (picked.ok && !picked.cancelled && picked.path) {
+          setProjectPath(picked.path);
+          void bind(picked.path).catch(() => undefined);
+        } else if (!picked.ok && picked.message) {
+          setError(picked.message);
+        }
+      });
+      return;
+    }
+    setManualOpen(true);
+    window.setTimeout(() => {
+      projectPathInputRef.current?.focus();
+    }, 0);
+  };
   const effectiveWorkMode: WorkMode = isRestoredReadOnly ? "plan" : workMode;
   const changeWorkMode = (nextMode: WorkMode) => {
     if (isRestoredReadOnly) return;
@@ -2028,7 +2015,7 @@ export function App() {
       (state.runs ?? []).some((r) => r.state === "created" || r.state === "running"),
   );
   const isDockableTab = settingsTab === "tasks" || settingsTab === "members";
-  const canDockInspector = isWideViewport && isDockableTab;
+  const canDockInspector = isBound && isWideViewport && isDockableTab;
   const isInspectorDocked = Boolean(settings && canDockInspector && !inspectorOverlay);
 
   const buildActionStrip =
@@ -2108,10 +2095,11 @@ export function App() {
     <main className={`workbench ${settings ? "settings-open" : ""} ${isInspectorDocked ? "inspector-docked" : ""}`}>
       <ProjectNavigation
         open={navOpen}
-        currentName={state.workspace?.name ?? "当前工作区"}
-        currentRoot={state.workspaceBinding?.root ?? state.workspace?.dataPath ?? ""}
-        currentMode={state.workspaceMode ?? null}
-        recentProjects={recentProjects}
+        bound={isBound}
+        currentName={isBound ? (state.workspace?.name ?? "当前工作区") : "未打开项目"}
+        currentRoot={isBound ? (state.workspaceBinding?.root ?? state.workspace?.dataPath ?? "") : ""}
+        currentMode={isBound ? (state.workspaceMode ?? null) : null}
+        recentProjects={validRecentProjects}
         corruptWarning={desktopCorruptWarning}
         viewer={viewer}
         roles={state.roles ?? []}
@@ -2133,60 +2121,188 @@ export function App() {
               onClick={() => setNavOpen((prev) => !prev)}
             >
               <MenuIcon size={17} />
-              <h1 className="pill-title">{state.workspace?.name}</h1>
+              {isBound ? (
+                <h1 className="pill-title">{state.workspace?.name}</h1>
+              ) : (
+                <span className="pill-title">选择项目</span>
+              )}
               <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
             </button>
           </div>
           <div className="float-top-right">
-            {isRestoredReadOnly && (
-              <span className="pill-status-tag warn" aria-label="恢复副本只读标识">
-                恢复副本 · 只读
-              </span>
+            {isBound ? (
+              <>
+                {isRestoredReadOnly && (
+                  <span className="pill-status-tag warn" aria-label="恢复副本只读标识">
+                    恢复副本 · 只读
+                  </span>
+                )}
+                {viewer !== "owner" && (
+                  <span className="pill-status-tag info" aria-label="当前视角标识">
+                    视角：{viewerDisplayName}
+                  </span>
+                )}
+                <button
+                  ref={settingsBtnRef}
+                  type="button"
+                  className="pill-btn"
+                  aria-label={pendingApprovalsCount > 0 ? `成员（${pendingApprovalsCount} 项待审批）` : "成员"}
+                  onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
+                >
+                  <UsersIcon size={15} className="hide-xs" />
+                  <span>成员</span>
+                  {pendingApprovalsCount > 0 && (
+                    <span className="pill-badge warn">待审批 {pendingApprovalsCount}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  title={activeTasksCount > 0 ? `任务（${activeTasksCount} 项进行中）` : "任务"}
+                  onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "tasks" })}
+                >
+                  <TasksIcon size={15} className="hide-xs" />
+                  <span>任务</span>
+                  {activeTasksCount > 0 && (
+                    <span className="pill-badge info" aria-hidden="true">{activeTasksCount}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn icon-btn"
+                  aria-label="切换深浅主题"
+                  title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+                  onClick={toggleTheme}
+                >
+                  {theme === "dark" ? <SunIcon size={17} /> : <MoonIcon size={17} />}
+                </button>
+                <button type="button" className="pill-btn icon-btn" aria-label="应用设置" title="设置" onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "storage" })}>
+                  <SettingsIcon size={17} />
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  ref={settingsBtnRef}
+                  type="button"
+                  className="pill-btn"
+                  aria-label="应用设置"
+                  title="设置"
+                  onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
+                >
+                  <SettingsIcon size={16} />
+                  <span>设置</span>
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn icon-btn"
+                  aria-label="切换深浅主题"
+                  title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+                  onClick={toggleTheme}
+                >
+                  {theme === "dark" ? <SunIcon size={17} /> : <MoonIcon size={17} />}
+                </button>
+              </>
             )}
-            {viewer !== "owner" && (
-              <span className="pill-status-tag info" aria-label="当前视角标识">
-                视角：{viewerDisplayName}
-              </span>
-            )}
-            <button
-              ref={settingsBtnRef}
-              type="button"
-              className="pill-btn"
-              aria-label={pendingApprovalsCount > 0 ? `成员（${pendingApprovalsCount} 项待审批）` : "成员"}
-              onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
-            >
-              <UsersIcon size={15} className="hide-xs" />
-              <span>成员</span>
-              {pendingApprovalsCount > 0 && (
-                <span className="pill-badge warn">待审批 {pendingApprovalsCount}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className="pill-btn"
-              title={activeTasksCount > 0 ? `任务（${activeTasksCount} 项进行中）` : "任务"}
-              onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "tasks" })}
-            >
-              <TasksIcon size={15} className="hide-xs" />
-              <span>任务</span>
-              {activeTasksCount > 0 && (
-                <span className="pill-badge info" aria-hidden="true">{activeTasksCount}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className="pill-btn icon-btn"
-              aria-label="切换深浅主题"
-              title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-              onClick={toggleTheme}
-            >
-              {theme === "dark" ? <SunIcon size={17} /> : <MoonIcon size={17} />}
-            </button>
-            <button type="button" className="pill-btn icon-btn" aria-label="应用设置" title="设置" onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "storage" })}>
-              <SettingsIcon size={17} />
-            </button>
           </div>
         </header>
+
+        {!isBound ? (
+          <div className="welcome-stage" data-testid="welcome-stage">
+            <div className="welcome-inner">
+              {desktopCorruptWarning && <p role="alert" className="error">{desktopCorruptWarning}</p>}
+              {error && <p role="alert" className="error">{error}</p>}
+
+              <div className="welcome-hero">
+                <h1 className="welcome-title">Personal AI Organization</h1>
+                <p className="welcome-subtitle">选择一个本地项目目录开始协作，或先在设置中配置模型接入。</p>
+              </div>
+
+              <div className="welcome-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary welcome-cta"
+                  disabled={bindingBusy}
+                  onClick={handleOpenProjectFolder}
+                >
+                  <FolderIcon size={16} />
+                  <span>{bindingBusy ? "正在打开…" : "打开项目文件夹"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-soft welcome-cta"
+                  onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
+                >
+                  <SettingsIcon size={16} />
+                  <span>模型与接入设置</span>
+                </button>
+              </div>
+
+              {validRecentProjects.length > 0 && (
+                <section className="welcome-recent" aria-label="最近项目">
+                  <div className="welcome-section-label">最近项目</div>
+                  <div className="welcome-recent-grid">
+                    {validRecentProjects.map((item) => {
+                      const displayName =
+                        item.name?.trim() ||
+                        item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ||
+                        item.path;
+                      return (
+                        <button
+                          key={item.path}
+                          type="button"
+                          className="welcome-recent-card"
+                          disabled={bindingBusy}
+                          onClick={() => void bind(item.path, item.name).catch(() => undefined)}
+                        >
+                          <FolderIcon size={16} className="welcome-recent-icon" />
+                          <span className="welcome-recent-meta">
+                            <span className="welcome-recent-name">{displayName}</span>
+                            <span className="welcome-recent-path mono" title={item.path}>{item.path}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              <details
+                className="welcome-manual-fold"
+                open={manualOpen}
+                onToggle={(e) => setManualOpen(e.currentTarget.open)}
+              >
+                <summary>手动输入路径</summary>
+                <div className="welcome-manual-form">
+                  <input
+                    ref={projectPathInputRef}
+                    className="ctrl"
+                    aria-label="project-path"
+                    value={projectPath}
+                    onChange={(event) => setProjectPath(event.target.value)}
+                    placeholder="项目目录绝对路径"
+                  />
+                  <input
+                    className="ctrl"
+                    aria-label="workspace-name"
+                    value={projectName}
+                    onChange={(event) => setProjectName(event.target.value)}
+                    placeholder="工作区名称（可选）"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={bindingBusy}
+                    onClick={() => void bind().catch(() => undefined)}
+                  >
+                    初始化或打开工作区
+                  </button>
+                </div>
+              </details>
+            </div>
+          </div>
+        ) : (
+          <>
 
         {hasBanner && (
           <div className="float-notice-wrap">
@@ -2272,8 +2388,10 @@ export function App() {
           buildActionStrip={buildActionStrip}
           onSend={send}
         />
+          </>
+        )}
       </section>
-      {draftMessage && <PlanDraftDialog message={draftMessage} onClose={() => setDraftMessage(null)} onSave={saveChatPlan} />}
+      {isBound && draftMessage && <PlanDraftDialog message={draftMessage} onClose={() => setDraftMessage(null)} onSave={saveChatPlan} />}
       {settings && (
         <GroupSettings
           initialTab={settingsTab}
@@ -2283,6 +2401,8 @@ export function App() {
           hasModalAbove={navOpen || Boolean(draftMessage)}
           showTechnicalDetails={showTechnicalDetails}
           onShowTechnicalDetails={setShowTechnicalDetails}
+          themePreference={themePreference}
+          onThemeChange={setTheme}
           state={loadedViewer === viewer ? state : { ...state, graph: undefined }}
           viewer={viewer}
           onViewer={changeViewer}
