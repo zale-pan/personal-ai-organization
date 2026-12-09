@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 
 // Render text only: model HTML and URLs never become executable markup.
 function inline(text: string): ReactNode[] {
@@ -12,6 +12,127 @@ function inline(text: string): ReactNode[] {
 
 const cells = (line: string) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(cell => cell.trim());
 const tableDivider = (line: string) => line.includes("|") && cells(line).every(cell => /^:?-{3,}:?$/.test(cell));
+
+const DEFAULT_COLLAPSE_THRESHOLD = 24;
+const DEFAULT_PREVIEW_LINES = 16;
+
+function diffLineClass(line: string): string {
+  if (line.startsWith("@@")) return "diff-line diff-hunk";
+  if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff --git")) {
+    return "diff-line diff-meta";
+  }
+  if (line.startsWith("+")) return "diff-line diff-add";
+  if (line.startsWith("-")) return "diff-line diff-del";
+  return "diff-line";
+}
+
+async function copyTextSafely(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to legacy textarea fallback
+  }
+  try {
+    if (typeof document === "undefined") return false;
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export function CodeBlock({
+  code,
+  language,
+  collapseThreshold = DEFAULT_COLLAPSE_THRESHOLD,
+  previewLines = DEFAULT_PREVIEW_LINES,
+}: {
+  code: string;
+  language?: string;
+  collapseThreshold?: number;
+  previewLines?: number;
+}) {
+  const normalizedLang = (language ?? "").trim();
+  const displayLang = normalizedLang || "code";
+  const isDiff = /^(diff|patch)$/i.test(normalizedLang);
+  const lines = code.split("\n");
+  const isLong = lines.length > collapseThreshold;
+
+  const [expanded, setExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const visibleLines = isLong && !expanded ? lines.slice(0, previewLines) : lines;
+
+  const handleCopy = async () => {
+    await copyTextSafely(code);
+    setCopied(true);
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      setCopied(false);
+      copyTimerRef.current = null;
+    }, 1500);
+  };
+
+  return (
+    <figure className={`message-code${isDiff ? " message-code-diff" : ""}`}>
+      <figcaption className="message-code-header">
+        <span className="message-code-lang">{displayLang}</span>
+        <div className="message-code-actions">
+          {isLong && (
+            <button
+              type="button"
+              className="message-code-btn"
+              onClick={() => setExpanded((prev) => !prev)}
+            >
+              {expanded ? "收起" : `展开全部（${lines.length} 行）`}
+            </button>
+          )}
+          <button
+            type="button"
+            className="message-code-btn"
+            onClick={() => void handleCopy()}
+          >
+            {copied ? "已复制" : "复制"}
+          </button>
+        </div>
+      </figcaption>
+      <pre className={isLong && expanded ? "is-expanded" : undefined}>
+        <code>
+          {isDiff
+            ? visibleLines.map((diffLine, idx) => (
+                <span key={idx} className={diffLineClass(diffLine)}>
+                  {diffLine}
+                </span>
+              ))
+            : visibleLines.join("\n")}
+        </code>
+      </pre>
+    </figure>
+  );
+}
 
 export function MessageBody({ body }: { body: string }) {
   const lines = body.replaceAll("\r\n", "\n").split("\n");
@@ -27,7 +148,7 @@ export function MessageBody({ body }: { body: string }) {
       index++;
       while (index < lines.length && !lines[index].trim().startsWith("```")) code.push(lines[index++]);
       if (index < lines.length) index++;
-      blocks.push(<figure className="message-code" key={start}>{language && <figcaption>{language}</figcaption>}<pre><code>{code.join("\n")}</code></pre></figure>);
+      blocks.push(<CodeBlock key={start} code={code.join("\n")} language={language} />);
     } else if (line.includes("|") && index + 1 < lines.length && tableDivider(lines[index + 1])) {
       const headers = cells(line);
       const rows: string[][] = [];

@@ -1,3 +1,25 @@
+import { useEffect, useRef, useState } from "react";
+import { CodeBlock } from "./MessageBody.tsx";
+
+export interface CandidateDiffFilePreview {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  binary: boolean;
+  truncated: boolean;
+  diff: string;
+}
+
+export interface CandidateDiffPreviewData {
+  candidateId: string;
+  summary: {
+    added: number;
+    modified: number;
+    deleted: number;
+  };
+  truncated: boolean;
+  files: CandidateDiffFilePreview[];
+}
+
 export interface DevelopmentCheckSummary {
   id: string;
   argv: string[];
@@ -209,6 +231,7 @@ export function DevelopmentRound({
   onApply,
   onClose,
   onRecoverClosure,
+  onFetchCandidateDiff,
 }: {
   round: DevelopmentRoundSummary;
   viewer: string;
@@ -221,12 +244,62 @@ export function DevelopmentRound({
   onApply: (round: DevelopmentRoundSummary) => Promise<void>;
   onClose?: (round: DevelopmentRoundSummary) => Promise<void>;
   onRecoverClosure?: (round: DevelopmentRoundSummary) => Promise<void>;
+  onFetchCandidateDiff?: (candidateId: string) => Promise<CandidateDiffPreviewData>;
 }) {
   const isOwner = viewer === "owner";
   const checks = round.checks ?? [];
   const conflicts = round.conflicts ?? [];
   const appliedPaths = round.appliedPaths ?? [];
   const conflictText = conflicts.map((c) => `${c.path} (${c.reason})`).join(", ");
+
+  const [diffOpen, setDiffOpen] = useState(false);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffData, setDiffData] = useState<CandidateDiffPreviewData | null>(null);
+  const [diffError, setDiffError] = useState("");
+  const diffSeqRef = useRef(0);
+
+  useEffect(() => {
+    diffSeqRef.current += 1;
+    setDiffOpen(false);
+    setDiffLoading(false);
+    setDiffData(null);
+    setDiffError("");
+  }, [round.candidateId]);
+
+  const loadDiffPreview = async () => {
+    if (!round.candidateId || !onFetchCandidateDiff) return;
+    const seq = ++diffSeqRef.current;
+    setDiffLoading(true);
+    setDiffError("");
+    try {
+      const preview = await onFetchCandidateDiff(round.candidateId);
+      if (diffSeqRef.current !== seq) return;
+      setDiffData(preview);
+    } catch (reason) {
+      if (diffSeqRef.current !== seq) return;
+      setDiffData(null);
+      setDiffError(reason instanceof Error ? reason.message : "加载改动预览失败");
+    } finally {
+      if (diffSeqRef.current === seq) {
+        setDiffLoading(false);
+      }
+    }
+  };
+
+  const toggleDiffPreview = async () => {
+    if (diffOpen) {
+      setDiffOpen(false);
+      return;
+    }
+    setDiffOpen(true);
+    await loadDiffPreview();
+  };
+
+  const statusBadge = (status: CandidateDiffFilePreview["status"]) => {
+    if (status === "added") return { label: "+ 新增", tone: "ok" };
+    if (status === "deleted") return { label: "- 删除", tone: "err" };
+    return { label: "~ 修改", tone: "info" };
+  };
 
   const toneClass =
     round.state === "failed" || round.state === "apply_conflict"
@@ -353,7 +426,79 @@ export function DevelopmentRound({
         )}
       </details>
 
+      {diffOpen && (
+        <section
+          className="diff-preview-panel"
+          data-testid="candidate-diff-preview"
+          aria-label="候选改动预览"
+        >
+          <div className="diff-preview-head">
+            <div className="diff-preview-summary">
+              <strong>改动预览</strong>
+              {diffData && (
+                <>
+                  <span className="tag ok">+ 新增 {diffData.summary.added}</span>
+                  <span className="tag info">~ 修改 {diffData.summary.modified}</span>
+                  <span className="tag err">- 删除 {diffData.summary.deleted}</span>
+                  {diffData.truncated && <span className="tag warn">内容已截断</span>}
+                </>
+              )}
+            </div>
+            <button
+              type="button"
+              className="message-code-btn"
+              disabled={diffLoading}
+              onClick={() => void loadDiffPreview()}
+            >
+              {diffLoading ? "刷新中…" : "刷新"}
+            </button>
+          </div>
+          {diffLoading && !diffData && <div className="meta">正在加载改动预览…</div>}
+          {diffError && (
+            <div className="error" role="alert">
+              改动预览加载失败：{diffError}
+            </div>
+          )}
+          {!diffLoading && !diffError && diffData && diffData.files.length === 0 && (
+            <div className="meta">候选工作区暂无文件改动</div>
+          )}
+          {diffData && diffData.files.length > 0 && (
+            <div className="diff-file-list">
+              {diffData.files.map((file) => {
+                const badge = statusBadge(file.status);
+                return (
+                  <div key={file.path} className="diff-file-item">
+                    <div className="diff-file-head">
+                      <span className={`tag ${badge.tone}`}>{badge.label}</span>
+                      <span className="diff-file-path mono">{file.path}</span>
+                      {file.binary && <span className="tag muted">二进制文件</span>}
+                      {file.truncated && <span className="tag warn">已截断</span>}
+                    </div>
+                    {file.binary ? (
+                      <div className="meta">二进制文件，已跳过文本内容预览。</div>
+                    ) : file.diff ? (
+                      <CodeBlock code={file.diff} language="diff" />
+                    ) : (
+                      <div className="meta">（无文本差异内容）</div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       <div className="button-row btn-row">
+        {round.candidateId && onFetchCandidateDiff && (
+          <button
+            type="button"
+            className="btn btn-soft"
+            onClick={() => void toggleDiffPreview()}
+          >
+            {diffOpen ? "收起改动预览" : "查看改动预览"}
+          </button>
+        )}
         {round.state === "frozen" && (
           <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner} onClick={() => void onDispatch(round)}>
             下发实施

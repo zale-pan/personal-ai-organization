@@ -1,0 +1,482 @@
+import fs from "node:fs";
+import { join, resolve } from "node:path";
+import { assertContained, type WorkspaceStore } from "./project-store.ts";
+import {
+  compareCandidate,
+  getCandidate,
+  WorkspaceError,
+  type CandidateChange,
+} from "./candidates.ts";
+
+export type CandidateDiffStatus = "added" | "modified" | "deleted";
+
+export interface CandidateDiffFile {
+  path: string;
+  status: CandidateDiffStatus;
+  binary: boolean;
+  truncated: boolean;
+  diff: string;
+}
+
+export interface CandidateDiffPreview {
+  candidateId: string;
+  summary: {
+    added: number;
+    modified: number;
+    deleted: number;
+  };
+  truncated: boolean;
+  files: CandidateDiffFile[];
+  sourceChanges: CandidateChange[];
+  candidateChanges: CandidateChange[];
+}
+
+export interface CandidateDiffPreviewOptions {
+  maxTotalBytes?: number;
+  maxFileBytes?: number;
+  maxFileLines?: number;
+  maxInputFileBytes?: number;
+  contextLines?: number;
+}
+
+const DEFAULT_MAX_TOTAL_BYTES = 128 * 1024;
+const DEFAULT_MAX_FILE_BYTES = 32 * 1024;
+const DEFAULT_MAX_FILE_LINES = 400;
+const DEFAULT_MAX_INPUT_FILE_BYTES = 512 * 1024;
+const DEFAULT_CONTEXT_LINES = 3;
+const BINARY_PROBE_BYTES = 8 * 1024;
+const MAX_LCS_CELLS = 250_000;
+
+type DiffOp = { type: "equal" | "del" | "add"; line: string };
+
+interface SafeFileReadResult {
+  exists: boolean;
+  binary: boolean;
+  truncatedInput: boolean;
+  text: string;
+}
+
+function validateSafeRelativePath(relPath: string): string[] {
+  if (
+    !relPath ||
+    relPath.includes("\\") ||
+    relPath.includes("\u0000") ||
+    relPath.startsWith("/") ||
+    /^[a-zA-Z]:/.test(relPath)
+  ) {
+    throw new WorkspaceError("PATH_UNSAFE", `unsafe relative path in candidate diff: ${relPath}`);
+  }
+  const segments = relPath.split("/");
+  for (const segment of segments) {
+    if (!segment || segment === "." || segment === "..") {
+      throw new WorkspaceError("PATH_UNSAFE", `unsafe path segment in candidate diff: ${relPath}`);
+    }
+  }
+  return segments;
+}
+
+function readSafeWorkspaceFile(
+  rootDir: string,
+  relPath: string,
+  maxInputFileBytes: number,
+): SafeFileReadResult {
+  const segments = validateSafeRelativePath(relPath);
+  if (fs.lstatSync(rootDir).isSymbolicLink()) {
+    throw new WorkspaceError("PATH_UNSAFE", "workspace root cannot be a symbolic link");
+  }
+  const rootReal = fs.realpathSync.native(rootDir);
+  const fullPath = resolve(rootReal, ...segments);
+  try {
+    assertContained(rootReal, fullPath);
+  } catch (error) {
+    throw new WorkspaceError("PATH_UNSAFE", error instanceof Error ? error.message : String(error));
+  }
+
+  let current = rootReal;
+  const walked: string[] = [];
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    walked.push(seg);
+    current = join(current, seg);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(current);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        return { exists: false, binary: false, truncatedInput: false, text: "" };
+      }
+      throw new WorkspaceError("PATH_UNSAFE", `cannot stat path ${relPath}: ${String(error)}`);
+    }
+    if (st.isSymbolicLink()) {
+      throw new WorkspaceError("PATH_UNSAFE", `symbolic link or junction is not allowed: ${walked.join("/")}`);
+    }
+    const real = fs.realpathSync.native(current);
+    const expected = join(rootReal, ...walked);
+    if (real !== expected) {
+      throw new WorkspaceError("PATH_UNSAFE", `path escapes root or uses reparse point: ${walked.join("/")}`);
+    }
+    if (i < segments.length - 1) {
+      if (!st.isDirectory()) {
+        return { exists: false, binary: false, truncatedInput: false, text: "" };
+      }
+    } else {
+      if (!st.isFile()) {
+        throw new WorkspaceError("PATH_UNSAFE", `expected regular file at ${relPath}`);
+      }
+      const totalSize = st.size;
+      const toRead = Math.min(totalSize, maxInputFileBytes);
+      const fd = fs.openSync(current, "r");
+      try {
+        const probeSize = Math.min(totalSize, BINARY_PROBE_BYTES);
+        if (probeSize > 0) {
+          const probeBuf = Buffer.allocUnsafe(probeSize);
+          const probeRead = fs.readSync(fd, probeBuf, 0, probeSize, 0);
+          if (probeBuf.subarray(0, probeRead).includes(0)) {
+            return { exists: true, binary: true, truncatedInput: false, text: "" };
+          }
+        }
+        if (toRead === 0) {
+          return { exists: true, binary: false, truncatedInput: false, text: "" };
+        }
+        const buf = Buffer.allocUnsafe(toRead);
+        let offset = 0;
+        while (offset < toRead) {
+          const n = fs.readSync(fd, buf, offset, toRead - offset, offset);
+          if (n <= 0) break;
+          offset += n;
+        }
+        const slice = buf.subarray(0, offset);
+        if (slice.subarray(0, Math.min(slice.length, BINARY_PROBE_BYTES)).includes(0)) {
+          return { exists: true, binary: true, truncatedInput: false, text: "" };
+        }
+        return {
+          exists: true,
+          binary: false,
+          truncatedInput: totalSize > maxInputFileBytes,
+          text: slice.toString("utf8"),
+        };
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+  }
+  return { exists: false, binary: false, truncatedInput: false, text: "" };
+}
+
+function splitLines(text: string): string[] {
+  if (text.length === 0) return [];
+  const normalized = text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  const lines = normalized.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  return lines;
+}
+
+function computeLineOps(beforeLines: string[], afterLines: string[]): DiffOp[] {
+  let prefix = 0;
+  const minLen = Math.min(beforeLines.length, afterLines.length);
+  while (prefix < minLen && beforeLines[prefix] === afterLines[prefix]) {
+    prefix += 1;
+  }
+
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    beforeLines[beforeLines.length - 1 - suffix] === afterLines[afterLines.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const ops: DiffOp[] = [];
+  for (let i = 0; i < prefix; i += 1) {
+    ops.push({ type: "equal", line: beforeLines[i] });
+  }
+
+  const midA = beforeLines.slice(prefix, beforeLines.length - suffix);
+  const midB = afterLines.slice(prefix, afterLines.length - suffix);
+  const m = midA.length;
+  const n = midB.length;
+
+  if (m === 0) {
+    for (const line of midB) ops.push({ type: "add", line });
+  } else if (n === 0) {
+    for (const line of midA) ops.push({ type: "del", line });
+  } else if (m * n <= MAX_LCS_CELLS) {
+    const stride = n + 1;
+    const dp = new Int32Array((m + 1) * stride);
+    for (let i = m - 1; i >= 0; i -= 1) {
+      const rowOffset = i * stride;
+      const nextRowOffset = (i + 1) * stride;
+      for (let j = n - 1; j >= 0; j -= 1) {
+        if (midA[i] === midB[j]) {
+          dp[rowOffset + j] = dp[nextRowOffset + j + 1] + 1;
+        } else {
+          const down = dp[nextRowOffset + j];
+          const right = dp[rowOffset + j + 1];
+          dp[rowOffset + j] = down >= right ? down : right;
+        }
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midA[i] === midB[j]) {
+        ops.push({ type: "equal", line: midA[i] });
+        i += 1;
+        j += 1;
+      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+        ops.push({ type: "del", line: midA[i] });
+        i += 1;
+      } else {
+        ops.push({ type: "add", line: midB[j] });
+        j += 1;
+      }
+    }
+    while (i < m) {
+      ops.push({ type: "del", line: midA[i] });
+      i += 1;
+    }
+    while (j < n) {
+      ops.push({ type: "add", line: midB[j] });
+      j += 1;
+    }
+  } else {
+    for (const line of midA) ops.push({ type: "del", line });
+    for (const line of midB) ops.push({ type: "add", line });
+  }
+
+  for (let i = beforeLines.length - suffix; i < beforeLines.length; i += 1) {
+    ops.push({ type: "equal", line: beforeLines[i] });
+  }
+
+  return ops;
+}
+
+function formatUnifiedDiff(
+  relPath: string,
+  status: CandidateDiffStatus,
+  beforeText: string,
+  afterText: string,
+  contextLines: number,
+): string[] {
+  const beforeLines = splitLines(beforeText);
+  const afterLines = splitLines(afterText);
+
+  if (status === "added") {
+    const out = [`--- /dev/null`, `+++ b/${relPath}`];
+    if (afterLines.length > 0) {
+      out.push(`@@ -0,0 +1,${afterLines.length} @@`);
+      for (const line of afterLines) out.push(`+${line}`);
+    }
+    return out;
+  }
+
+  if (status === "deleted") {
+    const out = [`--- a/${relPath}`, `+++ /dev/null`];
+    if (beforeLines.length > 0) {
+      out.push(`@@ -1,${beforeLines.length} +0,0 @@`);
+      for (const line of beforeLines) out.push(`-${line}`);
+    }
+    return out;
+  }
+
+  const ops = computeLineOps(beforeLines, afterLines);
+  const annotated: Array<{ op: DiffOp; oldLine: number; newLine: number }> = [];
+  let oldLine = 1;
+  let newLine = 1;
+  for (const op of ops) {
+    annotated.push({ op, oldLine, newLine });
+    if (op.type === "equal") {
+      oldLine += 1;
+      newLine += 1;
+    } else if (op.type === "del") {
+      oldLine += 1;
+    } else {
+      newLine += 1;
+    }
+  }
+
+  const changeIndices: number[] = [];
+  for (let i = 0; i < annotated.length; i += 1) {
+    if (annotated[i].op.type !== "equal") changeIndices.push(i);
+  }
+  if (changeIndices.length === 0) {
+    return [];
+  }
+
+  const hunkRanges: Array<{ start: number; end: number }> = [];
+  for (const idx of changeIndices) {
+    const start = Math.max(0, idx - contextLines);
+    const end = Math.min(annotated.length - 1, idx + contextLines);
+    const prev = hunkRanges[hunkRanges.length - 1];
+    if (prev && start <= prev.end + 1) {
+      prev.end = Math.max(prev.end, end);
+    } else {
+      hunkRanges.push({ start, end });
+    }
+  }
+
+  const out = [`--- a/${relPath}`, `+++ b/${relPath}`];
+  for (const range of hunkRanges) {
+    let oldCount = 0;
+    let newCount = 0;
+    const first = annotated[range.start];
+    for (let i = range.start; i <= range.end; i += 1) {
+      const t = annotated[i].op.type;
+      if (t === "equal") {
+        oldCount += 1;
+        newCount += 1;
+      } else if (t === "del") {
+        oldCount += 1;
+      } else {
+        newCount += 1;
+      }
+    }
+    const oldStart = oldCount === 0 ? Math.max(0, first.oldLine - 1) : first.oldLine;
+    const newStart = newCount === 0 ? Math.max(0, first.newLine - 1) : first.newLine;
+    out.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
+    for (let i = range.start; i <= range.end; i += 1) {
+      const { op } = annotated[i];
+      if (op.type === "equal") out.push(` ${op.line}`);
+      else if (op.type === "del") out.push(`-${op.line}`);
+      else out.push(`+${op.line}`);
+    }
+  }
+
+  return out;
+}
+
+function truncateDiffLines(
+  lines: string[],
+  maxLines: number,
+  maxBytes: number,
+): { diff: string; truncated: boolean; bytes: number } {
+  const marker = "... (diff truncated)";
+  const markerBytes = Buffer.byteLength(`\n${marker}`, "utf8");
+  const kept: string[] = [];
+  let usedBytes = 0;
+  let truncated = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    if (kept.length >= maxLines) {
+      truncated = true;
+      break;
+    }
+    const line = lines[i];
+    const lineBytes = Buffer.byteLength(kept.length > 0 ? `\n${line}` : line, "utf8");
+    const reserve = i < lines.length - 1 ? markerBytes : 0;
+    if (usedBytes + lineBytes + reserve > maxBytes) {
+      truncated = true;
+      break;
+    }
+    kept.push(line);
+    usedBytes += lineBytes;
+  }
+
+  if (truncated) {
+    if (kept.length === 0) {
+      if (Buffer.byteLength(marker, "utf8") <= maxBytes) {
+        return { diff: marker, truncated: true, bytes: Buffer.byteLength(marker, "utf8") };
+      }
+      return { diff: "", truncated: true, bytes: 0 };
+    }
+    const diff = `${kept.join("\n")}\n${marker}`;
+    return { diff, truncated: true, bytes: Buffer.byteLength(diff, "utf8") };
+  }
+
+  const diff = kept.join("\n");
+  return { diff, truncated: false, bytes: Buffer.byteLength(diff, "utf8") };
+}
+
+function mapOperationToStatus(operation: CandidateChange["operation"]): CandidateDiffStatus {
+  if (operation === "add") return "added";
+  if (operation === "delete") return "deleted";
+  return "modified";
+}
+
+export async function buildCandidateDiffPreview(
+  store: WorkspaceStore,
+  candidateId: string,
+  options: CandidateDiffPreviewOptions = {},
+): Promise<CandidateDiffPreview> {
+  const maxTotalBytes = Math.max(1024, options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES);
+  const maxFileBytes = Math.max(512, options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES);
+  const maxFileLines = Math.max(10, options.maxFileLines ?? DEFAULT_MAX_FILE_LINES);
+  const maxInputFileBytes = Math.max(1024, options.maxInputFileBytes ?? DEFAULT_MAX_INPUT_FILE_BYTES);
+  const contextLines = Math.max(0, options.contextLines ?? DEFAULT_CONTEXT_LINES);
+
+  const record = await getCandidate(store, candidateId);
+  const comparison = await compareCandidate(store, candidateId);
+
+  const summary = { added: 0, modified: 0, deleted: 0 };
+  const files: CandidateDiffFile[] = [];
+  let totalDiffBytes = 0;
+  let anyTruncated = false;
+
+  for (const change of comparison.candidateChanges) {
+    const status = mapOperationToStatus(change.operation);
+    summary[status] += 1;
+
+    const before =
+      status === "added"
+        ? { exists: false, binary: false, truncatedInput: false, text: "" }
+        : readSafeWorkspaceFile(store.root, change.path, maxInputFileBytes);
+
+    const after =
+      status === "deleted"
+        ? { exists: false, binary: false, truncatedInput: false, text: "" }
+        : readSafeWorkspaceFile(record.sourcePath, change.path, maxInputFileBytes);
+
+    if (before.binary || after.binary) {
+      files.push({
+        path: change.path,
+        status,
+        binary: true,
+        truncated: false,
+        diff: "",
+      });
+      continue;
+    }
+
+    const remainingTotal = Math.max(0, maxTotalBytes - totalDiffBytes);
+    if (remainingTotal === 0) {
+      anyTruncated = true;
+      files.push({
+        path: change.path,
+        status,
+        binary: false,
+        truncated: true,
+        diff: "",
+      });
+      continue;
+    }
+
+    const rawLines = formatUnifiedDiff(change.path, status, before.text, after.text, contextLines);
+    const budgetForFile = Math.min(maxFileBytes, remainingTotal);
+    const result = truncateDiffLines(rawLines, maxFileLines, budgetForFile);
+    const fileTruncated = result.truncated || before.truncatedInput || after.truncatedInput;
+    if (fileTruncated) {
+      anyTruncated = true;
+    }
+    totalDiffBytes += result.bytes;
+
+    files.push({
+      path: change.path,
+      status,
+      binary: false,
+      truncated: fileTruncated,
+      diff: result.diff,
+    });
+  }
+
+  return {
+    candidateId: record.candidateId,
+    summary,
+    truncated: anyTruncated,
+    files,
+    sourceChanges: comparison.sourceChanges,
+    candidateChanges: comparison.candidateChanges,
+  };
+}

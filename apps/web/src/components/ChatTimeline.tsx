@@ -1,7 +1,11 @@
 import { MessageBody } from "./MessageBody.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PlanCard, type PlanSummary } from "./PlanCard.tsx";
-import { DevelopmentRound, type DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
+import {
+  DevelopmentRound,
+  type CandidateDiffPreviewData,
+  type DevelopmentRoundSummary,
+} from "./DevelopmentRound.tsx";
 import type { DiscussionSummary } from "./GroupSettings.tsx";
 
 export interface TimelineRole {
@@ -99,6 +103,7 @@ export function ChatTimeline({
   onApplyRound,
   onCloseRound,
   onRecoverRoundClosure,
+  onFetchCandidateDiff,
 }: {
   messages: TimelineMessage[];
   discussions: DiscussionSummary[];
@@ -126,6 +131,7 @@ export function ChatTimeline({
   onApplyRound: (round: DevelopmentRoundSummary) => Promise<void>;
   onCloseRound: (round: DevelopmentRoundSummary) => Promise<void>;
   onRecoverRoundClosure: (round: DevelopmentRoundSummary) => Promise<void>;
+  onFetchCandidateDiff?: (candidateId: string) => Promise<CandidateDiffPreviewData>;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -485,6 +491,7 @@ export function ChatTimeline({
               onApply={onApplyRound}
               onClose={onCloseRound}
               onRecoverClosure={onRecoverRoundClosure}
+              onFetchCandidateDiff={onFetchCandidateDiff}
             />
           );
         })}

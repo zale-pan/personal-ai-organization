@@ -4,7 +4,10 @@ import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialo
 import { ChatTimeline, type TimelineMessage } from "./components/ChatTimeline.tsx";
 import { ProjectNavigation } from "./components/ProjectNavigation.tsx";
 import { type PlanSummary } from "./components/PlanCard.tsx";
-import { type DevelopmentRoundSummary } from "./components/DevelopmentRound.tsx";
+import {
+  type CandidateDiffPreviewData,
+  type DevelopmentRoundSummary,
+} from "./components/DevelopmentRound.tsx";
 import type { LoadedRoundSummary, TaskFlowGraph } from "./components/TaskFlow.tsx";
 import {
   bootstrapDesktop,
@@ -791,6 +794,16 @@ export function App() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "创建任务失败");
     }
+  };
+  const fetchCandidateDiff = async (candidateId: string): Promise<CandidateDiffPreviewData> => {
+    const response = await fetch(`/api/candidates/${encodeURIComponent(candidateId)}/diff`, {
+      headers: { "x-pa-token": token },
+    });
+    const parsed = (await response.json()) as CandidateDiffPreviewData & { error?: string };
+    if (!response.ok) {
+      throw new Error(parsed.error ?? "候选改动预览加载失败");
+    }
+    return parsed;
   };
   const fetchRoundSummary = async (roundId: string): Promise<LoadedRoundSummary> => {
     const requestViewer = viewerRef.current;
@@ -2069,6 +2082,7 @@ export function App() {
           onApplyRound={applyDevelopmentRoundAction}
           onCloseRound={closeDevelopmentRoundAction}
           onRecoverRoundClosure={recoverDevelopmentRoundClosureAction}
+          onFetchCandidateDiff={fetchCandidateDiff}
         />
 
         {selectedRun && (
