@@ -1,13 +1,15 @@
+import { execFile } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { AGY_BACKEND_ID, AgyBackend, type AgyStatus } from "../../../packages/execution/agy-backend.ts";
 import {
-  discoverCodexExecutableOnPath,
   maskApiKey,
   probeModelApiBackend,
   validateBaseUrl,
   type ModelApiProbeResult,
 } from "../../../packages/execution/backend-probe.ts";
+import { discoverInstalledCli } from "../../../packages/execution/cli-discovery.ts";
 import {
   createCodexBackend,
   resolveCodexConfigFromEnv,
@@ -17,6 +19,7 @@ import {
 import {
   CODEX_BACKEND_ID,
   CODEX_BACKEND_VERSION,
+  parseCliVersion,
   type CodexApprovalDecision,
 } from "../../../packages/execution/codex-protocol.ts";
 import { DSH_BACKEND_ID, DshBackend } from "../../../packages/execution/dsh-backend.ts";
@@ -31,8 +34,10 @@ import type { ModelApiBackendId } from "../../../packages/execution/model-api-co
 import { ProviderStore } from "../../../packages/execution/provider-store.ts";
 import {
   DEEPSEEK_API_BACKEND_ID,
+  DEFAULT_CODEX_MODEL,
   getBackendCapabilities,
   OPENAI_API_BACKEND_ID,
+  type BackendCapabilityStatusKind,
 } from "../../../packages/execution/role-backends.ts";
 import { QueueError } from "../../../packages/execution/run-queue.ts";
 import {
@@ -47,6 +52,8 @@ import {
   type WorkspaceBinding,
   type WorkspaceHost,
 } from "../http-utils.ts";
+
+const execFileAsync = promisify(execFile);
 
 export interface ModelApiCredentialSummary {
   configured: boolean;
@@ -199,6 +206,80 @@ export function refreshModelApiBackend(host: WorkspaceHost, backendId: ModelApiB
   }
 }
 
+async function probeExecutableVersion(executable: string): Promise<string | null> {
+  try {
+    const { stdout, stderr } = await execFileAsync(executable, ["--version"], {
+      windowsHide: true,
+      timeout: 3_000,
+      encoding: "utf8",
+    });
+    return parseCliVersion(stdout || stderr || "");
+  } catch {
+    return null;
+  }
+}
+
+export async function autoDiscoverAndProbeHostBackends(
+  host: WorkspaceHost,
+  onChanged?: () => void,
+): Promise<void> {
+  try {
+    // 1. Codex CLI auto-discovery
+    if (host.codexConfig === undefined) {
+      const envConfig = resolveCodexConfigFromEnv();
+      if (envConfig) {
+        host.codexConfig = envConfig;
+      } else {
+        const discovered = discoverInstalledCli("codex");
+        if (discovered.found && discovered.executable) {
+          host.codexConfig = {
+            executable: discovered.executable,
+            expectedVersion: null,
+            model: process.env.PA_CODEX_MODEL?.trim() || DEFAULT_CODEX_MODEL,
+          };
+        }
+      }
+    }
+
+    if (host.codexConfig) {
+      if (host.store && host.store.workspaceMode !== "restored-read-only") {
+        const codex = ensureCodex(host);
+        if (codex) {
+          if (host.queue && host.queue.workspace === host.store) {
+            host.queue.registerBackend(codex);
+          }
+          await codex.check().catch(() => undefined);
+        }
+      } else {
+        await probeExecutableVersion(host.codexConfig.executable);
+      }
+    }
+
+    // 2. AGY CLI auto-discovery
+    if (host.agyConfig === undefined) {
+      const discovered = discoverInstalledCli("agy");
+      if (discovered.found && discovered.executable) {
+        host.agyConfig = { executable: discovered.executable };
+        if (host.agy) {
+          host.agy.setExecutable(discovered.executable);
+        }
+      }
+    }
+
+    if (host.agyConfig?.executable) {
+      await ensureAgy(host).check(true).catch(() => undefined);
+    }
+  } catch {
+    /* discovery must never crash host startup */
+  } finally {
+    try {
+      onChanged?.();
+    } catch {
+      /* ignore callback errors */
+    }
+  }
+}
+
 export async function probeSingleBackend(
   host: WorkspaceHost,
   backendId: "codex-app-server" | "deepseek-harness" | "agy" | "openai-api" | "deepseek-api",
@@ -228,6 +309,15 @@ export async function probeSingleBackend(
   }
   if (backendId === AGY_BACKEND_ID) {
     try {
+      if (host.agyConfig === undefined && !process.env.PA_AGY_EXECUTABLE) {
+        const discovered = discoverInstalledCli("agy");
+        if (discovered.found && discovered.executable) {
+          host.agyConfig = { executable: discovered.executable };
+          if (host.agy) {
+            host.agy.setExecutable(discovered.executable);
+          }
+        }
+      }
       const agyStatus = await ensureAgy(host).check(true);
       const latencyMs = Math.max(0, Date.now() - startedAt);
       const modelIds = (agyStatus.models ?? []).map((m) => m.id);
@@ -251,29 +341,24 @@ export async function probeSingleBackend(
   if (host.store && host.store.workspaceMode !== "restored-read-only") {
     let codex = ensureCodex(host);
     if (!codex && host.codexConfig === undefined && !process.env.PA_CODEX_EXECUTABLE) {
-      const discovered = await discoverCodexExecutableOnPath();
-      if (!discovered) {
+      const discovered = discoverInstalledCli("codex");
+      if (!discovered.found || !discovered.executable) {
         return {
           ok: false,
           status: "unconfigured",
           latencyMs: Math.max(0, Date.now() - startedAt),
-          reason: "未配置 Codex CLI，且未在 PATH 中发现 codex",
+          reason: "未检测到 Codex CLI，可运行 npm i -g @openai/codex 安装",
         };
       }
-      if (!discovered.version) {
-        return {
-          ok: false,
-          status: "error",
-          latencyMs: Math.max(0, Date.now() - startedAt),
-          reason: `发现 Codex CLI（${discovered.executable}），但无法读取版本号`,
-        };
-      }
-      host.codex = createCodexBackend(host.store, {
+      host.codexConfig = {
         executable: discovered.executable,
-        expectedVersion: discovered.version,
-        model: process.env.PA_CODEX_MODEL?.trim() || "gpt-5.3-codex",
-      });
-      codex = host.codex;
+        expectedVersion: null,
+        model: process.env.PA_CODEX_MODEL?.trim() || DEFAULT_CODEX_MODEL,
+      };
+      codex = ensureCodex(host);
+      if (codex && host.queue && host.queue.workspace === host.store) {
+        host.queue.registerBackend(codex);
+      }
     }
     if (!codex) {
       return {
@@ -296,20 +381,26 @@ export async function probeSingleBackend(
   }
   const cfg = host.codexConfig ?? resolveCodexConfigFromEnv();
   if (!cfg) {
-    const discovered = host.codexConfig === undefined ? await discoverCodexExecutableOnPath() : null;
-    const latencyMs = Math.max(0, Date.now() - startedAt);
-    if (discovered) {
+    const discovered = host.codexConfig === undefined ? discoverInstalledCli("codex") : null;
+    if (discovered?.found && discovered.executable) {
+      host.codexConfig = {
+        executable: discovered.executable,
+        expectedVersion: null,
+        model: process.env.PA_CODEX_MODEL?.trim() || DEFAULT_CODEX_MODEL,
+      };
+      const version = await probeExecutableVersion(discovered.executable);
+      const latencyMs = Math.max(0, Date.now() - startedAt);
       return {
         ok: false,
         status: "error",
         latencyMs,
-        reason: `已在 PATH 中发现 Codex CLI（${discovered.executable}${discovered.version ? ` v${discovered.version}` : ""}），绑定可写工作区后可完成连接校验`,
+        reason: `已发现 Codex CLI（${discovered.executable}${version ? ` v${version}` : ""}），绑定可写工作区后可完成连接校验`,
       };
     }
     return {
       ok: false,
       status: "unconfigured",
-      latencyMs,
+      latencyMs: Math.max(0, Date.now() - startedAt),
       reason: "未配置 Codex CLI",
     };
   }
@@ -332,19 +423,75 @@ export function hostCapabilities(host: WorkspaceHost) {
     codexStatus.status === "ready" ? (codexStatus.discoveredModels ?? []) : [];
   const openaiCred = Boolean(resolveModelApiKey(OPENAI_API_BACKEND_ID, host.openAiApiConfig ?? undefined));
   const deepseekCred = Boolean(resolveModelApiKey(DEEPSEEK_API_BACKEND_ID, host.deepSeekApiConfig ?? undefined));
+
+  const codexDetectedPath =
+    host.codex?.options.executable ??
+    host.codexConfig?.executable ??
+    resolveCodexConfigFromEnv()?.executable ??
+    null;
+  let codexStatusKind: BackendCapabilityStatusKind;
+  let codexActionHint: string | null = null;
+  if (codexStatus.executableConfigured && codexStatus.status === "ready") {
+    codexStatusKind = "ready";
+  } else if (codexStatus.status === "auth_required") {
+    codexStatusKind = "auth_required";
+    codexActionHint = "codex login";
+  } else if (!codexStatus.executableConfigured) {
+    codexStatusKind = codexDetectedPath ? "unconfigured" : "not_installed";
+    codexActionHint = codexDetectedPath ? null : "npm i -g @openai/codex";
+  } else {
+    codexStatusKind = "error";
+    codexActionHint = codexDetectedPath ? "codex login" : "npm i -g @openai/codex";
+  }
+
+  const dshStatusKind: BackendCapabilityStatusKind = dshStatus.available ? "ready" : "not_installed";
+  const dshDetectedPath = host.dshConfig?.dshBin ?? null;
+  const dshActionHint = dshStatus.available ? null : "在设置中配置 DeepSeek Harness";
+
+  const agyDetectedPath = agyStatus.executablePath;
+  let agyStatusKind: BackendCapabilityStatusKind;
+  let agyActionHint: string | null = null;
+  if (agyStatus.available) {
+    agyStatusKind = "ready";
+  } else if (!agyDetectedPath) {
+    agyStatusKind = "not_installed";
+    agyActionHint = "安装 Antigravity CLI 或在设置中指定 agy 路径";
+  } else if (agyStatus.reason && /auth|login|登录|鉴权/i.test(agyStatus.reason)) {
+    agyStatusKind = "auth_required";
+    agyActionHint = "agy login";
+  } else {
+    agyStatusKind = "error";
+    agyActionHint = "在设置中检查 agy 路径并重新探测";
+  }
+
   return getBackendCapabilities({
     codexVersion: codexStatus.cliVersion ?? codexStatus.backendVersion,
     codexAvailable: codexStatus.executableConfigured && codexStatus.status === "ready",
+    codexReason: codexStatus.status === "ready" ? null : codexStatus.reason,
+    codexStatusKind,
+    codexDetectedPath,
+    codexActionHint,
     codexDiscoveredModels: discoveredCodexModels,
     dshVersion: dshStatus.version,
     dshAvailable: dshStatus.available,
+    dshReason: dshStatus.available ? null : (dshStatus.reason ?? null),
+    dshStatusKind,
+    dshDetectedPath,
+    dshActionHint,
     agyVersion: agyStatus.cliVersion,
     agyAvailable: agyStatus.available,
     agyReason: agyStatus.reason,
+    agyStatusKind,
+    agyDetectedPath,
+    agyActionHint,
     agyProvider: agyStatus.provider,
     agyModels: agyStatus.models,
     openaiApiCredentialConfigured: openaiCred,
+    openaiApiStatusKind: openaiCred ? "ready" : "unconfigured",
+    openaiApiActionHint: openaiCred ? null : "在设置中配置 OPENAI_API_KEY",
     deepseekApiCredentialConfigured: deepseekCred,
+    deepseekApiStatusKind: deepseekCred ? "ready" : "unconfigured",
+    deepseekApiActionHint: deepseekCred ? null : "在设置中配置 DEEPSEEK_API_KEY",
   });
 }
 

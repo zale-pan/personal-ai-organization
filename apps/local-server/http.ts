@@ -2087,12 +2087,15 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
 export function startServer(host: WorkspaceHost | WorkspaceStore, options: ServerOptions) {
   const effective: WorkspaceHost = host instanceof WorkspaceStore ? { store: host } : host;
   const server = createApp(effective, options);
-  return new Promise<{ url: string; close: () => Promise<void> }>((resolveServer) => {
+  return new Promise<{ url: string; close: () => Promise<void>; emitStateChanged: (reason: string) => void }>((resolveServer) => {
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("no address");
       resolveServer({
         url: `http://127.0.0.1:${address.port}`,
+        emitStateChanged: (reason: string) => {
+          serverSseHubMap.get(server)?.emitStateChanged(reason);
+        },
         close: async () => {
           serverSseHubMap.get(server)?.close();
           await effective.developmentLoop?.close();
