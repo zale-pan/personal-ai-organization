@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { CloseIcon } from "./Icons.tsx";
 import { isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
 
 interface RoleSummary {
@@ -107,7 +108,7 @@ export function ProjectNavigation({
           <div className="nav-section-head">
             <span>Personal AI Organization</span>
             <button ref={closeRef} type="button" className="btn btn-ghost" onClick={onClose} aria-label="关闭项目导航">
-              ✕
+              <CloseIcon size={16} />
             </button>
           </div>
           <div className="nav-item active">

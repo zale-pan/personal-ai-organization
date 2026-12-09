@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { CheckIcon, CopyIcon } from "./Icons.tsx";
 
 // Render text only: model HTML and URLs never become executable markup.
 function inline(text: string): ReactNode[] {
@@ -115,7 +116,8 @@ export function CodeBlock({
             className="message-code-btn"
             onClick={() => void handleCopy()}
           >
-            {copied ? "已复制" : "复制"}
+            {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+            <span>{copied ? "已复制" : "复制"}</span>
           </button>
         </div>
       </figcaption>

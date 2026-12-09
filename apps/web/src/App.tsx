@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
+import { MenuIcon, MoonIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { ChatTimeline, type TimelineMessage } from "./components/ChatTimeline.tsx";
 import { ProjectNavigation } from "./components/ProjectNavigation.tsx";
@@ -23,6 +24,7 @@ import {
 } from "./platform.ts";
 import { connectSse } from "./sse.ts";
 import { createApiClient } from "./api.ts";
+import { useTheme } from "./theme.ts";
 import type {
   Attachment,
   BackendProbeTarget,
@@ -118,6 +120,7 @@ function bindingKey(binding?: WorkspaceBinding | null): string {
 }
 
 export function App() {
+  const { resolved: theme, toggleTheme } = useTheme();
   const desktopMode = isDesktopPlatform();
   const [token, setToken] = useState(() => (desktopMode ? "" : localStorage.getItem(tokenKey) ?? ""));
   const [tokenInput, setTokenInput] = useState(token);
@@ -1933,7 +1936,7 @@ export function App() {
             aria-label="项目导航"
             onClick={() => setNavOpen((prev) => !prev)}
           >
-            <span aria-hidden="true">☰</span>
+            <MenuIcon size={17} />
             <h1 className="pill-title">{state.workspace?.name}</h1>
           </button>
         </div>
@@ -1961,8 +1964,17 @@ export function App() {
             )}
           </button>
           <button type="button" className="pill-btn" onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "tasks" })}>任务</button>
+          <button
+            type="button"
+            className="pill-btn icon-btn"
+            aria-label="切换深浅主题"
+            title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+            onClick={toggleTheme}
+          >
+            {theme === "dark" ? <SunIcon size={17} /> : <MoonIcon size={17} />}
+          </button>
           <button type="button" className="pill-btn icon-btn" aria-label="应用设置" title="设置" onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "storage" })}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m9 3-1 3-3 1-2 3 2 2-1 3 2 3 3-1 2 3h3l1-3 3-1 2-3-2-2 1-3-2-3-3 1-2-3Z"/><circle cx="11.5" cy="11.5" r="3"/></svg>
+            <SettingsIcon size={17} />
           </button>
         </div>
       </header>
