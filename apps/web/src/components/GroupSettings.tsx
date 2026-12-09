@@ -70,6 +70,25 @@ export interface BackendCapabilityItem {
   }>;
 }
 
+export type ModelApiCredentialSource = "desktop-encrypted" | "runtime" | "env" | "none";
+
+export interface ModelApiCredentialView {
+  configured: boolean;
+  source: ModelApiCredentialSource;
+  maskedKey: string | null;
+  baseUrl: string | null;
+}
+
+export interface BackendProbeResultItem {
+  ok: boolean;
+  status: "ready" | "unconfigured" | "auth_error" | "error";
+  httpStatus?: number;
+  latencyMs: number;
+  modelsCount?: number;
+  sampleModels?: string[];
+  reason?: string;
+}
+
 interface Role {
   id: string;
   name: string;
@@ -419,7 +438,38 @@ export interface SpaceRecoveryState {
 
 const STRICT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const HEX64_HASH_RE = /^[a-f0-9]{64}$/;
-const DEFERRED_API_BACKENDS = new Set(["openai-api", "deepseek-api"]);
+
+function credentialSourceLabel(source: ModelApiCredentialSource): string {
+  switch (source) {
+    case "desktop-encrypted":
+      return "桌面端加密保存";
+    case "runtime":
+      return "本次会话";
+    case "env":
+      return "环境变量";
+    default:
+      return "未配置";
+  }
+}
+
+function probeStatusLabel(status: BackendProbeResultItem["status"]): string {
+  switch (status) {
+    case "ready":
+      return "可连接";
+    case "auth_error":
+      return "鉴权失败";
+    case "unconfigured":
+      return "未配置";
+    default:
+      return "连接失败";
+  }
+}
+
+function probeStatusTone(status: BackendProbeResultItem["status"]): string {
+  if (status === "ready") return "ok";
+  if (status === "unconfigured") return "muted";
+  return "err";
+}
 
 export function resolveSpaceRecoveryState(
   operations: readonly PersistedSpaceOperation[] | undefined,
@@ -534,6 +584,14 @@ export function GroupSettings({
   onAddRole,
   onUpdateRoleConfig,
   backendCapabilities,
+  modelCredentials,
+  credentialsBusy = false,
+  credentialsMessage = "",
+  probeResults,
+  probeBusy = false,
+  onSaveCredential,
+  onClearCredential,
+  onProbeBackends,
   onCreateTask,
   onCreateRound,
   onStartRun,
@@ -639,6 +697,20 @@ export function GroupSettings({
   onAddRole: (name: string, kind: string, agent: string, model?: string, effort?: string) => Promise<void>;
   onUpdateRoleConfig?: (roleId: string, config: { backend: string; provider?: string | null; model?: string | null; effort?: string | null }) => Promise<void>;
   backendCapabilities?: BackendCapabilityItem[];
+  modelCredentials?: Record<"openai-api" | "deepseek-api", ModelApiCredentialView> | null;
+  credentialsBusy?: boolean;
+  credentialsMessage?: string;
+  probeResults?: Record<string, BackendProbeResultItem>;
+  probeBusy?: boolean;
+  onSaveCredential?: (input: {
+    backend: "openai-api" | "deepseek-api";
+    apiKey?: string;
+    baseUrl?: string | null;
+  }) => Promise<boolean>;
+  onClearCredential?: (backend: "openai-api" | "deepseek-api") => Promise<void>;
+  onProbeBackends?: (
+    backend?: "all" | "codex-app-server" | "deepseek-harness" | "agy" | "openai-api" | "deepseek-api",
+  ) => Promise<void>;
   onCreateTask: (title: string, dependsOnTaskIds?: string[]) => Promise<void>;
   onCreateRound: (taskId: string, title: string) => Promise<void>;
   selectedTaskId: string;
@@ -776,8 +848,17 @@ export function GroupSettings({
   const [planPaths, setPlanPaths] = useState("");
   const [planAcceptance, setPlanAcceptance] = useState("");
   const [knText, setKnText] = useState("");
+  const [openAiKeyInput, setOpenAiKeyInput] = useState("");
+  const [openAiBaseUrlInput, setOpenAiBaseUrlInput] = useState("");
+  const [deepSeekKeyInput, setDeepSeekKeyInput] = useState("");
+  const [deepSeekBaseUrlInput, setDeepSeekBaseUrlInput] = useState("");
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const desktop = isDesktopPlatform();
+
+  useEffect(() => {
+    setOpenAiBaseUrlInput(modelCredentials?.["openai-api"]?.baseUrl ?? "");
+    setDeepSeekBaseUrlInput(modelCredentials?.["deepseek-api"]?.baseUrl ?? "");
+  }, [modelCredentials?.["openai-api"]?.baseUrl, modelCredentials?.["deepseek-api"]?.baseUrl]);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -821,7 +902,7 @@ export function GroupSettings({
           },
         ];
 
-  const selectableCapabilities = effectiveCapabilities.filter((cap) => !DEFERRED_API_BACKENDS.has(cap.id));
+  const selectableCapabilities = effectiveCapabilities;
 
   const resolveBackendOptions = (backendId: string, modelId?: string) => {
     const cap = effectiveCapabilities.find((b) => b.id === backendId);
@@ -1028,7 +1109,6 @@ export function GroupSettings({
                     const isEditing = editingRoleId === role.id;
                     const editOpts = resolveBackendOptions(editAgent, editModel);
                     const backendId = role.backend ?? role.agentConfig;
-                    const isDeferredApi = DEFERRED_API_BACKENDS.has(backendId);
                     const rt = memberRuntime?.members.find((m) => m.roleId === role.id) ?? null;
                     const rtLabel = memberRuntimeStatusLabel(rt);
                     const statusTone =
@@ -1105,7 +1185,6 @@ export function GroupSettings({
                             {backendId === "none" ? "未连接 Agent" : backendId}
                             {role.model ? ` · ${role.model}${role.effort ? ` / ${role.effort}` : ""}` : ""}
                           </span>
-                          {isDeferredApi && <span className="status-warn"> · API 已暂缓（只读）</span>}
                           {role.configValid === false && (
                             <span className="status-warn"> · 配置失效，待修正{role.configReason ? `（${role.configReason}）` : ""}</span>
                           )}
@@ -1139,7 +1218,11 @@ export function GroupSettings({
                               <option value="none">未连接 Agent</option>
                               {selectableCapabilities.map((cap) => (
                                 <option key={cap.id} value={cap.id} disabled={!cap.available}>
-                                  {cap.available ? cap.label : `${cap.label}（不可用）`}
+                                  {cap.available
+                                    ? cap.credentialConfigured === false
+                                      ? `${cap.label}（未配置 API Key）`
+                                      : cap.label
+                                    : `${cap.label}（不可用）`}
                                 </option>
                               ))}
                             </select>
@@ -1220,7 +1303,11 @@ export function GroupSettings({
                     <option value="none">未连接 Agent</option>
                     {selectableCapabilities.map((cap) => (
                       <option key={cap.id} value={cap.id} disabled={!cap.available}>
-                        {cap.available ? cap.label : `${cap.label}（不可用）`}
+                        {cap.available
+                          ? cap.credentialConfigured === false
+                            ? `${cap.label}（未配置 API Key）`
+                            : cap.label
+                          : `${cap.label}（不可用）`}
                       </option>
                     ))}
                   </select>
@@ -1349,6 +1436,172 @@ export function GroupSettings({
                 </div>
               </section>
 
+              <section className="soft-card" aria-label="model-credentials-and-probe">
+                <div className="row-between">
+                  <h3>模型凭据与后端探测</h3>
+                  {onProbeBackends && (
+                    <button
+                      type="button"
+                      className="btn btn-soft"
+                      aria-label="probe-all-backends"
+                      disabled={probeBusy}
+                      onClick={() => void onProbeBackends("all")}
+                    >
+                      {probeBusy ? "探测中…" : "一键探测全部后端"}
+                    </button>
+                  )}
+                </div>
+                {credentialsMessage && (
+                  <div className="status-box" role="status" data-testid="credentials-status-message">
+                    {credentialsMessage}
+                  </div>
+                )}
+                <div className="cred-list">
+                  {(
+                    [
+                      {
+                        id: "openai-api" as const,
+                        title: "OpenAI API",
+                        keyValue: openAiKeyInput,
+                        setKeyValue: setOpenAiKeyInput,
+                        baseUrlValue: openAiBaseUrlInput,
+                        setBaseUrlValue: setOpenAiBaseUrlInput,
+                        defaultUrlPlaceholder: "可选 Base URL（默认 https://api.openai.com/v1）",
+                      },
+                      {
+                        id: "deepseek-api" as const,
+                        title: "DeepSeek API",
+                        keyValue: deepSeekKeyInput,
+                        setKeyValue: setDeepSeekKeyInput,
+                        baseUrlValue: deepSeekBaseUrlInput,
+                        setBaseUrlValue: setDeepSeekBaseUrlInput,
+                        defaultUrlPlaceholder: "可选 Base URL（默认 https://api.deepseek.com）",
+                      },
+                    ]
+                  ).map((item) => {
+                    const cred = modelCredentials?.[item.id] ?? {
+                      configured: false,
+                      source: "none" as ModelApiCredentialSource,
+                      maskedKey: null,
+                      baseUrl: null,
+                    };
+                    const probe = probeResults?.[item.id];
+                    return (
+                      <div key={item.id} className="cred-item" data-testid={`credential-card-${item.id}`}>
+                        <div className="cred-head">
+                          <strong>{item.title}</strong>
+                          <div className="btn-row">
+                            <span className={`tag ${cred.configured ? "ok" : "muted"}`}>
+                              {cred.configured ? `已配置 (${cred.maskedKey ?? "***"})` : "未配置"}
+                            </span>
+                            <span className="tag info">{credentialSourceLabel(cred.source)}</span>
+                          </div>
+                        </div>
+                        <div className="cred-fields">
+                          <input
+                            type="password"
+                            autoComplete="off"
+                            className="ctrl"
+                            aria-label={`${item.id}-api-key`}
+                            disabled={credentialsBusy}
+                            value={item.keyValue}
+                            onChange={(e) => item.setKeyValue(e.target.value)}
+                            placeholder="输入 API Key（仅加密保存或用于当前会话，不回显明文）"
+                          />
+                          <input
+                            type="url"
+                            autoComplete="off"
+                            className="ctrl"
+                            aria-label={`${item.id}-base-url`}
+                            disabled={credentialsBusy}
+                            value={item.baseUrlValue}
+                            onChange={(e) => item.setBaseUrlValue(e.target.value)}
+                            placeholder={item.defaultUrlPlaceholder}
+                          />
+                        </div>
+                        <div className="btn-row">
+                          {onSaveCredential && (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              aria-label={`save-credential-${item.id}`}
+                              disabled={credentialsBusy || (!item.keyValue.trim() && item.baseUrlValue.trim() === (cred.baseUrl ?? ""))}
+                              onClick={() => {
+                                const trimmedKey = item.keyValue.trim();
+                                const trimmedUrl = item.baseUrlValue.trim();
+                                void onSaveCredential({
+                                  backend: item.id,
+                                  ...(trimmedKey ? { apiKey: trimmedKey } : {}),
+                                  baseUrl: trimmedUrl || null,
+                                }).then((ok) => {
+                                  if (ok) item.setKeyValue("");
+                                });
+                              }}
+                            >
+                              保存
+                            </button>
+                          )}
+                          {onClearCredential && (
+                            <button
+                              type="button"
+                              className="btn btn-soft"
+                              aria-label={`clear-credential-${item.id}`}
+                              disabled={credentialsBusy || !cred.configured}
+                              onClick={() => void onClearCredential(item.id)}
+                            >
+                              清除
+                            </button>
+                          )}
+                          {onProbeBackends && (
+                            <button
+                              type="button"
+                              className="btn btn-soft"
+                              aria-label={`probe-backend-${item.id}`}
+                              disabled={probeBusy}
+                              onClick={() => void onProbeBackends(item.id)}
+                            >
+                              测试连接
+                            </button>
+                          )}
+                        </div>
+                        {probe && (
+                          <div className="probe-result-line" data-testid={`probe-result-${item.id}`}>
+                            <span className={`tag ${probeStatusTone(probe.status)}`}>
+                              {probeStatusLabel(probe.status)}
+                            </span>
+                            <span className="meta">
+                              {probe.latencyMs}ms
+                              {typeof probe.modelsCount === "number" ? ` · 发现 ${probe.modelsCount} 个模型` : ""}
+                              {probe.reason ? ` · ${probe.reason}` : ""}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                {probeResults && Object.keys(probeResults).length > 0 && (
+                  <div className="probe-summary-list" data-testid="backend-probe-summary">
+                    <div className="meta">最近一次探测结果：</div>
+                    {effectiveCapabilities.map((cap) => {
+                      const res = probeResults[cap.id];
+                      if (!res) return null;
+                      return (
+                        <div key={cap.id} className="probe-result-line">
+                          <strong>{cap.label}</strong>
+                          <span className={`tag ${probeStatusTone(res.status)}`}>{probeStatusLabel(res.status)}</span>
+                          <span className="meta">
+                            {res.latencyMs}ms
+                            {typeof res.modelsCount === "number" ? ` · ${res.modelsCount} 个模型` : ""}
+                            {res.reason ? ` · ${res.reason}` : ""}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
               <details className="soft-card soft-fold">
                 <summary>高级：连接状态与底层会话</summary>
                 <div className="fold-body">
@@ -1362,7 +1615,7 @@ export function GroupSettings({
                     );
                   })()}
                   <div className="meta" data-testid="model-api-capability-status">
-                    OpenAI API / DeepSeek API：已暂缓接入（仅状态展示，不提供新成员入口且不发起调用）。
+                    OpenAI API：{modelCredentials?.["openai-api"]?.configured ? `已配置（${modelCredentials["openai-api"].maskedKey ?? "***"}）` : "未配置"} · DeepSeek API：{modelCredentials?.["deepseek-api"]?.configured ? `已配置（${modelCredentials["deepseek-api"].maskedKey ?? "***"}）` : "未配置"}
                   </div>
                   <h4>角色线程会话</h4>
                   <ul>

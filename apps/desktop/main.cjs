@@ -5,6 +5,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { DesktopServiceHost } = require("./service-host.cjs");
 const { DesktopStateStore, canonicalizePath, isValidExpectedRevision } = require("./state-store.cjs");
+const {
+  DesktopCredentialsStore,
+  validateCredentialSaveRequest,
+  validateCredentialClearRequest,
+} = require("./credentials-store.cjs");
 
 const ALLOWED_DIR_PURPOSES = new Set(["project", "backup", "restore"]);
 
@@ -143,7 +148,7 @@ function validateRecentRecordRequest(payload) {
 }
 
 function startDesktopApp() {
-  const { app, BrowserWindow, dialog, ipcMain } = require("electron");
+  const { app, BrowserWindow, dialog, ipcMain, safeStorage } = require("electron");
 
   const customDataRoot = process.env.PA_DESKTOP_DATA_ROOT ? path.resolve(process.env.PA_DESKTOP_DATA_ROOT) : null;
   if (customDataRoot) {
@@ -159,6 +164,8 @@ function startDesktopApp() {
 
   const dataRoot = customDataRoot || app.getPath("userData");
   const stateStore = new DesktopStateStore(dataRoot);
+  const credentialsStore = new DesktopCredentialsStore({ dataRoot, safeStorage });
+  const credOverrides = credentialsStore.resolveEnvOverrides();
   const serviceHost = new DesktopServiceHost({
     isPackaged: app.isPackaged,
     resourcesRoot: app.isPackaged ? process.resourcesPath : null,
@@ -171,6 +178,8 @@ function startDesktopApp() {
       : app.isPackaged
         ? undefined
         : path.resolve(__dirname, "..", "..", "dist"),
+    extraEnv: credOverrides.env,
+    redactedSecrets: credOverrides.secrets,
   });
 
   let mainWindow = null;
@@ -391,6 +400,24 @@ function startDesktopApp() {
 
     handleGuarded("desktop:state:status", async () => stateStore.getStatus());
 
+    handleGuarded("desktop:credentials:status", async () => credentialsStore.getStatus());
+
+    handleGuarded("desktop:credentials:save", async (payload) => {
+      const valid = validateCredentialSaveRequest(payload);
+      if (!valid.ok) return valid;
+      const result = credentialsStore.save(valid);
+      if (result.ok && valid.apiKey) {
+        serviceHost.addRedactedSecret(valid.apiKey);
+      }
+      return result;
+    });
+
+    handleGuarded("desktop:credentials:clear", async (payload) => {
+      const valid = validateCredentialClearRequest(payload);
+      if (!valid.ok) return valid;
+      return credentialsStore.clear(valid.backend);
+    });
+
     handleGuarded("desktop:pickDirectory", async (payload) => {
       const valid = validatePickDirectoryRequest(payload);
       if (!valid.ok) return valid;
@@ -571,4 +598,6 @@ module.exports = {
   validateDraftWriteRequest,
   validateDraftScope,
   validateRecentRecordRequest,
+  validateCredentialSaveRequest,
+  validateCredentialClearRequest,
 };

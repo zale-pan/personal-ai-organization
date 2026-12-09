@@ -72,6 +72,23 @@ export interface DesktopStateStatus {
   filePath?: string;
 }
 
+export type ModelApiCredentialBackend = "openai-api" | "deepseek-api";
+
+export interface DesktopCredentialEntryStatus {
+  configured: boolean;
+  maskedKey: string | null;
+  baseUrl: string | null;
+  updatedAt: string | null;
+}
+
+export interface DesktopCredentialsStatusResult {
+  ok: boolean;
+  encryptionAvailable?: boolean;
+  code?: string;
+  message?: string;
+  credentials?: Record<ModelApiCredentialBackend, DesktopCredentialEntryStatus>;
+}
+
 export interface DesktopBridge {
   bootstrap: () => Promise<DesktopBootstrapInfo | { ok: false; code?: string; message?: string }>;
   pickDirectory: (purpose: "project" | "backup" | "restore") => Promise<DirectoryPickResult>;
@@ -104,6 +121,15 @@ export interface DesktopBridge {
   };
   state?: {
     getStatus: () => Promise<DesktopStateStatus>;
+  };
+  credentials?: {
+    status: () => Promise<DesktopCredentialsStatusResult>;
+    save: (params: {
+      backend: ModelApiCredentialBackend;
+      apiKey?: string;
+      baseUrl?: string | null;
+    }) => Promise<DesktopCredentialsStatusResult>;
+    clear: (params: { backend: ModelApiCredentialBackend }) => Promise<DesktopCredentialsStatusResult>;
   };
 }
 
@@ -184,6 +210,33 @@ export async function recordDesktopRecentProject(input: {
   } catch {
     // non-fatal metadata write
   }
+}
+
+export async function getDesktopCredentialsStatus(): Promise<DesktopCredentialsStatusResult> {
+  if (!isDesktopPlatform() || !window.desktopAPI?.credentials) {
+    return { ok: false, code: "DESKTOP_UNAVAILABLE", message: "当前为 Web 浏览器模式" };
+  }
+  return await window.desktopAPI.credentials.status();
+}
+
+export async function saveDesktopCredential(params: {
+  backend: ModelApiCredentialBackend;
+  apiKey?: string;
+  baseUrl?: string | null;
+}): Promise<DesktopCredentialsStatusResult> {
+  if (!isDesktopPlatform() || !window.desktopAPI?.credentials) {
+    return { ok: false, code: "DESKTOP_UNAVAILABLE", message: "当前为 Web 浏览器模式，凭据仅在当前服务会话生效。" };
+  }
+  return await window.desktopAPI.credentials.save(params);
+}
+
+export async function clearDesktopCredential(
+  backend: ModelApiCredentialBackend,
+): Promise<DesktopCredentialsStatusResult> {
+  if (!isDesktopPlatform() || !window.desktopAPI?.credentials) {
+    return { ok: false, code: "DESKTOP_UNAVAILABLE", message: "当前为 Web 浏览器模式" };
+  }
+  return await window.desktopAPI.credentials.clear({ backend });
 }
 
 function webDraftStorageKey(workspaceRoot: string, projectId: string, viewer: string): string | null {

@@ -11,11 +11,14 @@ import {
 import type { LoadedRoundSummary, TaskFlowGraph } from "./components/TaskFlow.tsx";
 import {
   bootstrapDesktop,
+  clearDesktopCredential,
+  getDesktopCredentialsStatus,
   installDesktopDraftFlushBridge,
   isDesktopPlatform,
   listDesktopRecentProjects,
   pickNativeDirectory,
   recordDesktopRecentProject,
+  saveDesktopCredential,
   type RecentProjectItem,
 } from "./platform.ts";
 import { connectSse } from "./sse.ts";
@@ -27,6 +30,7 @@ import {
   type AgentRequestSummary,
   type AgentSessionSummary,
   type BackendCapabilityItem,
+  type BackendProbeResultItem,
   type BackupRestoreLocator,
   type CandidateSummary,
   type CodexStatusSummary,
@@ -34,6 +38,7 @@ import {
   type DiscussionSummary,
   type KnowledgeSummary,
   type MemberRuntimeSnapshotSummary,
+  type ModelApiCredentialView,
   type PersistedSpaceOperation,
   type QueueJob,
   type SettingsTabId,
@@ -254,6 +259,13 @@ export function App() {
   const [spaceBusy, setSpaceBusy] = useState(false);
   const [selectedRecoveryOpId, setSelectedRecoveryOpId] = useState("");
   const [backendCapabilities, setBackendCapabilities] = useState<BackendCapabilityItem[]>([]);
+  const [modelCredentials, setModelCredentials] = useState<
+    Record<"openai-api" | "deepseek-api", ModelApiCredentialView> | null
+  >(null);
+  const [credentialsBusy, setCredentialsBusy] = useState(false);
+  const [credentialsMessage, setCredentialsMessage] = useState("");
+  const [probeResults, setProbeResults] = useState<Record<string, BackendProbeResultItem>>({});
+  const [probeBusy, setProbeBusy] = useState(false);
   const loadSeq = useRef(0);
   const loadInFlightRef = useRef(false);
   const loadPendingRef = useRef(false);
@@ -568,17 +580,171 @@ export function App() {
     };
   }, [token]);
 
+  const refreshCapabilitiesAndCredentials = useCallback(async (activeToken = tokenRef.current) => {
+    if (!activeToken) return;
+    const [capRes, credRes, desktopRes] = await Promise.all([
+      fetch("/api/backends/capabilities", { headers: { "x-pa-token": activeToken } })
+        .then((r) => (r.ok ? (r.json() as Promise<{ backends?: BackendCapabilityItem[] }>) : null))
+        .catch(() => null),
+      fetch("/api/backends/credentials", { headers: { "x-pa-token": activeToken } })
+        .then((r) =>
+          r.ok
+            ? (r.json() as Promise<{
+                credentials?: Record<
+                  "openai-api" | "deepseek-api",
+                  { configured: boolean; source: "runtime" | "env" | "none"; maskedKey: string | null; baseUrl: string | null }
+                >;
+              }>)
+            : null,
+        )
+        .catch(() => null),
+      desktopMode ? getDesktopCredentialsStatus().catch(() => null) : Promise.resolve(null),
+    ]);
+    if (capRes?.backends) {
+      setBackendCapabilities(capRes.backends);
+    }
+    if (credRes?.credentials) {
+      const merged = {} as Record<"openai-api" | "deepseek-api", ModelApiCredentialView>;
+      for (const id of ["openai-api", "deepseek-api"] as const) {
+        const srv = credRes.credentials[id];
+        const desk = desktopRes?.ok ? desktopRes.credentials?.[id] : undefined;
+        const source =
+          srv.configured && desk?.configured
+            ? "desktop-encrypted"
+            : srv.source;
+        merged[id] = {
+          configured: srv.configured,
+          source,
+          maskedKey: srv.maskedKey,
+          baseUrl: srv.baseUrl,
+        };
+      }
+      setModelCredentials(merged);
+    }
+  }, [desktopMode]);
+
   useEffect(() => {
     if (!token || !state?.bound) return;
-    let active = true;
-    void fetch("/api/backends/capabilities", { headers: { "x-pa-token": token } })
-      .then((res) => (res.ok ? (res.json() as Promise<{ backends?: BackendCapabilityItem[] }>) : null))
-      .then((payload) => {
-        if (active && payload?.backends) setBackendCapabilities(payload.backends);
-      })
-      .catch(() => undefined);
-    return () => { active = false; };
-  }, [token, settings, state?.workspaceBinding?.projectId]);
+    void refreshCapabilitiesAndCredentials(token);
+  }, [token, settings, state?.workspaceBinding?.projectId, refreshCapabilitiesAndCredentials]);
+
+  const saveCredentialAction = async (input: {
+    backend: "openai-api" | "deepseek-api";
+    apiKey?: string;
+    baseUrl?: string | null;
+  }): Promise<boolean> => {
+    if (!token) return false;
+    setCredentialsBusy(true);
+    setCredentialsMessage("");
+    try {
+      let desktopNotice = "";
+      if (desktopMode) {
+        const deskRes = await saveDesktopCredential(input);
+        if (!deskRes.ok) {
+          desktopNotice = deskRes.message
+            ? `（未能持久化到桌面加密存储：${deskRes.message}；已仅应用到本次会话）`
+            : "（未能持久化到桌面加密存储，已仅应用到本次会话）";
+        }
+      }
+      const res = await fetch("/api/backends/credentials", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-pa-token": token,
+        },
+        body: JSON.stringify(input),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        backends?: BackendCapabilityItem[];
+      };
+      if (!res.ok) {
+        setCredentialsMessage(`保存失败：${payload.error ?? `HTTP ${res.status}`}`);
+        return false;
+      }
+      if (payload.backends) {
+        setBackendCapabilities(payload.backends);
+      }
+      await refreshCapabilitiesAndCredentials(token);
+      setCredentialsMessage(
+        `${input.backend === "openai-api" ? "OpenAI API" : "DeepSeek API"} 凭据已更新并立即生效${desktopNotice}`,
+      );
+      return true;
+    } catch (err) {
+      setCredentialsMessage(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    } finally {
+      setCredentialsBusy(false);
+    }
+  };
+
+  const clearCredentialAction = async (backend: "openai-api" | "deepseek-api"): Promise<void> => {
+    if (!token) return;
+    setCredentialsBusy(true);
+    setCredentialsMessage("");
+    try {
+      if (desktopMode) {
+        await clearDesktopCredential(backend).catch(() => undefined);
+      }
+      const res = await fetch(`/api/backends/credentials/${encodeURIComponent(backend)}`, {
+        method: "DELETE",
+        headers: { "x-pa-token": token },
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        backends?: BackendCapabilityItem[];
+      };
+      if (!res.ok) {
+        setCredentialsMessage(`清除失败：${payload.error ?? `HTTP ${res.status}`}`);
+        return;
+      }
+      if (payload.backends) {
+        setBackendCapabilities(payload.backends);
+      }
+      await refreshCapabilitiesAndCredentials(token);
+      setCredentialsMessage(`${backend === "openai-api" ? "OpenAI API" : "DeepSeek API"} 已清除`);
+    } catch (err) {
+      setCredentialsMessage(`清除失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCredentialsBusy(false);
+    }
+  };
+
+  const probeBackendsAction = async (
+    backend: "all" | "codex-app-server" | "deepseek-harness" | "agy" | "openai-api" | "deepseek-api" = "all",
+  ): Promise<void> => {
+    if (!token) return;
+    setProbeBusy(true);
+    try {
+      const res = await fetch("/api/backends/probe", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-pa-token": token,
+        },
+        body: JSON.stringify({ backend }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        results?: Record<string, BackendProbeResultItem>;
+        backends?: BackendCapabilityItem[];
+      };
+      if (!res.ok) {
+        setCredentialsMessage(`探测失败：${payload.error ?? `HTTP ${res.status}`}`);
+        return;
+      }
+      if (payload.results) {
+        setProbeResults((prev) => ({ ...prev, ...payload.results }));
+      }
+      if (payload.backends) {
+        setBackendCapabilities(payload.backends);
+      }
+    } catch (err) {
+      setCredentialsMessage(`探测失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setProbeBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!token || sseConnected || !state?.workspaceBinding) return;
@@ -2143,6 +2309,14 @@ export function App() {
           onAddRole={addRole}
           onUpdateRoleConfig={updateRoleConfig}
           backendCapabilities={backendCapabilities}
+          modelCredentials={modelCredentials}
+          credentialsBusy={credentialsBusy}
+          credentialsMessage={credentialsMessage}
+          probeResults={probeResults}
+          probeBusy={probeBusy}
+          onSaveCredential={saveCredentialAction}
+          onClearCredential={clearCredentialAction}
+          onProbeBackends={probeBackendsAction}
           onCreateTask={createTask}
           onCreateRound={createRound}
           onStartRun={startRun}

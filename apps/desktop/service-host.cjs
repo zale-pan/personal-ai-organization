@@ -71,6 +71,11 @@ class DesktopServiceHost {
     this.webDistDir = options.webDistDir ? path.resolve(options.webDistDir) : null;
     this.projectRoot = options.projectRoot ? path.resolve(options.projectRoot) : null;
     this.extraEnv = options.extraEnv || {};
+    this.redactedSecrets = new Set(
+      Array.isArray(options.redactedSecrets)
+        ? options.redactedSecrets.filter((s) => typeof s === "string" && s.length > 0)
+        : [],
+    );
     this.startupTimeoutMs = options.startupTimeoutMs ?? 20_000;
     this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? 10_000;
 
@@ -84,6 +89,20 @@ class DesktopServiceHost {
     this.stderrTail = [];
     this.pendingRequests = new Map();
     this.stopPromise = null;
+  }
+
+  addRedactedSecret(secret) {
+    if (typeof secret === "string" && secret.trim()) {
+      this.redactedSecrets.add(secret.trim());
+    }
+  }
+
+  redactText(raw) {
+    let text = String(raw ?? "").replaceAll(this.sessionToken, "[REDACTED]");
+    for (const secret of this.redactedSecrets) {
+      text = text.replaceAll(secret, "[REDACTED]");
+    }
+    return text.replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]");
   }
 
   resolveRuntimePaths() {
@@ -177,7 +196,7 @@ class DesktopServiceHost {
     this.childPid = child.pid ?? null;
 
     child.stderr?.on("data", (chunk) => {
-      const text = chunk.toString("utf8").replaceAll(this.sessionToken, "[REDACTED]");
+      const text = this.redactText(chunk.toString("utf8"));
       for (const line of text.split(/\r?\n/)) {
         if (line.trim()) {
           this.stderrTail.push(line);

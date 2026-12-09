@@ -124,6 +124,10 @@ export class RunQueue {
     this.onStage = options?.onStage;
   }
 
+  registerBackend(backend: Backend): void {
+    this.backends.set(`${backend.id}\0${backend.version}`, backend);
+  }
+
   private withTx<T>(fn: () => T): T {
     const db = this.workspace.db as WorkspaceStore["db"] & { isTransaction?: boolean };
     const nested = Boolean(db.isTransaction);

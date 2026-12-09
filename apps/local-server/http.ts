@@ -42,8 +42,17 @@ import {
   MODEL_API_BACKEND_VERSION,
   ModelApiBackend,
   type ModelApiBackendOptions,
+  resolveModelApiBaseUrl,
   resolveModelApiKey,
 } from "../../packages/execution/model-api-backend.ts";
+import {
+  discoverCodexExecutableOnPath,
+  maskApiKey,
+  probeModelApiBackend,
+  validateBaseUrl,
+  type ModelApiProbeResult,
+} from "../../packages/execution/backend-probe.ts";
+import type { ModelApiBackendId } from "../../packages/execution/model-api-codecs.ts";
 import {
   computeMemberConfigFingerprint,
   DEEPSEEK_API_BACKEND_ID,
@@ -469,6 +478,198 @@ function ensureDeepSeekApi(host: WorkspaceHost): ModelApiBackend | null {
     backendId: DEEPSEEK_API_BACKEND_ID,
   });
   return host.deepSeekApi;
+}
+
+interface ModelApiCredentialSummary {
+  configured: boolean;
+  source: "runtime" | "env" | "none";
+  maskedKey: string | null;
+  baseUrl: string | null;
+}
+
+function getModelApiCredentialSummary(
+  host: WorkspaceHost,
+  backendId: ModelApiBackendId,
+): ModelApiCredentialSummary {
+  const cfg = backendId === OPENAI_API_BACKEND_ID ? host.openAiApiConfig : host.deepSeekApiConfig;
+  const runtimeKey = typeof cfg?.apiKey === "string" && cfg.apiKey.trim() ? cfg.apiKey.trim() : null;
+  const env = cfg?.env ?? process.env;
+  const envName = backendId === OPENAI_API_BACKEND_ID ? "OPENAI_API_KEY" : "DEEPSEEK_API_KEY";
+  const envVal = typeof env[envName] === "string" && env[envName]!.trim() ? env[envName]!.trim() : null;
+  const baseUrl = resolveModelApiBaseUrl(backendId, cfg ?? undefined);
+
+  if (runtimeKey) {
+    return {
+      configured: true,
+      source: "runtime",
+      maskedKey: maskApiKey(runtimeKey),
+      baseUrl,
+    };
+  }
+  if (envVal) {
+    return {
+      configured: true,
+      source: "env",
+      maskedKey: maskApiKey(envVal),
+      baseUrl,
+    };
+  }
+  return {
+    configured: false,
+    source: "none",
+    maskedKey: null,
+    baseUrl,
+  };
+}
+
+function getHostModelApiCredentials(host: WorkspaceHost): Record<ModelApiBackendId, ModelApiCredentialSummary> {
+  return {
+    "openai-api": getModelApiCredentialSummary(host, OPENAI_API_BACKEND_ID),
+    "deepseek-api": getModelApiCredentialSummary(host, DEEPSEEK_API_BACKEND_ID),
+  };
+}
+
+function refreshModelApiBackend(host: WorkspaceHost, backendId: ModelApiBackendId): void {
+  if (backendId === OPENAI_API_BACKEND_ID) {
+    host.openAiApi = null;
+  } else {
+    host.deepSeekApi = null;
+  }
+  if (!host.store) return;
+  const nextBackend = backendId === OPENAI_API_BACKEND_ID ? ensureOpenAiApi(host) : ensureDeepSeekApi(host);
+  if (!nextBackend) return;
+  if (host.queue && host.queue.workspace === host.store) {
+    host.queue.registerBackend(nextBackend);
+  }
+  if (host.developmentLoop && host.developmentLoop.store === host.store) {
+    if (backendId === OPENAI_API_BACKEND_ID) {
+      host.developmentLoop.openAiApiBackend = nextBackend;
+    } else {
+      host.developmentLoop.deepSeekApiBackend = nextBackend;
+    }
+  }
+}
+
+async function probeSingleBackend(
+  host: WorkspaceHost,
+  backendId: "codex-app-server" | "deepseek-harness" | "agy" | "openai-api" | "deepseek-api",
+): Promise<ModelApiProbeResult> {
+  const startedAt = Date.now();
+  if (backendId === OPENAI_API_BACKEND_ID || backendId === DEEPSEEK_API_BACKEND_ID) {
+    const cfg = backendId === OPENAI_API_BACKEND_ID ? host.openAiApiConfig : host.deepSeekApiConfig;
+    const apiKey = resolveModelApiKey(backendId, cfg ?? undefined);
+    const baseUrl = resolveModelApiBaseUrl(backendId, cfg ?? undefined);
+    return await probeModelApiBackend({
+      backendId,
+      apiKey,
+      baseUrl,
+      fetchImpl: cfg?.fetchImpl,
+    });
+  }
+  if (backendId === DSH_BACKEND_ID) {
+    const dshStatus = host.store ? ensureDsh(host).getStatus() : new DshBackend(host.dshConfig).getStatus();
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    return {
+      ok: dshStatus.available,
+      status: dshStatus.available ? "ready" : "unconfigured",
+      latencyMs,
+      ...(dshStatus.available ? { modelsCount: 1, sampleModels: ["deepseek-v4-flash"] } : {}),
+      ...(dshStatus.available ? {} : { reason: dshStatus.reason ?? "DeepSeek Harness 不可用" }),
+    };
+  }
+  if (backendId === AGY_BACKEND_ID) {
+    try {
+      const agyStatus = await ensureAgy(host).check(true);
+      const latencyMs = Math.max(0, Date.now() - startedAt);
+      const modelIds = (agyStatus.models ?? []).map((m) => m.id);
+      return {
+        ok: agyStatus.available,
+        status: agyStatus.available ? "ready" : "unconfigured",
+        latencyMs,
+        ...(agyStatus.available ? { modelsCount: modelIds.length, sampleModels: modelIds.slice(0, 8) } : {}),
+        ...(agyStatus.available ? {} : { reason: agyStatus.reason ?? "AGY CLI 不可用" }),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        status: "error",
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        reason: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+  // codex-app-server
+  if (host.store && host.store.workspaceMode !== "restored-read-only") {
+    let codex = ensureCodex(host);
+    if (!codex && host.codexConfig === undefined && !process.env.PA_CODEX_EXECUTABLE) {
+      const discovered = await discoverCodexExecutableOnPath();
+      if (!discovered) {
+        return {
+          ok: false,
+          status: "unconfigured",
+          latencyMs: Math.max(0, Date.now() - startedAt),
+          reason: "未配置 Codex CLI，且未在 PATH 中发现 codex",
+        };
+      }
+      if (!discovered.version) {
+        return {
+          ok: false,
+          status: "error",
+          latencyMs: Math.max(0, Date.now() - startedAt),
+          reason: `发现 Codex CLI（${discovered.executable}），但无法读取版本号`,
+        };
+      }
+      host.codex = createCodexBackend(host.store, {
+        executable: discovered.executable,
+        expectedVersion: discovered.version,
+        model: process.env.PA_CODEX_MODEL?.trim() || "gpt-5.3-codex",
+      });
+      codex = host.codex;
+    }
+    if (!codex) {
+      return {
+        ok: false,
+        status: "unconfigured",
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        reason: "Codex 后端未配置",
+      };
+    }
+    const st = await codex.check();
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    const modelIds = (st.discoveredModels ?? []).map((m) => m.id);
+    return {
+      ok: st.status === "ready",
+      status: st.status === "auth_required" ? "auth_error" : st.status,
+      latencyMs,
+      ...(st.status === "ready" ? { modelsCount: modelIds.length, sampleModels: modelIds.slice(0, 8) } : {}),
+      ...(st.reason ? { reason: st.reason } : {}),
+    };
+  }
+  const cfg = host.codexConfig ?? resolveCodexConfigFromEnv();
+  if (!cfg) {
+    const discovered = host.codexConfig === undefined ? await discoverCodexExecutableOnPath() : null;
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    if (discovered) {
+      return {
+        ok: false,
+        status: "error",
+        latencyMs,
+        reason: `已在 PATH 中发现 Codex CLI（${discovered.executable}${discovered.version ? ` v${discovered.version}` : ""}），绑定可写工作区后可完成连接校验`,
+      };
+    }
+    return {
+      ok: false,
+      status: "unconfigured",
+      latencyMs,
+      reason: "未配置 Codex CLI",
+    };
+  }
+  return {
+    ok: false,
+    status: "error",
+    latencyMs: Math.max(0, Date.now() - startedAt),
+    reason: host.store?.workspaceMode === "restored-read-only" ? "只读恢复副本不支持 Codex 探测" : "请先绑定工作区后再探测 Codex",
+  };
 }
 
 function hostCapabilities(host: WorkspaceHost) {
@@ -1383,6 +1584,9 @@ async function handleDevelopmentPost(
 }
 
 function deriveCodexStatus(host: WorkspaceHost): CodexStatus {
+  if (!host.store) {
+    return unconfiguredCodexStatus();
+  }
   const codex = ensureCodex(host);
   if (!codex) {
     return unconfiguredCodexStatus();
@@ -2115,6 +2319,19 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, 200, { backends: hostCapabilities(host) });
         return;
       }
+      if (request.method === "GET" && url.pathname === "/api/backends/credentials") {
+        if (request.headers.origin !== undefined && !sameOrigin(request, options)) {
+          json(response, 403, { error: "origin rejected", code: "FORBIDDEN" });
+          return;
+        }
+        const localPort = request.socket?.localPort;
+        if (!options.origin && localPort && request.headers.host && request.headers.host !== `127.0.0.1:${localPort}`) {
+          json(response, 403, { error: "host rejected", code: "FORBIDDEN" });
+          return;
+        }
+        json(response, 200, { credentials: getHostModelApiCredentials(host) });
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/state") {
         if (!host.store) {
           json(response, 200, {
@@ -2461,6 +2678,35 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         });
         return;
       }
+      const deleteCredMatch = url.pathname.match(/^\/api\/backends\/credentials\/([^/]+)$/);
+      if (request.method === "DELETE" && deleteCredMatch) {
+        if (!sameOrigin(request, options)) {
+          json(response, 403, { error: "origin rejected", code: "FORBIDDEN" });
+          return;
+        }
+        const targetBackend = decodePathParam(deleteCredMatch[1], "backend");
+        if (targetBackend !== OPENAI_API_BACKEND_ID && targetBackend !== DEEPSEEK_API_BACKEND_ID) {
+          json(response, 400, { error: `unsupported credential backend '${targetBackend}'`, code: "INVALID_INPUT" });
+          return;
+        }
+        if (targetBackend === OPENAI_API_BACKEND_ID) {
+          const prev = { ...(host.openAiApiConfig ?? {}) };
+          delete prev.apiKey;
+          delete prev.baseUrl;
+          host.openAiApiConfig = prev;
+        } else {
+          const prev = { ...(host.deepSeekApiConfig ?? {}) };
+          delete prev.apiKey;
+          delete prev.baseUrl;
+          host.deepSeekApiConfig = prev;
+        }
+        refreshModelApiBackend(host, targetBackend);
+        json(response, 200, {
+          credentials: getHostModelApiCredentials(host),
+          backends: hostCapabilities(host),
+        });
+        return;
+      }
       if (request.method !== "POST") { json(response, 405, { error: "read-only" }); return; }
       if (
         !url.pathname.startsWith("/api/collaboration") &&
@@ -2471,6 +2717,100 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       const data = await body(request);
+      if (url.pathname === "/api/backends/credentials") {
+        const rawBackend = typeof data.backend === "string" ? data.backend.trim() : "";
+        if (rawBackend !== OPENAI_API_BACKEND_ID && rawBackend !== DEEPSEEK_API_BACKEND_ID) {
+          json(response, 400, { error: "backend must be 'openai-api' or 'deepseek-api'", code: "INVALID_INPUT" });
+          return;
+        }
+        const hasApiKey = "apiKey" in data && data.apiKey !== undefined;
+        const hasBaseUrl = "baseUrl" in data && data.baseUrl !== undefined;
+        if (!hasApiKey && !hasBaseUrl) {
+          json(response, 400, { error: "apiKey or baseUrl must be provided", code: "INVALID_INPUT" });
+          return;
+        }
+        let nextApiKey: string | undefined;
+        if (hasApiKey) {
+          if (typeof data.apiKey !== "string") {
+            json(response, 400, { error: "apiKey must be a string", code: "INVALID_INPUT" });
+            return;
+          }
+          const trimmedKey = data.apiKey.trim();
+          if (!trimmedKey && !hasBaseUrl) {
+            json(response, 400, { error: "apiKey cannot be empty", code: "INVALID_INPUT" });
+            return;
+          }
+          if (trimmedKey) {
+            nextApiKey = trimmedKey;
+          }
+        }
+        let validatedBaseUrl: string | null | undefined;
+        if (hasBaseUrl) {
+          const check = validateBaseUrl(data.baseUrl as string | null | undefined);
+          if (!check.ok) {
+            json(response, 400, { error: check.reason ?? "invalid baseUrl", code: "INVALID_INPUT" });
+            return;
+          }
+          validatedBaseUrl = check.value;
+        }
+        const existingCfg =
+          rawBackend === OPENAI_API_BACKEND_ID
+            ? { ...(host.openAiApiConfig ?? {}) }
+            : { ...(host.deepSeekApiConfig ?? {}) };
+        if (nextApiKey !== undefined) {
+          existingCfg.apiKey = nextApiKey;
+        }
+        if (hasBaseUrl) {
+          if (validatedBaseUrl === null) {
+            delete existingCfg.baseUrl;
+          } else {
+            existingCfg.baseUrl = validatedBaseUrl;
+          }
+        }
+        if (rawBackend === OPENAI_API_BACKEND_ID) {
+          host.openAiApiConfig = existingCfg;
+        } else {
+          host.deepSeekApiConfig = existingCfg;
+        }
+        refreshModelApiBackend(host, rawBackend);
+        json(response, 200, {
+          credentials: getHostModelApiCredentials(host),
+          backends: hostCapabilities(host),
+        });
+        return;
+      }
+      if (url.pathname === "/api/backends/probe") {
+        const rawTarget = data.backend === undefined ? "all" : typeof data.backend === "string" ? data.backend.trim() : "";
+        const allTargets = [
+          CODEX_BACKEND_ID,
+          DSH_BACKEND_ID,
+          AGY_BACKEND_ID,
+          OPENAI_API_BACKEND_ID,
+          DEEPSEEK_API_BACKEND_ID,
+        ] as const;
+        type ProbeTarget = (typeof allTargets)[number];
+        let targets: readonly ProbeTarget[];
+        if (rawTarget === "all") {
+          targets = allTargets;
+        } else if ((allTargets as readonly string[]).includes(rawTarget)) {
+          targets = [rawTarget as ProbeTarget];
+        } else {
+          json(response, 400, { error: `unsupported probe backend '${rawTarget}'`, code: "INVALID_INPUT" });
+          return;
+        }
+        const entries = await Promise.all(
+          targets.map(async (id) => [id, await probeSingleBackend(host, id)] as const),
+        );
+        const results: Record<string, ModelApiProbeResult> = {};
+        for (const [id, result] of entries) {
+          results[id] = result;
+        }
+        json(response, 200, {
+          results,
+          backends: hostCapabilities(host),
+        });
+        return;
+      }
       const runtimeState = getHostRuntime(host);
       if (url.pathname === "/api/workspace") {
         if (runtimeState.busyOperation) {
