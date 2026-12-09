@@ -1,17 +1,14 @@
-import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { extname, join, normalize, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, normalize, resolve } from "node:path";
 import {
   buildProjection,
-  clearObservedSummaryFailure,
-  isRoundVisibleToViewer,
-  persistObservedSummaryFailure,
   readSummaryLocatorMetadata,
   type ObservedSummaryFailure,
 } from "../../packages/graph/projection.ts";
 import { CollaborationStore, validateAllowedJsonBody } from "../../packages/collaboration/collaboration-store.ts";
-import { CollaborationError, type CollaborationOptions } from "../../packages/collaboration/contracts.ts";
+import { CollaborationError } from "../../packages/collaboration/contracts.ts";
 import { DevelopmentLoopController } from "../../packages/collaboration/development-loop.ts";
 import { draftRound, draftTask } from "../../packages/collaboration/drafts.ts";
 import { CollaborationOrchestrator } from "../../packages/collaboration/orchestrator.ts";
@@ -24,39 +21,15 @@ import {
   rebuildMemberSession,
   type BackendProbeResult,
 } from "../../packages/collaboration/member-sessions.ts";
+import { AGY_BACKEND_ID } from "../../packages/execution/agy-backend.ts";
+import { createDshQueueBackend, DSH_BACKEND_ID } from "../../packages/execution/dsh-backend.ts";
 import {
-  AGY_BACKEND_ID,
-  AgyBackend,
-  type AgyBackendOptions,
-  type AgyStatus,
-} from "../../packages/execution/agy-backend.ts";
-import {
-  createDshQueueBackend,
-  DSH_BACKEND_ID,
-  DshBackend,
-  type DshBackendOptions,
-} from "../../packages/execution/dsh-backend.ts";
-import {
-  DEFAULT_MODEL_API_MAX_COST_USD,
-  DEFAULT_MODEL_API_MAX_REQUESTS,
   MODEL_API_BACKEND_VERSION,
-  ModelApiBackend,
-  type ModelApiBackendOptions,
-  resolveModelApiBaseUrl,
   resolveModelApiKey,
 } from "../../packages/execution/model-api-backend.ts";
 import {
-  discoverCodexExecutableOnPath,
-  maskApiKey,
-  probeModelApiBackend,
-  validateBaseUrl,
-  type ModelApiProbeResult,
-} from "../../packages/execution/backend-probe.ts";
-import type { ModelApiBackendId } from "../../packages/execution/model-api-codecs.ts";
-import {
   computeMemberConfigFingerprint,
   DEEPSEEK_API_BACKEND_ID,
-  getBackendCapabilities,
   isRoleBackendConfigValid,
   OPENAI_API_BACKEND_ID,
   validateRoleBackendConfig,
@@ -72,39 +45,14 @@ import {
   normalizeContextCursorQuery,
 } from "../../packages/memory/context.ts";
 import { postMessage } from "../../packages/memory/messages.ts";
-import { ResourceError, readAllStoredResources, type ResourceErrorCode } from "../../packages/memory/resource-store.ts";
-import {
-  RoundSummaryError,
-  RoundSummaryStore,
-  type RoundSummaryErrorCode,
-} from "../../packages/memory/round-summary.ts";
-import { inspectStorage, previewCleanup } from "../../packages/memory/storage-preview.ts";
-import {
-  SpaceManager,
-  SpaceManagerError,
-  type LifecycleProvider,
-  type SpaceManagerErrorCode,
-} from "../../packages/memory/space-manager.ts";
-import {
-  createBackup,
-  recoverBackup,
-  verifyBackup,
-  WorkspaceBackupError,
-  type WorkspaceBackupErrorCode,
-} from "../../packages/memory/workspace-backup.ts";
-import {
-  recoverRestore,
-  restoreBackup,
-  WorkspaceRestoreError,
-  type WorkspaceRestoreErrorCode,
-} from "../../packages/memory/workspace-restore.ts";
-import { ReadOnlyRestoreError, WorkspaceStore, type WorkspaceMode } from "../../packages/workspace/project-store.ts";
+import { readAllStoredResources } from "../../packages/memory/resource-store.ts";
+import { SpaceManager, type LifecycleProvider } from "../../packages/memory/space-manager.ts";
+import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import {
   createCandidate,
   getCandidate,
   WorkspaceError,
   type CandidateRequest,
-  type WorkspaceErrorCode,
 } from "../../packages/workspace/candidates.ts";
 import { buildCandidateDiffPreview } from "../../packages/workspace/candidate-diff.ts";
 import {
@@ -116,62 +64,51 @@ import {
 } from "../../packages/workspace/write-lease.ts";
 import { RunStore } from "../../packages/execution/run-store.ts";
 import { LocalRunner } from "../../packages/execution/local-runner.ts";
-import { QueueError, RunQueue, createLocalDiagnosticBackend, type QueueErrorCode } from "../../packages/execution/run-queue.ts";
-import {
-  createCodexBackend,
-  resolveCodexConfigFromEnv,
-  type CodexBackend,
-  type CodexBackendOptions,
-  type CodexStatus,
-} from "../../packages/execution/codex-backend.ts";
-import { CODEX_BACKEND_ID, CODEX_BACKEND_VERSION, type CodexApprovalDecision } from "../../packages/execution/codex-protocol.ts";
+import { QueueError, RunQueue, createLocalDiagnosticBackend } from "../../packages/execution/run-queue.ts";
+import { CODEX_BACKEND_ID } from "../../packages/execution/codex-protocol.ts";
 import { ProviderStore } from "../../packages/execution/provider-store.ts";
-import type { HostLifecycle } from "./lifecycle.ts";
 import { SseHub, type SseStateSnapshot } from "./sse.ts";
+import {
+  assertExactRequestFields,
+  attachmentBytes,
+  authorized,
+  bindingsEqual,
+  buildCapabilities,
+  checkOriginAndHost,
+  decodePathParam,
+  isBackupOrRestoreRoute,
+  isNewCodexRoute,
+  json,
+  parseRunRequest,
+  readJson,
+  sameOrigin,
+  sendDomainError,
+  serveStatic,
+  type HostRuntimeState,
+  type ServerOptions,
+  type WorkspaceBinding,
+  type WorkspaceHost,
+} from "./http-utils.ts";
+import { handleStorageGet, handleStoragePost } from "./routes/storage.ts";
+import {
+  deriveAgyStatus,
+  deriveCodexStatus,
+  ensureAgy,
+  ensureAgyCapabilitiesDiscovered,
+  ensureCodex,
+  ensureCodexCapabilitiesDiscovered,
+  ensureDeepSeekApi,
+  ensureDsh,
+  ensureOpenAiApi,
+  handleAgyPost,
+  handleBackendsDelete,
+  handleBackendsGet,
+  handleCodexPost,
+  handleUnboundBackendsPost,
+  hostCapabilities,
+} from "./routes/backends.ts";
 
-export interface WorkspaceHost {
-  store: WorkspaceStore | null;
-  hostLifecycle?: HostLifecycle;
-  runs?: RunStore;
-  runner?: LocalRunner;
-  queue?: RunQueue;
-  codex?: CodexBackend | null;
-  codexConfig?: CodexBackendOptions | null;
-  lifecycle?: LifecycleProvider;
-  orchestrator?: CollaborationOrchestrator;
-  developmentLoop?: DevelopmentLoopController;
-  collaborationOptions?: CollaborationOptions;
-  dsh?: DshBackend;
-  dshConfig?: DshBackendOptions;
-  agy?: AgyBackend | null;
-  agyConfig?: AgyBackendOptions | null;
-  openAiApi?: ModelApiBackend | null;
-  openAiApiConfig?: Omit<ModelApiBackendOptions, "backendId"> | null;
-  deepSeekApi?: ModelApiBackend | null;
-  deepSeekApiConfig?: Omit<ModelApiBackendOptions, "backendId"> | null;
-}
-
-export interface ServerOptions {
-  token: string;
-  origin?: string;
-  staticDir?: string;
-}
-
-interface WorkspaceBinding {
-  epoch: number;
-  instanceId: string;
-  projectId: string;
-  root: string;
-  workspaceMode: WorkspaceMode;
-}
-
-interface HostRuntimeState {
-  epoch: number;
-  instanceId: string;
-  boundStore: WorkspaceStore | null;
-  busyOperation: string | null;
-  summaryVerificationFailures: Map<string, ObservedSummaryFailure>;
-}
+export type { ServerOptions, WorkspaceHost } from "./http-utils.ts";
 
 const hostRuntimeMap = new WeakMap<WorkspaceHost, HostRuntimeState>();
 
@@ -218,68 +155,6 @@ function getWorkspaceBinding(host: WorkspaceHost): WorkspaceBinding | null {
   };
 }
 
-function bindingsEqual(expected: WorkspaceBinding | null, provided: unknown): boolean {
-  if (!expected || !provided || typeof provided !== "object" || Array.isArray(provided)) {
-    return false;
-  }
-  const b = provided as Record<string, unknown>;
-  return (
-    b.epoch === expected.epoch &&
-    b.instanceId === expected.instanceId &&
-    b.projectId === expected.projectId &&
-    b.root === expected.root &&
-    b.workspaceMode === expected.workspaceMode
-  );
-}
-
-function buildCapabilities(store: WorkspaceStore) {
-  const isRestored = store.workspaceMode === "restored-read-only";
-  return {
-    workspaceMode: store.workspaceMode,
-    isRestoredReadOnly: isRestored,
-    canSendMessage: !isRestored,
-    canEditRoles: !isRestored,
-    canEditTasks: !isRestored,
-    canCreateCandidate: !isRestored,
-    canAcquireLease: !isRestored,
-    canReleaseLease: !isRestored,
-    canRunDiagnostics: !isRestored,
-    canCreateBackup: !isRestored,
-    canVerifyBackup: true,
-    canRecoverBackup: !isRestored,
-    canCreateRestore: !isRestored,
-    canRecoverRestore: !isRestored,
-    canPreviewStorage: true,
-    canManageSpace: !isRestored,
-  };
-}
-
-function isNewCodexRoute(pathname: string): boolean {
-  return (
-    pathname === "/api/providers/codex" ||
-    pathname === "/api/providers/codex/check" ||
-    pathname === "/api/agent-requests" ||
-    pathname === "/api/agent-sessions" ||
-    pathname.startsWith("/api/agent-sessions/") ||
-    pathname === "/api/agent-approvals" ||
-    pathname.startsWith("/api/agent-approvals/")
-  );
-}
-
-function unconfiguredCodexStatus(): CodexStatus {
-  return {
-    backend: CODEX_BACKEND_ID,
-    backendVersion: CODEX_BACKEND_VERSION,
-    cliVersion: null,
-    model: null,
-    executableConfigured: false,
-    status: "unconfigured",
-    checkedAt: null,
-    reason: "Codex backend is not configured",
-    running: false,
-  };
-}
-
 export function configureHostBackends(host: WorkspaceHost): void {
   if (!host.store) return;
   new CollaborationStore(host.store).reconcileOnOpen();
@@ -293,127 +168,6 @@ export function configureHostBackends(host: WorkspaceHost): void {
   }
 }
 
-function isBackupOrRestoreRoute(pathname: string): boolean {
-  return (
-    pathname === "/api/backups/create" ||
-    pathname === "/api/backups/verify" ||
-    pathname === "/api/backups/recover" ||
-    pathname === "/api/restores/create" ||
-    pathname === "/api/restores/recover" ||
-    pathname === "/api/storage/manage" ||
-    pathname === "/api/storage/release" ||
-    pathname === "/api/storage/plan" ||
-    pathname === "/api/storage/execute" ||
-    pathname === "/api/storage/recover" ||
-    pathname.startsWith("/api/storage/operations/")
-  );
-}
-
-function assertExactRequestFields(
-  data: Record<string, unknown>,
-  required: readonly string[],
-  label: string,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  const allowed = new Set(["workspaceBinding", ...required]);
-  for (const key of Object.keys(data)) {
-    if (!allowed.has(key)) {
-      throw new Error(`${label} contains unexpected field '${key}'`);
-    }
-  }
-  for (const key of required) {
-    if (!(key in data)) {
-      throw new Error(`${label} is missing required field '${key}'`);
-    }
-    out[key] = data[key];
-  }
-  return out;
-}
-
-type AnyDomainErrorCode =
-  | WorkspaceErrorCode
-  | ResourceErrorCode
-  | RoundSummaryErrorCode
-  | SpaceManagerErrorCode
-  | WorkspaceBackupErrorCode
-  | WorkspaceRestoreErrorCode
-  | QueueErrorCode
-  | "READ_ONLY_RESTORE";
-
-function statusForCode(code: AnyDomainErrorCode): number {
-  if (code === "INVALID_INPUT" || code === "PATH_UNSAFE" || code === "UNSUPPORTED_BACKEND") return 400;
-  if (code === "READ_ONLY_RESTORE") return 403;
-  if (code === "NOT_FOUND") return 404;
-  return 409;
-}
-
-function json(response: ServerResponse, status: number, body: unknown): void {
-  const payload = JSON.stringify(body);
-  response.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "content-length": Buffer.byteLength(payload),
-    "cache-control": "no-store",
-  });
-  response.end(payload);
-}
-
-function body(request: IncomingMessage): Promise<Record<string, unknown>> {
-  return new Promise((resolveBody, reject) => {
-    let size = 0;
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > 4_000_000) { reject(new Error("request body too large")); request.destroy(); return; }
-      chunks.push(chunk);
-    });
-    request.on("end", () => {
-      try {
-        const value = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as unknown;
-        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("body must be an object");
-        resolveBody(value as Record<string, unknown>);
-      } catch (error) { reject(error); }
-    });
-    request.on("error", reject);
-  });
-}
-
-function authorized(request: IncomingMessage, options: ServerOptions): boolean {
-  return request.headers["x-pa-token"] === options.token;
-}
-
-function sameOrigin(request: IncomingMessage, options: ServerOptions): boolean {
-  const port = request.socket?.localPort;
-  const expected = options.origin ?? (port ? `http://127.0.0.1:${port}` : "");
-  if (!expected || request.headers.origin !== expected) return false;
-  if (!options.origin && request.headers.host && request.headers.host !== `127.0.0.1:${port}`) {
-    return false;
-  }
-  return true;
-}
-
-function serveStatic(path: string, response: ServerResponse): boolean {
-  if (!existsSync(path) || !statSync(path).isFile()) return false;
-  const type = ({ ".html": "text/html", ".js": "text/javascript", ".css": "text/css" } as Record<string, string>)[extname(path)] ?? "application/octet-stream";
-  const raw = readFileSync(path);
-  response.writeHead(200, { "content-type": `${type}; charset=utf-8`, "content-length": raw.length });
-  response.end(raw);
-  return true;
-}
-
-function attachmentBytes(value: unknown): Array<{ name: string; mime: string; bytes: Uint8Array }> {
-  if (!Array.isArray(value)) return [];
-  return value.map((item) => {
-    if (!item || typeof item !== "object") throw new Error("invalid attachment");
-    const record = item as Record<string, unknown>;
-    if (typeof record.name !== "string" || typeof record.mime !== "string" ||
-        typeof record.data !== "string") throw new Error("invalid attachment fields");
-    return { name: record.name, mime: record.mime, data: record.data };
-  }).map((item) => {
-    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(item.data)) throw new Error("invalid attachment encoding");
-    return { name: item.name, mime: item.mime, bytes: new Uint8Array(Buffer.from(item.data, "base64")) };
-  });
-}
-
 function ensureRuns(host: WorkspaceHost): { runs: RunStore; runner?: LocalRunner } {
   if (!host.store) throw new Error("bind a workspace first");
   if (!host.runs || host.runs.workspace !== host.store) {
@@ -424,294 +178,6 @@ function ensureRuns(host: WorkspaceHost): { runs: RunStore; runner?: LocalRunner
         : new LocalRunner(host.store, host.runs);
   }
   return { runs: host.runs, runner: host.runner };
-}
-
-function ensureCodex(host: WorkspaceHost): CodexBackend | null {
-  if (!host.store) throw new Error("bind a workspace first");
-  if (host.codex) return host.codex;
-  const cfg = host.codexConfig ?? resolveCodexConfigFromEnv();
-  if (!cfg) return null;
-  host.codex = createCodexBackend(host.store, cfg);
-  return host.codex;
-}
-
-function ensureDsh(host: WorkspaceHost): DshBackend {
-  if (!host.store) throw new Error("bind a workspace first");
-  if (host.dsh) return host.dsh;
-  host.dsh = new DshBackend({
-    dshHomeRoot: join(host.store.dataPath, "dsh-homes"),
-    ...host.dshConfig,
-  });
-  return host.dsh;
-}
-
-function ensureAgy(host: WorkspaceHost): AgyBackend {
-  if (host.agy) return host.agy;
-  host.agy = new AgyBackend(host.store, host.agyConfig ?? {});
-  return host.agy;
-}
-
-function deriveAgyStatus(host: WorkspaceHost): AgyStatus {
-  const agy = ensureAgy(host);
-  return agy.getStatus();
-}
-
-function ensureOpenAiApi(host: WorkspaceHost): ModelApiBackend | null {
-  if (!host.store) return null;
-  if (host.openAiApi) return host.openAiApi;
-  host.openAiApi = new ModelApiBackend(host.store, {
-    maxRequests: DEFAULT_MODEL_API_MAX_REQUESTS,
-    maxCostUsd: DEFAULT_MODEL_API_MAX_COST_USD,
-    ...(host.openAiApiConfig ?? {}),
-    backendId: OPENAI_API_BACKEND_ID,
-  });
-  return host.openAiApi;
-}
-
-function ensureDeepSeekApi(host: WorkspaceHost): ModelApiBackend | null {
-  if (!host.store) return null;
-  if (host.deepSeekApi) return host.deepSeekApi;
-  host.deepSeekApi = new ModelApiBackend(host.store, {
-    maxRequests: DEFAULT_MODEL_API_MAX_REQUESTS,
-    maxCostUsd: DEFAULT_MODEL_API_MAX_COST_USD,
-    ...(host.deepSeekApiConfig ?? {}),
-    backendId: DEEPSEEK_API_BACKEND_ID,
-  });
-  return host.deepSeekApi;
-}
-
-interface ModelApiCredentialSummary {
-  configured: boolean;
-  source: "runtime" | "env" | "none";
-  maskedKey: string | null;
-  baseUrl: string | null;
-}
-
-function getModelApiCredentialSummary(
-  host: WorkspaceHost,
-  backendId: ModelApiBackendId,
-): ModelApiCredentialSummary {
-  const cfg = backendId === OPENAI_API_BACKEND_ID ? host.openAiApiConfig : host.deepSeekApiConfig;
-  const runtimeKey = typeof cfg?.apiKey === "string" && cfg.apiKey.trim() ? cfg.apiKey.trim() : null;
-  const env = cfg?.env ?? process.env;
-  const envName = backendId === OPENAI_API_BACKEND_ID ? "OPENAI_API_KEY" : "DEEPSEEK_API_KEY";
-  const envVal = typeof env[envName] === "string" && env[envName]!.trim() ? env[envName]!.trim() : null;
-  const baseUrl = resolveModelApiBaseUrl(backendId, cfg ?? undefined);
-
-  if (runtimeKey) {
-    return {
-      configured: true,
-      source: "runtime",
-      maskedKey: maskApiKey(runtimeKey),
-      baseUrl,
-    };
-  }
-  if (envVal) {
-    return {
-      configured: true,
-      source: "env",
-      maskedKey: maskApiKey(envVal),
-      baseUrl,
-    };
-  }
-  return {
-    configured: false,
-    source: "none",
-    maskedKey: null,
-    baseUrl,
-  };
-}
-
-function getHostModelApiCredentials(host: WorkspaceHost): Record<ModelApiBackendId, ModelApiCredentialSummary> {
-  return {
-    "openai-api": getModelApiCredentialSummary(host, OPENAI_API_BACKEND_ID),
-    "deepseek-api": getModelApiCredentialSummary(host, DEEPSEEK_API_BACKEND_ID),
-  };
-}
-
-function refreshModelApiBackend(host: WorkspaceHost, backendId: ModelApiBackendId): void {
-  if (backendId === OPENAI_API_BACKEND_ID) {
-    host.openAiApi = null;
-  } else {
-    host.deepSeekApi = null;
-  }
-  if (!host.store) return;
-  const nextBackend = backendId === OPENAI_API_BACKEND_ID ? ensureOpenAiApi(host) : ensureDeepSeekApi(host);
-  if (!nextBackend) return;
-  if (host.queue && host.queue.workspace === host.store) {
-    host.queue.registerBackend(nextBackend);
-  }
-  if (host.developmentLoop && host.developmentLoop.store === host.store) {
-    if (backendId === OPENAI_API_BACKEND_ID) {
-      host.developmentLoop.openAiApiBackend = nextBackend;
-    } else {
-      host.developmentLoop.deepSeekApiBackend = nextBackend;
-    }
-  }
-}
-
-async function probeSingleBackend(
-  host: WorkspaceHost,
-  backendId: "codex-app-server" | "deepseek-harness" | "agy" | "openai-api" | "deepseek-api",
-): Promise<ModelApiProbeResult> {
-  const startedAt = Date.now();
-  if (backendId === OPENAI_API_BACKEND_ID || backendId === DEEPSEEK_API_BACKEND_ID) {
-    const cfg = backendId === OPENAI_API_BACKEND_ID ? host.openAiApiConfig : host.deepSeekApiConfig;
-    const apiKey = resolveModelApiKey(backendId, cfg ?? undefined);
-    const baseUrl = resolveModelApiBaseUrl(backendId, cfg ?? undefined);
-    return await probeModelApiBackend({
-      backendId,
-      apiKey,
-      baseUrl,
-      fetchImpl: cfg?.fetchImpl,
-    });
-  }
-  if (backendId === DSH_BACKEND_ID) {
-    const dshStatus = host.store ? ensureDsh(host).getStatus() : new DshBackend(host.dshConfig).getStatus();
-    const latencyMs = Math.max(0, Date.now() - startedAt);
-    return {
-      ok: dshStatus.available,
-      status: dshStatus.available ? "ready" : "unconfigured",
-      latencyMs,
-      ...(dshStatus.available ? { modelsCount: 1, sampleModels: ["deepseek-v4-flash"] } : {}),
-      ...(dshStatus.available ? {} : { reason: dshStatus.reason ?? "DeepSeek Harness 不可用" }),
-    };
-  }
-  if (backendId === AGY_BACKEND_ID) {
-    try {
-      const agyStatus = await ensureAgy(host).check(true);
-      const latencyMs = Math.max(0, Date.now() - startedAt);
-      const modelIds = (agyStatus.models ?? []).map((m) => m.id);
-      return {
-        ok: agyStatus.available,
-        status: agyStatus.available ? "ready" : "unconfigured",
-        latencyMs,
-        ...(agyStatus.available ? { modelsCount: modelIds.length, sampleModels: modelIds.slice(0, 8) } : {}),
-        ...(agyStatus.available ? {} : { reason: agyStatus.reason ?? "AGY CLI 不可用" }),
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        status: "error",
-        latencyMs: Math.max(0, Date.now() - startedAt),
-        reason: err instanceof Error ? err.message : String(err),
-      };
-    }
-  }
-  // codex-app-server
-  if (host.store && host.store.workspaceMode !== "restored-read-only") {
-    let codex = ensureCodex(host);
-    if (!codex && host.codexConfig === undefined && !process.env.PA_CODEX_EXECUTABLE) {
-      const discovered = await discoverCodexExecutableOnPath();
-      if (!discovered) {
-        return {
-          ok: false,
-          status: "unconfigured",
-          latencyMs: Math.max(0, Date.now() - startedAt),
-          reason: "未配置 Codex CLI，且未在 PATH 中发现 codex",
-        };
-      }
-      if (!discovered.version) {
-        return {
-          ok: false,
-          status: "error",
-          latencyMs: Math.max(0, Date.now() - startedAt),
-          reason: `发现 Codex CLI（${discovered.executable}），但无法读取版本号`,
-        };
-      }
-      host.codex = createCodexBackend(host.store, {
-        executable: discovered.executable,
-        expectedVersion: discovered.version,
-        model: process.env.PA_CODEX_MODEL?.trim() || "gpt-5.3-codex",
-      });
-      codex = host.codex;
-    }
-    if (!codex) {
-      return {
-        ok: false,
-        status: "unconfigured",
-        latencyMs: Math.max(0, Date.now() - startedAt),
-        reason: "Codex 后端未配置",
-      };
-    }
-    const st = await codex.check();
-    const latencyMs = Math.max(0, Date.now() - startedAt);
-    const modelIds = (st.discoveredModels ?? []).map((m) => m.id);
-    return {
-      ok: st.status === "ready",
-      status: st.status === "auth_required" ? "auth_error" : st.status,
-      latencyMs,
-      ...(st.status === "ready" ? { modelsCount: modelIds.length, sampleModels: modelIds.slice(0, 8) } : {}),
-      ...(st.reason ? { reason: st.reason } : {}),
-    };
-  }
-  const cfg = host.codexConfig ?? resolveCodexConfigFromEnv();
-  if (!cfg) {
-    const discovered = host.codexConfig === undefined ? await discoverCodexExecutableOnPath() : null;
-    const latencyMs = Math.max(0, Date.now() - startedAt);
-    if (discovered) {
-      return {
-        ok: false,
-        status: "error",
-        latencyMs,
-        reason: `已在 PATH 中发现 Codex CLI（${discovered.executable}${discovered.version ? ` v${discovered.version}` : ""}），绑定可写工作区后可完成连接校验`,
-      };
-    }
-    return {
-      ok: false,
-      status: "unconfigured",
-      latencyMs,
-      reason: "未配置 Codex CLI",
-    };
-  }
-  return {
-    ok: false,
-    status: "error",
-    latencyMs: Math.max(0, Date.now() - startedAt),
-    reason: host.store?.workspaceMode === "restored-read-only" ? "只读恢复副本不支持 Codex 探测" : "请先绑定工作区后再探测 Codex",
-  };
-}
-
-function hostCapabilities(host: WorkspaceHost) {
-  const codexStatus = deriveCodexStatus(host);
-  const dshStatus = host.store ? ensureDsh(host).getStatus() : new DshBackend(host.dshConfig).getStatus();
-  const agyStatus = deriveAgyStatus(host);
-  const discoveredCodexModels =
-    codexStatus.status === "ready" ? (codexStatus.discoveredModels ?? []) : [];
-  const openaiCred = Boolean(resolveModelApiKey(OPENAI_API_BACKEND_ID, host.openAiApiConfig ?? undefined));
-  const deepseekCred = Boolean(resolveModelApiKey(DEEPSEEK_API_BACKEND_ID, host.deepSeekApiConfig ?? undefined));
-  return getBackendCapabilities({
-    codexVersion: codexStatus.cliVersion ?? codexStatus.backendVersion,
-    codexAvailable: codexStatus.executableConfigured && codexStatus.status === "ready",
-    codexDiscoveredModels: discoveredCodexModels,
-    dshVersion: dshStatus.version,
-    dshAvailable: dshStatus.available,
-    agyVersion: agyStatus.cliVersion,
-    agyAvailable: agyStatus.available,
-    agyReason: agyStatus.reason,
-    agyProvider: agyStatus.provider,
-    agyModels: agyStatus.models,
-    openaiApiCredentialConfigured: openaiCred,
-    deepseekApiCredentialConfigured: deepseekCred,
-  });
-}
-
-async function ensureCodexCapabilitiesDiscovered(host: WorkspaceHost): Promise<void> {
-  if (!host.store || host.store.workspaceMode === "restored-read-only") return;
-  const codex = ensureCodex(host);
-  if (!codex) return;
-  if (codex.getStatus().checkedAt === null) {
-    await codex.check().catch(() => undefined);
-  }
-}
-
-async function ensureAgyCapabilitiesDiscovered(host: WorkspaceHost): Promise<void> {
-  if (!host.store || host.store.workspaceMode === "restored-read-only") return;
-  if (!host.agyConfig?.executable && !process.env.PA_AGY_EXECUTABLE) return;
-  const agy = ensureAgy(host);
-  if (agy.getStatus().checkedAt === null) {
-    await agy.check().catch(() => undefined);
-  }
 }
 
 function ensureQueue(host: WorkspaceHost): RunQueue {
@@ -1583,17 +1049,6 @@ async function handleDevelopmentPost(
   return false;
 }
 
-function deriveCodexStatus(host: WorkspaceHost): CodexStatus {
-  if (!host.store) {
-    return unconfiguredCodexStatus();
-  }
-  const codex = ensureCodex(host);
-  if (!codex) {
-    return unconfiguredCodexStatus();
-  }
-  return codex.getStatus();
-}
-
 function deriveRolesWithProviderStatus(host: WorkspaceHost) {
   if (!host.store) return [];
   const roles = host.store.listRoles();
@@ -1969,17 +1424,6 @@ function listWorkspaceCandidates(store: WorkspaceStore): Array<{
   return out;
 }
 
-function decodePathParam(raw: string, label: string): string {
-  try {
-    const decoded = decodeURIComponent(raw);
-    if (!decoded) throw new QueueError("INVALID_INPUT", `${label} is required`);
-    return decoded;
-  } catch (error) {
-    if (error instanceof QueueError) throw error;
-    throw new QueueError("INVALID_INPUT", `malformed ${label}`);
-  }
-}
-
 async function handleQueuePost(
   host: WorkspaceHost,
   pathname: string,
@@ -2076,117 +1520,6 @@ async function handleQueuePost(
   return true;
 }
 
-function parseRunRequest(data: Record<string, unknown>): {
-  taskId: string; roundId: string; backend: string; requestId: string;
-  acknowledgeUnknownRunId?: string;
-} {
-  const allowed = new Set(["taskId", "roundId", "backend", "requestId", "acknowledgeUnknownRunId"]);
-  for (const key of Object.keys(data)) {
-    if (!allowed.has(key)) throw new Error(`unexpected run field: ${key}`);
-  }
-  for (const key of ["taskId", "roundId", "backend", "requestId"] as const) {
-    if (typeof data[key] !== "string" || !(data[key] as string)) {
-      throw new Error(`${key} must be a non-empty string`);
-    }
-  }
-  if (data.acknowledgeUnknownRunId !== undefined &&
-      (typeof data.acknowledgeUnknownRunId !== "string" || !data.acknowledgeUnknownRunId)) {
-    throw new Error("acknowledgeUnknownRunId must be a non-empty string");
-  }
-  return {
-    taskId: data.taskId as string, roundId: data.roundId as string,
-    backend: data.backend as string, requestId: data.requestId as string,
-    acknowledgeUnknownRunId: data.acknowledgeUnknownRunId as string | undefined,
-  };
-}
-
-async function handleCodexPost(
-  host: WorkspaceHost,
-  pathname: string,
-  data: Record<string, unknown>,
-  response: ServerResponse,
-): Promise<boolean> {
-  if (!isNewCodexRoute(pathname) || !host.store) return false;
-
-  const expectedBinding = getWorkspaceBinding(host);
-  if (!bindingsEqual(expectedBinding, data.workspaceBinding)) {
-    json(response, 409, { error: "bound workspace has changed", code: "WORKSPACE_CHANGED" });
-    return true;
-  }
-  if (host.store.workspaceMode === "restored-read-only") {
-    json(response, 403, { error: "workspace is restored read-only", code: "READ_ONLY_RESTORE" });
-    return true;
-  }
-
-  if (pathname === "/api/providers/codex/check") {
-    assertExactRequestFields(data, [], "codex check request");
-    const codex = ensureCodex(host);
-    const status = codex ? await codex.check() : unconfiguredCodexStatus();
-    json(response, 200, status);
-    return true;
-  }
-
-  if (pathname === "/api/agent-requests") {
-    const req = assertExactRequestFields(
-      data,
-      ["requestId", "taskId", "roundId", "roleId", "candidateId", "sessionId", "prompt", "model"],
-      "agent request submit",
-    );
-    if (req.sessionId !== null && typeof req.sessionId !== "string") {
-      throw new QueueError("INVALID_INPUT", "sessionId must be null or a non-empty string");
-    }
-    const { request, created } = await new ProviderStore(host.store).createAgentRequest({
-      requestId: req.requestId as string,
-      taskId: req.taskId as string,
-      roundId: req.roundId as string,
-      roleId: req.roleId as string,
-      candidateId: req.candidateId as string,
-      sessionId: req.sessionId as string | null,
-      prompt: req.prompt as string,
-      model: req.model as string,
-    });
-    json(response, created ? 201 : 200, request);
-    return true;
-  }
-
-  const closeSessionMatch = pathname.match(/^\/api\/agent-sessions\/([^/]+)\/close$/);
-  if (closeSessionMatch) {
-    assertExactRequestFields(data, [], "close agent session request");
-    const sessionId = decodePathParam(closeSessionMatch[1], "session id");
-    const closed = new ProviderStore(host.store).closeSession(sessionId);
-    json(response, 200, closed);
-    return true;
-  }
-
-  const approvalMatch = pathname.match(/^\/api\/agent-approvals\/([^/]+)\/decision$/);
-  if (approvalMatch) {
-    const req = assertExactRequestFields(
-      data,
-      ["requestId", "threadId", "turnId", "attempt", "decision"],
-      "agent approval decision",
-    );
-    const approvalId = decodePathParam(approvalMatch[1], "approval id");
-    const { approval, replay } = new ProviderStore(host.store).recordApprovalDecision(approvalId, {
-      requestId: req.requestId as string,
-      threadId: req.threadId as string,
-      turnId: req.turnId as string,
-      attempt: req.attempt as number,
-      decision: req.decision as CodexApprovalDecision,
-    });
-    if (!replay) {
-      const codex = ensureCodex(host);
-      if (codex) {
-        await codex.submitApprovalDecision(approval);
-      }
-    }
-    json(response, 200, approval);
-    return true;
-  }
-
-  json(response, 404, { error: "not found" });
-  return true;
-}
-
 const serverSseHubMap = new WeakMap<ReturnType<typeof createHttpServer>, SseHub>();
 
 function readSseStateSnapshot(host: WorkspaceHost): SseStateSnapshot | null {
@@ -2262,13 +1595,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/events") {
-        if (request.headers.origin !== undefined && !sameOrigin(request, options)) {
-          json(response, 403, { error: "origin rejected", code: "FORBIDDEN" });
-          return;
-        }
-        const localPort = request.socket?.localPort;
-        if (!options.origin && localPort && request.headers.host && request.headers.host !== `127.0.0.1:${localPort}`) {
-          json(response, 403, { error: "host rejected", code: "FORBIDDEN" });
+        if (!checkOriginAndHost(request, options, response)) {
           return;
         }
         if (host.hostLifecycle?.isStoppingOrStopped()) {
@@ -2313,23 +1640,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, 503, { error: "service is shutting down", code: "SERVICE_STOPPING" });
         return;
       }
-      if (request.method === "GET" && url.pathname === "/api/backends/capabilities") {
-        await ensureCodexCapabilitiesDiscovered(host);
-        await ensureAgyCapabilitiesDiscovered(host);
-        json(response, 200, { backends: hostCapabilities(host) });
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/api/backends/credentials") {
-        if (request.headers.origin !== undefined && !sameOrigin(request, options)) {
-          json(response, 403, { error: "origin rejected", code: "FORBIDDEN" });
-          return;
-        }
-        const localPort = request.socket?.localPort;
-        if (!options.origin && localPort && request.headers.host && request.headers.host !== `127.0.0.1:${localPort}`) {
-          json(response, 403, { error: "host rejected", code: "FORBIDDEN" });
-          return;
-        }
-        json(response, 200, { credentials: getHostModelApiCredentials(host) });
+      if (request.method === "GET" && (await handleBackendsGet(host, request, url, options, response))) {
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/state") {
@@ -2431,135 +1742,18 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, 200, await readWriteLease(host.store));
         return;
       }
-      if (request.method === "GET" && url.pathname === "/api/storage") {
-        if (url.search.length > 0) {
-          throw new ResourceError("INVALID_INPUT", "GET /api/storage does not accept query parameters");
-        }
-        if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
-        json(response, 200, inspectStorage(host.store));
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/api/storage/manage") {
-        if (url.search.length > 0) {
-          throw new SpaceManagerError("INVALID_INPUT", "GET /api/storage/manage does not accept query parameters");
-        }
-        if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
-        const snapshot = await new SpaceManager(host.store, { lifecycle: resolveLifecycleProvider(host) }).inspect();
-        json(response, 200, {
-          ...snapshot,
-          workspaceBinding: getWorkspaceBinding(host),
-        });
-        return;
-      }
-      const storageOpMatch = url.pathname.match(/^\/api\/storage\/operations\/([^/]+)$/);
-      if (request.method === "GET" && storageOpMatch) {
-        if (url.search.length > 0) {
-          throw new SpaceManagerError("INVALID_INPUT", "GET /api/storage/operations/:opId does not accept query parameters");
-        }
-        if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
-        let decodedOpId: string;
-        try {
-          decodedOpId = decodeURIComponent(storageOpMatch[1]);
-        } catch {
-          throw new SpaceManagerError("INVALID_INPUT", "malformed operationId");
-        }
-        json(response, 200, new SpaceManager(host.store, { lifecycle: resolveLifecycleProvider(host) }).getOperation(decodedOpId));
-        return;
-      }
-      const roundSummaryMatch = url.pathname.match(/^\/api\/rounds\/([^/]+)\/summary$/);
-      if (request.method === "GET" && roundSummaryMatch) {
-        const searchKeys = Array.from(url.searchParams.keys());
-        if (searchKeys.some((k) => k !== "roleId")) {
-          throw new RoundSummaryError("INVALID_INPUT", "GET /api/rounds/:roundId/summary only accepts optional roleId query parameter");
-        }
-        if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
-        const roleId = url.searchParams.get("roleId") ?? undefined;
-        if (roleId && !host.store.hasRole(roleId)) {
-          json(response, 403, { error: "unknown role" }); return;
-        }
-        let decodedRoundId: string;
-        try {
-          decodedRoundId = decodeURIComponent(roundSummaryMatch[1]);
-        } catch {
-          throw new RoundSummaryError("INVALID_INPUT", "malformed round id");
-        }
-        if (!isRoundVisibleToViewer(host.store, decodedRoundId, roleId)) {
-          json(response, 403, { error: "round summary is not visible to this role", code: "FORBIDDEN" });
-          return;
-        }
-        const runtimeState = getHostRuntime(host);
-        const failureKey = `${host.store.projectId}:${decodedRoundId}`;
-        let summaryRes;
-        try {
-          summaryRes = new RoundSummaryStore(host.store).getSummary(decodedRoundId);
-          runtimeState.summaryVerificationFailures.delete(failureKey);
-          clearObservedSummaryFailure(host.store, decodedRoundId);
-        } catch (err) {
-          if (err instanceof RoundSummaryError) {
-            const shouldRecordFailure =
-              err.code !== "RECOVERY_REQUIRED" &&
-              err.code !== "RESOURCE_BUSY" &&
-              err.code !== "INVALID_INPUT";
-            const failureStatus: ObservedSummaryFailure["status"] =
-              err.code === "NOT_FOUND" || /file is missing/i.test(err.message)
-                ? "missing"
-                : /content\s*hash mismatch/i.test(err.message)
-                  ? "tampered"
-                  : "identity_mismatch";
-            let failurePersisted = false;
-            if (shouldRecordFailure) {
-              const locatorMeta = readSummaryLocatorMetadata(host.store, decodedRoundId);
-              if (locatorMeta) {
-                const failureRecord: ObservedSummaryFailure = {
-                  projectId: host.store.projectId,
-                  roundId: decodedRoundId,
-                  locatorVersion: locatorMeta.version,
-                  locatorContentHash: locatorMeta.contentHash,
-                  status: failureStatus,
-                  reason: err.message,
-                };
-                runtimeState.summaryVerificationFailures.set(failureKey, failureRecord);
-                failurePersisted = persistObservedSummaryFailure(host.store, failureRecord);
-              }
-            }
-            json(response, statusForCode(err.code), {
-              error: err.message,
-              code: err.code,
-              summaryStatus: failureStatus,
-              failurePersisted,
-            });
-            return;
-          }
-          throw err;
-        }
-        if (roleId) {
-          json(response, 200, {
-            locator: {
-              projectId: summaryRes.locator.projectId,
-              taskId: summaryRes.locator.taskId,
-              roundId: summaryRes.locator.roundId,
-              version: summaryRes.locator.version,
-              contentHash: summaryRes.locator.contentHash,
-              result: summaryRes.locator.result,
-              lastOperationId: summaryRes.locator.lastOperationId,
-              requestFingerprint: summaryRes.locator.requestFingerprint,
-            },
-            markdown: summaryRes.markdown,
-          });
-          return;
-        }
-        json(response, 200, summaryRes);
+      const storageCtx = {
+        host,
+        getHostRuntime,
+        getWorkspaceBinding,
+        resolveLifecycleProvider,
+      };
+      if (request.method === "GET" && (await handleStorageGet(storageCtx, url, response))) {
         return;
       }
       const candidateDiffMatch = url.pathname.match(/^\/api\/candidates\/([^/]+)\/diff$/);
       if (request.method === "GET" && candidateDiffMatch) {
-        if (request.headers.origin !== undefined && !sameOrigin(request, options)) {
-          json(response, 403, { error: "origin rejected", code: "FORBIDDEN" });
-          return;
-        }
-        const localPort = request.socket?.localPort;
-        if (!options.origin && localPort && request.headers.host && request.headers.host !== `127.0.0.1:${localPort}`) {
-          json(response, 403, { error: "host rejected", code: "FORBIDDEN" });
+        if (!checkOriginAndHost(request, options, response)) {
           return;
         }
         if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
@@ -2610,57 +1804,6 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, 200, ensureQueue(host).list());
         return;
       }
-      if (request.method === "GET" && url.pathname === "/api/providers/codex") {
-        if (url.search.length > 0) {
-          throw new QueueError("INVALID_INPUT", "GET /api/providers/codex does not accept query parameters");
-        }
-        if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
-        json(response, 200, deriveCodexStatus(host));
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/api/providers/agy") {
-        if (url.search.length > 0) {
-          throw new QueueError("INVALID_INPUT", "GET /api/providers/agy does not accept query parameters");
-        }
-        if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
-        await ensureAgyCapabilitiesDiscovered(host);
-        json(response, 200, deriveAgyStatus(host));
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/api/agent-sessions") {
-        if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
-        const keys = [...url.searchParams.keys()];
-        if (keys.some((k) => k !== "roleId")) {
-          throw new QueueError("INVALID_INPUT", "GET /api/agent-sessions only supports optional roleId query");
-        }
-        let roleIdFilter: string | undefined;
-        if (url.searchParams.has("roleId")) {
-          const val = url.searchParams.get("roleId") ?? "";
-          if (!val.trim()) {
-            throw new QueueError("INVALID_INPUT", "roleId query parameter must be non-empty");
-          }
-          roleIdFilter = val;
-        }
-        json(response, 200, new ProviderStore(host.store).listSessions(roleIdFilter));
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/api/agent-approvals") {
-        if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
-        const keys = [...url.searchParams.keys()];
-        if (keys.some((k) => k !== "state")) {
-          throw new QueueError("INVALID_INPUT", "GET /api/agent-approvals only supports optional state query");
-        }
-        let stateFilter: "pending" | "decided" | "expired" | undefined;
-        if (url.searchParams.has("state")) {
-          const val = url.searchParams.get("state") ?? "";
-          if (val !== "pending" && val !== "decided" && val !== "expired") {
-            throw new QueueError("INVALID_INPUT", "state query parameter must be pending, decided, or expired");
-          }
-          stateFilter = val;
-        }
-        json(response, 200, new ProviderStore(host.store).listApprovals(stateFilter));
-        return;
-      }
       const runLogMatch = url.pathname.match(/^\/api\/runs\/([0-9a-f-]{36})\/logs$/);
       if (request.method === "GET" && runLogMatch && host.store) {
         const stream = url.searchParams.get("stream");
@@ -2678,33 +1821,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         });
         return;
       }
-      const deleteCredMatch = url.pathname.match(/^\/api\/backends\/credentials\/([^/]+)$/);
-      if (request.method === "DELETE" && deleteCredMatch) {
-        if (!sameOrigin(request, options)) {
-          json(response, 403, { error: "origin rejected", code: "FORBIDDEN" });
-          return;
-        }
-        const targetBackend = decodePathParam(deleteCredMatch[1], "backend");
-        if (targetBackend !== OPENAI_API_BACKEND_ID && targetBackend !== DEEPSEEK_API_BACKEND_ID) {
-          json(response, 400, { error: `unsupported credential backend '${targetBackend}'`, code: "INVALID_INPUT" });
-          return;
-        }
-        if (targetBackend === OPENAI_API_BACKEND_ID) {
-          const prev = { ...(host.openAiApiConfig ?? {}) };
-          delete prev.apiKey;
-          delete prev.baseUrl;
-          host.openAiApiConfig = prev;
-        } else {
-          const prev = { ...(host.deepSeekApiConfig ?? {}) };
-          delete prev.apiKey;
-          delete prev.baseUrl;
-          host.deepSeekApiConfig = prev;
-        }
-        refreshModelApiBackend(host, targetBackend);
-        json(response, 200, {
-          credentials: getHostModelApiCredentials(host),
-          backends: hostCapabilities(host),
-        });
+      if (request.method === "DELETE" && (await handleBackendsDelete(host, request, url, options, response))) {
         return;
       }
       if (request.method !== "POST") { json(response, 405, { error: "read-only" }); return; }
@@ -2716,99 +1833,8 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, 403, { error: "origin rejected" });
         return;
       }
-      const data = await body(request);
-      if (url.pathname === "/api/backends/credentials") {
-        const rawBackend = typeof data.backend === "string" ? data.backend.trim() : "";
-        if (rawBackend !== OPENAI_API_BACKEND_ID && rawBackend !== DEEPSEEK_API_BACKEND_ID) {
-          json(response, 400, { error: "backend must be 'openai-api' or 'deepseek-api'", code: "INVALID_INPUT" });
-          return;
-        }
-        const hasApiKey = "apiKey" in data && data.apiKey !== undefined;
-        const hasBaseUrl = "baseUrl" in data && data.baseUrl !== undefined;
-        if (!hasApiKey && !hasBaseUrl) {
-          json(response, 400, { error: "apiKey or baseUrl must be provided", code: "INVALID_INPUT" });
-          return;
-        }
-        let nextApiKey: string | undefined;
-        if (hasApiKey) {
-          if (typeof data.apiKey !== "string") {
-            json(response, 400, { error: "apiKey must be a string", code: "INVALID_INPUT" });
-            return;
-          }
-          const trimmedKey = data.apiKey.trim();
-          if (!trimmedKey && !hasBaseUrl) {
-            json(response, 400, { error: "apiKey cannot be empty", code: "INVALID_INPUT" });
-            return;
-          }
-          if (trimmedKey) {
-            nextApiKey = trimmedKey;
-          }
-        }
-        let validatedBaseUrl: string | null | undefined;
-        if (hasBaseUrl) {
-          const check = validateBaseUrl(data.baseUrl as string | null | undefined);
-          if (!check.ok) {
-            json(response, 400, { error: check.reason ?? "invalid baseUrl", code: "INVALID_INPUT" });
-            return;
-          }
-          validatedBaseUrl = check.value;
-        }
-        const existingCfg =
-          rawBackend === OPENAI_API_BACKEND_ID
-            ? { ...(host.openAiApiConfig ?? {}) }
-            : { ...(host.deepSeekApiConfig ?? {}) };
-        if (nextApiKey !== undefined) {
-          existingCfg.apiKey = nextApiKey;
-        }
-        if (hasBaseUrl) {
-          if (validatedBaseUrl === null) {
-            delete existingCfg.baseUrl;
-          } else {
-            existingCfg.baseUrl = validatedBaseUrl;
-          }
-        }
-        if (rawBackend === OPENAI_API_BACKEND_ID) {
-          host.openAiApiConfig = existingCfg;
-        } else {
-          host.deepSeekApiConfig = existingCfg;
-        }
-        refreshModelApiBackend(host, rawBackend);
-        json(response, 200, {
-          credentials: getHostModelApiCredentials(host),
-          backends: hostCapabilities(host),
-        });
-        return;
-      }
-      if (url.pathname === "/api/backends/probe") {
-        const rawTarget = data.backend === undefined ? "all" : typeof data.backend === "string" ? data.backend.trim() : "";
-        const allTargets = [
-          CODEX_BACKEND_ID,
-          DSH_BACKEND_ID,
-          AGY_BACKEND_ID,
-          OPENAI_API_BACKEND_ID,
-          DEEPSEEK_API_BACKEND_ID,
-        ] as const;
-        type ProbeTarget = (typeof allTargets)[number];
-        let targets: readonly ProbeTarget[];
-        if (rawTarget === "all") {
-          targets = allTargets;
-        } else if ((allTargets as readonly string[]).includes(rawTarget)) {
-          targets = [rawTarget as ProbeTarget];
-        } else {
-          json(response, 400, { error: `unsupported probe backend '${rawTarget}'`, code: "INVALID_INPUT" });
-          return;
-        }
-        const entries = await Promise.all(
-          targets.map(async (id) => [id, await probeSingleBackend(host, id)] as const),
-        );
-        const results: Record<string, ModelApiProbeResult> = {};
-        for (const [id, result] of entries) {
-          results[id] = result;
-        }
-        json(response, 200, {
-          results,
-          backends: hostCapabilities(host),
-        });
+      const data = await readJson(request);
+      if (await handleUnboundBackendsPost(host, url.pathname, data, response)) {
         return;
       }
       const runtimeState = getHostRuntime(host);
@@ -2872,7 +1898,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       if (await handleQueuePost(host, url.pathname, data, response)) {
         return;
       }
-      if (await handleCodexPost(host, url.pathname, data, response)) {
+      if (await handleCodexPost(host, url.pathname, data, response, getWorkspaceBinding)) {
         return;
       }
       if (await handleCollaborationPost(host, url.pathname, data, response)) {
@@ -2881,213 +1907,12 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       if (await handleDevelopmentPost(host, url.pathname, data, response)) {
         return;
       }
-      if (isBackupOrRestoreRoute(url.pathname)) {
-        const expectedBinding = getWorkspaceBinding(host);
-        if (!bindingsEqual(expectedBinding, data.workspaceBinding)) {
-          json(response, 409, { error: "bound workspace has changed", code: "WORKSPACE_CHANGED" });
-          return;
-        }
-        if (url.pathname === "/api/backups/verify") {
-          const req = assertExactRequestFields(
-            data,
-            ["backupPath", "expectedProjectId", "expectedManifestHash"],
-            "verifyBackup request",
-          );
-          const verified = verifyBackup({
-            backupPath: req.backupPath as string,
-            expectedProjectId: req.expectedProjectId as string,
-            expectedManifestHash: req.expectedManifestHash as string,
-          });
-          json(response, 200, verified);
-          return;
-        }
-        if (host.store.workspaceMode === "restored-read-only") {
-          json(response, 403, { error: "workspace is restored read-only", code: "READ_ONLY_RESTORE" });
-          return;
-        }
-        if (runtimeState.busyOperation) {
-          json(response, 409, { error: `operation '${runtimeState.busyOperation}' is in progress`, code: "RESOURCE_BUSY" });
-          return;
-        }
-        runtimeState.busyOperation = url.pathname;
-        try {
-          if (url.pathname === "/api/backups/create") {
-            const req = assertExactRequestFields(
-              data,
-              ["projectId", "operationId", "destinationRoot", "includeProjectPaths"],
-              "createBackup request",
-            );
-            const created = await createBackup(host.store, {
-              projectId: req.projectId as string,
-              operationId: req.operationId as string,
-              destinationRoot: req.destinationRoot as string,
-              includeProjectPaths: req.includeProjectPaths as string[],
-            });
-            if (!bindingsEqual(getWorkspaceBinding(host), data.workspaceBinding)) {
-              json(response, 409, { error: "bound workspace changed during backup", code: "WORKSPACE_CHANGED" });
-              return;
-            }
-            json(response, 201, created);
-            return;
-          }
-          if (url.pathname === "/api/backups/recover") {
-            const req = assertExactRequestFields(
-              data,
-              ["projectId", "operationId", "destinationRoot"],
-              "recoverBackup request",
-            );
-            const recovered = await recoverBackup(host.store, {
-              projectId: req.projectId as string,
-              operationId: req.operationId as string,
-              destinationRoot: req.destinationRoot as string,
-            });
-            json(response, 200, recovered);
-            return;
-          }
-          if (url.pathname === "/api/restores/create") {
-            const req = assertExactRequestFields(
-              data,
-              ["operationId", "backupPath", "expectedProjectId", "expectedManifestHash", "targetRoot"],
-              "restoreBackup request",
-            );
-            const restored = restoreBackup({
-              operationId: req.operationId as string,
-              backupPath: req.backupPath as string,
-              expectedProjectId: req.expectedProjectId as string,
-              expectedManifestHash: req.expectedManifestHash as string,
-              targetRoot: req.targetRoot as string,
-            });
-            json(response, 201, restored);
-            return;
-          }
-          if (url.pathname === "/api/restores/recover") {
-            const req = assertExactRequestFields(
-              data,
-              ["operationId", "backupPath", "expectedProjectId", "expectedManifestHash", "targetRoot"],
-              "recoverRestore request",
-            );
-            const recovered = recoverRestore({
-              operationId: req.operationId as string,
-              backupPath: req.backupPath as string,
-              expectedProjectId: req.expectedProjectId as string,
-              expectedManifestHash: req.expectedManifestHash as string,
-              targetRoot: req.targetRoot as string,
-            });
-            json(response, 200, recovered);
-            return;
-          }
-        } finally {
-          runtimeState.busyOperation = null;
-        }
-      }
-      if (url.pathname === "/api/storage/preview") {
-        const preview = previewCleanup(host.store, data as { resourceIds: string[] });
-        json(response, 200, preview);
+      if (await handleStoragePost(storageCtx, url.pathname, data, response)) {
         return;
       }
       if (host.store.workspaceMode === "restored-read-only") {
         json(response, 403, { error: "workspace is restored read-only", code: "READ_ONLY_RESTORE" });
         return;
-      }
-      if (
-        url.pathname === "/api/storage/release" ||
-        url.pathname === "/api/storage/plan" ||
-        url.pathname === "/api/storage/execute" ||
-        url.pathname === "/api/storage/recover"
-      ) {
-        const expectedBinding = getWorkspaceBinding(host);
-        if ("workspaceBinding" in data && !bindingsEqual(expectedBinding, data.workspaceBinding)) {
-          json(response, 409, { error: "bound workspace has changed", code: "WORKSPACE_CHANGED" });
-          return;
-        }
-        if (runtimeState.busyOperation) {
-          json(response, 409, { error: `operation '${runtimeState.busyOperation}' is in progress`, code: "RESOURCE_BUSY" });
-          return;
-        }
-        const manager = new SpaceManager(host.store, { lifecycle: resolveLifecycleProvider(host) });
-        runtimeState.busyOperation = url.pathname;
-        try {
-          if (url.pathname === "/api/storage/release") {
-            const req = assertExactRequestFields(
-              data,
-              ["projectId", "operationId", "resourceId", "consumerId", "expectedLifecycleVersion"],
-              "storage release request",
-            );
-            const updated = await manager.release({
-              projectId: req.projectId as string,
-              operationId: req.operationId as string,
-              resourceId: req.resourceId as string,
-              consumerId: req.consumerId as string,
-              expectedLifecycleVersion: req.expectedLifecycleVersion as number,
-            });
-            if ("workspaceBinding" in data && !bindingsEqual(getWorkspaceBinding(host), data.workspaceBinding)) {
-              json(response, 409, { error: "bound workspace changed during release", code: "WORKSPACE_CHANGED" });
-              return;
-            }
-            json(response, 200, updated);
-            return;
-          }
-          if (url.pathname === "/api/storage/plan") {
-            const req = assertExactRequestFields(
-              data,
-              ["projectId", "operationId", "resourceIds"],
-              "storage plan request",
-            );
-            const plan = await manager.plan({
-              projectId: req.projectId as string,
-              operationId: req.operationId as string,
-              resourceIds: req.resourceIds as string[],
-            });
-            if ("workspaceBinding" in data && !bindingsEqual(getWorkspaceBinding(host), data.workspaceBinding)) {
-              json(response, 409, { error: "bound workspace changed during planning", code: "WORKSPACE_CHANGED" });
-              return;
-            }
-            json(response, 200, plan);
-            return;
-          }
-          if (url.pathname === "/api/storage/execute") {
-            const req = assertExactRequestFields(
-              data,
-              ["projectId", "operationId", "planId", "expectedPlanHash", "confirmed"],
-              "storage execute request",
-            );
-            const result = await manager.execute({
-              projectId: req.projectId as string,
-              operationId: req.operationId as string,
-              planId: req.planId as string,
-              expectedPlanHash: req.expectedPlanHash as string,
-              confirmed: req.confirmed as boolean,
-            });
-            if ("workspaceBinding" in data && !bindingsEqual(getWorkspaceBinding(host), data.workspaceBinding)) {
-              json(response, 409, { error: "bound workspace changed during cleanup", code: "WORKSPACE_CHANGED" });
-              return;
-            }
-            json(response, 200, result);
-            return;
-          }
-          if (url.pathname === "/api/storage/recover") {
-            const req = assertExactRequestFields(
-              data,
-              ["projectId", "operationId", "planId", "expectedPlanHash", "confirmed"],
-              "storage recover request",
-            );
-            const result = await manager.recover({
-              projectId: req.projectId as string,
-              operationId: req.operationId as string,
-              planId: req.planId as string,
-              expectedPlanHash: req.expectedPlanHash as string,
-              confirmed: req.confirmed as boolean,
-            });
-            if ("workspaceBinding" in data && !bindingsEqual(getWorkspaceBinding(host), data.workspaceBinding)) {
-              json(response, 409, { error: "bound workspace changed during recovery", code: "WORKSPACE_CHANGED" });
-              return;
-            }
-            json(response, 200, result);
-            return;
-          }
-        } finally {
-          runtimeState.busyOperation = null;
-        }
       }
       if (url.pathname === "/api/candidates") {
         if ("beforeCommit" in data || "afterReadyMetadata" in data || "options" in data) {
@@ -3107,22 +1932,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, 200, released);
         return;
       }
-      if (url.pathname === "/api/providers/agy/check") {
-        assertExactRequestFields(data, [], "agy check request");
-        const agyStatus = await ensureAgy(host).check(true);
-        json(response, 200, { agyStatus, backends: hostCapabilities(host) });
-        return;
-      }
-      if (url.pathname === "/api/providers/agy/config") {
-        assertExactRequestFields(data, ["executable"], "agy config request");
-        const execVal = data.executable === null ? null : typeof data.executable === "string" ? data.executable.trim() || null : undefined;
-        if (execVal === undefined) {
-          json(response, 400, { error: "executable must be a string or null" });
-          return;
-        }
-        host.agyConfig = { ...(host.agyConfig ?? {}), executable: execVal };
-        const agyStatus = ensureAgy(host).setExecutable(execVal);
-        json(response, 200, { agyStatus, backends: hostCapabilities(host) });
+      if (await handleAgyPost(host, url.pathname, data, response)) {
         return;
       }
       if (url.pathname === "/api/roles") {
@@ -3264,24 +2074,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       }
       json(response, 404, { error: "not found" });
     } catch (error) {
-      if (error instanceof CollaborationError) {
-        json(response, error.status, { error: error.message, code: error.code });
-        return;
-      }
-      if (
-        error instanceof WorkspaceError ||
-        error instanceof ResourceError ||
-        error instanceof RoundSummaryError ||
-        error instanceof SpaceManagerError ||
-        error instanceof WorkspaceBackupError ||
-        error instanceof WorkspaceRestoreError ||
-        error instanceof QueueError ||
-        error instanceof ReadOnlyRestoreError
-      ) {
-        json(response, statusForCode(error.code), { error: error.message, code: error.code });
-        return;
-      }
-      json(response, 400, { error: error instanceof Error ? error.message : "request failed", code: "INVALID_INPUT" });
+      sendDomainError(response, error);
     }
   });
   serverSseHubMap.set(server, sseHub);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { ChatTimeline, type TimelineMessage } from "./components/ChatTimeline.tsx";
@@ -8,7 +8,7 @@ import {
   type CandidateDiffPreviewData,
   type DevelopmentRoundSummary,
 } from "./components/DevelopmentRound.tsx";
-import type { LoadedRoundSummary, TaskFlowGraph } from "./components/TaskFlow.tsx";
+import type { LoadedRoundSummary } from "./components/TaskFlow.tsx";
 import {
   bootstrapDesktop,
   clearDesktopCredential,
@@ -22,6 +22,16 @@ import {
   type RecentProjectItem,
 } from "./platform.ts";
 import { connectSse } from "./sse.ts";
+import { createApiClient } from "./api.ts";
+import type {
+  Attachment,
+  BackendProbeTarget,
+  ContextDeliveryProjectionItem,
+  ModelApiBackendId,
+  Run,
+  State,
+  WorkspaceBinding,
+} from "./types.ts";
 import {
   GroupSettings,
   providerStatusLabel,
@@ -32,14 +42,11 @@ import {
   type BackendCapabilityItem,
   type BackendProbeResultItem,
   type BackupRestoreLocator,
-  type CandidateSummary,
   type CodexStatusSummary,
-  type CollaborationConfigSummary,
   type DiscussionSummary,
   type KnowledgeSummary,
   type MemberRuntimeSnapshotSummary,
   type ModelApiCredentialView,
-  type PersistedSpaceOperation,
   type QueueJob,
   type SettingsTabId,
   type SpaceExecutionResult,
@@ -47,107 +54,7 @@ import {
   type SpaceSnapshot,
 } from "./components/GroupSettings.tsx";
 
-interface Role {
-  id: string;
-  name: string;
-  kind: string;
-  agentConfig: string;
-  backend?: string;
-  provider?: string | null;
-  model?: string | null;
-  effort?: string | null;
-  configVersion?: number;
-  providerStatus: string;
-}
-interface Attachment { name: string; mime: string; sha256: string }
-interface MessageSourceRef { sessionId?: string; turnId?: string; itemId?: string; attempt?: number }
-interface Message { id: string; author: string; body: string; roleId: string; attachments: Attachment[]; source?: MessageSourceRef | null }
-interface Task { id: string; title: string; state: string; synthetic: boolean }
-type Graph = TaskFlowGraph;
-interface Run {
-  id: string;
-  taskId: string;
-  roundId: string;
-  state: string;
-  backend: string;
-  exitCode: number | null;
-  endReason: string | null;
-  createdAt: string;
-  materialsCleaned?: true;
-  cleanupNote?: string;
-}
-interface WorkspaceBinding {
-  epoch: number;
-  instanceId: string;
-  projectId: string;
-  root: string;
-  workspaceMode: "read-write" | "restored-read-only";
-}
-export interface ContextDeliveryProjectionItem {
-  id: string;
-  roleId: string;
-  taskId: string;
-  roundId: string;
-  purpose: string;
-  sessionId: string | null;
-  threadId: string | null;
-  generationId: string;
-  backend: string;
-  mode: "initial" | "delta" | "rebuild";
-  state: "planned" | "in_flight" | "acknowledged" | "failed" | "unknown" | "rebuild_required";
-  rebuildReason: string | null;
-  contextBytes: number;
-  promptBytes: number | null;
-  payloadHash: string | null;
-  sources: Array<{
-    kind: string;
-    id: string;
-    version: number;
-    effectiveStatus: string;
-    changeType: string;
-    segmentStart: number;
-    segmentEnd: number;
-    totalBytes: number;
-    complete: boolean;
-  }>;
-  omissions: Array<{ kind?: string; id?: string; version?: number; reason: string }>;
-  createdAt: string;
-  acknowledgedAt: string | null;
-}
-interface RestoreInfoSummary {
-  restoreId: string;
-  backupId: string;
-  backupManifestHash: string;
-  operationId: string;
-  sourceRoot: string;
-  targetRoot: string;
-  completedAt: string;
-}
-interface State {
-  bound: boolean;
-  workspace?: { projectId: string; name: string; dataPath: string };
-  workspaceMode?: "read-write" | "restored-read-only" | null;
-  restoreId?: string | null;
-  restoreInfo?: RestoreInfoSummary | null;
-  workspaceBinding?: WorkspaceBinding | null;
-  roles?: Role[]; messages?: Message[]; tasks?: Task[]; graph?: Graph; runs?: Run[];
-  candidates?: CandidateSummary[];
-  codexStatus?: CodexStatusSummary | null;
-  agentRequests?: AgentRequestSummary[];
-  agentSessions?: AgentSessionSummary[];
-  agentApprovals?: AgentApprovalSummary[];
-  queue?: QueueJob[];
-  queueAcknowledgedIds?: string[];
-  spaceOperations?: PersistedSpaceOperation[];
-  developmentRounds?: DevelopmentRoundSummary[];
-  collaboration?: {
-    config: CollaborationConfigSummary;
-    discussions: DiscussionSummary[];
-    plans: PlanSummary[];
-    knowledge: KnowledgeSummary[];
-    developmentRounds?: DevelopmentRoundSummary[];
-  };
-}
+export type { ContextDeliveryProjectionItem } from "./types.ts";
 
 const tokenKey = "pa_token";
 const locatorKey = "pa_backup_restore_locator";
@@ -280,6 +187,7 @@ export function App() {
   const [loadedViewer, setLoadedViewer] = useState("owner");
   const tokenRef = useRef(token);
   tokenRef.current = token;
+  const api = useMemo(() => createApiClient(() => tokenRef.current), []);
   const bindingRef = useRef<WorkspaceBinding | null>(null);
   const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
   const chatPlanTaskRef = useRef<{ requestId: string; title: string } | null>(null);
@@ -300,11 +208,8 @@ export function App() {
     if (!activeToken || role !== viewerRef.current || activeToken !== tokenRef.current) return;
     const seq = ++loadSeq.current;
     try {
-      const query = role === "owner" ? "" : `?roleId=${encodeURIComponent(role)}`;
-      const response = await fetch(`/api/state${query}`, { headers: { "x-pa-token": activeToken } });
-      const payload = await response.json() as State & { error?: string };
+      const payload = await api.fetchState(role, activeToken);
       if (seq !== loadSeq.current || viewerRef.current !== role || tokenRef.current !== activeToken) return;
-      if (!response.ok) throw new Error(payload.error ?? "加载失败");
       const prevKey = bindingKey(bindingRef.current);
       const nextKey = bindingKey(payload.workspaceBinding ?? null);
       bindingRef.current = payload.workspaceBinding ?? null;
@@ -332,48 +237,23 @@ export function App() {
       setState(payload);
       setLoadedViewer(role);
       if (payload.bound) {
-        const delParams = new URLSearchParams();
-        if (role !== "owner") delParams.set("roleId", role);
-        if (payload.workspaceBinding) {
-          delParams.set("workspaceBinding", JSON.stringify(payload.workspaceBinding));
-        }
-        const delQs = delParams.toString() ? `?${delParams.toString()}` : "";
-        void fetch(`/api/collaboration/context-deliveries${delQs}`, {
-          headers: { "x-pa-token": activeToken },
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((delData: { available?: boolean; items?: ContextDeliveryProjectionItem[] } | null) => {
-            if (!delData) return;
-            if (seq !== loadSeq.current || bindingKey(bindingRef.current) !== nextKey || viewerRef.current !== role) {
-              return;
-            }
-            setContextDeliveries({
-              available: delData.available !== false,
-              items: Array.isArray(delData.items) ? delData.items : [],
-            });
-          })
-          .catch(() => {
-            /* ignore non-fatal projection fetch error */
+        void api.fetchContextDeliveries(role, payload.workspaceBinding, activeToken).then((delData) => {
+          if (!delData) return;
+          if (seq !== loadSeq.current || bindingKey(bindingRef.current) !== nextKey || viewerRef.current !== role) {
+            return;
+          }
+          setContextDeliveries({
+            available: delData.available !== false,
+            items: Array.isArray(delData.items) ? delData.items : [],
           });
-        const rtParams = new URLSearchParams();
-        if (payload.workspaceBinding) {
-          rtParams.set("workspaceBinding", JSON.stringify(payload.workspaceBinding));
-        }
-        const rtQs = rtParams.toString() ? `?${rtParams.toString()}` : "";
-        void fetch(`/api/collaboration/members/runtime${rtQs}`, {
-          headers: { "x-pa-token": activeToken },
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((rtData: MemberRuntimeSnapshotSummary | null) => {
-            if (!rtData) return;
-            if (seq !== loadSeq.current || bindingKey(bindingRef.current) !== nextKey || viewerRef.current !== role) {
-              return;
-            }
-            setMemberRuntime(rtData);
-          })
-          .catch(() => {
-            /* ignore non-fatal member runtime fetch error */
-          });
+        });
+        void api.fetchMemberRuntime(payload.workspaceBinding, activeToken).then((rtData) => {
+          if (!rtData) return;
+          if (seq !== loadSeq.current || bindingKey(bindingRef.current) !== nextKey || viewerRef.current !== role) {
+            return;
+          }
+          setMemberRuntime(rtData);
+        });
       } else {
         setContextDeliveries({ available: true, items: [] });
         setMemberRuntime(null);
@@ -497,17 +377,9 @@ export function App() {
     const expectedKey = bindingKey(currentBinding);
     const generation = queueSeq.current;
     try {
-      const [queueRes, approvalsRes, sessionsRes, codexRes] = await Promise.all([
-        fetch("/api/queue", { headers: { "x-pa-token": activeToken } }),
-        fetch("/api/agent-approvals", { headers: { "x-pa-token": activeToken } }),
-        fetch("/api/agent-sessions", { headers: { "x-pa-token": activeToken } }),
-        fetch("/api/providers/codex", { headers: { "x-pa-token": activeToken } }),
-      ]);
-      if (!queueRes.ok) return;
-      const latest = await queueRes.json() as QueueJob[];
-      const latestApprovals = approvalsRes.ok ? (await approvalsRes.json() as AgentApprovalSummary[]) : undefined;
-      const latestSessions = sessionsRes.ok ? (await sessionsRes.json() as AgentSessionSummary[]) : undefined;
-      const latestCodex = codexRes.ok ? (await codexRes.json() as CodexStatusSummary) : undefined;
+      const snapshot = await api.fetchQueue(activeToken);
+      if (!snapshot) return;
+      const { queue: latest, agentApprovals: latestApprovals, agentSessions: latestSessions, codexStatus: latestCodex } = snapshot;
       if (queueSeq.current !== generation || bindingKey(bindingRef.current) !== expectedKey) {
         return;
       }
@@ -582,31 +454,18 @@ export function App() {
 
   const refreshCapabilitiesAndCredentials = useCallback(async (activeToken = tokenRef.current) => {
     if (!activeToken) return;
-    const [capRes, credRes, desktopRes] = await Promise.all([
-      fetch("/api/backends/capabilities", { headers: { "x-pa-token": activeToken } })
-        .then((r) => (r.ok ? (r.json() as Promise<{ backends?: BackendCapabilityItem[] }>) : null))
-        .catch(() => null),
-      fetch("/api/backends/credentials", { headers: { "x-pa-token": activeToken } })
-        .then((r) =>
-          r.ok
-            ? (r.json() as Promise<{
-                credentials?: Record<
-                  "openai-api" | "deepseek-api",
-                  { configured: boolean; source: "runtime" | "env" | "none"; maskedKey: string | null; baseUrl: string | null }
-                >;
-              }>)
-            : null,
-        )
-        .catch(() => null),
+    const [backends, credentials, desktopRes] = await Promise.all([
+      api.fetchBackendCapabilities(activeToken),
+      api.fetchBackendCredentials(activeToken),
       desktopMode ? getDesktopCredentialsStatus().catch(() => null) : Promise.resolve(null),
     ]);
-    if (capRes?.backends) {
-      setBackendCapabilities(capRes.backends);
+    if (backends) {
+      setBackendCapabilities(backends);
     }
-    if (credRes?.credentials) {
-      const merged = {} as Record<"openai-api" | "deepseek-api", ModelApiCredentialView>;
+    if (credentials) {
+      const merged = {} as Record<ModelApiBackendId, ModelApiCredentialView>;
       for (const id of ["openai-api", "deepseek-api"] as const) {
-        const srv = credRes.credentials[id];
+        const srv = credentials[id];
         const desk = desktopRes?.ok ? desktopRes.credentials?.[id] : undefined;
         const source =
           srv.configured && desk?.configured
@@ -621,7 +480,7 @@ export function App() {
       }
       setModelCredentials(merged);
     }
-  }, [desktopMode]);
+  }, [api, desktopMode]);
 
   useEffect(() => {
     if (!token || !state?.bound) return;
@@ -629,7 +488,7 @@ export function App() {
   }, [token, settings, state?.workspaceBinding?.projectId, refreshCapabilitiesAndCredentials]);
 
   const saveCredentialAction = async (input: {
-    backend: "openai-api" | "deepseek-api";
+    backend: ModelApiBackendId;
     apiKey?: string;
     baseUrl?: string | null;
   }): Promise<boolean> => {
@@ -646,24 +505,13 @@ export function App() {
             : "（未能持久化到桌面加密存储，已仅应用到本次会话）";
         }
       }
-      const res = await fetch("/api/backends/credentials", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-pa-token": token,
-        },
-        body: JSON.stringify(input),
-      });
-      const payload = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        backends?: BackendCapabilityItem[];
-      };
+      const res = await api.saveBackendCredential(input);
       if (!res.ok) {
-        setCredentialsMessage(`保存失败：${payload.error ?? `HTTP ${res.status}`}`);
+        setCredentialsMessage(`保存失败：${res.error ?? `HTTP ${res.status}`}`);
         return false;
       }
-      if (payload.backends) {
-        setBackendCapabilities(payload.backends);
+      if (res.backends) {
+        setBackendCapabilities(res.backends);
       }
       await refreshCapabilitiesAndCredentials(token);
       setCredentialsMessage(
@@ -678,7 +526,7 @@ export function App() {
     }
   };
 
-  const clearCredentialAction = async (backend: "openai-api" | "deepseek-api"): Promise<void> => {
+  const clearCredentialAction = async (backend: ModelApiBackendId): Promise<void> => {
     if (!token) return;
     setCredentialsBusy(true);
     setCredentialsMessage("");
@@ -686,20 +534,13 @@ export function App() {
       if (desktopMode) {
         await clearDesktopCredential(backend).catch(() => undefined);
       }
-      const res = await fetch(`/api/backends/credentials/${encodeURIComponent(backend)}`, {
-        method: "DELETE",
-        headers: { "x-pa-token": token },
-      });
-      const payload = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        backends?: BackendCapabilityItem[];
-      };
+      const res = await api.clearBackendCredential(backend);
       if (!res.ok) {
-        setCredentialsMessage(`清除失败：${payload.error ?? `HTTP ${res.status}`}`);
+        setCredentialsMessage(`清除失败：${res.error ?? `HTTP ${res.status}`}`);
         return;
       }
-      if (payload.backends) {
-        setBackendCapabilities(payload.backends);
+      if (res.backends) {
+        setBackendCapabilities(res.backends);
       }
       await refreshCapabilitiesAndCredentials(token);
       setCredentialsMessage(`${backend === "openai-api" ? "OpenAI API" : "DeepSeek API"} 已清除`);
@@ -710,34 +551,20 @@ export function App() {
     }
   };
 
-  const probeBackendsAction = async (
-    backend: "all" | "codex-app-server" | "deepseek-harness" | "agy" | "openai-api" | "deepseek-api" = "all",
-  ): Promise<void> => {
+  const probeBackendsAction = async (backend: BackendProbeTarget = "all"): Promise<void> => {
     if (!token) return;
     setProbeBusy(true);
     try {
-      const res = await fetch("/api/backends/probe", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-pa-token": token,
-        },
-        body: JSON.stringify({ backend }),
-      });
-      const payload = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        results?: Record<string, BackendProbeResultItem>;
-        backends?: BackendCapabilityItem[];
-      };
+      const res = await api.probeBackend(backend);
       if (!res.ok) {
-        setCredentialsMessage(`探测失败：${payload.error ?? `HTTP ${res.status}`}`);
+        setCredentialsMessage(`探测失败：${res.error ?? `HTTP ${res.status}`}`);
         return;
       }
-      if (payload.results) {
-        setProbeResults((prev) => ({ ...prev, ...payload.results }));
+      if (res.results) {
+        setProbeResults((prev) => ({ ...prev, ...res.results }));
       }
-      if (payload.backends) {
-        setBackendCapabilities(payload.backends);
+      if (res.backends) {
+        setBackendCapabilities(res.backends);
       }
     } catch (err) {
       setCredentialsMessage(`探测失败：${err instanceof Error ? err.message : String(err)}`);
@@ -793,25 +620,13 @@ export function App() {
       if (!active || stopped || inFlight) return;
       inFlight = true;
       try {
-        const runsRequest = fetch("/api/runs", { headers: { "x-pa-token": token } });
-        const logsRequest = fetch(
-          `/api/runs/${encodeURIComponent(selectedRun)}/logs?stream=stdout&offset=${logOffset}`,
-          { headers: { "x-pa-token": token } },
-        );
-        const runsResponse = await runsRequest;
-        if (!runsResponse.ok) throw new Error("Run 列表读取失败");
-        const latest = await runsResponse.json() as Run[];
+        const runsRequest = api.fetchRuns(token);
+        const logsRequest = api.fetchRunLogs(selectedRun, logOffset, token);
+        const latest = await runsRequest;
         if (!active || generation !== runSeq.current || selectedRef.current !== selectedRun) return;
         setState((previous) => previous ? { ...previous, runs: latest } : previous);
 
-        const response = await logsRequest;
-        if (!response.ok) throw new Error("日志读取失败");
-        const data = await response.json() as {
-          bytes_base64: string;
-          next_offset?: number;
-          materialsCleaned?: boolean;
-          cleanupNote?: string;
-        };
+        const data = await logsRequest;
         if (!active || generation !== runSeq.current || selectedRef.current !== selectedRun) return;
 
         if (data.materialsCleaned) {
@@ -872,21 +687,7 @@ export function App() {
     await load(tokenInput);
   };
 
-  const post = async (path: string, payload: unknown) => {
-    const response = await fetch(path, {
-      method: "POST",
-      keepalive: true,
-      headers: { "content-type": "application/json", "x-pa-token": token },
-      body: JSON.stringify(payload),
-    });
-    const parsed = await response.json() as { error?: string; code?: string };
-    if (!response.ok) {
-      const err = new Error(parsed.error ?? "请求失败") as Error & { code?: string };
-      err.code = parsed.code;
-      throw err;
-    }
-    return parsed as unknown;
-  };
+  const post = (path: string, payload: unknown) => api.postJson(path, payload);
 
   const bind = async (overridePath?: string, overrideName?: string) => {
     try {
@@ -961,32 +762,16 @@ export function App() {
       setError(reason instanceof Error ? reason.message : "创建任务失败");
     }
   };
-  const fetchCandidateDiff = async (candidateId: string): Promise<CandidateDiffPreviewData> => {
-    const response = await fetch(`/api/candidates/${encodeURIComponent(candidateId)}/diff`, {
-      headers: { "x-pa-token": token },
-    });
-    const parsed = (await response.json()) as CandidateDiffPreviewData & { error?: string };
-    if (!response.ok) {
-      throw new Error(parsed.error ?? "候选改动预览加载失败");
-    }
-    return parsed;
-  };
+  const fetchCandidateDiff = (candidateId: string): Promise<CandidateDiffPreviewData> =>
+    api.fetchCandidateDiff(candidateId);
   const fetchRoundSummary = async (roundId: string): Promise<LoadedRoundSummary> => {
     const requestViewer = viewerRef.current;
-    const query = requestViewer === "owner" ? "" : `?roleId=${encodeURIComponent(requestViewer)}`;
-    const response = await fetch(`/api/rounds/${encodeURIComponent(roundId)}/summary${query}`, {
-      headers: { "x-pa-token": token },
-    });
-    const body = (await response.json()) as {
-      locator?: { roundId: string; version: number; result: string };
-      markdown?: string;
-      error?: string;
-    };
-    if (!response.ok || !body.locator || typeof body.markdown !== "string") {
+    const { ok, status, body } = await api.fetchRoundSummaryRaw(roundId, requestViewer);
+    if (!ok || !body.locator || typeof body.markdown !== "string") {
       if (viewerRef.current === requestViewer) {
         await load(token, requestViewer);
       }
-      throw new Error(body.error ?? `读取摘要失败 (${response.status})`);
+      throw new Error(body.error ?? `读取摘要失败 (${status})`);
     }
     return {
       roundId: body.locator.roundId,
@@ -1184,9 +969,12 @@ export function App() {
       projectId: state.workspace.projectId, taskId: task.id, roundId: round.id,
       operationId: `${draft.requestId}-candidate`, inputs, exclusions: [],
     }) as { candidateId: string };
-    const response = await fetch("/api/state", { headers: { "x-pa-token": token } });
-    if (!response.ok) throw new Error("读取方案文件信息失败，请重试");
-    const latest = await response.json() as { candidates?: CandidateSummary[] };
+    let latest: State;
+    try {
+      latest = await api.fetchState("owner", token);
+    } catch {
+      throw new Error("读取方案文件信息失败，请重试");
+    }
     const hashes = latest.candidates?.find(c => c.candidateId === candidate.candidateId)?.inputHashes;
     if (!hashes?.length) throw new Error("未找到可用参考文件，请检查文件范围");
     await post("/api/collaboration/plans", {
@@ -1815,16 +1603,10 @@ export function App() {
     const seq = ++spaceSeq.current;
     setSpaceBusy(true);
     try {
-      const response = await fetch("/api/storage/manage", {
-        headers: { "x-pa-token": token },
-      });
-      const payload = await response.json() as SpaceSnapshot & {
-        error?: string;
-        workspaceBinding?: WorkspaceBinding | null;
-      };
+      const { ok, payload } = await api.fetchSpaceManage();
       if (spaceSeq.current !== seq || bindingKey(bindingRef.current) !== expectedKey) return;
       if (payload.workspaceBinding && bindingKey(payload.workspaceBinding) !== expectedKey) return;
-      if (!response.ok) {
+      if (!ok) {
         setSpaceStatus(payload.error ?? "空间统计加载失败");
         return;
       }
@@ -1840,7 +1622,7 @@ export function App() {
         setSpaceBusy(false);
       }
     }
-  }, [token, state?.workspaceBinding]);
+  }, [api, token, state?.workspaceBinding]);
 
   const toggleSpaceResource = (resourceId: string) => {
     setSpaceSelectedIds((previous) =>
@@ -2039,10 +1821,9 @@ export function App() {
   }, []);
 
   const download = async (attachment: Attachment) => {
-    const query = viewer === "owner" ? "" : `?roleId=${encodeURIComponent(viewer)}`;
-    const response = await fetch(`/api/objects/${attachment.sha256}${query}`, { headers: { "x-pa-token": token } });
-    if (!response.ok) { setError("附件读取被拒绝或已损坏"); return; }
-    const url = URL.createObjectURL(await response.blob());
+    const blob = await api.fetchAttachmentBlob(attachment.sha256, viewer);
+    if (!blob) { setError("附件读取被拒绝或已损坏"); return; }
+    const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url; anchor.download = attachment.name; anchor.click();
     URL.revokeObjectURL(url);
