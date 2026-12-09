@@ -63,6 +63,9 @@ export interface BackendCapabilityItem {
   entryVersion: string | null;
   credentialConfigured?: boolean;
   reason?: string;
+  statusKind?: "ready" | "auth_required" | "not_installed" | "unconfigured" | "error";
+  detectedPath?: string | null;
+  actionHint?: string | null;
   providers: Array<{
     id: string;
     models: Array<{
@@ -479,6 +482,7 @@ export interface QueueJob {
 interface State {
   bound?: boolean;
   workspace?: { projectId: string; name?: string; dataPath?: string };
+  workspaceBinding?: { root?: string } | null;
   workspaceMode?: "read-write" | "restored-read-only" | null;
   restoreId?: string | null;
   restoreInfo?: RestoreInfoSummary | null;
@@ -503,6 +507,16 @@ interface State {
 }
 
 export type SettingsTabId = "members" | "tasks" | "queue" | "storage" | "advanced";
+
+const DEV_MODE_STORAGE_KEY = "pa_dev_mode";
+
+function loadDevMode(): boolean {
+  try {
+    return typeof window !== "undefined" && window.localStorage.getItem(DEV_MODE_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
 
 export function GroupSettings({
   state,
@@ -662,8 +676,8 @@ export function GroupSettings({
   onFetchRoundSummary: (roundId: string) => Promise<LoadedRoundSummary>;
   onStartRun: (taskId: string, roundId: string, acknowledge?: string) => Promise<void>;
   onCancelRun: (id: string) => Promise<void>;
-  onCreateBackup: () => Promise<void>;
-  onCreateNewBackup: () => Promise<void>;
+  onCreateBackup: (destinationOverride?: string) => Promise<void>;
+  onCreateNewBackup: (destinationOverride?: string) => Promise<void>;
   onVerifyBackup: () => Promise<void>;
   onRecoverBackup: () => Promise<void>;
   onCreateRestore: () => Promise<void>;
@@ -755,6 +769,7 @@ export function GroupSettings({
   onRecoverDevelopmentRoundClosure?: (round: DevelopmentRoundSummary) => Promise<void>;
 }) {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
+  const [devMode, setDevMode] = useState<boolean>(loadDevMode);
   const [roleName, setRoleName] = useState("");
   const [roleKind, setRoleKind] = useState("implementation");
   const [roleAgent, setRoleAgent] = useState("none");
@@ -784,6 +799,21 @@ export function GroupSettings({
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
+
+  const toggleDevMode = () => {
+    setDevMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(DEV_MODE_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      if (!next && activeTab === "advanced") {
+        setActiveTab("storage");
+      }
+      return next;
+    });
+  };
 
   const effectiveCapabilities: BackendCapabilityItem[] =
     backendCapabilities && backendCapabilities.length > 0
@@ -872,6 +902,46 @@ export function GroupSettings({
   const isDockedPanel = isBound && docked && (activeTab === "tasks" || activeTab === "members");
   const showSettingsTabs = isBound && activeTab !== "members" && activeTab !== "tasks";
 
+  const renderAppearanceAndDevCard = () => (
+    <section className="soft-card" aria-label="appearance-settings">
+      <div className="row-between">
+        <h3>外观</h3>
+        <div className="theme-segment" role="group" aria-label="主题模式">
+          {(
+            [
+              ["light", "浅色"],
+              ["dark", "深色"],
+              ["system", "跟随系统"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className={`theme-segment-btn ${themePreference === value ? "active" : ""}`}
+              aria-pressed={themePreference === value}
+              onClick={() => onThemeChange?.(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="dev-mode-row">
+        <span>开发者模式</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={devMode}
+          aria-label="开发者模式"
+          className={`dev-switch ${devMode ? "on" : ""}`}
+          onClick={toggleDevMode}
+        >
+          <span className="dev-switch-thumb" />
+        </button>
+      </div>
+    </section>
+  );
+
   const panel = (
     <aside
       className={`settings settings-panel ${isDockedPanel ? "settings-docked" : ""}`}
@@ -916,7 +986,7 @@ export function GroupSettings({
               [
                 ["storage", "数据管理", FolderIcon],
                 ["queue", "执行与恢复", RefreshIcon],
-                ["advanced", "开发者工具", BuildIcon],
+                ...(devMode ? ([["advanced", "开发者工具", BuildIcon]] as const) : []),
               ] as const
             ).map(([id, label, Icon]) => (
               <button
@@ -931,6 +1001,21 @@ export function GroupSettings({
                 <span>{label}</span>
               </button>
             ))}
+            <div className="settings-rail-footer">
+              <div className="dev-mode-row compact">
+                <span>开发者模式</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={devMode}
+                  aria-label="开发者模式"
+                  className={`dev-switch ${devMode ? "on" : ""}`}
+                  onClick={toggleDevMode}
+                >
+                  <span className="dev-switch-thumb" />
+                </button>
+              </div>
+            </div>
           </nav>
         )}
 
@@ -948,30 +1033,7 @@ export function GroupSettings({
                 onClearCredential={onClearCredential}
                 onProbeBackends={onProbeBackends}
               />
-              <section className="soft-card" aria-label="appearance-settings">
-                <h3>外观</h3>
-                <div className="meta">选择应用界面主题，立即生效并保存在本地。</div>
-                <div className="btn-row theme-seg-row" role="group" aria-label="主题模式">
-                  {(
-                    [
-                      ["light", "浅色"],
-                      ["dark", "深色"],
-                      ["system", "跟随系统"],
-                    ] as const
-                  ).map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      className={`btn ${themePreference === value ? "btn-primary" : "btn-soft"}`}
-                      aria-pressed={themePreference === value}
-                      onClick={() => onThemeChange?.(value)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </section>
-              <p className="hint">打开一个本地项目目录后，还可管理项目成员、任务流程与备份恢复。</p>
+              {renderAppearanceAndDevCard()}
             </>
           )}
 
@@ -1067,11 +1129,6 @@ export function GroupSettings({
                     </button>
                   )}
                 </div>
-                {memberRuntime?.discussionScope && (
-                  <p className="muted" data-testid="project-discussion-scope-note">
-                    项目讨论环境已就绪（仅用于只读规划讨论，正式实施与审核使用独立会话）。
-                  </p>
-                )}
                 <ul className="member-card-list">
                   {state.roles?.map((role) => {
                     const isEditing = editingRoleId === role.id;
@@ -1161,15 +1218,17 @@ export function GroupSettings({
                           )}
                         </div>
 
-                        <details className="sub-fold">
-                          <summary>技术详情</summary>
-                          <div className="meta mono" style={{ marginTop: "4px" }}>
-                            角色 ID：{role.id} · 配置版本 v{role.configVersion ?? 1}
-                            {rt?.nativeSessionId && rt.nativeThreadId
-                              ? ` · 原生会话 ${rt.nativeSessionId} · 线程 ${rt.nativeThreadId}`
-                              : ""}
-                          </div>
-                        </details>
+                        {devMode && (
+                          <details className="sub-fold">
+                            <summary>技术详情</summary>
+                            <div className="meta mono" style={{ marginTop: "4px" }}>
+                              角色 ID：{role.id} · 配置版本 v{role.configVersion ?? 1}
+                              {rt?.nativeSessionId && rt.nativeThreadId
+                                ? ` · 原生会话 ${rt.nativeSessionId} · 线程 ${rt.nativeThreadId}`
+                                : ""}
+                            </div>
+                          </details>
+                        )}
                         {isEditing && onUpdateRoleConfig && (
                           <div className="role-edit-row">
                             <select
@@ -1353,17 +1412,19 @@ export function GroupSettings({
                   {resolveRoleName(state.roles, state.collaboration?.config.reviewRoleId)} · 讨论：
                   {resolveRoleName(state.roles, state.collaboration?.config.discussionRoleId, "未安排（可缺席）")}
                 </div>
-                <details className="sub-fold">
-                  <summary>技术详情</summary>
-                  <div className="meta mono" style={{ marginTop: "4px" }}>
-                    配置版本 rev {state.collaboration?.config.revision ?? 0} · 实施 ID：
-                    {state.collaboration?.config.implementationRoleId ?? "无"} · 审核 ID：
-                    {state.collaboration?.config.reviewRoleId ?? "无"}
-                    {state.collaboration?.config.discussionRoleId
-                      ? ` · 讨论 ID：${state.collaboration.config.discussionRoleId}`
-                      : ""}
-                  </div>
-                </details>
+                {devMode && (
+                  <details className="sub-fold">
+                    <summary>技术详情</summary>
+                    <div className="meta mono" style={{ marginTop: "4px" }}>
+                      配置版本 rev {state.collaboration?.config.revision ?? 0} · 实施 ID：
+                      {state.collaboration?.config.implementationRoleId ?? "无"} · 审核 ID：
+                      {state.collaboration?.config.reviewRoleId ?? "无"}
+                      {state.collaboration?.config.discussionRoleId
+                        ? ` · 讨论 ID：${state.collaboration.config.discussionRoleId}`
+                        : ""}
+                    </div>
+                  </details>
+                )}
                 {collabStatusMessage && <div className="status-box" role="status">{collabStatusMessage}</div>}
                 <div className="field-grid">
                   <select className="ctrl" aria-label="collab-impl-role" disabled={isRestoredReadOnly || collabBusy} value={cfgImplRole} onChange={(e) => setCfgImplRole(e.target.value)}>
@@ -1416,6 +1477,9 @@ export function GroupSettings({
                 onProbeBackends={onProbeBackends}
               />
 
+              {renderAppearanceAndDevCard()}
+
+              {devMode && (
               <details className="soft-card soft-fold">
                 <summary>高级：连接状态与底层会话</summary>
                 <div className="fold-body">
@@ -1475,6 +1539,7 @@ export function GroupSettings({
                   </ul>
                 </div>
               </details>
+              )}
             </>
           )}
 
@@ -1619,12 +1684,15 @@ export function GroupSettings({
           {isBound && activeTab === "queue" && (
             <ExecutionPanel
               isRestoredReadOnly={isRestoredReadOnly}
+              devMode={devMode}
               tasks={tasks}
               rounds={rounds}
               runs={state.runs}
               roles={state.roles}
               candidates={candidates}
               agentSessions={state.agentSessions}
+              agentApprovals={state.agentApprovals}
+              onDecideApproval={onDecideApproval}
               codexStatus={state.codexStatus}
               queue={state.queue}
               queueAcknowledgedIds={state.queueAcknowledgedIds}
@@ -1660,6 +1728,8 @@ export function GroupSettings({
           {isBound && activeTab === "storage" && (
             <StorageBackupPanel
               isRestoredReadOnly={isRestoredReadOnly}
+              devMode={devMode}
+              workspaceRoot={state.workspaceBinding?.root ?? locator.originalRoot ?? ""}
               viewer={viewer}
               collabBusy={collabBusy}
               developmentRounds={state.developmentRounds ?? state.collaboration?.developmentRounds ?? []}

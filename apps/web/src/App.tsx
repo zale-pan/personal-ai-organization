@@ -1466,7 +1466,7 @@ export function App() {
     }
   };
 
-  const createBackupAction = async (forceNew = false) => {
+  const createBackupAction = async (forceNew = false, destinationOverride?: string) => {
     if (!state?.workspace || !state.workspaceBinding) return;
     const expectedKey = bindingKey(state.workspaceBinding);
     const shouldRotate =
@@ -1474,8 +1474,19 @@ export function App() {
       !locator.backupOperationId ||
       (Boolean(locator.completedBackupOperationId) && locator.completedBackupOperationId === locator.backupOperationId);
     const opId = shouldRotate ? makeOpId("bk") : locator.backupOperationId;
-    if (opId !== locator.backupOperationId || locator.completedBackupOperationId) {
-      updateLocator({ backupOperationId: opId, completedBackupOperationId: "" });
+    const rawRoot = (state.workspaceBinding.root ?? locator.originalRoot ?? "").trim().replace(/[\\/]+$/, "");
+    const resolvedDestination =
+      (destinationOverride ?? locator.backupDestination).trim() || (rawRoot ? `${rawRoot}-backups` : "");
+    if (
+      opId !== locator.backupOperationId ||
+      locator.completedBackupOperationId ||
+      (resolvedDestination && resolvedDestination !== locator.backupDestination.trim())
+    ) {
+      updateLocator({
+        backupOperationId: opId,
+        completedBackupOperationId: "",
+        ...(resolvedDestination ? { backupDestination: resolvedDestination } : {}),
+      });
     }
     const includeProjectPaths = locator.backupIncludePaths
       .split(/\r?\n/)
@@ -1488,7 +1499,7 @@ export function App() {
         workspaceBinding: state.workspaceBinding,
         projectId: state.workspace.projectId,
         operationId: opId,
-        destinationRoot: locator.backupDestination.trim(),
+        destinationRoot: resolvedDestination,
         includeProjectPaths,
       }) as { backupPath: string; manifestHash: string; backupId: string; counts: { logicalFiles: number; uniqueBlobs: number } };
       if (bindingKey(bindingRef.current) !== expectedKey) return;
@@ -2439,8 +2450,8 @@ export function App() {
           onCreateRound={createRound}
           onStartRun={startRun}
           onCancelRun={cancelRun}
-          onCreateBackup={() => createBackupAction(false)}
-          onCreateNewBackup={() => createBackupAction(true)}
+          onCreateBackup={(dest) => createBackupAction(false, dest)}
+          onCreateNewBackup={(dest) => createBackupAction(true, dest)}
           onVerifyBackup={verifyBackupAction}
           onRecoverBackup={recoverBackupAction}
           onCreateRestore={createRestoreAction}

@@ -35,6 +35,8 @@ function resourcePresenceLabel(presence: string): string {
 
 export interface StorageBackupPanelProps {
   isRestoredReadOnly: boolean;
+  devMode?: boolean;
+  workspaceRoot?: string;
   viewer: string;
   collabBusy: boolean;
   developmentRounds: DevelopmentRoundSummary[];
@@ -46,8 +48,8 @@ export interface StorageBackupPanelProps {
   backupBusy: boolean;
   backupStatus: string;
   restoreStatus: string;
-  onCreateBackup: () => Promise<void>;
-  onCreateNewBackup: () => Promise<void>;
+  onCreateBackup: (destinationOverride?: string) => Promise<void>;
+  onCreateNewBackup: (destinationOverride?: string) => Promise<void>;
   onVerifyBackup: () => Promise<void>;
   onRecoverBackup: () => Promise<void>;
   onCreateRestore: () => Promise<void>;
@@ -75,6 +77,8 @@ export interface StorageBackupPanelProps {
 
 export function StorageBackupPanel({
   isRestoredReadOnly,
+  devMode = false,
+  workspaceRoot = "",
   viewer,
   collabBusy,
   developmentRounds,
@@ -115,6 +119,21 @@ export function StorageBackupPanel({
   const desktop = isDesktopPlatform();
   const originalRootAvailable = Boolean(restoreSourceRoot || locator.originalRoot);
   const restoredTargetAvailable = Boolean(locator.lastRestoredTarget || locator.restoreTarget.trim());
+  const normalizedWorkspaceRoot = (workspaceRoot || locator.originalRoot || "").trim().replace(/[\\/]+$/, "");
+  const defaultBackupDestination = normalizedWorkspaceRoot ? `${normalizedWorkspaceRoot}-backups` : "";
+
+  const handleCreateBackupClick = (isNew: boolean) => {
+    const explicit = locator.backupDestination.trim();
+    const targetDest = explicit || defaultBackupDestination;
+    if (!explicit && targetDest) {
+      onLocatorChange({ backupDestination: targetDest });
+    }
+    if (isNew) {
+      void onCreateNewBackup(targetDest || undefined);
+    } else {
+      void onCreateBackup(targetDest || undefined);
+    }
+  };
 
   const handlePickNativePath = async (purpose: "backup" | "restore") => {
     const picked = await pickNativeDirectory(purpose);
@@ -219,7 +238,7 @@ export function StorageBackupPanel({
                 </div>
               </div>
             )}
-            {spaceSnapshot && (
+            {devMode && spaceSnapshot && (
               <details className="sub-fold">
                 <summary>技术详情（精确字节）</summary>
                 <div className="meta mono" style={{ marginTop: "4px" }}>
@@ -245,14 +264,16 @@ export function StorageBackupPanel({
                   <div className="meta">
                     {resourcePresenceLabel(entry.presence)} · {formatReadableBytes(entry.logicalBytes)}
                   </div>
-                  <details className="sub-fold">
-                    <summary>技术详情</summary>
-                    <div className="meta mono" style={{ marginTop: "4px" }}>
-                      ID：{entry.resourceId} · 类型：{entry.kind} · presence：{entry.presence} · 精确大小：
-                      {entry.logicalBytes !== null ? `${entry.logicalBytes} bytes` : "未测量"} · 状态原因：
-                      {entry.reasons.join(", ") || "ready"}
-                    </div>
-                  </details>
+                  {devMode && (
+                    <details className="sub-fold">
+                      <summary>技术详情</summary>
+                      <div className="meta mono" style={{ marginTop: "4px" }}>
+                        ID：{entry.resourceId} · 类型：{entry.kind} · presence：{entry.presence} · 精确大小：
+                        {entry.logicalBytes !== null ? `${entry.logicalBytes} bytes` : "未测量"} · 状态原因：
+                        {entry.reasons.join(", ") || "ready"}
+                      </div>
+                    </details>
+                  )}
                   {entry.consumers.filter((c) => c.state === "active").length > 0 && (
                     <div className="button-row btn-row" style={{ marginTop: "6px" }}>
                       {entry.consumers
@@ -393,7 +414,7 @@ export function StorageBackupPanel({
                 disabled={isRestoredReadOnly || backupBusy}
                 value={locator.backupDestination}
                 onChange={(event) => onLocatorChange({ backupDestination: event.target.value })}
-                placeholder="备份输出目录绝对路径"
+                placeholder="留空将自动保存到项目同级备份目录"
               />
               {desktop && (
                 <button
@@ -413,7 +434,7 @@ export function StorageBackupPanel({
               type="button"
               className="btn btn-primary"
               disabled={isRestoredReadOnly || backupBusy}
-              onClick={() => void onCreateBackup()}
+              onClick={() => handleCreateBackupClick(false)}
             >
               创建备份
             </button>
@@ -422,7 +443,7 @@ export function StorageBackupPanel({
                 type="button"
                 className="btn btn-soft secondary-btn"
                 disabled={isRestoredReadOnly || backupBusy}
-                onClick={() => void onCreateNewBackup()}
+                onClick={() => handleCreateBackupClick(true)}
               >
                 创建新备份
               </button>
