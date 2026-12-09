@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ContextDeliveryProjectionItem } from "../../App.tsx";
 import {
   providerStatusLabel,
+  type AgentApprovalSummary,
   type AgentSessionSummary,
   type CandidateSummary,
   type CodexStatusSummary,
@@ -58,12 +59,15 @@ function queueStateLabel(state: string): string {
 
 export interface ExecutionPanelProps {
   isRestoredReadOnly: boolean;
+  devMode?: boolean;
   tasks: ExecutionTask[];
   rounds: ExecutionRoundNode[];
   runs?: ExecutionRun[];
   roles?: ExecutionRole[];
   candidates: CandidateSummary[];
   agentSessions?: AgentSessionSummary[];
+  agentApprovals?: AgentApprovalSummary[];
+  onDecideApproval?: (approval: AgentApprovalSummary, decision: "accept" | "decline" | "cancel") => Promise<void>;
   codexStatus?: CodexStatusSummary | null;
   queue?: QueueJob[];
   queueAcknowledgedIds?: string[];
@@ -105,12 +109,15 @@ export interface ExecutionPanelProps {
 
 export function ExecutionPanel({
   isRestoredReadOnly,
+  devMode = false,
   tasks,
   rounds,
   runs,
   roles,
   candidates,
   agentSessions,
+  agentApprovals,
+  onDecideApproval,
   codexStatus,
   queue,
   queueAcknowledgedIds,
@@ -163,41 +170,121 @@ export function ExecutionPanel({
   const effectiveCodexModel = codexModel.trim() || codexStatus?.model || "";
   const unknown = runs?.find((run) => run.state === "interrupted_unknown");
   const hasQueuedJob = (queue ?? []).some((job) => job.state === "queued");
+  const pendingApprovals = (agentApprovals ?? []).filter((a) => a.state === "pending");
 
   return (
     <>
+      {pendingApprovals.length > 0 && onDecideApproval && (
+        <section className="soft-card approval-alert-card" aria-label="待审批操作">
+          <div className="row-between">
+            <h3>待审批操作</h3>
+            <span className="tag warn">{pendingApprovals.length} 项待处理</span>
+          </div>
+          <ul className="space-resource-list">
+            {pendingApprovals.map((approval) => {
+              const roleName = roles?.find((r) => r.id === approval.roleId)?.name ?? `成员#${approval.roleId.slice(0, 6)}`;
+              const actionLabel =
+                approval.kind === "command" ? "执行命令" : approval.kind === "file" ? "写入文件" : "扩展权限";
+              return (
+                <li key={approval.id} className="space-resource-item">
+                  <div className="row-between">
+                    <strong>{roleName} · {actionLabel}</strong>
+                    <span className="tag warn">待审批</span>
+                  </div>
+                  {devMode && (
+                    <details className="sub-fold">
+                      <summary>原始请求</summary>
+                      <div className="meta mono" style={{ marginTop: "4px" }}>
+                        thread {approval.threadId} · turn {approval.turnId} · attempt {approval.attempt}
+                      </div>
+                      <div className="meta mono">{JSON.stringify(approval.payload)}</div>
+                    </details>
+                  )}
+                  <div className="button-row btn-row" style={{ marginTop: "6px" }}>
+                    {approval.kind !== "permissions" && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-xs"
+                        disabled={isRestoredReadOnly || codexBusy}
+                        onClick={() => void onDecideApproval(approval, "accept")}
+                      >
+                        允许一次
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-soft btn-xs"
+                      disabled={isRestoredReadOnly || codexBusy}
+                      onClick={() => void onDecideApproval(approval, "decline")}
+                    >
+                      {approval.kind === "permissions" ? "拒绝扩权" : "拒绝继续"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger-soft btn-xs"
+                      disabled={isRestoredReadOnly || codexBusy}
+                      onClick={() => void onDecideApproval(approval, "cancel")}
+                    >
+                      拒绝并中止
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       <section className="soft-card">
-        <h3>执行队列</h3>
-        <p className="meta">Build 模式受控执行：严格按顺序排队，仅在确认后启动下一项，不自动执行。</p>
-        <div className="field-grid">
-          <select className="ctrl" aria-label="queue-task" value={queueTask} onChange={(event) => onQueueTask(event.target.value)}>
-            <option value="">选择队列任务</option>
-            {tasks.map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}
-          </select>
-          <select className="ctrl" aria-label="queue-round" value={queueRound} onChange={(event) => onQueueRound(event.target.value)}>
-            <option value="">选择队列轮次</option>
-            {rounds.map((round) => <option key={round.id} value={round.id}>{round.label}</option>)}
-          </select>
+        <div className="row-between">
+          <h3>执行队列</h3>
+          {!devMode && hasQueuedJob && (
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={isRestoredReadOnly || queueBusy}
+              onClick={() => void onStartNextQueue()}
+            >
+              执行下一项
+            </button>
+          )}
         </div>
-        <div className="button-row btn-row">
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={isRestoredReadOnly || queueBusy || !queueTask || !queueRound}
-            onClick={() => void onEnqueueJob(queueTask, queueRound)}
-          >
-            加入执行队列
-          </button>
-          <button
-            type="button"
-            className="btn btn-soft"
-            disabled={isRestoredReadOnly || queueBusy || !hasQueuedJob}
-            onClick={() => void onStartNextQueue()}
-          >
-            执行下一项
-          </button>
-        </div>
+        {devMode && (
+          <>
+            <div className="field-grid">
+              <select className="ctrl" aria-label="queue-task" value={queueTask} onChange={(event) => onQueueTask(event.target.value)}>
+                <option value="">选择队列任务</option>
+                {tasks.map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}
+              </select>
+              <select className="ctrl" aria-label="queue-round" value={queueRound} onChange={(event) => onQueueRound(event.target.value)}>
+                <option value="">选择队列轮次</option>
+                {rounds.map((round) => <option key={round.id} value={round.id}>{round.label}</option>)}
+              </select>
+            </div>
+            <div className="button-row btn-row">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={isRestoredReadOnly || queueBusy || !queueTask || !queueRound}
+                onClick={() => void onEnqueueJob(queueTask, queueRound)}
+              >
+                加入执行队列
+              </button>
+              <button
+                type="button"
+                className="btn btn-soft"
+                disabled={isRestoredReadOnly || queueBusy || !hasQueuedJob}
+                onClick={() => void onStartNextQueue()}
+              >
+                执行下一项
+              </button>
+            </div>
+          </>
+        )}
         {queueStatus && <div className="status-box" role="status">{queueStatus}</div>}
+        {(queue ?? []).length === 0 ? (
+          <div className="meta">暂无执行队列任务</div>
+        ) : (
         <ul className="space-resource-list">
           {[...(queue ?? [])]
             .sort((a, b) => {
@@ -233,14 +320,16 @@ export function ExecutionPanel({
                     </span>
                   </div>
                   {job.errorMessage && <div className="error" style={{ marginTop: "4px" }}>{job.errorMessage}</div>}
-                  <details className="sub-fold">
-                    <summary>技术详情</summary>
-                    <div className="meta mono" style={{ marginTop: "4px" }}>
-                      后端：{job.backend} · taskId：{job.taskId} · roundId：{job.roundId}
-                      {job.agentRequestId ? ` · 请求 ID：${job.agentRequestId}` : ""}
-                      {job.errorCode ? ` · 错误码：${job.errorCode}` : ""}
-                    </div>
-                  </details>
+                  {devMode && (
+                    <details className="sub-fold">
+                      <summary>技术详情</summary>
+                      <div className="meta mono" style={{ marginTop: "4px" }}>
+                        后端：{job.backend} · taskId：{job.taskId} · roundId：{job.roundId}
+                        {job.agentRequestId ? ` · 请求 ID：${job.agentRequestId}` : ""}
+                        {job.errorCode ? ` · 错误码：${job.errorCode}` : ""}
+                      </div>
+                    </details>
+                  )}
                   <div className="btn-row" style={{ marginTop: "6px" }}>
                     {job.runId && (
                       <button type="button" className="btn btn-soft" onClick={() => onSelectRun(job.runId!)}>
@@ -282,14 +371,15 @@ export function ExecutionPanel({
               );
             })}
         </ul>
+        )}
       </section>
 
+      {devMode && (
       <details className="soft-card soft-fold">
         <summary>开发者诊断与上下文账本</summary>
         <div className="fold-body">
           <div className="soft-subcard">
             <h4>本地诊断 Run</h4>
-            <p className="meta">仅运行产品自带只读诊断，不连接 Agent，不执行用户项目脚本。</p>
             <div className="field-grid">
               <select
                 className="ctrl"
@@ -562,6 +652,7 @@ export function ExecutionPanel({
           </div>
         </div>
       </details>
+      )}
     </>
   );
 }
