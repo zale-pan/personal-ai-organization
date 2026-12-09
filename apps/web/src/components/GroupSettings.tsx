@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { ContextDeliveryProjectionItem } from "../App.tsx";
-import { isDesktopPlatform, pickNativeDirectory } from "../platform.ts";
 import type { PlanSummary } from "./PlanCard.tsx";
-import { developmentClosureLabel, developmentStateLabel, type DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
+import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
+import { BuildIcon, FolderIcon, RefreshIcon } from "./Icons.tsx";
 import { TaskFlow, type LoadedRoundSummary, type TaskFlowGraph } from "./TaskFlow.tsx";
+import { CredentialsProbePanel } from "./settings/CredentialsProbePanel.tsx";
+import { ExecutionPanel } from "./settings/ExecutionPanel.tsx";
+import { StorageBackupPanel } from "./settings/StorageBackupPanel.tsx";
 
 export interface CollaborationConfigSummary {
   projectId: string;
@@ -278,49 +281,6 @@ function resolveRoleName(roles: readonly Role[] | undefined, roleId: string | nu
   return found?.name ? found.name : `未知成员#${roleId.slice(0, 6)}`;
 }
 
-function queueStateLabel(state: string): string {
-  switch (state) {
-    case "queued":
-      return "排队中";
-    case "starting":
-      return "启动中";
-    case "running":
-      return "执行中";
-    case "succeeded":
-      return "已完成";
-    case "failed":
-      return "执行失败";
-    case "cancelled":
-      return "已取消";
-    case "interrupted_unknown":
-      return "中断未知（需确认）";
-    default:
-      return state;
-  }
-}
-
-function formatReadableBytes(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return "未测量";
-  if (bytes === 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-function resourcePresenceLabel(presence: string): string {
-  switch (presence) {
-    case "present":
-      return "保留中";
-    case "cleaned":
-      return "已清理";
-    case "missing":
-      return "文件缺失";
-    default:
-      return presence;
-  }
-}
-
 export interface SpaceConsumer {
   consumerId: string;
   taskId: string;
@@ -438,38 +398,6 @@ export interface SpaceRecoveryState {
 
 const STRICT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const HEX64_HASH_RE = /^[a-f0-9]{64}$/;
-
-function credentialSourceLabel(source: ModelApiCredentialSource): string {
-  switch (source) {
-    case "desktop-encrypted":
-      return "桌面端加密保存";
-    case "runtime":
-      return "本次会话";
-    case "env":
-      return "环境变量";
-    default:
-      return "未配置";
-  }
-}
-
-function probeStatusLabel(status: BackendProbeResultItem["status"]): string {
-  switch (status) {
-    case "ready":
-      return "可连接";
-    case "auth_error":
-      return "鉴权失败";
-    case "unconfigured":
-      return "未配置";
-    default:
-      return "连接失败";
-  }
-}
-
-function probeStatusTone(status: BackendProbeResultItem["status"]): string {
-  if (status === "ready") return "ok";
-  if (status === "unconfigured") return "muted";
-  return "err";
-}
 
 export function resolveSpaceRecoveryState(
   operations: readonly PersistedSpaceOperation[] | undefined,
@@ -831,16 +759,6 @@ export function GroupSettings({
   const [editModel, setEditModel] = useState("");
   const [editEffort, setEditEffort] = useState("low");
 
-  const [taskTitle, setTaskTitle] = useState("");
-  const [taskDependsOn, setTaskDependsOn] = useState<string[]>([]);
-  const [roundTitle, setRoundTitle] = useState("");
-  const [codexTask, setCodexTask] = useState("");
-  const [codexRound, setCodexRound] = useState("");
-  const [codexRole, setCodexRole] = useState("");
-  const [codexCandidate, setCodexCandidate] = useState("");
-  const [codexSession, setCodexSession] = useState("");
-  const [codexModel, setCodexModel] = useState("");
-  const [codexPrompt, setCodexPrompt] = useState("");
   const [cfgImplRole, setCfgImplRole] = useState(state.collaboration?.config.implementationRoleId ?? "");
   const [cfgReviewRole, setCfgReviewRole] = useState(state.collaboration?.config.reviewRoleId ?? "");
   const [cfgDiscRole, setCfgDiscRole] = useState(state.collaboration?.config.discussionRoleId ?? "");
@@ -855,18 +773,7 @@ export function GroupSettings({
   const [planBody, setPlanBody] = useState("");
   const [planPaths, setPlanPaths] = useState("");
   const [planAcceptance, setPlanAcceptance] = useState("");
-  const [knText, setKnText] = useState("");
-  const [openAiKeyInput, setOpenAiKeyInput] = useState("");
-  const [openAiBaseUrlInput, setOpenAiBaseUrlInput] = useState("");
-  const [deepSeekKeyInput, setDeepSeekKeyInput] = useState("");
-  const [deepSeekBaseUrlInput, setDeepSeekBaseUrlInput] = useState("");
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const desktop = isDesktopPlatform();
-
-  useEffect(() => {
-    setOpenAiBaseUrlInput(modelCredentials?.["openai-api"]?.baseUrl ?? "");
-    setDeepSeekBaseUrlInput(modelCredentials?.["deepseek-api"]?.baseUrl ?? "");
-  }, [modelCredentials?.["openai-api"]?.baseUrl, modelCredentials?.["deepseek-api"]?.baseUrl]);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -931,24 +838,8 @@ export function GroupSettings({
   const tasks = state.tasks ?? [];
   const rounds = state.graph?.nodes.filter((node) => node.kind === "round") ?? [];
   const candidates = (state.candidates ?? []).filter((candidate) => !candidate.materialsCleaned);
-  const codexRoles = (state.roles ?? []).filter(
-    (role) => role.agentConfig === "codex-app-server" || role.agentConfig === "codex",
-  );
-  const selectableCodexRoles = codexRoles.length > 0 ? codexRoles : (state.roles ?? []);
-  const activeAgentSessions = (state.agentSessions ?? []).filter(
-    (session) =>
-      session.status === "active" &&
-      session.nativeAvailable &&
-      (!codexRole || session.roleId === codexRole) &&
-      (!codexCandidate || session.candidateId === codexCandidate),
-  );
-  const effectiveCodexModel = codexModel.trim() || state.codexStatus?.model || "";
-  const unknown = state.runs?.find((run) => run.state === "interrupted_unknown");
   const totalRuns = state.runs?.length ?? 0;
   const succeeded = state.runs?.filter((run) => run.state === "succeeded").length ?? 0;
-  const originalRootAvailable = Boolean(state.restoreInfo?.sourceRoot || locator.originalRoot);
-  const restoredTargetAvailable = Boolean(locator.lastRestoredTarget || locator.restoreTarget.trim());
-  const hasQueuedJob = (state.queue ?? []).some((job) => job.state === "queued");
 
   useEffect(() => {
     closeBtnRef.current?.focus();
@@ -970,19 +861,9 @@ export function GroupSettings({
     };
   }, [onClose, hasModalAbove]);
 
-  const handlePickNativePath = async (purpose: "backup" | "restore") => {
-    const picked = await pickNativeDirectory(purpose);
-    if (picked.ok && !picked.cancelled && picked.path) {
-      if (purpose === "backup") {
-        onLocatorChange({ backupDestination: picked.path });
-      } else {
-        onLocatorChange({ restoreTarget: picked.path });
-      }
-    }
-  };
-
   const canShowDockToggle = dockable && Boolean(onToggleDocked) && (activeTab === "tasks" || activeTab === "members");
   const isDockedPanel = docked && (activeTab === "tasks" || activeTab === "members");
+  const showSettingsTabs = activeTab !== "members" && activeTab !== "tasks";
 
   const panel = (
     <aside
@@ -991,7 +872,7 @@ export function GroupSettings({
       aria-modal={isDockedPanel ? undefined : true}
       aria-label="group-settings"
     >
-      <header className="settings-head">
+      <header className={`settings-head ${showSettingsTabs && !isDockedPanel ? "has-divider" : ""}`}>
         <div>
           <h2>{activeTab === "members" ? "成员" : activeTab === "tasks" ? "任务" : "设置"}</h2>
 
@@ -1017,26 +898,34 @@ export function GroupSettings({
         </div>
       </header>
 
-        {activeTab !== "members" && activeTab !== "tasks" && <nav className="settings-tabs" role="tablist" aria-label="应用设置分区">
-          {(
-            [
-              ["storage", "数据管理"],
-              ["queue", "执行与恢复"],
-              ["advanced", "开发者工具"],
-            ] as Array<[SettingsTabId, string]>
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === id}
-              className={`stab ${activeTab === id ? "active" : ""}`}
-              onClick={() => setActiveTab(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>}
+      <div className={`settings-layout ${showSettingsTabs && !isDockedPanel ? "has-rail" : ""}`}>
+        {showSettingsTabs && (
+          <nav
+            className={isDockedPanel ? "settings-tabs" : "settings-rail settings-tabs"}
+            role="tablist"
+            aria-label="应用设置分区"
+          >
+            {(
+              [
+                ["storage", "数据管理", FolderIcon],
+                ["queue", "执行与恢复", RefreshIcon],
+                ["advanced", "开发者工具", BuildIcon],
+              ] as const
+            ).map(([id, label, Icon]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === id}
+                className={`stab ${activeTab === id ? "active" : ""}`}
+                onClick={() => setActiveTab(id)}
+              >
+                <Icon size={15} />
+                <span>{label}</span>
+              </button>
+            ))}
+          </nav>
+        )}
 
         <div className="settings-body">
           {isRestoredReadOnly && (
@@ -1468,171 +1357,17 @@ export function GroupSettings({
                 </div>
               </section>
 
-              <section className="soft-card" aria-label="model-credentials-and-probe">
-                <div className="row-between">
-                  <h3>模型凭据与后端探测</h3>
-                  {onProbeBackends && (
-                    <button
-                      type="button"
-                      className="btn btn-soft"
-                      aria-label="probe-all-backends"
-                      disabled={probeBusy}
-                      onClick={() => void onProbeBackends("all")}
-                    >
-                      {probeBusy ? "探测中…" : "一键探测全部后端"}
-                    </button>
-                  )}
-                </div>
-                {credentialsMessage && (
-                  <div className="status-box" role="status" data-testid="credentials-status-message">
-                    {credentialsMessage}
-                  </div>
-                )}
-                <div className="cred-list">
-                  {(
-                    [
-                      {
-                        id: "openai-api" as const,
-                        title: "OpenAI API",
-                        keyValue: openAiKeyInput,
-                        setKeyValue: setOpenAiKeyInput,
-                        baseUrlValue: openAiBaseUrlInput,
-                        setBaseUrlValue: setOpenAiBaseUrlInput,
-                        defaultUrlPlaceholder: "可选 Base URL（默认 https://api.openai.com/v1）",
-                      },
-                      {
-                        id: "deepseek-api" as const,
-                        title: "DeepSeek API",
-                        keyValue: deepSeekKeyInput,
-                        setKeyValue: setDeepSeekKeyInput,
-                        baseUrlValue: deepSeekBaseUrlInput,
-                        setBaseUrlValue: setDeepSeekBaseUrlInput,
-                        defaultUrlPlaceholder: "可选 Base URL（默认 https://api.deepseek.com）",
-                      },
-                    ]
-                  ).map((item) => {
-                    const cred = modelCredentials?.[item.id] ?? {
-                      configured: false,
-                      source: "none" as ModelApiCredentialSource,
-                      maskedKey: null,
-                      baseUrl: null,
-                    };
-                    const probe = probeResults?.[item.id];
-                    return (
-                      <div key={item.id} className="cred-item" data-testid={`credential-card-${item.id}`}>
-                        <div className="cred-head">
-                          <strong>{item.title}</strong>
-                          <div className="btn-row">
-                            <span className={`tag ${cred.configured ? "ok" : "muted"}`}>
-                              {cred.configured ? `已配置 (${cred.maskedKey ?? "***"})` : "未配置"}
-                            </span>
-                            <span className="tag info">{credentialSourceLabel(cred.source)}</span>
-                          </div>
-                        </div>
-                        <div className="cred-fields">
-                          <input
-                            type="password"
-                            autoComplete="off"
-                            className="ctrl"
-                            aria-label={`${item.id}-api-key`}
-                            disabled={credentialsBusy}
-                            value={item.keyValue}
-                            onChange={(e) => item.setKeyValue(e.target.value)}
-                            placeholder="输入 API Key（仅加密保存或用于当前会话，不回显明文）"
-                          />
-                          <input
-                            type="url"
-                            autoComplete="off"
-                            className="ctrl"
-                            aria-label={`${item.id}-base-url`}
-                            disabled={credentialsBusy}
-                            value={item.baseUrlValue}
-                            onChange={(e) => item.setBaseUrlValue(e.target.value)}
-                            placeholder={item.defaultUrlPlaceholder}
-                          />
-                        </div>
-                        <div className="btn-row">
-                          {onSaveCredential && (
-                            <button
-                              type="button"
-                              className="btn btn-primary"
-                              aria-label={`save-credential-${item.id}`}
-                              disabled={credentialsBusy || (!item.keyValue.trim() && item.baseUrlValue.trim() === (cred.baseUrl ?? ""))}
-                              onClick={() => {
-                                const trimmedKey = item.keyValue.trim();
-                                const trimmedUrl = item.baseUrlValue.trim();
-                                void onSaveCredential({
-                                  backend: item.id,
-                                  ...(trimmedKey ? { apiKey: trimmedKey } : {}),
-                                  baseUrl: trimmedUrl || null,
-                                }).then((ok) => {
-                                  if (ok) item.setKeyValue("");
-                                });
-                              }}
-                            >
-                              保存
-                            </button>
-                          )}
-                          {onClearCredential && (
-                            <button
-                              type="button"
-                              className="btn btn-soft"
-                              aria-label={`clear-credential-${item.id}`}
-                              disabled={credentialsBusy || !cred.configured}
-                              onClick={() => void onClearCredential(item.id)}
-                            >
-                              清除
-                            </button>
-                          )}
-                          {onProbeBackends && (
-                            <button
-                              type="button"
-                              className="btn btn-soft"
-                              aria-label={`probe-backend-${item.id}`}
-                              disabled={probeBusy}
-                              onClick={() => void onProbeBackends(item.id)}
-                            >
-                              测试连接
-                            </button>
-                          )}
-                        </div>
-                        {probe && (
-                          <div className="probe-result-line" data-testid={`probe-result-${item.id}`}>
-                            <span className={`tag ${probeStatusTone(probe.status)}`}>
-                              {probeStatusLabel(probe.status)}
-                            </span>
-                            <span className="meta">
-                              {probe.latencyMs}ms
-                              {typeof probe.modelsCount === "number" ? ` · 发现 ${probe.modelsCount} 个模型` : ""}
-                              {probe.reason ? ` · ${probe.reason}` : ""}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-                {probeResults && Object.keys(probeResults).length > 0 && (
-                  <div className="probe-summary-list" data-testid="backend-probe-summary">
-                    <div className="meta">最近一次探测结果：</div>
-                    {effectiveCapabilities.map((cap) => {
-                      const res = probeResults[cap.id];
-                      if (!res) return null;
-                      return (
-                        <div key={cap.id} className="probe-result-line">
-                          <strong>{cap.label}</strong>
-                          <span className={`tag ${probeStatusTone(res.status)}`}>{probeStatusLabel(res.status)}</span>
-                          <span className="meta">
-                            {res.latencyMs}ms
-                            {typeof res.modelsCount === "number" ? ` · ${res.modelsCount} 个模型` : ""}
-                            {res.reason ? ` · ${res.reason}` : ""}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
+              <CredentialsProbePanel
+                effectiveCapabilities={effectiveCapabilities}
+                modelCredentials={modelCredentials}
+                credentialsBusy={credentialsBusy}
+                credentialsMessage={credentialsMessage}
+                probeResults={probeResults}
+                probeBusy={probeBusy}
+                onSaveCredential={onSaveCredential}
+                onClearCredential={onClearCredential}
+                onProbeBackends={onProbeBackends}
+              />
 
               <details className="soft-card soft-fold">
                 <summary>高级：连接状态与底层会话</summary>
@@ -1835,538 +1570,90 @@ export function GroupSettings({
           )}
 
           {activeTab === "queue" && (
-            <>
-              <section className="soft-card">
-                <h3>执行队列</h3>
-                <p className="meta">Build 模式受控执行：严格按顺序排队，仅在确认后启动下一项，不自动执行。</p>
-                <div className="field-grid">
-                  <select className="ctrl" aria-label="queue-task" value={queueTask} onChange={(event) => onQueueTask(event.target.value)}>
-                    <option value="">选择队列任务</option>
-                    {tasks.map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}
-                  </select>
-                  <select className="ctrl" aria-label="queue-round" value={queueRound} onChange={(event) => onQueueRound(event.target.value)}>
-                    <option value="">选择队列轮次</option>
-                    {rounds.map((round) => <option key={round.id} value={round.id}>{round.label}</option>)}
-                  </select>
-                </div>
-                <div className="button-row btn-row">
-                  <button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || queueBusy || !queueTask || !queueRound} onClick={() => void onEnqueueJob(queueTask, queueRound)}>
-                    加入执行队列
-                  </button>
-                  <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || queueBusy || !hasQueuedJob} onClick={() => void onStartNextQueue()}>
-                    执行下一项
-                  </button>
-                </div>
-                {queueStatus && <div className="status-box" role="status">{queueStatus}</div>}
-                <ul className="space-resource-list">
-                  {[...(state.queue ?? [])]
-                    .sort((a, b) => {
-                      const rank = (s: string) =>
-                        s === "interrupted_unknown" || s === "failed"
-                          ? 0
-                          : s === "running" || s === "starting" || s === "queued"
-                            ? 1
-                            : 2;
-                      return rank(a.state) - rank(b.state) || a.sequence - b.sequence;
-                    })
-                    .map((job) => {
-                      const acked = Boolean(job.unknownAcknowledged || state.queueAcknowledgedIds?.includes(job.id));
-                      const taskTitleText = tasks.find((t) => t.id === job.taskId)?.title ?? `任务#${job.taskId.slice(0, 6)}`;
-                      const roundLabelText = rounds.find((r) => r.id === job.roundId)?.label ?? `轮次#${job.roundId.slice(0, 6)}`;
-                      const stateTone =
-                        job.state === "succeeded"
-                          ? "ok"
-                          : job.state === "failed" || job.state === "interrupted_unknown"
-                            ? "err"
-                            : job.state === "running" || job.state === "starting"
-                              ? "info"
-                              : "muted";
-                      return (
-                        <li key={job.id} className="space-resource-item" data-testid="queue-job">
-                          <div className="row-between">
-                            <strong>
-                              #{job.sequence} · {taskTitleText} / {roundLabelText}
-                            </strong>
-                            <span className={`tag ${stateTone}`}>
-                              {queueStateLabel(job.state)}
-                              {acked ? " · 已确认" : ""}
-                            </span>
-                          </div>
-                          {job.errorMessage && <div className="error" style={{ marginTop: "4px" }}>{job.errorMessage}</div>}
-                          <details className="sub-fold">
-                            <summary>技术详情</summary>
-                            <div className="meta mono" style={{ marginTop: "4px" }}>
-                              后端：{job.backend} · taskId：{job.taskId} · roundId：{job.roundId}
-                              {job.agentRequestId ? ` · 请求 ID：${job.agentRequestId}` : ""}
-                              {job.errorCode ? ` · 错误码：${job.errorCode}` : ""}
-                            </div>
-                          </details>
-                          <div className="btn-row" style={{ marginTop: "6px" }}>
-                            {job.runId && (
-                              <button type="button" className="btn btn-soft" onClick={() => onSelectRun(job.runId!)}>
-                                查看运行日志
-                              </button>
-                            )}
-                            {(job.state === "queued" || job.state === "starting" || job.state === "running") && (
-                              <button type="button" className="btn btn-danger-soft" disabled={isRestoredReadOnly || queueBusy} onClick={() => void onCancelQueueJob(job.id)}>
-                                取消队列任务
-                              </button>
-                            )}
-                            {(job.state === "starting" || job.state === "running") && (
-                              <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || queueBusy} onClick={() => void onRecoverQueueJob(job.id)}>
-                                恢复队列任务
-                              </button>
-                            )}
-                            {job.state === "interrupted_unknown" && !acked && (
-                              <button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || queueBusy} onClick={() => void onAcknowledgeQueueJob(job.id)}>
-                                确认未知结果
-                              </button>
-                            )}
-                          </div>
-                        </li>
-                      );
-                    })}
-                </ul>
-              </section>
-
-              <details className="soft-card soft-fold">
-                <summary>开发者诊断与上下文账本</summary>
-                <div className="fold-body">
-                  <div className="soft-subcard">
-                    <h4>本地诊断 Run</h4>
-                    <p className="meta">仅运行产品自带只读诊断，不连接 Agent，不执行用户项目脚本。</p>
-                    <div className="field-grid">
-                      <select className="ctrl" aria-label="run-task" disabled={isRestoredReadOnly} value={runTask} onChange={(event) => { onRunTask(event.target.value); onRunRound(""); }}>
-                        <option value="">选择任务</option>
-                        {tasks.map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}
-                      </select>
-                      <select className="ctrl" aria-label="run-round" disabled={isRestoredReadOnly} value={runRound} onChange={(event) => onRunRound(event.target.value)}>
-                        <option value="">选择 round</option>
-                        {rounds.filter((round) => state.graph?.edges.some((edge) => edge.from === runTask && edge.to === round.id))
-                          .map((round) => <option key={round.id} value={round.id}>{round.label}</option>)}
-                      </select>
-                    </div>
-                    {unknown && (
-                      <label>
-                        <input type="checkbox" disabled={isRestoredReadOnly} aria-label="acknowledge-unknown" checked={Boolean(ack)} onChange={(event) => onAck(event.target.checked ? unknown.id : "")} />
-                        保留未知结果并开始新诊断
-                      </label>
-                    )}
-                    <div className="btn-row">
-                      <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly} onClick={() => { if (runTask && runRound) void onStartRun(runTask, runRound, ack || undefined); }}>
-                        启动本地诊断
-                      </button>
-                    </div>
-                    <ul>
-                      {state.runs?.map((run) => (
-                        <li key={run.id}>
-                          <button type="button" className="btn btn-soft" onClick={() => onSelectRun(run.id)}>{run.id.slice(0, 8)}</button>{" "}
-                          {run.state} · exit {run.exitCode ?? "null"} · {run.endReason ?? "pending"}
-                          {run.materialsCleaned ? ` · ${run.cleanupNote ?? "原运行材料已清理"}` : ""}
-                          {!["succeeded", "failed", "cancelled", "timed_out"].includes(run.state) && (
-                            <button type="button" className="btn btn-danger-soft" disabled={isRestoredReadOnly} onClick={() => void onCancelRun(run.id)}>取消</button>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div className="soft-subcard" aria-label="codex-integration">
-                    <h4>Codex 集成（app-server）与候选工作区</h4>
-                    <div className="status-box" role="status" aria-label="codex-connection-status">
-                      <div>
-                        状态：{providerStatusLabel(state.codexStatus?.status ?? "unconfigured")}（{state.codexStatus?.status ?? "unconfigured"}）
-                        {state.codexStatus?.running ? " · 运行中" : ""}
-                      </div>
-                      <div>
-                        版本：{state.codexStatus?.cliVersion ?? "未检测"} · 适配器：{state.codexStatus?.backendVersion ?? "unconfigured"} · 模型：{state.codexStatus?.model ?? "未设置"}
-                      </div>
-                      {state.codexStatus?.reason && <div className="meta">说明：{state.codexStatus.reason}</div>}
-                    </div>
-                    <div className="btn-row">
-                      <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || codexBusy} onClick={() => void onCheckCodex()}>
-                        检查 Codex 连接
-                      </button>
-                    </div>
-                    <div className="field-grid">
-                      <select className="ctrl" aria-label="codex-task" disabled={isRestoredReadOnly} value={codexTask} onChange={(event) => setCodexTask(event.target.value)}>
-                        <option value="">选择 Codex 任务</option>
-                        {tasks.map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}
-                      </select>
-                      <select className="ctrl" aria-label="codex-round" disabled={isRestoredReadOnly} value={codexRound} onChange={(event) => setCodexRound(event.target.value)}>
-                        <option value="">选择 Codex 轮次</option>
-                        {rounds.map((round) => <option key={round.id} value={round.id}>{round.label}</option>)}
-                      </select>
-                      <select className="ctrl" aria-label="codex-role" disabled={isRestoredReadOnly} value={codexRole} onChange={(event) => { setCodexRole(event.target.value); setCodexSession(""); }}>
-                        <option value="">选择 Codex 角色</option>
-                        {selectableCodexRoles.map((role) => <option key={role.id} value={role.id}>{role.name} ({role.kind} · {role.agentConfig})</option>)}
-                      </select>
-                      <select className="ctrl" aria-label="codex-candidate" disabled={isRestoredReadOnly} value={codexCandidate} onChange={(event) => { setCodexCandidate(event.target.value); setCodexSession(""); }}>
-                        <option value="">选择候选工作区</option>
-                        {candidates.map((candidate) => <option key={candidate.candidateId} value={candidate.candidateId}>{candidate.candidateId.slice(0, 8)} · {candidate.state}</option>)}
-                      </select>
-                      <select className="ctrl" aria-label="codex-session" disabled={isRestoredReadOnly} value={codexSession} onChange={(event) => setCodexSession(event.target.value)}>
-                        <option value="">新建线程（thread/start）</option>
-                        {activeAgentSessions.map((session) => <option key={session.id} value={session.id}>继续会话 {session.id.slice(0, 8)} · {session.threadId}</option>)}
-                      </select>
-                      <input className="ctrl" aria-label="codex-model" disabled={isRestoredReadOnly} value={codexModel} onChange={(event) => setCodexModel(event.target.value)} placeholder={state.codexStatus?.model ? `模型（默认 ${state.codexStatus.model}）` : "模型名称"} />
-                    </div>
-                    <textarea className="ctrl" aria-label="codex-prompt" disabled={isRestoredReadOnly} value={codexPrompt} onChange={(event) => setCodexPrompt(event.target.value)} placeholder="输入 Codex 任务提示词" rows={2} />
-                    <div className="btn-row">
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        disabled={isRestoredReadOnly || codexBusy}
-                        onClick={() => void onSubmitCodexTask({
-                          taskId: codexTask,
-                          roundId: codexRound,
-                          roleId: codexRole,
-                          candidateId: codexCandidate,
-                          sessionId: codexSession || null,
-                          model: effectiveCodexModel,
-                          prompt: codexPrompt,
-                        }).then(() => setCodexPrompt(""))}
-                      >
-                        提交 Codex 任务
-                      </button>
-                      <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || codexBusy || !hasQueuedJob} onClick={() => void onStartNextQueue()}>
-                        启动 Codex 下一项
-                      </button>
-                    </div>
-                    {codexStatusMessage && <p role="status" className="meta">{codexStatusMessage}</p>}
-                  </div>
-
-                  <div className="soft-subcard" aria-label="上下文交付投影" data-testid="context-deliveries-panel">
-                    <h4>上下文交付与会话重建</h4>
-                    {contextDeliveries && !contextDeliveries.available ? (
-                      <p className="meta">当前旧库不含上下文交付账本（unavailable）。</p>
-                    ) : (contextDeliveries?.items ?? []).length === 0 ? (
-                      <p className="meta">尚无上下文交付记录。</p>
-                    ) : (
-                      <ul className="space-resource-list">
-                        {(contextDeliveries?.items ?? []).map((item) => (
-                          <li key={item.id} className="space-resource-item" data-testid={`context-delivery-${item.id}`}>
-                            <div className="btn-row">
-                              <span className="tag info">{item.mode}</span>
-                              <span
-                                className={`tag ${
-                                  item.state === "acknowledged"
-                                    ? "ok"
-                                    : item.state === "unknown" || item.state === "rebuild_required"
-                                      ? "warn"
-                                      : item.state === "failed"
-                                        ? "err"
-                                        : "muted"
-                                }`}
-                              >
-                                {item.state}
-                              </span>
-                              <span className="meta">
-                                contextBytes: {item.contextBytes} · promptBytes: {item.promptBytes ?? "未发送"}
-                              </span>
-                            </div>
-                            <div className="meta">
-                              角色 {item.roleId.slice(0, 8)} · 用途 {item.purpose} · 后端 {item.backend} · 会话 {item.sessionId ? item.sessionId.slice(0, 8) : "待绑定"}
-                              {item.rebuildReason ? ` · 重建原因: ${item.rebuildReason}` : ""}
-                            </div>
-                            {item.sources.length > 0 && (
-                              <div className="meta">
-                                来源：{item.sources.map((s) => `${s.kind}:${s.id.slice(0, 8)} v${s.version}(${s.effectiveStatus}/${s.changeType} ${s.segmentStart}-${s.segmentEnd}/${s.totalBytes}B${s.complete ? "" : " 未完"})`).join("；")}
-                              </div>
-                            )}
-                            {item.omissions.length > 0 && (
-                              <div className="meta">
-                                遗漏：{item.omissions.map((o) => `${o.id ? `${o.kind}:${o.id.slice(0, 8)} ` : ""}${o.reason}`).join("；")}
-                              </div>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                </div>
-              </details>
-            </>
+            <ExecutionPanel
+              isRestoredReadOnly={isRestoredReadOnly}
+              tasks={tasks}
+              rounds={rounds}
+              runs={state.runs}
+              roles={state.roles}
+              candidates={candidates}
+              agentSessions={state.agentSessions}
+              codexStatus={state.codexStatus}
+              queue={state.queue}
+              queueAcknowledgedIds={state.queueAcknowledgedIds}
+              graph={state.graph}
+              runTask={runTask}
+              onRunTask={onRunTask}
+              runRound={runRound}
+              onRunRound={onRunRound}
+              ack={ack}
+              onAck={onAck}
+              onStartRun={onStartRun}
+              onCancelRun={onCancelRun}
+              onSelectRun={onSelectRun}
+              queueTask={queueTask}
+              onQueueTask={onQueueTask}
+              queueRound={queueRound}
+              onQueueRound={onQueueRound}
+              queueBusy={queueBusy}
+              queueStatus={queueStatus}
+              onEnqueueJob={onEnqueueJob}
+              onStartNextQueue={onStartNextQueue}
+              onCancelQueueJob={onCancelQueueJob}
+              onRecoverQueueJob={onRecoverQueueJob}
+              onAcknowledgeQueueJob={onAcknowledgeQueueJob}
+              codexBusy={codexBusy}
+              codexStatusMessage={codexStatusMessage}
+              onCheckCodex={onCheckCodex}
+              onSubmitCodexTask={onSubmitCodexTask}
+              contextDeliveries={contextDeliveries}
+            />
           )}
 
           {activeTab === "storage" && (
-            <>
-              <details className="soft-card soft-fold"><summary>存储空间与清理</summary><div className="fold-body">
-              <section className="soft-card">
-                <h3>空间管理</h3>
-                {(state.developmentRounds ?? state.collaboration?.developmentRounds ?? []).length > 0 && (
-                  <div className="dev-closure-overview" aria-label="轮次收尾与清理状态">
-                    <h4>开发轮次收尾</h4>
-                    <ul className="space-resource-list">
-                      {(state.developmentRounds ?? state.collaboration?.developmentRounds ?? []).map((dr) => {
-                        const detail = state.graph?.roundDetails?.[dr.id] ?? state.graph?.roundDetails?.[dr.roundId];
-                        const cleanupState = (detail as { cleanupStatus?: string } | undefined)?.cleanupStatus ?? "none";
-                        const closure = dr.closure;
-                        const canClose =
-                          Boolean(onCloseDevelopmentRound) &&
-                          ["applied", "failed", "unknown", "verified", "apply_conflict"].includes(dr.state) &&
-                          closure?.status !== "complete";
-                        const canRecover =
-                          Boolean(onRecoverDevelopmentRoundClosure) &&
-                          Boolean(closure?.operationId) &&
-                          closure?.status !== "complete";
-                        return (
-                          <li key={dr.id} className="space-resource-item" data-testid={`settings-round-closure-${dr.id}`}>
-                            <div className="row-between">
-                              <strong>轮次 {dr.id.slice(0, 8)}</strong>
-                              <span className="tag muted">{developmentStateLabel(dr.state)}</span>
-                            </div>
-                            <div className="meta">
-                              收尾：{developmentClosureLabel(closure)} · 清理：{cleanupState === "cleaned" ? "已清理" : "未清理"}
-                            </div>
-                            {closure?.lastError && (
-                              <div className="error" role="alert">
-                                收尾阻塞错误（{closure.lastError.code}）：{closure.lastError.message}
-                              </div>
-                            )}
-                            {closure && closure.blockedResources.length > 0 && (
-                              <div className="meta">
-                                阻塞资源：{closure.blockedResources.map((b) => `${b.path} (${b.reason})`).join("；")}
-                              </div>
-                            )}
-                            <div className="button-row btn-row">
-                              {canClose && (
-                                <button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || collabBusy || viewer !== "owner"} onClick={() => void onCloseDevelopmentRound!(dr)}>
-                                  收尾关轮 {dr.id.slice(0, 8)}
-                                </button>
-                              )}
-                              {canRecover && (
-                                <button type="button" className="btn btn-soft secondary-btn" disabled={isRestoredReadOnly || collabBusy || viewer !== "owner"} onClick={() => void onRecoverDevelopmentRoundClosure!(dr)}>
-                                  恢复收尾 {dr.id.slice(0, 8)}
-                                </button>
-                              )}
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                )}
-
-                <div className="button-row btn-row">
-                  <button type="button" className="btn btn-soft" disabled={spaceBusy} onClick={() => void onRefreshSpace()}>
-                    刷新空间统计
-                  </button>
-                </div>
-                {spaceSnapshot && (
-                  <div className="space-totals-grid">
-                    <div className="trio-cell">
-                      <span className="trio-label">已登记逻辑容量</span>
-                      <span className="trio-val">{formatReadableBytes(spaceSnapshot.totals.registeredPathBytes)}</span>
-                    </div>
-                    <div className="trio-cell">
-                      <span className="trio-label">引用容量</span>
-                      <span className="trio-val">{formatReadableBytes(spaceSnapshot.totals.logicalReferencedBytes)}</span>
-                    </div>
-                    <div className="trio-cell">
-                      <span className="trio-label">实际磁盘占用</span>
-                      <span className="trio-val">{formatReadableBytes(spaceSnapshot.totals.allocatedBytes)}</span>
-                    </div>
-                  </div>
-                )}
-                {spaceSnapshot && (
-                  <details className="sub-fold">
-                    <summary>技术详情（精确字节）</summary>
-                    <div className="meta mono" style={{ marginTop: "4px" }}>
-                      逻辑字节：{spaceSnapshot.totals.registeredPathBytes} B · 引用字节：
-                      {spaceSnapshot.totals.logicalReferencedBytes} B · 实际占用：
-                      {spaceSnapshot.totals.allocatedBytes !== null ? `${spaceSnapshot.totals.allocatedBytes} B` : "未测量"}
-                    </div>
-                  </details>
-                )}
-                <ul className="space-resource-list">
-                  {(spaceSnapshot?.entries ?? []).map((entry) => (
-                    <li key={entry.resourceId} className="space-resource-item">
-                      <label className="space-check-label">
-                        <input
-                          type="checkbox"
-                          aria-label={`清理资源 ${entry.resourceId}`}
-                          disabled={isRestoredReadOnly || spaceBusy || entry.presence === "cleaned"}
-                          checked={spaceSelectedIds.includes(entry.resourceId)}
-                          onChange={() => onToggleSpaceResource(entry.resourceId)}
-                        />
-                        <span>{entry.path}</span>
-                      </label>
-                      <div className="meta">
-                        {resourcePresenceLabel(entry.presence)} · {formatReadableBytes(entry.logicalBytes)}
-                      </div>
-                      <details className="sub-fold">
-                        <summary>技术详情</summary>
-                        <div className="meta mono" style={{ marginTop: "4px" }}>
-                          ID：{entry.resourceId} · 类型：{entry.kind} · presence：{entry.presence} · 精确大小：
-                          {entry.logicalBytes !== null ? `${entry.logicalBytes} bytes` : "未测量"} · 状态原因：
-                          {entry.reasons.join(", ") || "ready"}
-                        </div>
-                      </details>
-                      {entry.consumers.filter((c) => c.state === "active").length > 0 && (
-                        <div className="button-row btn-row" style={{ marginTop: "6px" }}>
-                          {entry.consumers
-                            .filter((c) => c.state === "active")
-                            .map((consumer) => (
-                              <button
-                                key={consumer.consumerId}
-                                type="button"
-                                className="btn btn-soft secondary-btn"
-                                disabled={isRestoredReadOnly || spaceBusy}
-                                onClick={() =>
-                                  void onReleaseConsumer(
-                                    entry.resourceId,
-                                    consumer.consumerId,
-                                    spaceSnapshot?.roundVersions?.[consumer.roundId] ?? 1,
-                                  )
-                                }
-                              >
-                                释放引用 {consumer.consumerId}
-                              </button>
-                            ))}
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-                <div className="button-row btn-row">
-                  <button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || spaceBusy || spaceSelectedIds.length === 0} onClick={() => void onPlanSpaceCleanup()}>
-                    生成清理计划
-                  </button>
-                  <button type="button" className="btn btn-danger" disabled={isRestoredReadOnly || spaceBusy || !spacePlan || spacePlan.status !== "ready"} onClick={() => void onExecuteSpaceCleanup()}>
-                    确认清理
-                  </button>
-                  <button type="button" className="btn btn-soft secondary-btn" disabled={isRestoredReadOnly || spaceBusy || !spaceRecovery.activeLocator || Boolean(spaceRecovery.malformedError)} onClick={() => void onRecoverSpaceCleanup()}>
-                    继续清理
-                  </button>
-                </div>
-                {spaceRecovery.requiresSelection && (
-                  <div className="field-row">
-                    <label className="field-label">
-                      选择待续清理操作
-                      <select className="ctrl" aria-label="recovery-operation-select" disabled={isRestoredReadOnly || spaceBusy} value={selectedRecoveryOpId} onChange={(event) => onSelectRecoveryOp(event.target.value)}>
-                        <option value="">请选择待续清理操作</option>
-                        {spaceRecovery.validOps.map((op) => (
-                          <option key={op.operationId} value={op.operationId}>{op.operationId} ({op.status} · {op.planId})</option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                )}
-                <div className="status-box space-result-region" role="region" aria-label="空间管理结果">
-                  {spaceRecovery.malformedError && <p role="alert" className="error">{spaceRecovery.malformedError}</p>}
-                  <div>{spaceStatus || "尚无空间操作记录。"}</div>
-                  {spaceRecovery.activeLocator && !spaceResult && (
-                    <div>可续清理操作：{spaceRecovery.activeLocator.operationId}（状态 {spaceRecovery.activeLocator.status} · 计划 {spaceRecovery.activeLocator.planId}）</div>
-                  )}
-                  {spacePlan && (
-                    <div>
-                      计划 {spacePlan.planId}：{spacePlan.status} · 预计可释放 {formatReadableBytes(spacePlan.cost.logicalReclaimableBytes)}（{spacePlan.cost.logicalReclaimableBytes} bytes）
-                      {spacePlan.blocked.length > 0 && (
-                        <div>阻塞：{spacePlan.blocked.map((b) => `${b.resourceId}(${b.reasons.join("/")})`).join("；")}</div>
-                      )}
-                    </div>
-                  )}
-                  {spaceResult ? (
-                    <div>
-                      执行结果：{spaceResult.status} · 已清理 {spaceResult.cleanedResourceIds.length} 项 · 已释放 {formatReadableBytes(spaceResult.cost.logicalDeletedBytes)}（{spaceResult.cost.logicalDeletedBytes} bytes）
-                      {spaceResult.remaining.length > 0 && (
-                        <div>待续清理：{spaceResult.remaining.map((r) => `${r.resourceId}(${r.nextTrigger})`).join("；")}</div>
-                      )}
-                    </div>
-                  ) : (
-                    (state.spaceOperations ?? []).map((op) => (
-                      <div key={op.operationId}>
-                        操作 {op.operationId}：{op.status === "cleaned" ? "已清理" : op.status} · 已清理 {op.cleanedResourceIds.length} 项
-                        {op.remaining.length > 0 && (
-                          <div>待续清理：{op.remaining.map((r) => `${r.resourceId}(${r.nextTrigger})`).join("；")}</div>
-                        )}
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
-
-              </div></details>
-              <section className="soft-card">
-                <h3>备份与恢复</h3>
-                <div className="backup-restore-grid">
-                  <details className="sub-fold"><summary>备份选项</summary><label className="field-label">
-                    附加项目文件（每行一条，可选）
-                    <textarea className="ctrl" aria-label="backup-include-paths" rows={2} disabled={isRestoredReadOnly || backupBusy} value={locator.backupIncludePaths} onChange={(event) => onLocatorChange({ backupIncludePaths: event.target.value })} placeholder="例如 docs/guide.md" />
-                  </label></details>
-                  <label className="field-label">
-                    保存到
-                    <div className="btn-row">
-                      <input className="ctrl" style={{ flex: 1 }} aria-label="backup-destination" disabled={isRestoredReadOnly || backupBusy} value={locator.backupDestination} onChange={(event) => onLocatorChange({ backupDestination: event.target.value })} placeholder="备份输出目录绝对路径" />
-                      {desktop && (
-                        <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || backupBusy} onClick={() => void handlePickNativePath("backup")}>选择目录</button>
-                      )}
-                    </div>
-                  </label>
-                  <div className="button-row btn-row">
-                    <button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || backupBusy} onClick={() => void onCreateBackup()}>创建备份</button>
-                    {Boolean(locator.completedBackupOperationId && locator.completedBackupOperationId === locator.backupOperationId) && (
-                      <button type="button" className="btn btn-soft secondary-btn" disabled={isRestoredReadOnly || backupBusy} onClick={() => void onCreateNewBackup()}>创建新备份</button>
-                    )}
-
-                    {Boolean(locator.backupRecoveryRequired) && (<button type="button" className="btn btn-soft secondary-btn" disabled={isRestoredReadOnly || backupBusy} onClick={() => void onRecoverBackup()}>继续备份</button>)}
-                  </div>
-                  {backupStatus && <div className="status-box" role="status">{backupStatus}</div>}
-
-                  <label className="field-label">
-                    恢复位置（新文件夹）
-                    <div className="btn-row">
-                      <input className="ctrl" style={{ flex: 1 }} aria-label="restore-target" disabled={isRestoredReadOnly || backupBusy} value={locator.restoreTarget} onChange={(event) => onLocatorChange({ restoreTarget: event.target.value })} placeholder="恢复目标新目录绝对路径" />
-                      {desktop && (
-                        <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || backupBusy} onClick={() => void handlePickNativePath("restore")}>选择目录</button>
-                      )}
-                    </div>
-                  </label>
-                  <div className="button-row btn-row">
-                    <button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || backupBusy} onClick={() => void onCreateRestore()}>恢复到新目录</button>
-                    {Boolean(locator.restoreRecoveryRequired) && (<button type="button" className="btn btn-soft secondary-btn" disabled={isRestoredReadOnly || backupBusy} onClick={() => void onRecoverRestore()}>继续恢复</button>)}
-                    {Boolean(locator.lastRestoredTarget) && !isRestoredReadOnly && (<button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || backupBusy || !restoredTargetAvailable} onClick={() => void onOpenRestored()}>打开恢复副本</button>)}
-                    {isRestoredReadOnly && (<button type="button" className="btn btn-soft secondary-btn" disabled={!isRestoredReadOnly || backupBusy || !originalRootAvailable} onClick={() => void onReturnOriginal()}>返回原工作区</button>)}
-                  </div>
-                  {restoreStatus && <div className="status-box" role="status">{restoreStatus}</div>}
-
-                  <details
-                    className="sub-fold"
-                    open={Boolean(
-                      backupStatus.includes("失败") ||
-                        backupStatus.includes("错误") ||
-                        restoreStatus.includes("失败") ||
-                        restoreStatus.includes("错误"),
-                    )}
-                  >
-                    <summary>高级恢复选项</summary>
-                    <div className="fold-body">
-                      <div className="btn-row">
-                        {!locator.backupRecoveryRequired && <button type="button" className="btn btn-soft" disabled={backupBusy || isRestoredReadOnly} onClick={() => void onRecoverBackup()}>检查并续传备份</button>}
-                        {!locator.restoreRecoveryRequired && <button type="button" className="btn btn-soft" disabled={backupBusy || isRestoredReadOnly} onClick={() => void onRecoverRestore()}>检查并继续恢复</button>}
-                      </div>
-                      <button type="button" className="btn btn-soft secondary-btn" disabled={backupBusy} onClick={() => void onVerifyBackup()}>校验备份</button>
-                      <label className="field-label">
-                        已生成备份目录（绝对路径）
-                        <input className="ctrl" aria-label="backup-path" disabled={backupBusy} value={locator.backupPath} onChange={(event) => onLocatorChange({ backupPath: event.target.value })} placeholder="backup-... 完整路径" />
-                      </label>
-                      <label className="field-label">
-                        Manifest SHA-256
-                        <input className="ctrl" aria-label="backup-manifest-hash" disabled={backupBusy} value={locator.backupManifestHash} onChange={(event) => onLocatorChange({ backupManifestHash: event.target.value })} placeholder="64 位小写 hex" />
-                      </label>
-                      <label className="field-label">
-                        恢复操作 ID
-                        <input className="ctrl" aria-label="restore-operation-id" disabled={isRestoredReadOnly || backupBusy} value={locator.restoreOperationId} onChange={(event) => onLocatorChange({ restoreOperationId: event.target.value })} placeholder="restore operation id" />
-                      </label>
-                    </div>
-                  </details>
-                </div>
-              </section>
-            </>
+            <StorageBackupPanel
+              isRestoredReadOnly={isRestoredReadOnly}
+              viewer={viewer}
+              collabBusy={collabBusy}
+              developmentRounds={state.developmentRounds ?? state.collaboration?.developmentRounds ?? []}
+              graph={state.graph}
+              spaceOperations={state.spaceOperations}
+              restoreSourceRoot={state.restoreInfo?.sourceRoot}
+              locator={locator}
+              onLocatorChange={onLocatorChange}
+              backupBusy={backupBusy}
+              backupStatus={backupStatus}
+              restoreStatus={restoreStatus}
+              onCreateBackup={onCreateBackup}
+              onCreateNewBackup={onCreateNewBackup}
+              onVerifyBackup={onVerifyBackup}
+              onRecoverBackup={onRecoverBackup}
+              onCreateRestore={onCreateRestore}
+              onRecoverRestore={onRecoverRestore}
+              onOpenRestored={onOpenRestored}
+              onReturnOriginal={onReturnOriginal}
+              spaceSnapshot={spaceSnapshot}
+              spaceSelectedIds={spaceSelectedIds}
+              onToggleSpaceResource={onToggleSpaceResource}
+              spacePlan={spacePlan}
+              spaceResult={spaceResult}
+              spaceStatus={spaceStatus}
+              spaceBusy={spaceBusy}
+              spaceRecovery={spaceRecovery}
+              selectedRecoveryOpId={selectedRecoveryOpId}
+              onSelectRecoveryOp={onSelectRecoveryOp}
+              onRefreshSpace={onRefreshSpace}
+              onReleaseConsumer={onReleaseConsumer}
+              onPlanSpaceCleanup={onPlanSpaceCleanup}
+              onExecuteSpaceCleanup={onExecuteSpaceCleanup}
+              onRecoverSpaceCleanup={onRecoverSpaceCleanup}
+              onCloseDevelopmentRound={onCloseDevelopmentRound}
+              onRecoverDevelopmentRoundClosure={onRecoverDevelopmentRoundClosure}
+            />
           )}
         </div>
-      </aside>
+      </div>
+    </aside>
   );
 
   if (isDockedPanel) {

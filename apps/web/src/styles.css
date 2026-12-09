@@ -766,7 +766,7 @@ pre {
   padding: 16px;
 }
 .settings-panel {
-  width: min(720px, 100%);
+  width: min(820px, 100%);
   max-width: 100%;
   min-width: 0;
   height: 100%;
@@ -801,9 +801,18 @@ pre {
   padding: 16px;
 }
 .settings-head { padding: 24px 24px 18px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.settings-head.has-divider { border-bottom: 1px solid var(--line-hair); }
 .settings-head h2 { margin: 0; font-size: 16px; }
 .settings-head .btn-row { min-width: 0; max-width: 100%; }
 .settings-head .ctrl { width: auto; max-width: 100%; min-width: 0; }
+.settings-layout {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 .settings-tabs { display: flex; gap: 6px; padding: 4px 24px 12px; overflow-x: auto; max-width: 100%; min-width: 0; }
 .stab {
   border: 0;
@@ -815,9 +824,45 @@ pre {
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .stab:hover { background: var(--bg-surface-hover); color: var(--ink-primary); }
 .stab.active { background: var(--ink-primary); color: var(--ink-on-accent); }
+.settings-panel:not(.settings-docked) .settings-layout.has-rail {
+  flex-direction: row;
+}
+.settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail {
+  width: 168px;
+  flex: 0 0 168px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 12px;
+  background: var(--bg-surface-subtle);
+  border-right: 1px solid var(--line-hair);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail .stab {
+  width: 100%;
+  justify-content: flex-start;
+  border-radius: 10px;
+  padding: 9px 12px;
+  background: transparent;
+  text-align: left;
+}
+.settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail .stab:hover {
+  background: var(--bg-surface-hover);
+  color: var(--ink-primary);
+}
+.settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail .stab.active {
+  background: var(--ink-primary);
+  color: var(--ink-on-accent);
+}
+.settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-body {
+  padding-top: 16px;
+}
 .settings-body {
   flex: 1;
   min-width: 0;
@@ -875,6 +920,24 @@ pre {
   font-size: 13px;
 }
 .backup-restore-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; max-width: 100%; }
+.input-group {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.input-group .ctrl {
+  flex: 1;
+  min-width: 0;
+}
+.input-group-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap !important;
+}
 .space-resource-list { list-style: none; padding-left: 0 !important; margin: 6px 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; max-width: 100%; }
 .space-resource-item { border: 1px solid var(--line-hair); border-radius: 12px; padding: 10px; background: var(--bg-surface); min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 .space-check-label { display: flex; align-items: flex-start; gap: 6px; font-size: 13px; font-weight: 600; cursor: pointer; min-width: 0; max-width: 100%; }
@@ -1255,6 +1318,41 @@ pre {
   .settings-panel { border-radius: 0; width: 100%; border: 0; }
   .trio-row { grid-template-columns: 1fr; }
   .msg-user-bubble { max-width: 90%; }
+}
+
+@media (max-width: 679px) {
+  .settings-head.has-divider { border-bottom: 0; }
+  .settings-panel:not(.settings-docked) .settings-layout.has-rail {
+    flex-direction: column;
+  }
+  .settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail {
+    width: 100%;
+    flex: 0 0 auto;
+    flex-direction: row;
+    gap: 6px;
+    padding: 4px 16px 12px;
+    background: transparent;
+    border-right: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail .stab {
+    width: auto;
+    justify-content: center;
+    border-radius: 999px;
+    padding: 6px 13px;
+    background: var(--bg-surface-subtle);
+  }
+  .settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail .stab:hover {
+    background: var(--bg-surface-hover);
+  }
+  .settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail .stab.active {
+    background: var(--ink-primary);
+    color: var(--ink-on-accent);
+  }
+  .settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-body {
+    padding-top: 8px;
+  }
 }
 
 @media (max-width: 600px) {
