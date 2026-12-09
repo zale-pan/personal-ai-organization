@@ -57,14 +57,15 @@ import {
   type AgentApprovalRecord,
   type AgentSessionRecord,
 } from "./provider-store.ts";
+import { DEFAULT_CODEX_MODEL } from "./role-backends.ts";
 
 const execFileAsync = promisify(execFile);
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export interface CodexBackendOptions {
   executable: string;
-  expectedVersion: string;
-  model: string;
+  expectedVersion?: string | null;
+  model?: string;
   requestTimeoutMs?: number;
   turnTimeoutMs?: number;
   appServerArgs?: string[];
@@ -73,7 +74,7 @@ export interface CodexBackendOptions {
 
 export interface NormalizedCodexBackendOptions {
   executable: string;
-  expectedVersion: string;
+  expectedVersion: string | null;
   model: string;
   requestTimeoutMs: number;
   turnTimeoutMs: number;
@@ -105,15 +106,14 @@ export interface CodexBackend extends InternalCommandPreparableBackend {
 
 export function resolveCodexConfigFromEnv(env: NodeJS.ProcessEnv = process.env): CodexBackendOptions | null {
   const executable = env.PA_CODEX_EXECUTABLE?.trim() ?? "";
+  if (!executable || !isAbsolute(executable)) {
+    return null;
+  }
   const expectedVersionRaw = env.PA_CODEX_EXPECTED_VERSION?.trim() ?? "";
-  const model = env.PA_CODEX_MODEL?.trim() ?? "";
-  if (!executable || !expectedVersionRaw || !model) {
-    return null;
-  }
-  const expectedVersion = expectedVersionRaw.replace(/^codex-cli\s+/i, "").trim();
-  if (!isAbsolute(executable) || !expectedVersion) {
-    return null;
-  }
+  const expectedVersion = expectedVersionRaw
+    ? expectedVersionRaw.replace(/^codex-cli\s+/i, "").trim() || null
+    : null;
+  const model = env.PA_CODEX_MODEL?.trim() || DEFAULT_CODEX_MODEL;
   return {
     executable,
     expectedVersion,
@@ -128,14 +128,16 @@ export function normalizeCodexOptions(options: CodexBackendOptions): NormalizedC
   if (typeof options.executable !== "string" || !isAbsolute(options.executable)) {
     throw new QueueError("INVALID_INPUT", "codex executable must be a non-empty absolute path");
   }
-  const expectedVersion =
-    typeof options.expectedVersion === "string"
-      ? options.expectedVersion.replace(/^codex-cli\s+/i, "").trim()
-      : "";
-  if (!expectedVersion) {
-    throw new QueueError("INVALID_INPUT", "codex expectedVersion must be a non-empty string");
+  let expectedVersion: string | null = null;
+  if (options.expectedVersion !== undefined && options.expectedVersion !== null) {
+    if (typeof options.expectedVersion !== "string") {
+      throw new QueueError("INVALID_INPUT", "codex expectedVersion must be a string or null");
+    }
+    const cleaned = options.expectedVersion.replace(/^codex-cli\s+/i, "").trim();
+    expectedVersion = cleaned.length > 0 ? cleaned : null;
   }
-  if (typeof options.model !== "string" || options.model.trim().length === 0 || options.model.length > 128) {
+  const rawModel = options.model === undefined ? DEFAULT_CODEX_MODEL : options.model;
+  if (typeof rawModel !== "string" || rawModel.trim().length === 0 || rawModel.length > 128) {
     throw new QueueError("INVALID_INPUT", "codex model must be a non-empty string up to 128 chars");
   }
 
@@ -174,7 +176,7 @@ export function normalizeCodexOptions(options: CodexBackendOptions): NormalizedC
   return {
     executable: options.executable,
     expectedVersion,
-    model: options.model.trim(),
+    model: rawModel.trim(),
     requestTimeoutMs,
     turnTimeoutMs,
     appServerArgs,
@@ -207,7 +209,7 @@ async function verifyCliVersion(opts: NormalizedCodexBackendOptions, cwd: string
   if (!parsed) {
     throw new Error("Codex CLI --version returned empty output");
   }
-  if (parsed !== opts.expectedVersion) {
+  if (opts.expectedVersion !== null && parsed !== opts.expectedVersion) {
     throw new Error(`Codex CLI version '${parsed}' does not match expected '${opts.expectedVersion}'`);
   }
   return parsed;

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { configureHostBackends, startServer, type WorkspaceHost } from "./http.ts";
 import { HostLifecycle } from "./lifecycle.ts";
+import { autoDiscoverAndProbeHostBackends } from "./routes/backends.ts";
 
 const token = process.env.PA_SESSION_TOKEN ?? randomUUID();
 const configuredRoot = process.env.PA_PROJECT_ROOT;
@@ -17,6 +18,15 @@ const staticDir = resolve(process.env.PA_WEB_DIST ?? process.env.PA_BUILD_DIR ??
 const running = await startServer(host, { token, staticDir });
 const hostLifecycle = new HostLifecycle(host, () => running.close());
 host.hostLifecycle = hostLifecycle;
+
+const autoDiscoverEnabled =
+  process.env.PA_AUTO_DISCOVER_BACKENDS !== "0" &&
+  (process.env.PA_AUTO_DISCOVER_BACKENDS === "1" || typeof process.send === "function");
+if (autoDiscoverEnabled) {
+  void autoDiscoverAndProbeHostBackends(host, () => {
+    running.emitStateChanged("backend-auto-discovery");
+  });
+}
 
 const readyPayload = {
   url: running.url,

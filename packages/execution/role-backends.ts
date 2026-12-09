@@ -28,6 +28,13 @@ export interface BackendProviderCapability {
   models: BackendModelCapability[];
 }
 
+export type BackendCapabilityStatusKind =
+  | "ready"
+  | "auth_required"
+  | "not_installed"
+  | "unconfigured"
+  | "error";
+
 export interface BackendCapabilityEntry {
   id: string;
   label: string;
@@ -35,6 +42,9 @@ export interface BackendCapabilityEntry {
   entryVersion: string | null;
   credentialConfigured?: boolean;
   reason?: string;
+  statusKind?: BackendCapabilityStatusKind;
+  detectedPath?: string | null;
+  actionHint?: string | null;
   providers: BackendProviderCapability[];
 }
 
@@ -64,23 +74,38 @@ export const DSH_SUPPORTED_EFFORTS = ["low", "high"] as const;
 export function getBackendCapabilities(options?: {
   codexVersion?: string | null;
   codexAvailable?: boolean;
+  codexReason?: string | null;
+  codexStatusKind?: BackendCapabilityStatusKind;
+  codexDetectedPath?: string | null;
+  codexActionHint?: string | null;
   codexModels?: string[];
   codexDiscoveredModels?: Array<{ id: string; efforts: string[]; defaultEffort: string | null }>;
   dshVersion?: string | null;
   dshAvailable?: boolean;
+  dshReason?: string | null;
+  dshStatusKind?: BackendCapabilityStatusKind;
+  dshDetectedPath?: string | null;
+  dshActionHint?: string | null;
   dshModels?: string[];
   agyVersion?: string | null;
   agyAvailable?: boolean;
   agyReason?: string | null;
+  agyStatusKind?: BackendCapabilityStatusKind;
+  agyDetectedPath?: string | null;
+  agyActionHint?: string | null;
   agyProvider?: string;
   agyModels?: BackendModelCapability[];
   openaiApiAvailable?: boolean;
   openaiApiCredentialConfigured?: boolean;
   openaiApiVersion?: string | null;
+  openaiApiStatusKind?: BackendCapabilityStatusKind;
+  openaiApiActionHint?: string | null;
   openaiApiModels?: string[];
   deepseekApiAvailable?: boolean;
   deepseekApiCredentialConfigured?: boolean;
   deepseekApiVersion?: string | null;
+  deepseekApiStatusKind?: BackendCapabilityStatusKind;
+  deepseekApiActionHint?: string | null;
   deepseekApiModels?: string[];
 }): BackendCapabilityEntry[] {
   const codexModels: BackendModelCapability[] =
@@ -110,6 +135,10 @@ export function getBackendCapabilities(options?: {
       label: "Codex App Server",
       available: options?.codexAvailable ?? true,
       entryVersion: options?.codexVersion ?? "0.169.0-alpha.11.1",
+      ...(options?.codexReason ? { reason: options.codexReason } : {}),
+      ...(options?.codexStatusKind !== undefined ? { statusKind: options.codexStatusKind } : {}),
+      ...(options?.codexDetectedPath !== undefined ? { detectedPath: options.codexDetectedPath } : {}),
+      ...(options?.codexActionHint !== undefined ? { actionHint: options.codexActionHint } : {}),
       providers: [
         {
           id: DEFAULT_CODEX_PROVIDER,
@@ -122,6 +151,10 @@ export function getBackendCapabilities(options?: {
       label: "DeepSeek Harness (Restricted)",
       available: options?.dshAvailable ?? true,
       entryVersion: options?.dshVersion ?? "0.2.1-rc.5",
+      ...(options?.dshReason ? { reason: options.dshReason } : {}),
+      ...(options?.dshStatusKind !== undefined ? { statusKind: options.dshStatusKind } : {}),
+      ...(options?.dshDetectedPath !== undefined ? { detectedPath: options.dshDetectedPath } : {}),
+      ...(options?.dshActionHint !== undefined ? { actionHint: options.dshActionHint } : {}),
       providers: [
         {
           id: DEFAULT_DSH_PROVIDER,
@@ -141,6 +174,9 @@ export function getBackendCapabilities(options?: {
               options?.agyReason ??
               "未在宿主 PATH 中发现日常安装的 agy.exe；请在群设置中手动指定 agy.exe 绝对路径",
           }),
+      ...(options?.agyStatusKind !== undefined ? { statusKind: options.agyStatusKind } : {}),
+      ...(options?.agyDetectedPath !== undefined ? { detectedPath: options.agyDetectedPath } : {}),
+      ...(options?.agyActionHint !== undefined ? { actionHint: options.agyActionHint } : {}),
       providers:
         options?.agyAvailable && options.agyModels && options.agyModels.length > 0
           ? [
@@ -165,6 +201,8 @@ export function getBackendCapabilities(options?: {
       ...(options?.openaiApiCredentialConfigured === false
         ? { reason: "宿主未注入 OPENAI_API_KEY 凭据，执行时将阻止外发请求" }
         : {}),
+      ...(options?.openaiApiStatusKind !== undefined ? { statusKind: options.openaiApiStatusKind } : {}),
+      ...(options?.openaiApiActionHint !== undefined ? { actionHint: options.openaiApiActionHint } : {}),
       providers: [
         {
           id: OPENAI_API_PROVIDER,
@@ -188,6 +226,8 @@ export function getBackendCapabilities(options?: {
       ...(options?.deepseekApiCredentialConfigured === false
         ? { reason: "宿主未注入 DEEPSEEK_API_KEY 凭据，执行时将阻止外发请求" }
         : {}),
+      ...(options?.deepseekApiStatusKind !== undefined ? { statusKind: options.deepseekApiStatusKind } : {}),
+      ...(options?.deepseekApiActionHint !== undefined ? { actionHint: options.deepseekApiActionHint } : {}),
       providers: [
         {
           id: DEEPSEEK_API_PROVIDER,
