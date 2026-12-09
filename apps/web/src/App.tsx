@@ -138,8 +138,8 @@ export function App() {
   const [tokenInput, setTokenInput] = useState(token);
   const [desktopBootstrapping, setDesktopBootstrapping] = useState(desktopMode);
   const [navOpen, setNavOpen] = useState(false);
-  const [manualOpen, setManualOpen] = useState(!desktopMode);
   const [bindingBusy, setBindingBusy] = useState(false);
+  const autoOpenTriedRef = useRef(false);
   const projectPathInputRef = useRef<HTMLInputElement | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("members");
   const [inspectorOverlay, setInspectorOverlay] = useState(false);
@@ -332,6 +332,29 @@ export function App() {
             tokenRef.current = boot.sessionToken;
             setToken(boot.sessionToken);
             await load(boot.sessionToken);
+            if (active && !bindingRef.current && !autoOpenTriedRef.current && recent.items.length > 0) {
+              autoOpenTriedRef.current = true;
+              const firstRecent = recent.items.find(
+                (item) => Boolean(item && typeof item.path === "string" && item.path.trim()),
+              );
+              if (firstRecent) {
+                try {
+                  const derivedName =
+                    firstRecent.name?.trim() ||
+                    firstRecent.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ||
+                    "我的个人项目";
+                  await api.postJson("/api/workspace", {
+                    path: firstRecent.path,
+                    name: derivedName,
+                  });
+                  if (active) {
+                    await load(boot.sessionToken);
+                  }
+                } catch {
+                  // Silently fall back to unbound workbench if the recent directory no longer exists
+                }
+              }
+            }
           } else {
             setError("桌面宿主未能返回本地服务启动信息，请重新启动应用。");
           }
@@ -1862,6 +1885,124 @@ export function App() {
     }
   };
 
+  const oneClickSpaceCleanupAction = async () => {
+    const activeBinding = bindingRef.current ?? state?.workspaceBinding;
+    if (!state?.workspace || !activeBinding) return;
+    const expectedKey = bindingKey(activeBinding);
+    const seq = ++spaceSeq.current;
+    setSpaceBusy(true);
+    setSpaceStatus("");
+    try {
+      const firstFetch = await api.fetchSpaceManage();
+      if (spaceSeq.current !== seq || bindingKey(bindingRef.current) !== expectedKey) return;
+      if (!firstFetch.ok) {
+        setSpaceStatus("空间统计加载失败，请稍后重试");
+        return;
+      }
+      let currentSnapshot = firstFetch.payload;
+      setSpaceSnapshot(currentSnapshot);
+
+      const nonCleaned = currentSnapshot.entries.filter((entry) => entry.presence !== "cleaned");
+      if (nonCleaned.length === 0) {
+        setSpaceStatus("当前暂无可安全清理的缓存");
+        return;
+      }
+
+      let releasedAny = false;
+      for (const entry of nonCleaned) {
+        const activeConsumers = entry.consumers.filter((c) => c.state === "active");
+        for (const consumer of activeConsumers) {
+          try {
+            await post("/api/storage/release", {
+              workspaceBinding: activeBinding,
+              projectId: state.workspace.projectId,
+              operationId: makeOpId("rel"),
+              resourceId: entry.resourceId,
+              consumerId: consumer.consumerId,
+              expectedLifecycleVersion: currentSnapshot.roundVersions?.[consumer.roundId] ?? 1,
+            });
+            releasedAny = true;
+          } catch {
+            // Skip references that cannot be safely released
+          }
+        }
+      }
+
+      if (releasedAny) {
+        const refreshed = await api.fetchSpaceManage();
+        if (spaceSeq.current !== seq || bindingKey(bindingRef.current) !== expectedKey) return;
+        if (refreshed.ok) {
+          currentSnapshot = refreshed.payload;
+          setSpaceSnapshot(currentSnapshot);
+        }
+      }
+
+      const candidateIds = currentSnapshot.entries
+        .filter((entry) => entry.presence !== "cleaned")
+        .map((entry) => entry.resourceId);
+      if (candidateIds.length === 0) {
+        setSpaceStatus("当前暂无可安全清理的缓存");
+        return;
+      }
+
+      let plan = await post("/api/storage/plan", {
+        workspaceBinding: activeBinding,
+        projectId: state.workspace.projectId,
+        operationId: makeOpId("plan"),
+        resourceIds: candidateIds,
+      }) as SpacePlan;
+      if (spaceSeq.current !== seq || bindingKey(bindingRef.current) !== expectedKey) return;
+
+      if (plan.status !== "ready" && plan.targets.length > 0) {
+        plan = await post("/api/storage/plan", {
+          workspaceBinding: activeBinding,
+          projectId: state.workspace.projectId,
+          operationId: makeOpId("plan"),
+          resourceIds: plan.targets.map((target) => target.resourceId),
+        }) as SpacePlan;
+        if (spaceSeq.current !== seq || bindingKey(bindingRef.current) !== expectedKey) return;
+      }
+
+      if (plan.status !== "ready" || plan.targets.length === 0) {
+        setSpaceStatus("当前暂无可安全清理的缓存");
+        return;
+      }
+
+      const res = await post("/api/storage/execute", {
+        workspaceBinding: activeBinding,
+        projectId: state.workspace.projectId,
+        operationId: plan.operationId,
+        planId: plan.planId,
+        expectedPlanHash: plan.planHash,
+        confirmed: true,
+      }) as SpaceExecutionResult;
+      if (spaceSeq.current !== seq || bindingKey(bindingRef.current) !== expectedKey) return;
+
+      setSpaceResult(res);
+      setSpacePlan(null);
+      setSpaceSelectedIds([]);
+      if (res.cleanedResourceIds.length > 0) {
+        setSpaceStatus("清理完成");
+      } else {
+        setSpaceStatus("当前暂无可安全清理的缓存");
+      }
+
+      const finalFetch = await api.fetchSpaceManage();
+      if (spaceSeq.current !== seq || bindingKey(bindingRef.current) !== expectedKey) return;
+      if (finalFetch.ok) {
+        setSpaceSnapshot(finalFetch.payload);
+      }
+      await load();
+    } catch {
+      if (spaceSeq.current !== seq || bindingKey(bindingRef.current) !== expectedKey) return;
+      setSpaceStatus("清理未完成，请稍后重试");
+    } finally {
+      if (spaceSeq.current === seq) {
+        setSpaceBusy(false);
+      }
+    }
+  };
+
   const openSettingsFrom = useCallback(
     (opener: HTMLElement | null, target?: { taskId: string; roundId?: string; tab?: SettingsTabId }) => {
       settingsOpenerRef.current = opener ?? settingsBtnRef.current;
@@ -1950,7 +2091,6 @@ export function App() {
       });
       return;
     }
-    setManualOpen(true);
     window.setTimeout(() => {
       projectPathInputRef.current?.focus();
     }, 0);
@@ -2141,179 +2281,61 @@ export function App() {
             </button>
           </div>
           <div className="float-top-right">
-            {isBound ? (
-              <>
-                {isRestoredReadOnly && (
-                  <span className="pill-status-tag warn" aria-label="恢复副本只读标识">
-                    恢复副本 · 只读
-                  </span>
-                )}
-                {viewer !== "owner" && (
-                  <span className="pill-status-tag info" aria-label="当前视角标识">
-                    视角：{viewerDisplayName}
-                  </span>
-                )}
-                <button
-                  ref={settingsBtnRef}
-                  type="button"
-                  className="pill-btn"
-                  aria-label={pendingApprovalsCount > 0 ? `成员（${pendingApprovalsCount} 项待审批）` : "成员"}
-                  onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
-                >
-                  <UsersIcon size={15} className="hide-xs" />
-                  <span>成员</span>
-                  {pendingApprovalsCount > 0 && (
-                    <span className="pill-badge warn">待审批 {pendingApprovalsCount}</span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  title={activeTasksCount > 0 ? `任务（${activeTasksCount} 项进行中）` : "任务"}
-                  onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "tasks" })}
-                >
-                  <TasksIcon size={15} className="hide-xs" />
-                  <span>任务</span>
-                  {activeTasksCount > 0 && (
-                    <span className="pill-badge info" aria-hidden="true">{activeTasksCount}</span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn icon-btn"
-                  aria-label="切换深浅主题"
-                  title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-                  onClick={toggleTheme}
-                >
-                  {theme === "dark" ? <SunIcon size={17} /> : <MoonIcon size={17} />}
-                </button>
-                <button type="button" className="pill-btn icon-btn" aria-label="应用设置" title="设置" onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "storage" })}>
-                  <SettingsIcon size={17} />
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  ref={settingsBtnRef}
-                  type="button"
-                  className="pill-btn"
-                  aria-label="应用设置"
-                  title="设置"
-                  onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
-                >
-                  <SettingsIcon size={16} />
-                  <span>设置</span>
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn icon-btn"
-                  aria-label="切换深浅主题"
-                  title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-                  onClick={toggleTheme}
-                >
-                  {theme === "dark" ? <SunIcon size={17} /> : <MoonIcon size={17} />}
-                </button>
-              </>
+            {isBound && isRestoredReadOnly && (
+              <span className="pill-status-tag warn" aria-label="恢复副本只读标识">
+                恢复副本 · 只读
+              </span>
             )}
+            {isBound && viewer !== "owner" && (
+              <span className="pill-status-tag info" aria-label="当前视角标识">
+                视角：{viewerDisplayName}
+              </span>
+            )}
+            <button
+              ref={settingsBtnRef}
+              type="button"
+              className="pill-btn"
+              aria-label={isBound && pendingApprovalsCount > 0 ? `成员（${pendingApprovalsCount} 项待审批）` : "成员"}
+              onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
+            >
+              <UsersIcon size={15} className="hide-xs" />
+              <span>成员</span>
+              {isBound && pendingApprovalsCount > 0 && (
+                <span className="pill-badge warn">待审批 {pendingApprovalsCount}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="pill-btn"
+              title={isBound && activeTasksCount > 0 ? `任务（${activeTasksCount} 项进行中）` : "任务"}
+              onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: isBound ? "tasks" : "members" })}
+            >
+              <TasksIcon size={15} className="hide-xs" />
+              <span>任务</span>
+              {isBound && activeTasksCount > 0 && (
+                <span className="pill-badge info" aria-hidden="true">{activeTasksCount}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="pill-btn icon-btn"
+              aria-label="切换深浅主题"
+              title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+              onClick={toggleTheme}
+            >
+              {theme === "dark" ? <SunIcon size={17} /> : <MoonIcon size={17} />}
+            </button>
+            <button
+              type="button"
+              className="pill-btn icon-btn"
+              aria-label="应用设置"
+              title="设置"
+              onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: isBound ? "storage" : "members" })}
+            >
+              <SettingsIcon size={17} />
+            </button>
           </div>
         </header>
-
-        {!isBound ? (
-          <div className="welcome-stage" data-testid="welcome-stage">
-            <div className="welcome-inner">
-              {desktopCorruptWarning && <p role="alert" className="error">{desktopCorruptWarning}</p>}
-              {error && <p role="alert" className="error">{error}</p>}
-
-              <div className="welcome-hero">
-                <h1 className="welcome-title">Personal AI Organization</h1>
-                <p className="welcome-subtitle">选择一个本地项目目录开始协作，或先在设置中配置模型接入。</p>
-              </div>
-
-              <div className="welcome-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary welcome-cta"
-                  disabled={bindingBusy}
-                  onClick={handleOpenProjectFolder}
-                >
-                  <FolderIcon size={16} />
-                  <span>{bindingBusy ? "正在打开…" : "打开项目文件夹"}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-soft welcome-cta"
-                  onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
-                >
-                  <SettingsIcon size={16} />
-                  <span>模型与接入设置</span>
-                </button>
-              </div>
-
-              {validRecentProjects.length > 0 && (
-                <section className="welcome-recent" aria-label="最近项目">
-                  <div className="welcome-section-label">最近项目</div>
-                  <div className="welcome-recent-grid">
-                    {validRecentProjects.map((item) => {
-                      const displayName =
-                        item.name?.trim() ||
-                        item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ||
-                        item.path;
-                      return (
-                        <button
-                          key={item.path}
-                          type="button"
-                          className="welcome-recent-card"
-                          disabled={bindingBusy}
-                          onClick={() => void bind(item.path, item.name).catch(() => undefined)}
-                        >
-                          <FolderIcon size={16} className="welcome-recent-icon" />
-                          <span className="welcome-recent-meta">
-                            <span className="welcome-recent-name">{displayName}</span>
-                            <span className="welcome-recent-path mono" title={item.path}>{item.path}</span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
-
-              <details
-                className="welcome-manual-fold"
-                open={manualOpen}
-                onToggle={(e) => setManualOpen(e.currentTarget.open)}
-              >
-                <summary>手动输入路径</summary>
-                <div className="welcome-manual-form">
-                  <input
-                    ref={projectPathInputRef}
-                    className="ctrl"
-                    aria-label="project-path"
-                    value={projectPath}
-                    onChange={(event) => setProjectPath(event.target.value)}
-                    placeholder="项目目录绝对路径"
-                  />
-                  <input
-                    className="ctrl"
-                    aria-label="workspace-name"
-                    value={projectName}
-                    onChange={(event) => setProjectName(event.target.value)}
-                    placeholder="工作区名称（可选）"
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={bindingBusy}
-                    onClick={() => void bind().catch(() => undefined)}
-                  >
-                    初始化或打开工作区
-                  </button>
-                </div>
-              </details>
-            </div>
-          </div>
-        ) : (
-          <>
 
         {hasBanner && (
           <div className="float-notice-wrap">
@@ -2322,7 +2344,7 @@ export function App() {
                 <span>恢复副本 · 只读。返回原项目可继续工作。</span>
               </div>
             )}
-            {viewer !== "owner" && (
+            {isBound && viewer !== "owner" && (
               <div className="float-notice" role="status">
                 <span>当前为角色视角（{state.roles?.find((r) => r.id === viewer)?.name ?? viewer}），仅群主可批准方案或执行回写。</span>
                 <button type="button" className="btn btn-soft" onClick={() => changeViewer("owner")}>返回我的视角</button>
@@ -2333,74 +2355,121 @@ export function App() {
           </div>
         )}
 
-        <ChatTimeline
-          workspaceName={state.workspace?.name ?? "当前工作区"}
-          messages={state.messages ?? []}
-          discussions={discussions}
-          plans={latestPlans}
-          developmentRounds={developmentRounds}
-          roles={state.roles ?? []}
-          messageBindings={state.graph?.messageBindings}
-          viewer={viewer}
-          readOnly={isRestoredReadOnly}
-          busy={collabBusy}
-          hasBanner={hasBanner}
-          hasActiveWork={hasActiveWork}
-          activityLabel={activityStatusText}
-          showTechnicalDetails={showTechnicalDetails}
-          onPickStarterPrompt={(text) => setStarterPrompt((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }))}
-          onOpenMembersSettings={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
-          onDraftPlan={message => { chatPlanTaskRef.current = null; setDraftMessage(message); }}
-          onDownloadAttachment={download}
-          onOpenTaskFlow={(opener, binding) => openSettingsFrom(opener, binding)}
-          onStartDiscussion={startDiscussionAction}
-          onResumeDiscussion={resumeDiscussionAction}
-          onCancelDiscussion={cancelDiscussionAction}
-          onReviewPlan={reviewPlanAction}
-          onDecidePlan={decidePlanAction}
-          onFreezeAndDispatchPlan={freezeAndDispatchPlanAction}
-          onDispatchRound={dispatchDevelopmentRoundAction}
-          onVerifyRound={verifyDevelopmentRoundAction}
-          onRetryRound={retryDevelopmentRoundAction}
-          onApplyRound={applyDevelopmentRoundAction}
-          onCloseRound={closeDevelopmentRoundAction}
-          onRecoverRoundClosure={recoverDevelopmentRoundClosureAction}
-          onFetchCandidateDiff={fetchCandidateDiff}
-        />
+        {!isBound ? (
+          <div className={`messages stream-scroll ${hasBanner ? "has-banner" : ""}`} aria-label="messages">
+            <div className="stream-inner">
+              <div className="empty center-blank unbound-canvas">
+                <button
+                  type="button"
+                  className="btn btn-soft unbound-open-pill"
+                  disabled={bindingBusy}
+                  onClick={handleOpenProjectFolder}
+                >
+                  <FolderIcon size={15} />
+                  <span>{bindingBusy ? "正在打开…" : "打开项目目录"}</span>
+                </button>
+                {!desktopMode && (
+                  <div className="unbound-browser-bar">
+                    <input
+                      ref={projectPathInputRef}
+                      className="ctrl"
+                      aria-label="project-path"
+                      value={projectPath}
+                      onChange={(event) => setProjectPath(event.target.value)}
+                      placeholder="项目目录绝对路径"
+                    />
+                    <input
+                      className="ctrl"
+                      aria-label="workspace-name"
+                      value={projectName}
+                      onChange={(event) => setProjectName(event.target.value)}
+                      placeholder="工作区名称（可选）"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={bindingBusy}
+                      onClick={() => void bind().catch(() => undefined)}
+                    >
+                      初始化或打开工作区
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <ChatTimeline
+              workspaceName={state.workspace?.name ?? "当前工作区"}
+              messages={state.messages ?? []}
+              discussions={discussions}
+              plans={latestPlans}
+              developmentRounds={developmentRounds}
+              roles={state.roles ?? []}
+              messageBindings={state.graph?.messageBindings}
+              viewer={viewer}
+              readOnly={isRestoredReadOnly}
+              busy={collabBusy}
+              hasBanner={hasBanner}
+              hasActiveWork={hasActiveWork}
+              activityLabel={activityStatusText}
+              showTechnicalDetails={showTechnicalDetails}
+              onPickStarterPrompt={(text) => setStarterPrompt((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }))}
+              onOpenMembersSettings={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
+              onDraftPlan={message => { chatPlanTaskRef.current = null; setDraftMessage(message); }}
+              onDownloadAttachment={download}
+              onOpenTaskFlow={(opener, binding) => openSettingsFrom(opener, binding)}
+              onStartDiscussion={startDiscussionAction}
+              onResumeDiscussion={resumeDiscussionAction}
+              onCancelDiscussion={cancelDiscussionAction}
+              onReviewPlan={reviewPlanAction}
+              onDecidePlan={decidePlanAction}
+              onFreezeAndDispatchPlan={freezeAndDispatchPlanAction}
+              onDispatchRound={dispatchDevelopmentRoundAction}
+              onVerifyRound={verifyDevelopmentRoundAction}
+              onRetryRound={retryDevelopmentRoundAction}
+              onApplyRound={applyDevelopmentRoundAction}
+              onCloseRound={closeDevelopmentRoundAction}
+              onRecoverRoundClosure={recoverDevelopmentRoundClosureAction}
+              onFetchCandidateDiff={fetchCandidateDiff}
+            />
 
-        {selectedRun && (
-          <section className="run-detail" aria-label="run-detail">
-            <header>
-              <strong>本地诊断 Run {selectedRun.slice(0, 8)}</strong>
-              <span>
-                {state.runs?.find((run) => run.id === selectedRun)?.state ?? ""} · exit{" "}
-                {state.runs?.find((run) => run.id === selectedRun)?.exitCode ?? "null"} ·{" "}
-                {state.runs?.find((run) => run.id === selectedRun)?.endReason ?? "pending"}
-                {state.runs?.find((run) => run.id === selectedRun)?.materialsCleaned
-                  ? ` · ${state.runs?.find((run) => run.id === selectedRun)?.cleanupNote ?? "原运行材料已清理"}`
-                  : ""}
-              </span>
-              <button type="button" className="btn btn-soft" onClick={() => setSelectedRun("")}>关闭</button>
-            </header>
-            <pre aria-label="run-logs">{runLogs}</pre>
-          </section>
+            {selectedRun && (
+              <section className="run-detail" aria-label="run-detail">
+                <header>
+                  <strong>本地诊断 Run {selectedRun.slice(0, 8)}</strong>
+                  <span>
+                    {state.runs?.find((run) => run.id === selectedRun)?.state ?? ""} · exit{" "}
+                    {state.runs?.find((run) => run.id === selectedRun)?.exitCode ?? "null"} ·{" "}
+                    {state.runs?.find((run) => run.id === selectedRun)?.endReason ?? "pending"}
+                    {state.runs?.find((run) => run.id === selectedRun)?.materialsCleaned
+                      ? ` · ${state.runs?.find((run) => run.id === selectedRun)?.cleanupNote ?? "原运行材料已清理"}`
+                      : ""}
+                  </span>
+                  <button type="button" className="btn btn-soft" onClick={() => setSelectedRun("")}>关闭</button>
+                </header>
+                <pre aria-label="run-logs">{runLogs}</pre>
+              </section>
+            )}
+          </>
         )}
 
         <ChatComposer
-          workspaceRoot={state.workspaceBinding?.root ?? ""}
-          projectId={state.workspace?.projectId ?? ""}
-          viewer={viewer}
-          roles={state.roles ?? []}
+          workspaceRoot={isBound ? (state.workspaceBinding?.root ?? "") : ""}
+          projectId={isBound ? (state.workspace?.projectId ?? "") : ""}
+          viewer={isBound ? viewer : "owner"}
+          roles={isBound ? (state.roles ?? []) : []}
           sending={sending}
           readOnly={isRestoredReadOnly}
+          unbound={!isBound}
+          onUnboundSend={desktopMode ? handleOpenProjectFolder : undefined}
           workMode={effectiveWorkMode}
           onWorkModeChange={changeWorkMode}
-          starterPrompt={starterPrompt}
-          buildActionStrip={buildActionStrip}
+          starterPrompt={isBound ? starterPrompt : null}
+          buildActionStrip={isBound ? buildActionStrip : null}
           onSend={send}
         />
-          </>
-        )}
       </section>
       {isBound && draftMessage && <PlanDraftDialog message={draftMessage} onClose={() => setDraftMessage(null)} onSave={saveChatPlan} />}
       {settings && (
@@ -2475,6 +2544,7 @@ export function App() {
           onPlanSpaceCleanup={planSpaceCleanupAction}
           onExecuteSpaceCleanup={executeSpaceCleanupAction}
           onRecoverSpaceCleanup={recoverSpaceCleanupAction}
+          onOneClickSpaceCleanup={oneClickSpaceCleanupAction}
           queueTask={queueTask}
           onQueueTask={setQueueTask}
           queueRound={queueRound}

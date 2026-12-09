@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { isDesktopPlatform, pickNativeDirectory } from "../../platform.ts";
 import { developmentClosureLabel, developmentStateLabel, type DevelopmentRoundSummary } from "../DevelopmentRound.tsx";
 import type {
@@ -8,7 +9,7 @@ import type {
   SpaceRecoveryState,
   SpaceSnapshot,
 } from "../GroupSettings.tsx";
-import { FolderIcon } from "../Icons.tsx";
+import { FolderIcon, RefreshIcon } from "../Icons.tsx";
 import type { TaskFlowGraph } from "../TaskFlow.tsx";
 
 function formatReadableBytes(bytes: number | null | undefined): string {
@@ -71,6 +72,7 @@ export interface StorageBackupPanelProps {
   onPlanSpaceCleanup: () => Promise<void>;
   onExecuteSpaceCleanup: () => Promise<void>;
   onRecoverSpaceCleanup: () => Promise<void>;
+  onOneClickSpaceCleanup?: () => Promise<void>;
   onCloseDevelopmentRound?: (round: DevelopmentRoundSummary) => Promise<void>;
   onRecoverDevelopmentRoundClosure?: (round: DevelopmentRoundSummary) => Promise<void>;
 }
@@ -113,6 +115,7 @@ export function StorageBackupPanel({
   onPlanSpaceCleanup,
   onExecuteSpaceCleanup,
   onRecoverSpaceCleanup,
+  onOneClickSpaceCleanup,
   onCloseDevelopmentRound,
   onRecoverDevelopmentRoundClosure,
 }: StorageBackupPanelProps) {
@@ -121,6 +124,16 @@ export function StorageBackupPanel({
   const restoredTargetAvailable = Boolean(locator.lastRestoredTarget || locator.restoreTarget.trim());
   const normalizedWorkspaceRoot = (workspaceRoot || locator.originalRoot || "").trim().replace(/[\\/]+$/, "");
   const defaultBackupDestination = normalizedWorkspaceRoot ? `${normalizedWorkspaceRoot}-backups` : "";
+
+  useEffect(() => {
+    if (!devMode && !spaceSnapshot && !spaceBusy) {
+      void onRefreshSpace();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [devMode]);
+
+  const cleanableEntries = (spaceSnapshot?.entries ?? []).filter((entry) => entry.presence !== "cleaned");
+  const registeredBytes = spaceSnapshot?.totals.registeredPathBytes ?? 0;
 
   const handleCreateBackupClick = (isNew: boolean) => {
     const explicit = locator.backupDestination.trim();
@@ -148,6 +161,45 @@ export function StorageBackupPanel({
 
   return (
     <>
+      {!devMode ? (
+        <section className="soft-card space-simple-card" aria-label="space-cleanup-simple">
+          <div className="row-between">
+            <h3>存储空间</h3>
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              aria-label="刷新空间统计"
+              title="刷新空间统计"
+              disabled={spaceBusy}
+              onClick={() => void onRefreshSpace()}
+            >
+              <RefreshIcon size={13} />
+            </button>
+          </div>
+          <div className="space-simple-row">
+            <span className="space-simple-summary">
+              {!spaceSnapshot
+                ? (spaceBusy ? "正在统计空间占用…" : "点击右侧按钮可一键清理缓存")
+                : cleanableEntries.length > 0
+                  ? `当前占用 ${formatReadableBytes(registeredBytes)} · 可清理 ${cleanableEntries.length} 项`
+                  : "空间状态良好，暂无可清理缓存"}
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={isRestoredReadOnly || spaceBusy}
+              onClick={() => void onOneClickSpaceCleanup?.()}
+            >
+              {spaceBusy ? "清理中…" : "一键清理缓存"}
+            </button>
+          </div>
+          {spaceStatus && (
+            <div className="status-box" role="status">
+              {spaceStatus}
+            </div>
+          )}
+        </section>
+      ) : (
       <details className="soft-card soft-fold">
         <summary>存储空间与清理</summary>
         <div className="fold-body">
@@ -387,6 +439,7 @@ export function StorageBackupPanel({
           </section>
         </div>
       </details>
+      )}
       <section className="soft-card">
         <h3>备份与恢复</h3>
         <div className="backup-restore-grid">

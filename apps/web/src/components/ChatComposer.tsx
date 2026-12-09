@@ -53,6 +53,8 @@ export function ChatComposer({
   roles,
   sending,
   readOnly = false,
+  unbound = false,
+  onUnboundSend,
   workMode = "plan",
   onWorkModeChange,
   starterPrompt = null,
@@ -65,6 +67,8 @@ export function ChatComposer({
   roles: ComposerRole[];
   sending: boolean;
   readOnly?: boolean;
+  unbound?: boolean;
+  onUnboundSend?: () => void;
   workMode?: "plan" | "build";
   onWorkModeChange?: (mode: "plan" | "build") => void;
   starterPrompt?: { text: string; seq: number } | null;
@@ -387,6 +391,12 @@ export function ChatComposer({
   const submit = async () => {
     if (readOnly || submitting.current || composing) return;
     if (!bodyRef.current.trim() && filesRef.current.length === 0) return;
+    if (unbound) {
+      setError("请先选择一个项目目录");
+      setStatus("failed");
+      onUnboundSend?.();
+      return;
+    }
     if (roles.length === 0) {
       setError("请先在群设置中添加角色");
       setStatus("failed");
