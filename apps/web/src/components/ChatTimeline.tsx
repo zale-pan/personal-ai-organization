@@ -1,12 +1,19 @@
 import { MessageBody } from "./MessageBody.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CheckIcon, CopyIcon, UsersIcon } from "./Icons.tsx";
 import { PlanCard, type PlanSummary } from "./PlanCard.tsx";
 import {
   DevelopmentRound,
   type CandidateDiffPreviewData,
   type DevelopmentRoundSummary,
 } from "./DevelopmentRound.tsx";
-import type { DiscussionSummary } from "./GroupSettings.tsx";
+import { providerStatusLabel, type DiscussionSummary } from "./GroupSettings.tsx";
+
+const STARTER_PROMPTS = [
+  "帮我梳理这个项目的目录结构和核心模块",
+  "针对新需求先一起讨论设计方案",
+  "检查当前代码里的潜在问题并给出改进清单",
+] as const;
 
 export interface TimelineRole {
   id: string;
@@ -77,6 +84,7 @@ function discussionStateLabel(state: string): string {
 }
 
 export function ChatTimeline({
+  workspaceName = "当前工作区",
   messages,
   discussions,
   plans,
@@ -87,7 +95,11 @@ export function ChatTimeline({
   readOnly,
   busy,
   hasBanner,
+  hasActiveWork = false,
+  activityLabel = "",
   showTechnicalDetails = false,
+  onPickStarterPrompt,
+  onOpenMembersSettings,
   onDraftPlan,
   onDownloadAttachment,
   onOpenTaskFlow,
@@ -105,6 +117,7 @@ export function ChatTimeline({
   onRecoverRoundClosure,
   onFetchCandidateDiff,
 }: {
+  workspaceName?: string;
   messages: TimelineMessage[];
   discussions: DiscussionSummary[];
   plans: PlanSummary[];
@@ -115,7 +128,11 @@ export function ChatTimeline({
   readOnly: boolean;
   busy: boolean;
   hasBanner: boolean;
+  hasActiveWork?: boolean;
+  activityLabel?: string;
   showTechnicalDetails?: boolean;
+  onPickStarterPrompt?: (text: string) => void;
+  onOpenMembersSettings?: (opener: HTMLElement | null) => void;
   onDraftPlan?: (message: TimelineMessage) => void;
   onDownloadAttachment: (attachment: TimelineAttachment) => Promise<void>;
   onOpenTaskFlow: (opener: HTMLElement | null, binding: { taskId: string; roundId?: string }) => void;
@@ -138,7 +155,39 @@ export function ChatTimeline({
   const finishedDiscussions = discussions.filter(d => d.state === "completed" || d.state === "cancelled").length;
   const [atBottom, setAtBottom] = useState(true);
   const [hasUnseenUpdates, setHasUnseenUpdates] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevCountRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopy = async (messageId: string, text: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopiedId(messageId);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedId((current) => (current === messageId ? null : current));
+      }, 1500);
+    } catch {
+      /* ignore clipboard denial */
+    }
+  };
 
   const parentIdsWithRetry = useMemo(
     () => new Set(developmentRounds.map((dr) => dr.parentRoundId).filter((id): id is string => Boolean(id))),
@@ -229,7 +278,55 @@ export function ChatTimeline({
       <div className="stream-inner">
         {entries.length === 0 && (
           <div className="empty center-blank">
-            <p>今天想一起完成什么？</p>
+            <div className="onboarding-card">
+              <div className="onboarding-head">
+                <h2 className="onboarding-title">{workspaceName}</h2>
+                <p className="onboarding-tagline">选择 Plan 模式讨论方案，或切换 Build 模式推进代码实施</p>
+              </div>
+
+              <div className="onboarding-members" aria-label="已配置成员预览">
+                {roles.length > 0 ? (
+                  roles.map((role) => (
+                    <span key={role.id} className="onboarding-member-pill">
+                      <span className={`role-dot ${roleDotClass(role.kind)}`} aria-hidden="true" />
+                      <span className="onboarding-member-name">{role.name}</span>
+                      <span className="onboarding-member-status">
+                        {providerStatusLabel(role.providerStatus)}
+                      </span>
+                    </span>
+                  ))
+                ) : (
+                  <span className="onboarding-empty-members">暂未配置成员，可先添加角色与模型凭据</span>
+                )}
+              </div>
+
+              <div className="onboarding-prompts" aria-label="推荐开场提示">
+                {STARTER_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="onboarding-prompt-chip"
+                    disabled={readOnly}
+                    onClick={() => onPickStarterPrompt?.(prompt)}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+
+              {onOpenMembersSettings && (
+                <div className="onboarding-footer">
+                  <button
+                    type="button"
+                    className="btn btn-soft onboarding-config-btn"
+                    onClick={(e) => onOpenMembersSettings(e.currentTarget)}
+                  >
+                    <UsersIcon size={14} />
+                    <span>配置成员与模型凭据</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -259,8 +356,25 @@ export function ChatTimeline({
                         ))}
                       </div>
                     )}
-{viewer === "owner" && !readOnly && onDraftPlan && (
-                      <button type="button" className="btn btn-ghost message-plan-action" disabled={busy} onClick={() => onDraftPlan(message)}>整理为方案</button>
+                  </div>
+                  <div className="msg-action-bar right">
+                    <button
+                      type="button"
+                      className="msg-action-btn"
+                      onClick={() => void handleCopy(message.id, message.body)}
+                    >
+                      {copiedId === message.id ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                      <span>{copiedId === message.id ? "已复制" : "复制"}</span>
+                    </button>
+                    {viewer === "owner" && !readOnly && onDraftPlan && (
+                      <button
+                        type="button"
+                        className="msg-action-btn message-plan-action"
+                        disabled={busy}
+                        onClick={() => onDraftPlan(message)}
+                      >
+                        整理为方案
+                      </button>
                     )}
                     {binding && (
                       <button
@@ -333,43 +447,58 @@ export function ChatTimeline({
                       ))}
                     </div>
                   )}
-                  <div className="msg-footer-actions">
-{viewer === "owner" && !readOnly && onDraftPlan && (
-                      <button type="button" className="btn btn-ghost message-plan-action" disabled={busy} onClick={() => onDraftPlan(message)}>整理为方案</button>
-                    )}
-                    {binding && (
-                      <button
-                        type="button"
-                        className="task-flow-shortcut"
-                        onClick={(e) => onOpenTaskFlow(e.currentTarget, binding)}
-                      >
-                        查看任务
-                      </button>
-                    )}
-                    {showTechnicalDetails && hasTechDetails && (
-                      <details className="sub-fold msg-tech-fold">
-                        <summary>技术详情</summary>
-                        <div className="meta tech-detail-box">
-                          {role ? (
-                            <span>
-                              角色：{role.name}（{roleKindLabel(role.kind)}） · ID {role.id}
-                              {role.backend ? ` · ${role.backend}` : ""}
-                              {role.model ? ` · ${role.model}${role.effort ? `/${role.effort}` : ""}` : ""}
-                            </span>
-                          ) : (
-                            message.roleId && <span>原角色 ID：{message.roleId}</span>
-                          )}
-                          {message.source?.turnId && (
-                            <span>
-                              session {message.source.sessionId ?? "-"} · turn {message.source.turnId}
-                              {message.source.itemId ? ` · item ${message.source.itemId}` : ""}
-                              {typeof message.source.attempt === "number" ? ` · attempt ${message.source.attempt}` : ""}
-                            </span>
-                          )}
-                        </div>
-                      </details>
-                    )}
-                  </div>
+                </div>
+                <div className="msg-action-bar left">
+                  <button
+                    type="button"
+                    className="msg-action-btn"
+                    onClick={() => void handleCopy(message.id, message.body)}
+                  >
+                    {copiedId === message.id ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                    <span>{copiedId === message.id ? "已复制" : "复制"}</span>
+                  </button>
+                  {viewer === "owner" && !readOnly && onDraftPlan && (
+                    <button
+                      type="button"
+                      className="msg-action-btn message-plan-action"
+                      disabled={busy}
+                      onClick={() => onDraftPlan(message)}
+                    >
+                      整理为方案
+                    </button>
+                  )}
+                  {binding && (
+                    <button
+                      type="button"
+                      className="task-flow-shortcut"
+                      onClick={(e) => onOpenTaskFlow(e.currentTarget, binding)}
+                    >
+                      查看任务
+                    </button>
+                  )}
+                  {showTechnicalDetails && hasTechDetails && (
+                    <details className="sub-fold msg-tech-fold">
+                      <summary>技术详情</summary>
+                      <div className="meta tech-detail-box">
+                        {role ? (
+                          <span>
+                            角色：{role.name}（{roleKindLabel(role.kind)}） · ID {role.id}
+                            {role.backend ? ` · ${role.backend}` : ""}
+                            {role.model ? ` · ${role.model}${role.effort ? `/${role.effort}` : ""}` : ""}
+                          </span>
+                        ) : (
+                          message.roleId && <span>原角色 ID：{message.roleId}</span>
+                        )}
+                        {message.source?.turnId && (
+                          <span>
+                            session {message.source.sessionId ?? "-"} · turn {message.source.turnId}
+                            {message.source.itemId ? ` · item ${message.source.itemId}` : ""}
+                            {typeof message.source.attempt === "number" ? ` · attempt ${message.source.attempt}` : ""}
+                          </span>
+                        )}
+                      </div>
+                    </details>
+                  )}
                 </div>
               </article>
             );
@@ -409,7 +538,7 @@ export function ChatTimeline({
               <article key={entry.id} className="flow-focus" data-testid="discussion-card" aria-label={`讨论 ${d.id}`}>
                 <div className="flow-head">
                   <div>
-                    <h3 className="flow-title">成员只读讨论 · {participantNames}</h3>
+                    <h3 className="flow-title">Plan 模式 · 成员只读讨论 · {participantNames}</h3>
                     <div className="flow-sub">
                       已完成 {d.completedTurns}/{d.maxTurns} 轮（已预留 {d.reservedTurns} 轮）
                     </div>
@@ -496,6 +625,12 @@ export function ChatTimeline({
           );
         })}
         {finishedDiscussions > 0 && <button type="button" className="btn btn-ghost history-toggle" onClick={() => setShowHistory(!showHistory)}>{showHistory ? "收起讨论记录" : `讨论记录 · ${finishedDiscussions}`}</button>}
+        {hasActiveWork && (
+          <div className="activity-pulse-card" role="status" aria-live="polite">
+            <span className="pulse-dot" aria-hidden="true" />
+            <span className="activity-pulse-text">{activityLabel || "成员正在协作处理中…"}</span>
+          </div>
+        )}
       </div>
 
       {hasUnseenUpdates && (

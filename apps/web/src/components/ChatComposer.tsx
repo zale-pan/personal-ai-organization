@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { AtIcon, PlusIcon, SendIcon } from "./Icons.tsx";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AtIcon, BuildIcon, PlanIcon, PlusIcon, SendIcon } from "./Icons.tsx";
 import {
   readPlatformDraft,
   registerDraftFlushHandler,
@@ -53,6 +53,10 @@ export function ChatComposer({
   roles,
   sending,
   readOnly = false,
+  workMode = "plan",
+  onWorkModeChange,
+  starterPrompt = null,
+  buildActionStrip = null,
   onSend,
 }: {
   workspaceRoot?: string;
@@ -61,6 +65,10 @@ export function ChatComposer({
   roles: ComposerRole[];
   sending: boolean;
   readOnly?: boolean;
+  workMode?: "plan" | "build";
+  onWorkModeChange?: (mode: "plan" | "build") => void;
+  starterPrompt?: { text: string; seq: number } | null;
+  buildActionStrip?: ReactNode;
   onSend: (message: ComposerMessage, requestId: string) => Promise<boolean | { saved: boolean; notice: string }>;
 }) {
   const [body, setBody] = useState("");
@@ -366,6 +374,16 @@ export function ChatComposer({
     if (!value.includes("@")) setMenu(false);
   };
 
+  const lastStarterSeqRef = useRef(0);
+  useEffect(() => {
+    if (!starterPrompt || starterPrompt.seq === lastStarterSeqRef.current) return;
+    lastStarterSeqRef.current = starterPrompt.seq;
+    if (readOnlyRef.current) return;
+    change(starterPrompt.text);
+    area.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [starterPrompt?.seq, starterPrompt?.text]);
+
   const submit = async () => {
     if (readOnly || submitting.current || composing) return;
     if (!bodyRef.current.trim() && filesRef.current.length === 0) return;
@@ -451,8 +469,15 @@ export function ChatComposer({
     }
   };
 
+  const composerPlaceholder = readOnly
+    ? "恢复副本（只读模式）：禁止发送或写入"
+    : workMode === "build"
+      ? "Build 模式：描述要实施的代码改动，或 @成员 推进开发…"
+      : "Plan 模式：描述需求或 @成员 讨论方案…";
+
   return (
     <section className="composer float-bottom-wrap" aria-label="composer">
+      {buildActionStrip}
       <div className="composer-pill">
         {menu && (
           <ul className="mention-menu float-popover" role="listbox" aria-label="mention-candidates">
@@ -507,54 +532,7 @@ export function ChatComposer({
           </div>
         )}
 
-        <div className="composer-main-row">
-          <input
-            ref={fileInput}
-            aria-label="attachment"
-            type="file"
-            multiple
-            hidden
-            disabled={sending || readOnly}
-            onChange={(event) => {
-              version.current += 1;
-              filesRef.current = Array.from(event.target.files ?? []);
-              attachmentNoticeRef.current = false;
-              savedAttachmentDescsRef.current = filesRef.current.map((f) => ({
-                name: f.name,
-                size: f.size,
-                mime: f.type || "application/octet-stream",
-              }));
-              setFiles(filesRef.current);
-              setAttachmentNotice(false);
-              setSavedAttachmentNames(filesRef.current.map((f) => f.name));
-              setStatus("idle");
-              scheduleDraftSave();
-            }}
-          />
-          <button
-            type="button"
-            className="icon-circle file-button"
-            disabled={sending || readOnly}
-            title="添加附件"
-            aria-label="添加附件"
-            onClick={() => fileInput.current?.click()}
-          >
-            <PlusIcon size={17} />
-          </button>
-          <button
-            type="button"
-            className="icon-circle"
-            disabled={sending || readOnly}
-            title="@ 提及成员"
-            aria-label="@ 提及"
-            onClick={() => {
-              setShowAll(true);
-              setMenu((prev) => !prev);
-              area.current?.focus();
-            }}
-          >
-            <AtIcon size={16} />
-          </button>
+        <div className="composer-input-row">
           <textarea
             ref={area}
             className="composer-input"
@@ -563,7 +541,7 @@ export function ChatComposer({
             data-testid="message-body"
             value={body}
             disabled={sending || readOnly}
-            placeholder={readOnly ? "恢复副本（只读模式）：禁止发送或写入" : "输入消息，输入 @ 提及成员"}
+            placeholder={composerPlaceholder}
             onChange={(event) => change(event.target.value)}
             onBlur={() => {
               if (dirtyRef.current) {
@@ -595,16 +573,102 @@ export function ChatComposer({
               }
             }}
           />
-          <button
-            type="button"
-            className="send-circle"
-            disabled={sending || readOnly}
-            aria-label="发送"
-            title={sending ? "发送中…" : "发送"}
-            onClick={() => void submit()}
-          >
-            {sending ? "…" : <SendIcon size={17} />}
-          </button>
+        </div>
+
+        <div className="composer-toolbar">
+          <div className="composer-toolbar-left">
+            <input
+              ref={fileInput}
+              aria-label="attachment"
+              type="file"
+              multiple
+              hidden
+              disabled={sending || readOnly}
+              onChange={(event) => {
+                version.current += 1;
+                filesRef.current = Array.from(event.target.files ?? []);
+                attachmentNoticeRef.current = false;
+                savedAttachmentDescsRef.current = filesRef.current.map((f) => ({
+                  name: f.name,
+                  size: f.size,
+                  mime: f.type || "application/octet-stream",
+                }));
+                setFiles(filesRef.current);
+                setAttachmentNotice(false);
+                setSavedAttachmentNames(filesRef.current.map((f) => f.name));
+                setStatus("idle");
+                scheduleDraftSave();
+              }}
+            />
+            <button
+              type="button"
+              className="composer-tool-btn file-button"
+              disabled={sending || readOnly}
+              title="添加附件"
+              aria-label="添加附件"
+              onClick={() => fileInput.current?.click()}
+            >
+              <PlusIcon size={15} />
+              <span className="hide-xs">附件</span>
+            </button>
+            <button
+              type="button"
+              className="composer-tool-btn"
+              disabled={sending || readOnly}
+              title="@ 提及成员"
+              aria-label="@ 提及"
+              onClick={() => {
+                setShowAll(true);
+                setMenu((prev) => !prev);
+                area.current?.focus();
+              }}
+            >
+              <AtIcon size={14} />
+              <span className="hide-xs">成员</span>
+            </button>
+            <div className="mode-segmented" role="radiogroup" aria-label="工作模式切换">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={workMode === "plan"}
+                className={`mode-seg-btn ${workMode === "plan" ? "active" : ""}`}
+                disabled={sending}
+                title="Plan 模式：只读讨论与方案整理"
+                onClick={() => onWorkModeChange?.("plan")}
+              >
+                <PlanIcon size={13} />
+                <span>Plan</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={workMode === "build"}
+                className={`mode-seg-btn ${workMode === "build" ? "active" : ""}`}
+                disabled={readOnly || sending}
+                title={readOnly ? "只读恢复副本仅支持 Plan 模式" : "Build 模式：代码修改与执行推进"}
+                onClick={() => {
+                  if (!readOnly) onWorkModeChange?.("build");
+                }}
+              >
+                <BuildIcon size={13} />
+                <span>Build</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="composer-toolbar-right">
+            <span className="composer-enter-hint hide-xs">Enter 发送</span>
+            <button
+              type="button"
+              className="send-circle"
+              disabled={sending || readOnly}
+              aria-label="发送"
+              title={sending ? "发送中…" : "发送"}
+              onClick={() => void submit()}
+            >
+              {sending ? "…" : <SendIcon size={16} />}
+            </button>
+          </div>
         </div>
 
         {(readOnly || attachmentNotice || draftWarning || error || status !== "idle") && (
