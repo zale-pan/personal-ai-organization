@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ContextDeliveryProjectionItem } from "../App.tsx";
+import type { ThemePreference } from "../theme.ts";
 import type { PlanSummary } from "./PlanCard.tsx";
 import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
 import { BuildIcon, FolderIcon, RefreshIcon } from "./Icons.tsx";
@@ -476,6 +477,7 @@ export interface QueueJob {
 }
 
 interface State {
+  bound?: boolean;
   workspace?: { projectId: string; name?: string; dataPath?: string };
   workspaceMode?: "read-write" | "restored-read-only" | null;
   restoreId?: string | null;
@@ -511,6 +513,8 @@ export function GroupSettings({
   hasModalAbove = false,
   showTechnicalDetails = false,
   onShowTechnicalDetails,
+  themePreference = "light",
+  onThemeChange,
   viewer,
   onViewer,
   onAddRole,
@@ -615,6 +619,8 @@ export function GroupSettings({
   hasModalAbove?: boolean;
   showTechnicalDetails?: boolean;
   onShowTechnicalDetails?: (value: boolean) => void;
+  themePreference?: ThemePreference;
+  onThemeChange?: (next: ThemePreference) => void;
   viewer: string;
   onViewer: (value: string) => void;
   roundTask: string;
@@ -834,7 +840,8 @@ export function GroupSettings({
     };
   };
 
-  const isRestoredReadOnly = state.workspaceMode === "restored-read-only";
+  const isBound = state.bound !== false;
+  const isRestoredReadOnly = isBound && state.workspaceMode === "restored-read-only";
   const tasks = state.tasks ?? [];
   const rounds = state.graph?.nodes.filter((node) => node.kind === "round") ?? [];
   const candidates = (state.candidates ?? []).filter((candidate) => !candidate.materialsCleaned);
@@ -861,9 +868,9 @@ export function GroupSettings({
     };
   }, [onClose, hasModalAbove]);
 
-  const canShowDockToggle = dockable && Boolean(onToggleDocked) && (activeTab === "tasks" || activeTab === "members");
-  const isDockedPanel = docked && (activeTab === "tasks" || activeTab === "members");
-  const showSettingsTabs = activeTab !== "members" && activeTab !== "tasks";
+  const canShowDockToggle = isBound && dockable && Boolean(onToggleDocked) && (activeTab === "tasks" || activeTab === "members");
+  const isDockedPanel = isBound && docked && (activeTab === "tasks" || activeTab === "members");
+  const showSettingsTabs = isBound && activeTab !== "members" && activeTab !== "tasks";
 
   const panel = (
     <aside
@@ -874,11 +881,11 @@ export function GroupSettings({
     >
       <header className={`settings-head ${showSettingsTabs && !isDockedPanel ? "has-divider" : ""}`}>
         <div>
-          <h2>{activeTab === "members" ? "成员" : activeTab === "tasks" ? "任务" : "设置"}</h2>
+          <h2>{!isBound ? "设置" : activeTab === "members" ? "成员" : activeTab === "tasks" ? "任务" : "设置"}</h2>
 
         </div>
         <div className="btn-row">
-          {viewer !== "owner" && <span className="tag info" aria-label="settings-viewer-badge">
+          {isBound && viewer !== "owner" && <span className="tag info" aria-label="settings-viewer-badge">
             {`角色视角：${resolveRoleName(state.roles, viewer)}`}
           </span>}
           {canShowDockToggle && (
@@ -928,7 +935,47 @@ export function GroupSettings({
         )}
 
         <div className="settings-body">
-          {isRestoredReadOnly && (
+          {!isBound && (
+            <>
+              <CredentialsProbePanel
+                effectiveCapabilities={effectiveCapabilities}
+                modelCredentials={modelCredentials}
+                credentialsBusy={credentialsBusy}
+                credentialsMessage={credentialsMessage}
+                probeResults={probeResults}
+                probeBusy={probeBusy}
+                onSaveCredential={onSaveCredential}
+                onClearCredential={onClearCredential}
+                onProbeBackends={onProbeBackends}
+              />
+              <section className="soft-card" aria-label="appearance-settings">
+                <h3>外观</h3>
+                <div className="meta">选择应用界面主题，立即生效并保存在本地。</div>
+                <div className="btn-row theme-seg-row" role="group" aria-label="主题模式">
+                  {(
+                    [
+                      ["light", "浅色"],
+                      ["dark", "深色"],
+                      ["system", "跟随系统"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={`btn ${themePreference === value ? "btn-primary" : "btn-soft"}`}
+                      aria-pressed={themePreference === value}
+                      onClick={() => onThemeChange?.(value)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </section>
+              <p className="hint">打开一个本地项目目录后，还可管理项目成员、任务流程与备份恢复。</p>
+            </>
+          )}
+
+          {isBound && isRestoredReadOnly && (
             <div className="status-box" role="status">
               <strong>当前为恢复副本（只读模式）</strong>
 
@@ -936,7 +983,7 @@ export function GroupSettings({
             </div>
           )}
 
-          {activeTab === "members" && (
+          {isBound && activeTab === "members" && (
             <>
               {(state.agentApprovals ?? []).some((a) => a.state === "pending") && (
                 <section className="soft-card approval-alert-card" aria-label="待审批操作">
@@ -1431,7 +1478,7 @@ export function GroupSettings({
             </>
           )}
 
-          {activeTab === "tasks" && (
+          {isBound && activeTab === "tasks" && (
             <>
               <section className="soft-card">
                 <h3>项目进展</h3>
@@ -1458,7 +1505,7 @@ export function GroupSettings({
             </>
           )}
 
-          {activeTab === "advanced" && (
+          {isBound && activeTab === "advanced" && (
             <>
               <section className="soft-card">
                 <h3>显示与诊断</h3>
@@ -1569,7 +1616,7 @@ export function GroupSettings({
             </>
           )}
 
-          {activeTab === "queue" && (
+          {isBound && activeTab === "queue" && (
             <ExecutionPanel
               isRestoredReadOnly={isRestoredReadOnly}
               tasks={tasks}
@@ -1610,7 +1657,7 @@ export function GroupSettings({
             />
           )}
 
-          {activeTab === "storage" && (
+          {isBound && activeTab === "storage" && (
             <StorageBackupPanel
               isRestoredReadOnly={isRestoredReadOnly}
               viewer={viewer}
