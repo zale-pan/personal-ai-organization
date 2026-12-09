@@ -577,6 +577,10 @@ export type SettingsTabId = "members" | "tasks" | "queue" | "storage" | "advance
 export function GroupSettings({
   state,
   initialTab = "members",
+  dockable = false,
+  docked = false,
+  onToggleDocked,
+  hasModalAbove = false,
   showTechnicalDetails = false,
   onShowTechnicalDetails,
   viewer,
@@ -677,6 +681,10 @@ export function GroupSettings({
 }: {
   state: State;
   initialTab?: SettingsTabId;
+  dockable?: boolean;
+  docked?: boolean;
+  onToggleDocked?: () => void;
+  hasModalAbove?: boolean;
   showTechnicalDetails?: boolean;
   onShowTechnicalDetails?: (value: boolean) => void;
   viewer: string;
@@ -944,8 +952,14 @@ export function GroupSettings({
 
   useEffect(() => {
     closeBtnRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (event.defaultPrevented || hasModalAbove || document.querySelector("dialog[open]")) {
+          return;
+        }
         event.preventDefault();
         onClose();
       }
@@ -954,7 +968,7 @@ export function GroupSettings({
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [onClose]);
+  }, [onClose, hasModalAbove]);
 
   const handlePickNativePath = async (purpose: "backup" | "restore") => {
     const picked = await pickNativeDirectory(purpose);
@@ -967,23 +981,41 @@ export function GroupSettings({
     }
   };
 
-  return (
-    <div className="drawer-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <aside className="settings settings-panel" role="dialog" aria-modal="true" aria-label="group-settings">
-        <header className="settings-head">
-          <div>
-            <h2>{activeTab === "members" ? "成员" : activeTab === "tasks" ? "任务" : "设置"}</h2>
+  const canShowDockToggle = dockable && Boolean(onToggleDocked) && (activeTab === "tasks" || activeTab === "members");
+  const isDockedPanel = docked && (activeTab === "tasks" || activeTab === "members");
 
-          </div>
-          <div className="btn-row">
-            {viewer !== "owner" && <span className="tag info" aria-label="settings-viewer-badge">
-              {`角色视角：${resolveRoleName(state.roles, viewer)}`}
-            </span>}
-            <button ref={closeBtnRef} type="button" className="btn btn-soft" onClick={onClose}>
-              关闭 (Esc)
+  const panel = (
+    <aside
+      className={`settings settings-panel ${isDockedPanel ? "settings-docked" : ""}`}
+      role="dialog"
+      aria-modal={isDockedPanel ? undefined : true}
+      aria-label="group-settings"
+    >
+      <header className="settings-head">
+        <div>
+          <h2>{activeTab === "members" ? "成员" : activeTab === "tasks" ? "任务" : "设置"}</h2>
+
+        </div>
+        <div className="btn-row">
+          {viewer !== "owner" && <span className="tag info" aria-label="settings-viewer-badge">
+            {`角色视角：${resolveRoleName(state.roles, viewer)}`}
+          </span>}
+          {canShowDockToggle && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={onToggleDocked}
+              aria-pressed={isDockedPanel}
+              title={isDockedPanel ? "切换为宽屏覆盖抽屉" : "停靠在右侧与聊天并排查看"}
+            >
+              {isDockedPanel ? "宽屏抽屉" : "停靠侧栏"}
             </button>
-          </div>
-        </header>
+          )}
+          <button ref={closeBtnRef} type="button" className="btn btn-soft" onClick={onClose}>
+            关闭 (Esc)
+          </button>
+        </div>
+      </header>
 
         {activeTab !== "members" && activeTab !== "tasks" && <nav className="settings-tabs" role="tablist" aria-label="应用设置分区">
           {(
@@ -2335,6 +2367,15 @@ export function GroupSettings({
           )}
         </div>
       </aside>
+  );
+
+  if (isDockedPanel) {
+    return panel;
+  }
+
+  return (
+    <div className="drawer-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      {panel}
     </div>
   );
 }

@@ -139,6 +139,14 @@ export function App() {
   const [desktopBootstrapping, setDesktopBootstrapping] = useState(desktopMode);
   const [navOpen, setNavOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("members");
+  const [inspectorOverlay, setInspectorOverlay] = useState(false);
+  const [isWideViewport, setIsWideViewport] = useState(() => {
+    if (typeof window === "undefined") return false;
+    if (typeof window.matchMedia === "function") {
+      return window.matchMedia("(min-width: 1120px)").matches;
+    }
+    return window.innerWidth >= 1120;
+  });
   const [recentProjects, setRecentProjects] = useState<RecentProjectItem[]>([]);
   const [desktopCorruptWarning, setDesktopCorruptWarning] = useState<string | null>(null);
   const [state, setState] = useState<State | null>(null);
@@ -339,6 +347,33 @@ export function App() {
   }, []);
 
   const isBoundWorkspace = Boolean(token && state?.bound && state?.workspaceBinding);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 1120px)");
+    const sync = (event?: MediaQueryListEvent) => {
+      setIsWideViewport(event ? event.matches : mq.matches);
+    };
+    sync();
+    mq.addEventListener("change", sync);
+    return () => {
+      mq.removeEventListener("change", sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isBoundWorkspace) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setNavOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isBoundWorkspace]);
+
   useEffect(() => {
     if (!isBoundWorkspace) return;
     const handleOnline = () => {
@@ -1992,6 +2027,9 @@ export function App() {
       hasActiveCollaboration ||
       (state.runs ?? []).some((r) => r.state === "created" || r.state === "running"),
   );
+  const isDockableTab = settingsTab === "tasks" || settingsTab === "members";
+  const canDockInspector = isWideViewport && isDockableTab;
+  const isInspectorDocked = Boolean(settings && canDockInspector && !inspectorOverlay);
 
   const buildActionStrip =
     effectiveWorkMode === "build" && !isRestoredReadOnly && (approvedPlanReady || activeBuildRound) ? (
@@ -2067,71 +2105,7 @@ export function App() {
     ) : null;
 
   return (
-    <main className={`workbench ${settings ? "settings-open" : ""}`}>
-      <header className="float-top">
-        <div className="float-top-left">
-          <button
-            type="button"
-            className="pill-btn"
-            aria-label="项目导航"
-            onClick={() => setNavOpen((prev) => !prev)}
-          >
-            <MenuIcon size={17} />
-            <h1 className="pill-title">{state.workspace?.name}</h1>
-            <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
-          </button>
-        </div>
-        <div className="float-top-right">
-          {isRestoredReadOnly && (
-            <span className="pill-status-tag warn" aria-label="恢复副本只读标识">
-              恢复副本 · 只读
-            </span>
-          )}
-          {viewer !== "owner" && (
-            <span className="pill-status-tag info" aria-label="当前视角标识">
-              视角：{viewerDisplayName}
-            </span>
-          )}
-          <button
-            ref={settingsBtnRef}
-            type="button"
-            className="pill-btn"
-            aria-label={pendingApprovalsCount > 0 ? `成员（${pendingApprovalsCount} 项待审批）` : "成员"}
-            onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
-          >
-            <UsersIcon size={15} className="hide-xs" />
-            <span>成员</span>
-            {pendingApprovalsCount > 0 && (
-              <span className="pill-badge warn">待审批 {pendingApprovalsCount}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            className="pill-btn"
-            title={activeTasksCount > 0 ? `任务（${activeTasksCount} 项进行中）` : "任务"}
-            onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "tasks" })}
-          >
-            <TasksIcon size={15} className="hide-xs" />
-            <span>任务</span>
-            {activeTasksCount > 0 && (
-              <span className="pill-badge info" aria-hidden="true">{activeTasksCount}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            className="pill-btn icon-btn"
-            aria-label="切换深浅主题"
-            title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-            onClick={toggleTheme}
-          >
-            {theme === "dark" ? <SunIcon size={17} /> : <MoonIcon size={17} />}
-          </button>
-          <button type="button" className="pill-btn icon-btn" aria-label="应用设置" title="设置" onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "storage" })}>
-            <SettingsIcon size={17} />
-          </button>
-        </div>
-      </header>
-
+    <main className={`workbench ${settings ? "settings-open" : ""} ${isInspectorDocked ? "inspector-docked" : ""}`}>
       <ProjectNavigation
         open={navOpen}
         currentName={state.workspace?.name ?? "当前工作区"}
@@ -2148,25 +2122,90 @@ export function App() {
         onOpenSettingsTab={(tab) => openSettingsFrom(null, { taskId: "", tab })}
       />
 
-      {hasBanner && (
-        <div className="float-notice-wrap">
-          {isRestoredReadOnly && (
-            <div className="readonly-banner" role="status">
-              <span>恢复副本 · 只读。返回原项目可继续工作。</span>
-            </div>
-          )}
-          {viewer !== "owner" && (
-            <div className="float-notice" role="status">
-              <span>当前为角色视角（{state.roles?.find((r) => r.id === viewer)?.name ?? viewer}），仅群主可批准方案或执行回写。</span>
-              <button type="button" className="btn btn-soft" onClick={() => changeViewer("owner")}>返回我的视角</button>
-            </div>
-          )}
-          {desktopCorruptWarning && <p role="alert" className="error">{desktopCorruptWarning}</p>}
-          {error && <p role="alert" className="error">{error}</p>}
-        </div>
-      )}
-
       <section className="chat">
+        <header className="float-top">
+          <div className="float-top-left">
+            <button
+              type="button"
+              className="pill-btn"
+              aria-label="项目导航"
+              title="项目导航 (Ctrl+K)"
+              onClick={() => setNavOpen((prev) => !prev)}
+            >
+              <MenuIcon size={17} />
+              <h1 className="pill-title">{state.workspace?.name}</h1>
+              <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="float-top-right">
+            {isRestoredReadOnly && (
+              <span className="pill-status-tag warn" aria-label="恢复副本只读标识">
+                恢复副本 · 只读
+              </span>
+            )}
+            {viewer !== "owner" && (
+              <span className="pill-status-tag info" aria-label="当前视角标识">
+                视角：{viewerDisplayName}
+              </span>
+            )}
+            <button
+              ref={settingsBtnRef}
+              type="button"
+              className="pill-btn"
+              aria-label={pendingApprovalsCount > 0 ? `成员（${pendingApprovalsCount} 项待审批）` : "成员"}
+              onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
+            >
+              <UsersIcon size={15} className="hide-xs" />
+              <span>成员</span>
+              {pendingApprovalsCount > 0 && (
+                <span className="pill-badge warn">待审批 {pendingApprovalsCount}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="pill-btn"
+              title={activeTasksCount > 0 ? `任务（${activeTasksCount} 项进行中）` : "任务"}
+              onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "tasks" })}
+            >
+              <TasksIcon size={15} className="hide-xs" />
+              <span>任务</span>
+              {activeTasksCount > 0 && (
+                <span className="pill-badge info" aria-hidden="true">{activeTasksCount}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="pill-btn icon-btn"
+              aria-label="切换深浅主题"
+              title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+              onClick={toggleTheme}
+            >
+              {theme === "dark" ? <SunIcon size={17} /> : <MoonIcon size={17} />}
+            </button>
+            <button type="button" className="pill-btn icon-btn" aria-label="应用设置" title="设置" onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "storage" })}>
+              <SettingsIcon size={17} />
+            </button>
+          </div>
+        </header>
+
+        {hasBanner && (
+          <div className="float-notice-wrap">
+            {isRestoredReadOnly && (
+              <div className="readonly-banner" role="status">
+                <span>恢复副本 · 只读。返回原项目可继续工作。</span>
+              </div>
+            )}
+            {viewer !== "owner" && (
+              <div className="float-notice" role="status">
+                <span>当前为角色视角（{state.roles?.find((r) => r.id === viewer)?.name ?? viewer}），仅群主可批准方案或执行回写。</span>
+                <button type="button" className="btn btn-soft" onClick={() => changeViewer("owner")}>返回我的视角</button>
+              </div>
+            )}
+            {desktopCorruptWarning && <p role="alert" className="error">{desktopCorruptWarning}</p>}
+            {error && <p role="alert" className="error">{error}</p>}
+          </div>
+        )}
+
         <ChatTimeline
           workspaceName={state.workspace?.name ?? "当前工作区"}
           messages={state.messages ?? []}
@@ -2238,6 +2277,10 @@ export function App() {
       {settings && (
         <GroupSettings
           initialTab={settingsTab}
+          dockable={canDockInspector}
+          docked={isInspectorDocked}
+          onToggleDocked={() => setInspectorOverlay((prev) => !prev)}
+          hasModalAbove={navOpen || Boolean(draftMessage)}
           showTechnicalDetails={showTechnicalDetails}
           onShowTechnicalDetails={setShowTechnicalDetails}
           state={loadedViewer === viewer ? state : { ...state, graph: undefined }}
