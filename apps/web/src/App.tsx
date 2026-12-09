@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
-import { MenuIcon, MoonIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
+import { BuildIcon, MenuIcon, MoonIcon, SettingsIcon, SunIcon, TasksIcon, UsersIcon } from "./components/Icons.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { ChatTimeline, type TimelineMessage } from "./components/ChatTimeline.tsx";
 import { ProjectNavigation } from "./components/ProjectNavigation.tsx";
 import { type PlanSummary } from "./components/PlanCard.tsx";
 import {
+  developmentStateLabel,
   type CandidateDiffPreviewData,
   type DevelopmentRoundSummary,
 } from "./components/DevelopmentRound.tsx";
@@ -58,8 +59,19 @@ import {
 
 export type { ContextDeliveryProjectionItem } from "./types.ts";
 
+export type WorkMode = "plan" | "build";
+
 const tokenKey = "pa_token";
 const locatorKey = "pa_backup_restore_locator";
+const workModeKey = "pa_work_mode";
+
+function loadInitialWorkMode(): WorkMode {
+  try {
+    return localStorage.getItem(workModeKey) === "build" ? "build" : "plan";
+  } catch {
+    return "plan";
+  }
+}
 const TERMINAL_RUN_STATES = new Set([
   "succeeded",
   "failed",
@@ -193,6 +205,8 @@ export function App() {
   const api = useMemo(() => createApiClient(() => tokenRef.current), []);
   const bindingRef = useRef<WorkspaceBinding | null>(null);
   const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
+  const [workMode, setWorkMode] = useState<WorkMode>(() => loadInitialWorkMode());
+  const [starterPrompt, setStarterPrompt] = useState<{ text: string; seq: number } | null>(null);
   const chatPlanTaskRef = useRef<{ requestId: string; title: string } | null>(null);
   const [draftMessage, setDraftMessage] = useState<TimelineMessage | null>(null);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -1908,6 +1922,16 @@ export function App() {
   }
 
   const isRestoredReadOnly = state.workspaceMode === "restored-read-only";
+  const effectiveWorkMode: WorkMode = isRestoredReadOnly ? "plan" : workMode;
+  const changeWorkMode = (nextMode: WorkMode) => {
+    if (isRestoredReadOnly) return;
+    setWorkMode(nextMode);
+    try {
+      localStorage.setItem(workModeKey, nextMode);
+    } catch {
+      /* ignore storage errors */
+    }
+  };
   const latestPlanById = new Map<string, PlanSummary>();
   for (const plan of state.collaboration?.plans ?? []) {
     latestPlanById.set(plan.planId, plan);
@@ -1916,15 +1940,131 @@ export function App() {
   const developmentRounds = state.developmentRounds ?? state.collaboration?.developmentRounds ?? [];
   const discussions = state.collaboration?.discussions ?? [];
   const pendingApprovalsCount = (state.agentApprovals ?? []).filter((a) => a.state === "pending").length;
+  const activeQueueCount = (state.queue ?? []).filter(
+    (job) => job.state === "queued" || job.state === "starting" || job.state === "running",
+  ).length;
+  const activeDevelopmentRounds = developmentRounds.filter((dr) =>
+    dr.state === "frozen" ||
+    dr.state === "dispatched" ||
+    dr.state === "running" ||
+    dr.state === "submitted" ||
+    dr.state === "verifying" ||
+    dr.state === "verified" ||
+    dr.state === "applying",
+  );
+  const activeTasksCount = activeQueueCount + activeDevelopmentRounds.length;
+  const approvedPlanReady = latestPlans.find(
+    (p) =>
+      p.state === "approved" &&
+      !developmentRounds.some((dr) => dr.planId === p.planId && dr.planVersion === p.version),
+  );
+  const activeBuildRound =
+    activeDevelopmentRounds[activeDevelopmentRounds.length - 1] ??
+    developmentRounds.find((dr) => dr.state === "failed" || dr.state === "apply_conflict") ??
+    null;
   const viewerRole = viewer === "owner" ? null : state.roles?.find((r) => r.id === viewer);
   const viewerDisplayName =
     viewer === "owner" ? "群主" : viewerRole?.name ?? `未知成员#${viewer.slice(0, 6)}`;
   const hasBanner = Boolean(isRestoredReadOnly || error || desktopCorruptWarning || viewer !== "owner");
+  const hasActiveWork = hasActiveQueueJob || hasActiveCollaboration;
+  const sseTone = sseConnected ? "live" : hasActiveWork ? "reconnecting" : "idle";
+  const sseTooltip = sseConnected ? "实时连接已就绪" : "正在重连…";
+  const activeDiscussion = discussions.find((d) => d.state === "running");
+  const reviewingPlan = latestPlans.find((p) => p.state === "review_pending");
+  const runningDevRound = developmentRounds.find(
+    (dr) =>
+      dr.state === "dispatched" ||
+      dr.state === "running" ||
+      dr.state === "verifying" ||
+      dr.state === "applying",
+  );
+  const activityStatusText = runningDevRound
+    ? `开发轮次进行中 · ${developmentStateLabel(runningDevRound.state)}`
+    : activeDiscussion
+      ? `成员讨论进行中（${activeDiscussion.completedTurns}/${activeDiscussion.maxTurns} 轮）`
+      : reviewingPlan
+        ? `方案「${reviewingPlan.title}」正在独立审核`
+        : hasActiveQueueJob
+          ? "执行队列任务正在运行…"
+          : "成员正在协作处理中…";
   const isHostBusy = Boolean(
     hasActiveQueueJob ||
       hasActiveCollaboration ||
       (state.runs ?? []).some((r) => r.state === "created" || r.state === "running"),
   );
+
+  const buildActionStrip =
+    effectiveWorkMode === "build" && !isRestoredReadOnly && (approvedPlanReady || activeBuildRound) ? (
+      <div className="build-action-strip" role="region" aria-label="Build 模式快捷操作">
+        <div className="build-action-strip-info">
+          <BuildIcon size={14} className="build-strip-icon" />
+          {approvedPlanReady ? (
+            <span>
+              <strong>Build 就绪</strong> · 方案「{approvedPlanReady.title}」已批准，可直接下发实施
+            </span>
+          ) : activeBuildRound ? (
+            <span>
+              <strong>Build 进行中</strong> · 开发轮次 v{activeBuildRound.version}（{developmentStateLabel(activeBuildRound.state)}）
+            </span>
+          ) : null}
+        </div>
+        <div className="build-action-strip-actions">
+          {approvedPlanReady && viewer === "owner" && (
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={collabBusy}
+              onClick={() => void freezeAndDispatchPlanAction(approvedPlanReady)}
+            >
+              冻结并下发开发
+            </button>
+          )}
+          {!approvedPlanReady && activeBuildRound?.state === "frozen" && (
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={collabBusy}
+              onClick={() => void dispatchDevelopmentRoundAction(activeBuildRound)}
+            >
+              下发实施
+            </button>
+          )}
+          {!approvedPlanReady && activeBuildRound?.state === "submitted" && (
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={collabBusy}
+              onClick={() => void verifyDevelopmentRoundAction(activeBuildRound)}
+            >
+              执行独立验收
+            </button>
+          )}
+          {!approvedPlanReady && activeBuildRound?.state === "verified" && viewer === "owner" && (
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={collabBusy}
+              onClick={() => void applyDevelopmentRoundAction(activeBuildRound)}
+            >
+              确认回写
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-soft btn-xs"
+            onClick={(e) =>
+              openSettingsFrom(e.currentTarget, {
+                taskId: activeBuildRound?.taskId ?? approvedPlanReady?.taskId ?? "",
+                roundId: activeBuildRound?.roundId ?? approvedPlanReady?.roundId ?? "",
+                tab: "tasks",
+              })
+            }
+          >
+            查看任务
+          </button>
+        </div>
+      </div>
+    ) : null;
 
   return (
     <main className={`workbench ${settings ? "settings-open" : ""}`}>
@@ -1938,6 +2078,7 @@ export function App() {
           >
             <MenuIcon size={17} />
             <h1 className="pill-title">{state.workspace?.name}</h1>
+            <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
           </button>
         </div>
         <div className="float-top-right">
@@ -1958,12 +2099,24 @@ export function App() {
             aria-label={pendingApprovalsCount > 0 ? `成员（${pendingApprovalsCount} 项待审批）` : "成员"}
             onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
           >
+            <UsersIcon size={15} className="hide-xs" />
             <span>成员</span>
             {pendingApprovalsCount > 0 && (
               <span className="pill-badge warn">待审批 {pendingApprovalsCount}</span>
             )}
           </button>
-          <button type="button" className="pill-btn" onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "tasks" })}>任务</button>
+          <button
+            type="button"
+            className="pill-btn"
+            title={activeTasksCount > 0 ? `任务（${activeTasksCount} 项进行中）` : "任务"}
+            onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "tasks" })}
+          >
+            <TasksIcon size={15} className="hide-xs" />
+            <span>任务</span>
+            {activeTasksCount > 0 && (
+              <span className="pill-badge info" aria-hidden="true">{activeTasksCount}</span>
+            )}
+          </button>
           <button
             type="button"
             className="pill-btn icon-btn"
@@ -2015,6 +2168,7 @@ export function App() {
 
       <section className="chat">
         <ChatTimeline
+          workspaceName={state.workspace?.name ?? "当前工作区"}
           messages={state.messages ?? []}
           discussions={discussions}
           plans={latestPlans}
@@ -2025,7 +2179,11 @@ export function App() {
           readOnly={isRestoredReadOnly}
           busy={collabBusy}
           hasBanner={hasBanner}
+          hasActiveWork={hasActiveWork}
+          activityLabel={activityStatusText}
           showTechnicalDetails={showTechnicalDetails}
+          onPickStarterPrompt={(text) => setStarterPrompt((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }))}
+          onOpenMembersSettings={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
           onDraftPlan={message => { chatPlanTaskRef.current = null; setDraftMessage(message); }}
           onDownloadAttachment={download}
           onOpenTaskFlow={(opener, binding) => openSettingsFrom(opener, binding)}
@@ -2069,6 +2227,10 @@ export function App() {
           roles={state.roles ?? []}
           sending={sending}
           readOnly={isRestoredReadOnly}
+          workMode={effectiveWorkMode}
+          onWorkModeChange={changeWorkMode}
+          starterPrompt={starterPrompt}
+          buildActionStrip={buildActionStrip}
           onSend={send}
         />
       </section>

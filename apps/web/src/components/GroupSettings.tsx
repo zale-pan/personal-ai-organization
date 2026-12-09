@@ -1704,7 +1704,7 @@ export function GroupSettings({
                 <details className="sub-fold"><summary>工作区位置</summary><p className="mono">{state.workspace?.dataPath}</p></details>
               </section>
               <details className="soft-card soft-fold">
-                <summary>高级：手动发起讨论 / 草案</summary>
+                <summary>高级：手动发起 Plan 讨论 / 方案草案</summary>
                 <div className="fold-body">
                   <div className="field-grid">
                     <select className="ctrl" aria-label="disc-task" disabled={isRestoredReadOnly || collabBusy} value={discTask} onChange={(e) => setDiscTask(e.target.value)}>
@@ -1744,7 +1744,7 @@ export function GroupSettings({
                         body: discPrompt,
                       })}
                     >
-                      准备只读讨论
+                      准备 Plan 模式只读讨论
                     </button>
                   </div>
 
@@ -1806,7 +1806,7 @@ export function GroupSettings({
             <>
               <section className="soft-card">
                 <h3>执行队列</h3>
-                <p className="meta">严格按顺序排队，仅在确认后启动下一项，不自动执行。</p>
+                <p className="meta">Build 模式受控执行：严格按顺序排队，仅在确认后启动下一项，不自动执行。</p>
                 <div className="field-grid">
                   <select className="ctrl" aria-label="queue-task" value={queueTask} onChange={(event) => onQueueTask(event.target.value)}>
                     <option value="">选择队列任务</option>
