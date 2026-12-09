@@ -6,11 +6,10 @@ import { attachText, postMessage, visibleMessages } from "../../packages/memory/
 import { draftRound, draftTask, listDrafts } from "../../packages/collaboration/drafts.ts";
 import { buildProjection } from "../../packages/graph/projection.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 function root(): string {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  return mkdtempSync(join(resolve(configured), "messages-"));
+  return createTempTestDir("messages-");
 }
 
 test("messages persist attachments and filter by role", () => {

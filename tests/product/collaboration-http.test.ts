@@ -8,6 +8,7 @@ import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts
 import { CODEX_BACKEND_ID } from "../../packages/execution/codex-protocol.ts";
 import { createCandidate } from "../../packages/workspace/candidates.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createTempTestDir, resolveTestRoot } from "./test-root.ts";
 
 function sha256Text(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -1079,7 +1080,7 @@ test("P2-T02 HTTP capabilities, role config validation (rejects agy/invalid effo
 });
 
 test("P2-T03 HTTP capabilities, /api/providers/agy/config, role creation, and @member routing to agy", async () => {
-  const baseRoot = process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir();
+  const baseRoot = resolveTestRoot();
   fs.mkdirSync(baseRoot, { recursive: true });
   const base = mkdtempSync(join(baseRoot, "pa-p2t03-http-"));
   const projRoot = join(base, "proj");
@@ -1216,7 +1217,7 @@ test("P2-T03 HTTP capabilities, /api/providers/agy/config, role creation, and @m
 test("P2-T04 HTTP capabilities, role persistence across reopen, and @member routing to openai-api and deepseek-api", async () => {
   const { startModelApiFixtureServer } = await import("./fixtures/model-api-server.ts");
   const fixture = await startModelApiFixtureServer("tool-roundtrip");
-  const baseRoot = process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir();
+  const baseRoot = resolveTestRoot();
   const base = mkdtempSync(join(baseRoot, "pa-p2t04-http-"));
   const proj = join(base, "proj");
   mkdirSync(proj, { recursive: true });
@@ -1336,7 +1337,7 @@ test("P2-T04 HTTP capabilities, role persistence across reopen, and @member rout
 });
 
 test("P3-T03 HTTP: GET /api/collaboration/context-deliveries enforces binding, role visibility, read-only safety, and rejects PUT ack", async () => {
-  const base = mkdtempSync(join(process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir(), "pa-p3t03-http-"));
+  const base = createTempTestDir("pa-p3t03-http-");
   const proj = join(base, "proj");
   mkdirSync(proj, { recursive: true });
   writeFileSync(join(proj, "note.txt"), "hello\n", "utf8");

@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts";
 import { HostLifecycle } from "../../apps/local-server/lifecycle.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 const require = createRequire(import.meta.url);
 const { DesktopServiceHost } = require("../../apps/desktop/service-host.cjs");
@@ -17,9 +18,7 @@ const {
 } = require("../../apps/desktop/state-store.cjs");
 
 function makeTempDir(prefix: string): string {
-  const base = process.env.PA_TEST_ROOT ? path.resolve(process.env.PA_TEST_ROOT) : os.tmpdir();
-  fs.mkdirSync(base, { recursive: true });
-  return fs.mkdtempSync(path.join(base, prefix));
+  return createTempTestDir(prefix);
 }
 
 function writeFakeServerScript(dir: string, filename: string, body: string): string {

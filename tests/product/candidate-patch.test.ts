@@ -11,14 +11,14 @@ import {
   MAX_PATCH_FILE_BYTES,
   parseCandidatePatchProposalJson,
 } from "../../packages/workspace/candidate-patch.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 function sha256(s: string | Buffer): string {
   return createHash("sha256").update(s).digest("hex");
 }
 
 function makeTempDir(prefix: string): string {
-  const root = process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir();
-  return mkdtempSync(join(root, prefix));
+  return createTempTestDir(prefix);
 }
 
 test("parseCandidatePatchProposalJson rejects markdown fences, duplicate keys, NUL bytes, and size limits", () => {

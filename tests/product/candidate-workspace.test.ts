@@ -13,6 +13,7 @@ import {
 } from "../../packages/workspace/candidates.ts";
 import { acquireWriteLease, readWriteLease, releaseWriteLease } from "../../packages/workspace/write-lease.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 const {
   existsSync,
@@ -34,14 +35,7 @@ function createSyntheticProject(options: { git?: boolean; prefix?: string } = {}
   request: CandidateRequest;
   cleanup: () => void;
 } {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  const base = resolve(configured);
-  if (base.toLowerCase() === resolve(process.cwd()).toLowerCase()) {
-    throw new Error("refusing to use project root as PA_TEST_ROOT");
-  }
-  mkdirSync(base, { recursive: true });
-  const root = mkdtempSync(join(base, options.prefix ?? "中文 候选工作区-"));
+  const root = createTempTestDir(options.prefix ?? "中文 候选工作区-");
   const store = WorkspaceStore.initialize(root, "Candidate Workspace Test", [
     { id: "impl", name: "Implementation", kind: "implementation" },
     { id: "review", name: "Review", kind: "review" },

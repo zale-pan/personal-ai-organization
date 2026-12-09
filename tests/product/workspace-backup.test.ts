@@ -28,13 +28,10 @@ import {
 import { createCandidate } from "../../packages/workspace/candidates.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { acquireWriteLease, releaseWriteLease } from "../../packages/workspace/write-lease.ts";
+import { resolveTestRoot } from "./test-root.ts";
 
 function getTestBase(): string {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  const base = resolve(configured);
-  fs.mkdirSync(base, { recursive: true });
-  return base;
+  return resolveTestRoot();
 }
 
 function makeTempDir(prefix: string): string {

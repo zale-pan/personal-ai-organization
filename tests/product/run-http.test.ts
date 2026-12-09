@@ -5,11 +5,10 @@ import { test } from "node:test";
 import { startServer } from "../../apps/local-server/http.ts";
 import { RunQueue } from "../../packages/execution/run-queue.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 function root(): string {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  return mkdtempSync(join(resolve(configured), "run-http-"));
+  return createTempTestDir("run-http-");
 }
 
 test("run HTTP endpoints enforce boundaries and expose persisted logs", async () => {

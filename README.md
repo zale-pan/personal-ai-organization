@@ -56,11 +56,13 @@ node apps/local-server/main.ts
 
 ```powershell
 npm run typecheck
-$env:PA_TEST_ROOT = Join-Path ([IO.Path]::GetTempPath()) ('pao-tests-' + [Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $env:PA_TEST_ROOT | Out-Null
 npm test
+npm run test:product
+npm run test:desktop
 npm run build
 ```
+
+`npm test` 与 `npm run test:product` 默认在系统临时目录下的 `pao-tests` 目录中运行，无需手动预先创建 `PA_TEST_ROOT`；如需自定义临时测试目录，仍可通过设置 `PA_TEST_ROOT` 环境变量指定（不得指向仓库目录或其子目录）。也可使用 `npm run test:all` 一次性执行类型检查、全部产品与桌面测试及构建。
 
 | 目录 | 内容 |
 | --- | --- |

@@ -9,16 +9,10 @@ import { confirmKnowledge, createKnowledge, listKnowledge } from "../../packages
 import { createBackup } from "../../packages/memory/workspace-backup.ts";
 import { restoreBackup } from "../../packages/memory/workspace-restore.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 function testRoot(): string {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  const root = resolve(configured);
-  if (root.toLowerCase() === resolve(process.cwd()).toLowerCase()) {
-    throw new Error("refusing to use the project as a test root");
-  }
-  fs.mkdirSync(root, { recursive: true });
-  return fs.mkdtempSync(join(root, "restore-http-"));
+  return createTempTestDir("restore-http-");
 }
 
 async function reqJson(

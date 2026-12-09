@@ -16,12 +16,10 @@ import { inspectStorage, previewCleanup } from "../../packages/memory/storage-pr
 import { createCandidate } from "../../packages/workspace/candidates.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { acquireWriteLease, releaseWriteLease } from "../../packages/workspace/write-lease.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 function makeWorkspaceRoot(): string {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  fs.mkdirSync(resolve(configured), { recursive: true });
-  return fs.mkdtempSync(join(resolve(configured), "storage-"));
+  return createTempTestDir("storage-");
 }
 
 function setupFixture() {

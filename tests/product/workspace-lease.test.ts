@@ -12,6 +12,7 @@ import {
   releaseWriteLease,
   type WriteLeaseRecord,
 } from "../../packages/workspace/write-lease.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 function setupLeaseFixture(prefix = "lease-"): {
   root: string;
@@ -20,11 +21,7 @@ function setupLeaseFixture(prefix = "lease-"): {
   roundId: string;
   cleanup: () => void;
 } {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  const base = resolve(configured);
-  mkdirSync(base, { recursive: true });
-  const root = mkdtempSync(join(base, prefix));
+  const root = createTempTestDir(prefix);
   const store = WorkspaceStore.initialize(root, "Lease Workspace", [
     { id: "impl", name: "Implementation", kind: "implementation" },
   ]);

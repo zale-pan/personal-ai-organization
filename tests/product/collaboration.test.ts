@@ -4,6 +4,7 @@ import fs, { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { resolveTestRoot } from "./test-root.ts";
 
 function sha256Text(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -753,7 +754,7 @@ test("CO06-CO09: PlanVersion immutability, review gate, CAS decision, handoff no
 });
 
 test("P3-T03: context delivery incremental delta, UTF-8 safe chunking, authoritative reconcile, invalidation correction, visibility rebuild_required, and legacy-no-ledger", async () => {
-  const base = mkdtempSync(join(process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir(), "pa-p3t03-ctx-"));
+  const base = mkdtempSync(join(resolveTestRoot(), "pa-p3t03-ctx-"));
   const proj = join(base, "proj");
   mkdirSync(proj, { recursive: true });
   writeFileSync(join(proj, "README.md"), "p3-t03 readme\n", "utf8");
@@ -1130,7 +1131,7 @@ test("P3-T03 round-002: CTX-F01 rejects omitted/truncated/altered contextText, C
   const { ResourceStore, readAllStoredResources } = await import("../../packages/memory/resource-store.ts");
   const { releaseContextDeliveryResource } = await import("../../packages/memory/context.ts");
 
-  const base = mkdtempSync(join(process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir(), "pa-p3t03-r2-"));
+  const base = mkdtempSync(join(resolveTestRoot(), "pa-p3t03-r2-"));
   const proj = join(base, "proj");
   mkdirSync(proj, { recursive: true });
   writeFileSync(join(proj, "file.txt"), "hello\n", "utf8");
@@ -1364,7 +1365,7 @@ test("P3-T03 round-003: CTX-F02 blocks stale bound request at verifyAgentRequest
     RESOURCE_OP_KEY_PREFIX,
   } = await import("../../packages/memory/resource-store.ts");
 
-  const base = mkdtempSync(join(process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir(), "pa-p3t03-r3-"));
+  const base = mkdtempSync(join(resolveTestRoot(), "pa-p3t03-r3-"));
   const proj = join(base, "proj");
   mkdirSync(proj, { recursive: true });
   writeFileSync(join(proj, "file.txt"), "hello r3\n", "utf8");
@@ -1603,7 +1604,7 @@ test("P3-T03 round-004: CTX-F03 validates full authoritative delivery metadata s
   const { postMessage } = await import("../../packages/memory/messages.ts");
   const { readAllStoredResources } = await import("../../packages/memory/resource-store.ts");
 
-  const base = mkdtempSync(join(process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir(), "pa-p3t03-r4-"));
+  const base = mkdtempSync(join(resolveTestRoot(), "pa-p3t03-r4-"));
   const proj = join(base, "proj");
   mkdirSync(proj, { recursive: true });
   writeFileSync(join(proj, "file.txt"), "hello r4\n", "utf8");

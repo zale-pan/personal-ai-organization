@@ -11,11 +11,12 @@ import { createBackup } from "../../packages/memory/workspace-backup.ts";
 import { restoreBackup } from "../../packages/memory/workspace-restore.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { draftRound, draftTask } from "../../packages/collaboration/drafts.ts";
+import { resolveTestRoot } from "./test-root.ts";
 
 const FIXTURE = resolve("tests/product/fixtures/codex-app-server.ts");
 
 function testBase(): string {
-  return realpathSync(process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir());
+  return resolveTestRoot();
 }
 
 function codexCfg(scenario = "ready") {

@@ -11,16 +11,10 @@ import { createBackup } from "../../packages/memory/workspace-backup.ts";
 import { restoreBackup } from "../../packages/memory/workspace-restore.ts";
 import { createCandidate } from "../../packages/workspace/candidates.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 function testRoot(): string {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  const root = resolve(configured);
-  if (root.toLowerCase() === resolve(process.cwd()).toLowerCase()) {
-    throw new Error("refusing to use project root as PA_TEST_ROOT");
-  }
-  fs.mkdirSync(root, { recursive: true });
-  return fs.mkdtempSync(join(root, "space-http-"));
+  return createTempTestDir("space-http-");
 }
 
 async function reqJson(

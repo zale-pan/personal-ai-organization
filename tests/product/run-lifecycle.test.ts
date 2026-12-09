@@ -14,11 +14,10 @@ import { ProviderStore } from "../../packages/execution/provider-store.ts";
 import { createCandidate } from "../../packages/workspace/candidates.ts";
 import { SpaceManager, SpaceManagerError } from "../../packages/memory/space-manager.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 function root(): string {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  return mkdtempSync(join(resolve(configured), "run-"));
+  return createTempTestDir("run-");
 }
 
 async function waitFor(runs: RunStore, id: string, timeout = 5000): Promise<string> {
