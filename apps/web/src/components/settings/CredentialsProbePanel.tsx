@@ -7,7 +7,7 @@ import type {
 } from "../GroupSettings.tsx";
 import { CheckIcon, CopyIcon, RefreshIcon } from "../Icons.tsx";
 
-type ProviderStatusKind = "ready" | "auth_required" | "not_installed" | "unconfigured" | "error";
+type ProviderStatusKind = "ready" | "auth_required" | "not_installed" | "unconfigured" | "invalid_key" | "error";
 
 interface ProviderSpec {
   id: "codex-app-server" | "agy" | "deepseek-harness" | "openai-api" | "deepseek-api";
@@ -44,6 +44,8 @@ function statusPillLabel(kind: ProviderStatusKind): string {
       return "未配置";
     case "not_installed":
       return "未安装";
+    case "invalid_key":
+      return "Key 无效";
     case "error":
       return "异常";
   }
@@ -58,6 +60,7 @@ function statusPillTone(kind: ProviderStatusKind): "ok" | "warn" | "muted" | "er
       return "warn";
     case "not_installed":
       return "muted";
+    case "invalid_key":
     case "error":
       return "err";
   }
@@ -83,7 +86,9 @@ function resolveProviderStatus(
   if (probe) {
     if (probe.status === "ready") return "ready";
     if (probe.status === "unconfigured") return spec.kind === "cli" ? "not_installed" : "unconfigured";
-    if (probe.status === "auth_error") return spec.kind === "cli" ? "auth_required" : "error";
+    if (probe.status === "auth_error" || probe.httpStatus === 401 || probe.httpStatus === 403) {
+      return spec.kind === "cli" ? "auth_required" : "invalid_key";
+    }
     return "error";
   }
   if (cap?.statusKind) {
@@ -95,7 +100,39 @@ function resolveProviderStatus(
   return cap?.available ? "ready" : "not_installed";
 }
 
+function formatProbeErrorMessage(
+  probe: BackendProbeResultItem | undefined,
+  statusKind: ProviderStatusKind,
+  isApi: boolean,
+  devMode: boolean,
+): string | null {
+  if (!probe || probe.ok) return null;
+  if (devMode) return probe.reason || null;
+  if (statusKind === "unconfigured" || statusKind === "not_installed") return null;
+  const raw = probe.reason ?? "";
+  if (
+    statusKind === "invalid_key" ||
+    probe.status === "auth_error" ||
+    probe.httpStatus === 401 ||
+    probe.httpStatus === 403 ||
+    /401|authentication fails|invalid.?api.?key|unauthorized/i.test(raw)
+  ) {
+    return isApi ? "API Key 无效" : "请先完成本地登录";
+  }
+  if (statusKind === "auth_required") {
+    return "请先完成本地登录";
+  }
+  if (/timeout|timed out|abort/i.test(raw)) {
+    return "连接超时，请检查网络";
+  }
+  if (/enotfound|econnrefused|network|fetch failed/i.test(raw)) {
+    return "无法连接服务，请检查网络";
+  }
+  return "连接异常，请稍后重试";
+}
+
 export interface CredentialsProbePanelProps {
+  devMode?: boolean;
   effectiveCapabilities: BackendCapabilityItem[];
   modelCredentials?: Record<"openai-api" | "deepseek-api", ModelApiCredentialView> | null;
   credentialsBusy?: boolean;
@@ -114,6 +151,7 @@ export interface CredentialsProbePanelProps {
 }
 
 export function CredentialsProbePanel({
+  devMode = false,
   effectiveCapabilities,
   modelCredentials,
   credentialsBusy = false,
@@ -129,6 +167,7 @@ export function CredentialsProbePanel({
   const [deepSeekKeyInput, setDeepSeekKeyInput] = useState("");
   const [deepSeekBaseUrlInput, setDeepSeekBaseUrlInput] = useState("");
   const [expandedUrlFor, setExpandedUrlFor] = useState<Record<string, boolean>>({});
+  const [expandedHintFor, setExpandedHintFor] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -186,15 +225,17 @@ export function CredentialsProbePanel({
             : undefined;
 
           const statusKind = resolveProviderStatus(spec, cap, cred, probe);
-          const displayLabel = cap?.label || spec.defaultLabel;
+          const displayLabel = devMode ? (cap?.label || spec.defaultLabel) : spec.defaultLabel;
           const versionText = formatVersion(cap?.entryVersion);
           const modelCount = typeof probe?.modelsCount === "number" ? probe.modelsCount : countCapabilityModels(cap);
 
           const metaParts: string[] = [];
-          if (versionText) metaParts.push(versionText);
-          if (isApi && cred?.configured && cred.maskedKey) metaParts.push(cred.maskedKey);
-          if (modelCount > 0) metaParts.push(`${modelCount} 模型`);
-          if (probe) metaParts.push(`${probe.latencyMs}ms`);
+          if (devMode) {
+            if (versionText) metaParts.push(versionText);
+            if (isApi && cred?.configured && cred.maskedKey) metaParts.push(cred.maskedKey);
+            if (modelCount > 0) metaParts.push(`${modelCount} 模型`);
+            if (probe) metaParts.push(`${probe.latencyMs}ms`);
+          }
 
           const keyValue = apiId === "openai-api" ? openAiKeyInput : deepSeekKeyInput;
           const setKeyValue = apiId === "openai-api" ? setOpenAiKeyInput : setDeepSeekKeyInput;
@@ -204,6 +245,8 @@ export function CredentialsProbePanel({
           const showBaseUrlInput = Boolean(expandedUrlFor[spec.id] || hasCustomBaseUrl);
 
           const actionHint = !isApi && statusKind !== "ready" ? cap?.actionHint?.trim() || null : null;
+          const showActionHint = Boolean(actionHint && (devMode || expandedHintFor[spec.id]));
+          const errorLine = formatProbeErrorMessage(probe, statusKind, isApi, devMode);
 
           return (
             <div
@@ -224,17 +267,36 @@ export function CredentialsProbePanel({
                   )}
                 </div>
 
-                {!isApi && onProbeBackends && (
-                  <button
-                    type="button"
-                    className="btn btn-soft btn-xs"
-                    aria-label={`probe-backend-${spec.id}`}
-                    disabled={probeBusy}
-                    onClick={() => void onProbeBackends(spec.id)}
-                  >
-                    <RefreshIcon size={12} />
-                    <span>探测</span>
-                  </button>
+                {!isApi && (
+                  <div className="provider-head-actions">
+                    {actionHint && !devMode && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        aria-expanded={showActionHint}
+                        onClick={() =>
+                          setExpandedHintFor((prev) => ({
+                            ...prev,
+                            [spec.id]: !prev[spec.id],
+                          }))
+                        }
+                      >
+                        {showActionHint ? "收起" : statusKind === "auth_required" ? "登录方式" : "安装方式"}
+                      </button>
+                    )}
+                    {onProbeBackends && (
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-xs"
+                        aria-label={`probe-backend-${spec.id}`}
+                        disabled={probeBusy}
+                        onClick={() => void onProbeBackends(spec.id)}
+                      >
+                        <RefreshIcon size={12} />
+                        <span>探测</span>
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 {isApi && (
@@ -254,7 +316,7 @@ export function CredentialsProbePanel({
                 )}
               </div>
 
-              {actionHint && (
+              {showActionHint && actionHint && (
                 <div className="provider-cmd-chip" data-testid={`provider-hint-${spec.id}`}>
                   <code>{actionHint}</code>
                   <button
@@ -280,7 +342,11 @@ export function CredentialsProbePanel({
                       disabled={credentialsBusy}
                       value={keyValue}
                       onChange={(e) => setKeyValue(e.target.value)}
-                      placeholder="粘贴 API Key (sk-...)"
+                      placeholder={
+                        cred.configured && cred.maskedKey
+                          ? `已配置 (${cred.maskedKey})，输入新 Key 可更新`
+                          : "粘贴 API Key (sk-...)"
+                      }
                     />
                     {onSaveCredential && (
                       <button
@@ -347,9 +413,9 @@ export function CredentialsProbePanel({
                 </>
               )}
 
-              {probe && !probe.ok && probe.reason && (
+              {errorLine && (
                 <div className="provider-error-line" role="status">
-                  {probe.reason}
+                  {errorLine}
                 </div>
               )}
             </div>

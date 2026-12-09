@@ -1272,16 +1272,16 @@ pre {
 .provider-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .provider-card {
   background: var(--bg-surface);
   border: 1px solid var(--line-hair);
-  border-radius: 12px;
-  padding: 14px 16px;
+  border-radius: 11px;
+  padding: 10px 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
   transition: border-color 0.15s ease;
 }
@@ -1292,9 +1292,15 @@ pre {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
   min-width: 0;
+}
+.provider-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 .provider-card-title {
   display: flex;
@@ -1463,151 +1469,60 @@ pre {
   border-top: 1px solid var(--line-hair);
 }
 
-/* Unbound Welcome Stage (Direct-to-Workbench) */
-.welcome-stage {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 92px 24px 56px;
-}
-.welcome-inner {
-  width: min(640px, 100%);
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-  margin: auto 0;
-}
-.welcome-hero {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.welcome-title {
-  margin: 0;
-  font-size: 28px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  line-height: 1.25;
-  color: var(--ink-primary);
-}
-.welcome-subtitle {
-  margin: 0;
-  font-size: 14.5px;
-  line-height: 1.65;
-  color: var(--ink-secondary);
-}
-.welcome-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+/* One-Click Space Cleanup Card (Normal Mode) */
+.space-simple-card {
   gap: 10px;
 }
-.welcome-cta {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 40px;
-  padding: 0 18px;
-  font-size: 13.5px;
-}
-.welcome-recent {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 4px;
-}
-.welcome-section-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-muted);
-  letter-spacing: 0.01em;
-}
-.welcome-recent-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 10px;
-}
-.welcome-recent-card {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  min-width: 0;
-  text-align: left;
-  padding: 12px 14px;
-  border-radius: 14px;
-  border: 1px solid var(--line-hair);
-  background: var(--bg-surface);
-  color: var(--ink-primary);
-  box-shadow: var(--shadow-pill);
-  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
-}
-.welcome-recent-card:hover:not(:disabled) {
-  background: var(--bg-surface-subtle);
-  border-color: var(--line-soft);
-}
-.welcome-recent-icon {
-  flex-shrink: 0;
-  color: var(--ink-muted);
-}
-.welcome-recent-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1;
-}
-.welcome-recent-name {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--ink-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.welcome-recent-path {
-  font-size: 11.5px;
-  color: var(--ink-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.welcome-manual-fold {
-  border: 1px solid var(--line-hair);
-  border-radius: 14px;
-  background: var(--bg-surface);
-  padding: 10px 14px;
-}
-.welcome-manual-fold > summary {
-  cursor: pointer;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--ink-secondary);
-  list-style: none;
+.space-simple-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
-.welcome-manual-fold > summary::-webkit-details-marker {
-  display: none;
+.space-simple-summary {
+  font-size: 13px;
+  color: var(--ink-secondary);
 }
-.welcome-manual-fold > summary::after {
-  content: "展开";
-  font-size: 11.5px;
-  color: var(--ink-muted);
-}
-.welcome-manual-fold[open] > summary::after {
-  content: "收起";
-}
-.welcome-manual-form {
+
+/* Unbound Workbench Canvas (Minimal, Direct-to-Chat) */
+.unbound-canvas {
   display: flex;
   flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-height: 48vh;
+}
+.unbound-open-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  box-shadow: var(--shadow-pill);
+}
+.unbound-open-pill:hover:not(:disabled) {
+  color: var(--ink-primary);
+}
+.unbound-browser-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
   gap: 8px;
-  margin-top: 12px;
+  width: min(560px, 100%);
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line-hair);
+  background: var(--bg-surface);
+}
+.unbound-browser-bar .ctrl {
+  flex: 1 1 160px;
+  min-width: 0;
 }
 .theme-seg-row {
   margin-top: 8px;
@@ -1691,9 +1606,5 @@ pre {
   .composer-tool-btn { padding: 0 8px; }
   .mode-seg-btn { padding: 0 8px; font-size: 11.5px; }
   .onboarding-card { padding: 16px; }
-  .welcome-stage { padding: 76px 14px 40px; }
-  .welcome-title { font-size: 22px; }
-  .welcome-actions { flex-direction: column; align-items: stretch; }
-  .welcome-recent-grid { grid-template-columns: 1fr; }
   .settings-head, .settings-tabs, .settings-body { padding-left: 14px; padding-right: 14px; }
 }

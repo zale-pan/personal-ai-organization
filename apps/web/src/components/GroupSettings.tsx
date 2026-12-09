@@ -589,6 +589,7 @@ export function GroupSettings({
   onPlanSpaceCleanup,
   onExecuteSpaceCleanup,
   onRecoverSpaceCleanup,
+  onOneClickSpaceCleanup,
   queueTask,
   onQueueTask,
   queueRound,
@@ -701,6 +702,7 @@ export function GroupSettings({
   onPlanSpaceCleanup: () => Promise<void>;
   onExecuteSpaceCleanup: () => Promise<void>;
   onRecoverSpaceCleanup: () => Promise<void>;
+  onOneClickSpaceCleanup?: () => Promise<void>;
   queueTask: string;
   onQueueTask: (value: string) => void;
   queueRound: string;
@@ -1023,6 +1025,7 @@ export function GroupSettings({
           {!isBound && (
             <>
               <CredentialsProbePanel
+                devMode={devMode}
                 effectiveCapabilities={effectiveCapabilities}
                 modelCredentials={modelCredentials}
                 credentialsBusy={credentialsBusy}
@@ -1047,6 +1050,19 @@ export function GroupSettings({
 
           {isBound && activeTab === "members" && (
             <>
+              <CredentialsProbePanel
+                devMode={devMode}
+                effectiveCapabilities={effectiveCapabilities}
+                modelCredentials={modelCredentials}
+                credentialsBusy={credentialsBusy}
+                credentialsMessage={credentialsMessage}
+                probeResults={probeResults}
+                probeBusy={probeBusy}
+                onSaveCredential={onSaveCredential}
+                onClearCredential={onClearCredential}
+                onProbeBackends={onProbeBackends}
+              />
+
               {(state.agentApprovals ?? []).some((a) => a.state === "pending") && (
                 <section className="soft-card approval-alert-card" aria-label="待审批操作">
                   <div className="row-between">
@@ -1405,14 +1421,14 @@ export function GroupSettings({
                 </div>
               </section>
 
-              <section className="soft-card" aria-label="collaboration-settings">
-                <h3>协作角色组合</h3>
-                <div className="meta">
-                  实施：{resolveRoleName(state.roles, state.collaboration?.config.implementationRoleId)} · 审核：
-                  {resolveRoleName(state.roles, state.collaboration?.config.reviewRoleId)} · 讨论：
-                  {resolveRoleName(state.roles, state.collaboration?.config.discussionRoleId, "未安排（可缺席）")}
-                </div>
-                {devMode && (
+              {devMode && (
+                <section className="soft-card" aria-label="collaboration-settings">
+                  <h3>协作角色组合</h3>
+                  <div className="meta">
+                    实施：{resolveRoleName(state.roles, state.collaboration?.config.implementationRoleId)} · 审核：
+                    {resolveRoleName(state.roles, state.collaboration?.config.reviewRoleId)} · 讨论：
+                    {resolveRoleName(state.roles, state.collaboration?.config.discussionRoleId, "未安排（可缺席）")}
+                  </div>
                   <details className="sub-fold">
                     <summary>技术详情</summary>
                     <div className="meta mono" style={{ marginTop: "4px" }}>
@@ -1424,58 +1440,46 @@ export function GroupSettings({
                         : ""}
                     </div>
                   </details>
-                )}
-                {collabStatusMessage && <div className="status-box" role="status">{collabStatusMessage}</div>}
-                <div className="field-grid">
-                  <select className="ctrl" aria-label="collab-impl-role" disabled={isRestoredReadOnly || collabBusy} value={cfgImplRole} onChange={(e) => setCfgImplRole(e.target.value)}>
-                    <option value="">选择实施角色</option>
-                    {(state.roles ?? []).filter((r) => r.kind === "implementation").map((r) => (
-                      <option key={r.id} value={r.id}>{r.name}</option>
-                    ))}
-                  </select>
-                  <select className="ctrl" aria-label="collab-review-role" disabled={isRestoredReadOnly || collabBusy} value={cfgReviewRole} onChange={(e) => setCfgReviewRole(e.target.value)}>
-                    <option value="">选择审核角色</option>
-                    {(state.roles ?? []).filter((r) => r.kind === "review").map((r) => (
-                      <option key={r.id} value={r.id}>{r.name}</option>
-                    ))}
-                  </select>
-                  <select className="ctrl" aria-label="collab-discussion-role" disabled={isRestoredReadOnly || collabBusy} value={cfgDiscRole} onChange={(e) => setCfgDiscRole(e.target.value)}>
-                    <option value="">（可选）讨论角色</option>
-                    {(state.roles ?? []).filter((r) => r.kind === "discussion").map((r) => (
-                      <option key={r.id} value={r.id}>{r.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="btn-row">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={isRestoredReadOnly || collabBusy || !cfgImplRole || !cfgReviewRole}
-                    onClick={() => void onSaveCollabConfig({
-                      implementationRoleId: cfgImplRole,
-                      reviewRoleId: cfgReviewRole,
-                      discussionRoleId: cfgDiscRole || null,
-                    })}
-                  >
-                    保存协作角色组合
-                  </button>
-                  <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || codexBusy} onClick={() => void onCheckCodex()}>
-                    检查 Codex 连接
-                  </button>
-                </div>
-              </section>
-
-              <CredentialsProbePanel
-                effectiveCapabilities={effectiveCapabilities}
-                modelCredentials={modelCredentials}
-                credentialsBusy={credentialsBusy}
-                credentialsMessage={credentialsMessage}
-                probeResults={probeResults}
-                probeBusy={probeBusy}
-                onSaveCredential={onSaveCredential}
-                onClearCredential={onClearCredential}
-                onProbeBackends={onProbeBackends}
-              />
+                  {collabStatusMessage && <div className="status-box" role="status">{collabStatusMessage}</div>}
+                  <div className="field-grid">
+                    <select className="ctrl" aria-label="collab-impl-role" disabled={isRestoredReadOnly || collabBusy} value={cfgImplRole} onChange={(e) => setCfgImplRole(e.target.value)}>
+                      <option value="">选择实施角色</option>
+                      {(state.roles ?? []).filter((r) => r.kind === "implementation").map((r) => (
+                        <option key={r.id} value={r.id}>{r.name}</option>
+                      ))}
+                    </select>
+                    <select className="ctrl" aria-label="collab-review-role" disabled={isRestoredReadOnly || collabBusy} value={cfgReviewRole} onChange={(e) => setCfgReviewRole(e.target.value)}>
+                      <option value="">选择审核角色</option>
+                      {(state.roles ?? []).filter((r) => r.kind === "review").map((r) => (
+                        <option key={r.id} value={r.id}>{r.name}</option>
+                      ))}
+                    </select>
+                    <select className="ctrl" aria-label="collab-discussion-role" disabled={isRestoredReadOnly || collabBusy} value={cfgDiscRole} onChange={(e) => setCfgDiscRole(e.target.value)}>
+                      <option value="">（可选）讨论角色</option>
+                      {(state.roles ?? []).filter((r) => r.kind === "discussion").map((r) => (
+                        <option key={r.id} value={r.id}>{r.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="btn-row">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={isRestoredReadOnly || collabBusy || !cfgImplRole || !cfgReviewRole}
+                      onClick={() => void onSaveCollabConfig({
+                        implementationRoleId: cfgImplRole,
+                        reviewRoleId: cfgReviewRole,
+                        discussionRoleId: cfgDiscRole || null,
+                      })}
+                    >
+                      保存协作角色组合
+                    </button>
+                    <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || codexBusy} onClick={() => void onCheckCodex()}>
+                      检查 Codex 连接
+                    </button>
+                  </div>
+                </section>
+              )}
 
               {renderAppearanceAndDevCard()}
 
@@ -1764,6 +1768,7 @@ export function GroupSettings({
               onPlanSpaceCleanup={onPlanSpaceCleanup}
               onExecuteSpaceCleanup={onExecuteSpaceCleanup}
               onRecoverSpaceCleanup={onRecoverSpaceCleanup}
+              onOneClickSpaceCleanup={onOneClickSpaceCleanup}
               onCloseDevelopmentRound={onCloseDevelopmentRound}
               onRecoverDevelopmentRoundClosure={onRecoverDevelopmentRoundClosure}
             />

@@ -90,7 +90,7 @@ class DesktopStateStore {
       return { exists: false, corrupted: false, parsed: null, unboundDraftCount: 0 };
     }
     try {
-      const raw = fs.readFileSync(this.legacyFilePath, "utf8");
+      const raw = fs.readFileSync(this.legacyFilePath, "utf8").replace(/^\uFEFF/, "");
       const parsed = JSON.parse(raw);
       const err = validateStateObject(parsed, 1);
       if (err) {
@@ -133,7 +133,7 @@ class DesktopStateStore {
 
     if (fs.existsSync(this.filePath)) {
       try {
-        const raw = fs.readFileSync(this.filePath, "utf8");
+        const raw = fs.readFileSync(this.filePath, "utf8").replace(/^\uFEFF/, "");
         const parsed = JSON.parse(raw);
         const err = validateStateObject(parsed, STATE_SCHEMA_VERSION);
         if (err) {
