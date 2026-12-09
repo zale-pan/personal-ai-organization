@@ -14,11 +14,11 @@
 
 ## 一个项目，一支 AI 团队
 
-- **成员协作**：按讨论、开发和审核分配角色，配置各自的后端、模型与推理强度。
-- **聊天到方案**：从消息创建方案，自动关联任务与轮次，保留原消息的可见范围。
-- **任务进展**：查看任务关系、执行状态、审核结果与轮次摘要。
+- **成员协作**：按讨论、开发和审核分配角色，配置各自的后端、模型与推理强度，支持在 UI 内配置 API Key 并实时探测后端可用性。
+- **聊天到方案**：从消息创建方案，自动关联任务与轮次，保留原消息的可见范围，并支持代码块复制与折叠。
+- **实时进展与审核**：通过认证 SSE 实时刷新运行状态与增量日志，提供候选改动的 Diff 预览以便审核与合入。
 - **本地工作区**：打开或切换项目，保存聊天、附件与输入草稿。
-- **数据管理**：在设置中管理备份、恢复与存储空间。
+- **数据管理**：在设置中管理备份、恢复、凭据与存储空间。
 
 界面采用银灰与雾白配色。常用操作留在主界面，角色视角、诊断与技术详情放在高级设置中。
 
@@ -73,7 +73,10 @@ npm run build
 | `tests/` | 产品、桌面与浏览器测试 |
 | `docs/` | 设计文档与开发资料 |
 
-协作说明见 [AGENTS.md](AGENTS.md)，源码整理与检查记录见 [OPEN_SOURCE_STATUS.md](OPEN_SOURCE_STATUS.md)。
+更多文档：
+- 项目路线图见 [ROADMAP.md](ROADMAP.md)，贡献与本地验证指南见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+- 架构边界说明见 [docs/ARCHITECTURE_BOUNDARIES.md](docs/ARCHITECTURE_BOUNDARIES.md)，历史开发治理记录归档于 [docs/archive/governance/](docs/archive/governance/)。
+- 协作说明见 [AGENTS.md](AGENTS.md)，源码整理与检查记录见 [OPEN_SOURCE_STATUS.md](OPEN_SOURCE_STATUS.md)。
 
 ## 许可证
 
