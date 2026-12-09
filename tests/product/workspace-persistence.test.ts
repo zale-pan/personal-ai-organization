@@ -9,16 +9,10 @@ import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { CODEX_BACKEND_ID } from "../../packages/execution/codex-protocol.ts";
 import { ProviderStore } from "../../packages/execution/provider-store.ts";
 import { draftRound, draftTask } from "../../packages/collaboration/drafts.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 function testRoot(): string {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  const root = resolve(configured);
-  if (root.toLowerCase() === resolve(process.cwd()).toLowerCase()) {
-    throw new Error("refusing to use the project as a test root");
-  }
-  mkdirSync(root, { recursive: true });
-  return mkdtempSync(join(root, "persistence-"));
+  return createTempTestDir("persistence-");
 }
 
 test("workspace identity, roles and messages survive reopen", () => {
@@ -72,7 +66,11 @@ test("test root cannot be the project root", () => {
   try {
     assert.throws(() => testRoot(), /refusing/);
   } finally {
-    process.env.PA_TEST_ROOT = previous;
+    if (previous === undefined) {
+      delete process.env.PA_TEST_ROOT;
+    } else {
+      process.env.PA_TEST_ROOT = previous;
+    }
   }
 });
 

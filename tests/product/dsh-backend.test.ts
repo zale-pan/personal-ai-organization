@@ -15,12 +15,12 @@ import {
   isRoleBackendConfigValid,
   validateRoleBackendConfig,
 } from "../../packages/execution/role-backends.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 const DSH_FIXTURE = resolve("tests/product/fixtures/dsh-runtime.ts");
 
 function makeTempDir(prefix: string): string {
-  const root = process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir();
-  return mkdtempSync(join(root, prefix));
+  return createTempTestDir(prefix);
 }
 
 test("dsh-restricted.yml excludes audit-observer and enforces read-only", () => {

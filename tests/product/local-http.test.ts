@@ -5,12 +5,10 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { startServer } from "../../apps/local-server/http.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createTempTestDir, resolveTestRoot } from "./test-root.ts";
 
 function root(): string {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  mkdirSync(resolve(configured), { recursive: true });
-  return mkdtempSync(join(resolve(configured), "http-"));
+  return createTempTestDir("http-");
 }
 
 test("unbound server can initialize a workspace through the public API", async () => {
@@ -596,7 +594,7 @@ test("round summary HTTP endpoint is read-only, authenticated, and preserves cor
 
 
 test("P4-T01 HTTP: POST /api/tasks dependsOnTaskIds, graph depends_on edges, replay compatibility, and validation", async () => {
-  const wsPath = mkdtempSync(join(resolve(process.env.PA_TEST_ROOT ?? "."), "http-p4-t01-"));
+  const wsPath = mkdtempSync(join(resolveTestRoot(), "http-p4-t01-"));
   const store = WorkspaceStore.initialize(wsPath, "P4 HTTP");
   const server = await startServer({ store }, { token: "p4-http-token" });
   const auth = { "x-pa-token": "p4-http-token", "content-type": "application/json", origin: server.url };
@@ -672,7 +670,7 @@ test("FLOW-F02: LocalRunner.close waits for terminal persistence before returnin
   const { existsSync } = await import("node:fs");
   const { LocalRunner } = await import("../../packages/execution/local-runner.ts");
   const { RunStore } = await import("../../packages/execution/run-store.ts");
-  const wsPath = mkdtempSync(join(resolve(process.env.PA_TEST_ROOT ?? "."), "runner-close-"));
+  const wsPath = mkdtempSync(join(resolveTestRoot(), "runner-close-"));
   const store = WorkspaceStore.initialize(wsPath, "Runner Close");
   try {
     const task = store.createDraftTask("T-Close", "req-t-close");
@@ -704,7 +702,7 @@ test("FLOW-F02: LocalRunner.close waits for terminal persistence before returnin
 test("FLOW-F03 & FLOW-F04 HTTP: summary detail invalidation on tamper/missing, v2 recovery, and viewer-scoped privacy", async () => {
   const { unlinkSync, writeFileSync } = await import("node:fs");
   const { RoundSummaryStore } = await import("../../packages/memory/round-summary.ts");
-  const wsPath = mkdtempSync(join(resolve(process.env.PA_TEST_ROOT ?? "."), "http-f03-f04-"));
+  const wsPath = mkdtempSync(join(resolveTestRoot(), "http-f03-f04-"));
   const store = WorkspaceStore.initialize(wsPath, "HTTP F03 F04", [
     { id: "impl", name: "Impl", kind: "implementation" },
     { id: "review", name: "Review", kind: "review" },
@@ -860,7 +858,7 @@ test("FLOW-F03 round-004: observed summary failures persist across full server/s
   const { createBackup } = await import("../../packages/memory/workspace-backup.ts");
   const { restoreBackup } = await import("../../packages/memory/workspace-restore.ts");
 
-  const baseRoot = resolve(process.env.PA_TEST_ROOT ?? ".");
+  const baseRoot = resolveTestRoot();
   const wsPath = mkdtempSync(join(baseRoot, "http-f03-reopen-a-"));
   const wsPathOther = mkdtempSync(join(baseRoot, "http-f03-reopen-b-"));
   const backupDest = mkdtempSync(join(baseRoot, "http-f03-backup-"));

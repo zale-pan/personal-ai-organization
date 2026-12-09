@@ -25,6 +25,7 @@ import { restoreBackup } from "../../packages/memory/workspace-restore.ts";
 import { createCandidate } from "../../packages/workspace/candidates.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { readWriteLease } from "../../packages/workspace/write-lease.ts";
+import { resolveTestRoot } from "./test-root.ts";
 
 const FIXTURE_SCRIPT = resolve("tests/product/fixtures/codex-app-server.ts");
 const DSH_FIXTURE_SCRIPT = resolve("tests/product/fixtures/dsh-runtime.ts");
@@ -53,7 +54,7 @@ async function createDevHarness(options: {
     context: { roundId: string; operationId: string; taskId: string; candidateId: string },
   ) => void | Promise<void>;
 } = {}) {
-  const testRoot = process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir();
+  const testRoot = resolveTestRoot();
   const baseDir = mkdtempSync(join(testRoot, "pa-dev-loop-test-"));
   const root = join(baseDir, "workspace");
   const tracePath = join(baseDir, "codex-trace.jsonl");
@@ -1237,7 +1238,7 @@ test("T02-NATIVE-REVIEW: verifyRound bounds oversized and binary candidate conte
 });
 
 test("T02-NATIVE-REVIEW: buildIndependentReviewPrompt verifies read bytes against submitted sha256 (matching vs drifted) and preserves verdict instructions under long metadata", () => {
-  const testRoot = process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir();
+  const testRoot = resolveTestRoot();
   const candDir = mkdtempSync(join(testRoot, "pa-review-prompt-"));
   try {
     const matchedText = "hello-digest-match\n";
@@ -1577,7 +1578,7 @@ process.exit(0);
 });
 
 test("P2-T03: agy implementation restricted proposal + Codex review, and DSH implementation + agy review", async () => {
-  const testRoot = process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir();
+  const testRoot = resolveTestRoot();
   const proposalDir = mkdtempSync(join(testRoot, "pa-agy-dev-prop-"));
   const proposalFile = join(proposalDir, "proposal.json");
   try {
@@ -2649,7 +2650,7 @@ test("P4-T02 round-004 LC-F01: blocked close re-evaluates after explicit apply a
 });
 
 test("P3-T03 round-005 CTX-F04: buildIndependentReviewPrompt never truncates mandatory frozen acceptance criteria, reallocates partition budget when total fits, and verifyRound blocks before sending incomplete review request", async () => {
-  const testRoot = process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir();
+  const testRoot = resolveTestRoot();
   const candDir = mkdtempSync(join(testRoot, "pa-ctx-f04-prompt-"));
   try {
     const fileText = "ctx-f04-content\n";

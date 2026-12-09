@@ -23,11 +23,12 @@ import { createCandidate } from "../../packages/workspace/candidates.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { acquireWriteLease, readWriteLease, releaseWriteLease } from "../../packages/workspace/write-lease.ts";
 import { draftRound, draftTask } from "../../packages/collaboration/drafts.ts";
+import { resolveTestRoot } from "./test-root.ts";
 
 const FIXTURE = resolve("tests/product/fixtures/codex-app-server.ts");
 
 function testBase(): string {
-  return realpathSync(process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir());
+  return resolveTestRoot();
 }
 
 function setupWorkspace(suffix: string) {
@@ -236,7 +237,7 @@ test("check() handles version mismatch, auth_required, and ready without creatin
     assert.ok(!methods.includes("turn/start"));
   } finally {
     ctx.store.close();
-    rmSync(ctx.root, { recursive: true, force: true });
+    rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -367,7 +368,7 @@ test("implementation vs review roles isolate threads, write lease applies only t
     await queue.close();
     await codex.close();
     ctx.store.close();
-    rmSync(ctx.root, { recursive: true, force: true });
+    rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -434,7 +435,7 @@ test("split frames, duplicate item/completed replay, and foreign thread events r
     await queue.close();
     await codex.close();
     ctx.store.close();
-    rmSync(ctx.root, { recursive: true, force: true });
+    rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -490,7 +491,7 @@ test("unsafe-policy, malformed, and lost-receipt preserve fail-closed states and
       await queue.close();
       await codex.close();
       ctx.store.close();
-      rmSync(ctx.root, { recursive: true, force: true });
+      rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }
 });
@@ -588,7 +589,7 @@ test("CodexBackend forwards member effort in turn/start when configured and pres
     await queue.close();
     await codex.close();
     ctx.store.close();
-    rmSync(ctx.root, { recursive: true, force: true });
+    rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -617,7 +618,7 @@ test("DSH-F03 round-003: check() discovers models and per-model efforts via mode
     else process.env.PA_CODEX_FIXTURE_MODELS = prevCustom;
     await codex.close();
     ctx.store.close();
-    rmSync(ctx.root, { recursive: true, force: true });
+    rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -679,7 +680,7 @@ test("DSH-LIVE-01: CodexBackend records per-turn actualEffort on receipt, record
       await queue.close();
       await codex.close();
       ctx.store.close();
-      rmSync(ctx.root, { recursive: true, force: true });
+      rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }
 });
@@ -754,7 +755,7 @@ test("approvals work for command/file and forbid accept for permissions; cancel 
       await queue.close();
       await codex.close();
       ctx.store.close();
-      rmSync(ctx.root, { recursive: true, force: true });
+      rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }
 
@@ -797,7 +798,7 @@ test("approvals work for command/file and forbid accept for permissions; cancel 
       await queue.close();
       await codex.close();
       ctx.store.close();
-      rmSync(ctx.root, { recursive: true, force: true });
+      rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }
 });
@@ -877,7 +878,7 @@ test("F01 rejects mismatched response model or thread.cwd before turn/start on s
       await queue.close();
       await codex.close();
       ctx.store.close();
-      rmSync(ctx.root, { recursive: true, force: true });
+      rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }
 
@@ -913,7 +914,7 @@ test("F01 rejects mismatched response model or thread.cwd before turn/start on s
     await eqQueue.close();
     await eqCodex.close();
     eqCtx.store.close();
-    rmSync(eqCtx.root, { recursive: true, force: true });
+    rmSync(eqCtx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -979,7 +980,7 @@ test("F03 startup-race, active-cancel, and never-started preserve cancellation i
       await queue.close();
       await codex.close();
       ctx.store.close();
-      rmSync(ctx.root, { recursive: true, force: true });
+      rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }
 });
@@ -1077,7 +1078,7 @@ test("CodexBackend forwards member effort in turn/start when configured and pres
     await queue.close();
     await codex.close();
     ctx.store.close();
-    rmSync(ctx.root, { recursive: true, force: true });
+    rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -1106,7 +1107,7 @@ test("DSH-F03 round-003: check() discovers models and per-model efforts via mode
     else process.env.PA_CODEX_FIXTURE_MODELS = prevCustom;
     await codex.close();
     ctx.store.close();
-    rmSync(ctx.root, { recursive: true, force: true });
+    rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -1168,7 +1169,7 @@ test("DSH-LIVE-01: CodexBackend records per-turn actualEffort on receipt, record
       await queue.close();
       await codex.close();
       ctx.store.close();
-      rmSync(ctx.root, { recursive: true, force: true });
+      rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }
 });
@@ -1291,7 +1292,7 @@ test("round-009: CodexBackend verifies actualEffort from official rollout record
         await queue.close();
         await codex.close();
         ctx.store.close();
-        rmSync(ctx.root, { recursive: true, force: true });
+        rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     }
   } finally {

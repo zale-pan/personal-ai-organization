@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts";
 import { createCandidate } from "../../packages/workspace/candidates.ts";
+import { resolveTestRoot } from "./test-root.ts";
 
 const FIXTURE_SCRIPT = resolve("tests/product/fixtures/codex-app-server.ts");
 
@@ -14,7 +15,7 @@ function sha256Text(text: string): string {
 }
 
 test("Development HTTP endpoints: auth, origin, workspaceBinding, owner guard, idempotency, and full HTTP lifecycle", async () => {
-  const testRoot = process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir();
+  const testRoot = resolveTestRoot();
   const baseDir = mkdtempSync(join(testRoot, "pa-dev-http-test-"));
   const root = join(baseDir, "workspace");
   const tracePath = join(baseDir, "codex-trace.jsonl");

@@ -25,13 +25,12 @@ import { restoreBackup } from "../../packages/memory/workspace-restore.ts";
 import { listContextDeliveries } from "../../packages/memory/context.ts";
 import { readAllStoredResources, ResourceStore } from "../../packages/memory/resource-store.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 const FIXTURE_SERVER = fileURLToPath(new URL("./fixtures/codex-app-server.ts", import.meta.url));
 
 function makeTestRoot(prefix: string): string {
-  const baseRoot = process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir();
-  mkdirSync(baseRoot, { recursive: true });
-  return mkdtempSync(join(baseRoot, prefix));
+  return createTempTestDir(prefix);
 }
 
 async function apiJson(

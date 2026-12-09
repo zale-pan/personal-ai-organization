@@ -26,9 +26,10 @@ import { openDatabase } from "../../packages/memory/database.ts";
 import { createCandidate } from "../../packages/workspace/candidates.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { startModelApiFixtureServer } from "./fixtures/model-api-server.ts";
+import { resolveTestRoot } from "./test-root.ts";
 
 function testBase(): string {
-  return realpathSync(process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir());
+  return resolveTestRoot();
 }
 
 function removeOwnedRoot(root: string): void {

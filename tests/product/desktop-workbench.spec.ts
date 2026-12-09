@@ -48,9 +48,16 @@ test("packaged Electron desktop workbench launches securely, enforces draft work
   let app = await electron.launch({ executablePath: exe, env: launchEnv, timeout: 30_000 });
   try {
     const page = await app.firstWindow();
-    const prefs = await app.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences(),
-    );
+    const prefs = await app.evaluate(({ BrowserWindow }) => {
+      const wc = BrowserWindow.getAllWindows()[0].webContents as unknown as {
+        getLastWebPreferences(): {
+          contextIsolation?: boolean;
+          sandbox?: boolean;
+          nodeIntegration?: boolean;
+        };
+      };
+      return wc.getLastWebPreferences();
+    });
     expect(prefs.contextIsolation).toBe(true);
     expect(prefs.sandbox).toBe(true);
     expect(prefs.nodeIntegration).toBe(false);

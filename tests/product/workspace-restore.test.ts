@@ -26,16 +26,10 @@ import { createCodexBackend } from "../../packages/execution/codex-backend.ts";
 import { CODEX_BACKEND_ID, CODEX_BACKEND_VERSION } from "../../packages/execution/codex-protocol.ts";
 import { ProviderStore } from "../../packages/execution/provider-store.ts";
 import { RunQueue } from "../../packages/execution/run-queue.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 function testRoot(): string {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  const root = resolve(configured);
-  if (root.toLowerCase() === resolve(process.cwd()).toLowerCase()) {
-    throw new Error("refusing to use the project as a test root");
-  }
-  fs.mkdirSync(root, { recursive: true });
-  return fs.mkdtempSync(join(root, "restore-unit-"));
+  return createTempTestDir("restore-unit-");
 }
 
 test("backup then restore to new target works standalone, rebinds identities, and enforces read-only", async () => {

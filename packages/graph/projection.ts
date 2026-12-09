@@ -316,7 +316,7 @@ export function buildProjection(store: WorkspaceStore, options?: BuildProjection
 
   const devRoundsByRound = new Map<string, { id: string; state: string; hasReport: boolean; reviewMessageId: string | null }>();
   const messageBindingCandidates = new Map<string, Array<{ taskId: string; roundId: string }>>();
-  if (hasTable(store, "development_rounds")) {
+  if (hasTable(store, "development_rounds") && hasTable(store, "collaboration_plans")) {
     const devRows = store.db.prepare(
       "SELECT dr.id, dr.task_id, dr.round_id, dr.state, dr.submission_json, dr.manifest_json, dr.review_job_id, p.visibility_json " +
       "FROM development_rounds dr LEFT JOIN collaboration_plans p ON p.plan_id = dr.plan_id AND p.version = dr.plan_version " +

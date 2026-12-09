@@ -1,6 +1,7 @@
 # Source-only repository: keep local governance evidence and runtime data local.
 /*
 !/.gitignore
+!/.github/
 !/README.md
 !/LICENSE
 !/OPEN_SOURCE_STATUS.md

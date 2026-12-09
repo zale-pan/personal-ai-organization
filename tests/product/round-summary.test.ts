@@ -14,12 +14,10 @@ import {
   type WriteSummaryStage,
 } from "../../packages/memory/round-summary.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 function makeRoot(): string {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  fs.mkdirSync(resolve(configured), { recursive: true });
-  return fs.mkdtempSync(join(resolve(configured), "summary-"));
+  return createTempTestDir("summary-");
 }
 
 function shaBytes(buf: Buffer): string {

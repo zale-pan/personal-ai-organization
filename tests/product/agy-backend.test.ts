@@ -15,11 +15,12 @@ import { RunQueue } from "../../packages/execution/run-queue.ts";
 import { createCandidate } from "../../packages/workspace/candidates.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { draftRound, draftTask } from "../../packages/collaboration/drafts.ts";
+import { resolveTestRoot } from "./test-root.ts";
 
 const FIXTURE = resolve("tests/product/fixtures/agy-stream.ts");
 
 function testBase(): string {
-  return realpathSync(process.env.PA_TEST_ROOT ? resolve(process.env.PA_TEST_ROOT) : tmpdir());
+  return resolveTestRoot();
 }
 
 function removeOwnedTestRoot(root: string): void {

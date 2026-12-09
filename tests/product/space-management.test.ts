@@ -18,16 +18,10 @@ import { createCandidate, compareCandidate, getCandidate } from "../../packages/
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { acquireWriteLease, releaseWriteLease } from "../../packages/workspace/write-lease.ts";
 import { RunStore } from "../../packages/execution/run-store.ts";
+import { createTempTestDir } from "./test-root.ts";
 
 function testRoot(prefix = "space-prod-"): string {
-  const configured = process.env.PA_TEST_ROOT;
-  if (!configured) throw new Error("PA_TEST_ROOT is required");
-  const root = resolve(configured);
-  if (root.toLowerCase() === resolve(process.cwd()).toLowerCase()) {
-    throw new Error("refusing to use project root as PA_TEST_ROOT");
-  }
-  fs.mkdirSync(root, { recursive: true });
-  return fs.mkdtempSync(join(root, prefix));
+  return createTempTestDir(prefix);
 }
 
 function setupClosedWorkspace() {
