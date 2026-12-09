@@ -91,13 +91,13 @@ import {
 } from "../../packages/memory/workspace-restore.ts";
 import { ReadOnlyRestoreError, WorkspaceStore, type WorkspaceMode } from "../../packages/workspace/project-store.ts";
 import {
-  compareCandidate,
   createCandidate,
   getCandidate,
   WorkspaceError,
   type CandidateRequest,
   type WorkspaceErrorCode,
 } from "../../packages/workspace/candidates.ts";
+import { buildCandidateDiffPreview } from "../../packages/workspace/candidate-diff.ts";
 import {
   acquireWriteLease,
   readWriteLease,
@@ -2336,6 +2336,15 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       }
       const candidateDiffMatch = url.pathname.match(/^\/api\/candidates\/([^/]+)\/diff$/);
       if (request.method === "GET" && candidateDiffMatch) {
+        if (request.headers.origin !== undefined && !sameOrigin(request, options)) {
+          json(response, 403, { error: "origin rejected", code: "FORBIDDEN" });
+          return;
+        }
+        const localPort = request.socket?.localPort;
+        if (!options.origin && localPort && request.headers.host && request.headers.host !== `127.0.0.1:${localPort}`) {
+          json(response, 403, { error: "host rejected", code: "FORBIDDEN" });
+          return;
+        }
         if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
         let decodedId: string;
         try {
@@ -2343,7 +2352,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         } catch {
           throw new WorkspaceError("INVALID_INPUT", "malformed candidate id");
         }
-        json(response, 200, await compareCandidate(host.store, decodedId));
+        json(response, 200, await buildCandidateDiffPreview(host.store, decodedId));
         return;
       }
       const candidateMatch = url.pathname.match(/^\/api\/candidates\/([^/]+)$/);
