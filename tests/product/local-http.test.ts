@@ -1064,3 +1064,97 @@ test("FLOW-F03 round-004: observed summary failures persist across full server/s
     }
   }
 });
+
+test("DELETE /api/roles/:roleId enforces auth/origin, soft-deletes role while preserving messages, and returns 404 on repeat", async () => {
+  const wsPath = root();
+  const store = WorkspaceStore.initialize(wsPath, "Delete Member HTTP", [
+    { name: "Implementer", kind: "implementation" },
+    { name: "Reviewer", kind: "review" },
+  ]);
+  const [implRole, reviewRole] = store.listRoles();
+  const server = await startServer({ store }, { token: "tok-del-role" });
+  const unboundServer = await startServer({ store: null }, { token: "tok-del-role" });
+  try {
+    // 1. Send a historical message attributed to reviewRole before deleting it
+    const msgRes = await fetch(`${server.url}/api/messages`, {
+      method: "POST",
+      headers: {
+        "x-pa-token": "tok-del-role",
+        origin: server.url,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        roleId: reviewRole.id,
+        author: "Reviewer",
+        body: "Historical review feedback that must survive member deletion",
+        requestId: "del-role-hist-msg-1",
+      }),
+    });
+    assert.equal(msgRes.status, 201);
+
+    // 2. Auth & origin enforcement
+    const noToken = await fetch(`${server.url}/api/roles/${encodeURIComponent(reviewRole.id)}`, {
+      method: "DELETE",
+      headers: { origin: server.url },
+    });
+    assert.equal(noToken.status, 401);
+
+    const badOrigin = await fetch(`${server.url}/api/roles/${encodeURIComponent(reviewRole.id)}`, {
+      method: "DELETE",
+      headers: { "x-pa-token": "tok-del-role", origin: "http://evil.example" },
+    });
+    assert.equal(badOrigin.status, 403);
+
+    // 3. Unbound workspace -> 409
+    const unboundDel = await fetch(`${unboundServer.url}/api/roles/${encodeURIComponent(reviewRole.id)}`, {
+      method: "DELETE",
+      headers: { "x-pa-token": "tok-del-role", origin: unboundServer.url },
+    });
+    assert.equal(unboundDel.status, 409);
+
+    // 4. Delete reviewRole succeeds
+    const delRes = await fetch(`${server.url}/api/roles/${encodeURIComponent(reviewRole.id)}`, {
+      method: "DELETE",
+      headers: { "x-pa-token": "tok-del-role", origin: server.url },
+    });
+    assert.equal(delRes.status, 200);
+    assert.deepEqual(await delRes.json(), { deleted: true, roleId: reviewRole.id });
+
+    // 5. GET /api/state excludes deleted role but preserves its historical message
+    const stateRes = await fetch(`${server.url}/api/state`, {
+      headers: { "x-pa-token": "tok-del-role" },
+    });
+    assert.equal(stateRes.status, 200);
+    const state = (await stateRes.json()) as {
+      roles: Array<{ id: string; name: string }>;
+      messages: Array<{ roleId: string; body: string }>;
+    };
+    assert.deepEqual(
+      state.roles.map((r) => r.id),
+      [implRole.id],
+    );
+    assert.ok(
+      state.messages.some(
+        (m) =>
+          m.roleId === reviewRole.id &&
+          m.body === "Historical review feedback that must survive member deletion",
+      ),
+    );
+
+    // 6. Second delete returns 404
+    const secondDel = await fetch(`${server.url}/api/roles/${encodeURIComponent(reviewRole.id)}`, {
+      method: "DELETE",
+      headers: { "x-pa-token": "tok-del-role", origin: server.url },
+    });
+    assert.equal(secondDel.status, 404);
+  } finally {
+    await unboundServer.close();
+    await server.close();
+    store.close();
+    try {
+      rmSync(wsPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      /* scratch */
+    }
+  }
+});

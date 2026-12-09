@@ -523,21 +523,25 @@ export class WorkspaceStore {
     };
   }
 
-  listRoles(): Role[] {
+  listRoles(options?: { includeDeleted?: boolean }): Role[] {
     const hasExt = this.hasRoleConfigColumns();
+    const filterDeleted = !options?.includeDeleted && this.hasColumn("roles", "deleted_at");
+    const whereClause = filterDeleted ? " WHERE deleted_at IS NULL" : "";
     const sql = hasExt
-      ? "SELECT id, name, kind, agent_config, backend, provider, model, effort, config_version, provider_status FROM roles ORDER BY created_at, id"
-      : "SELECT id, name, kind, agent_config, provider_status FROM roles ORDER BY created_at, id";
+      ? `SELECT id, name, kind, agent_config, backend, provider, model, effort, config_version, provider_status FROM roles${whereClause} ORDER BY created_at, id`
+      : `SELECT id, name, kind, agent_config, provider_status FROM roles${whereClause} ORDER BY created_at, id`;
     return (this.db.prepare(sql).all() as Array<Record<string, unknown>>).map((row) =>
       this.mapRoleRow(row, hasExt),
     );
   }
 
-  getRole(roleId: string): Role | null {
+  getRole(roleId: string, options?: { includeDeleted?: boolean }): Role | null {
     const hasExt = this.hasRoleConfigColumns();
+    const filterDeleted = !options?.includeDeleted && this.hasColumn("roles", "deleted_at");
+    const whereClause = filterDeleted ? " WHERE id = ? AND deleted_at IS NULL" : " WHERE id = ?";
     const sql = hasExt
-      ? "SELECT id, name, kind, agent_config, backend, provider, model, effort, config_version, provider_status FROM roles WHERE id = ?"
-      : "SELECT id, name, kind, agent_config, provider_status FROM roles WHERE id = ?";
+      ? `SELECT id, name, kind, agent_config, backend, provider, model, effort, config_version, provider_status FROM roles${whereClause}`
+      : `SELECT id, name, kind, agent_config, provider_status FROM roles${whereClause}`;
     const row = this.db.prepare(sql).get(roleId) as Record<string, unknown> | undefined;
     if (!row) return null;
     return this.mapRoleRow(row, hasExt);
@@ -583,6 +587,43 @@ export class WorkspaceStore {
     return created;
   }
 
+  deleteRole(roleId: string): { deleted: boolean; roleId: string } {
+    this.assertWritable("deleteRole");
+    const existing = this.getRole(roleId);
+    if (!existing) {
+      throw new CollaborationError("not_found", `role '${roleId}' not found`);
+    }
+    const ts = now();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (this.hasTable("collaboration_config")) {
+        this.db
+          .prepare(
+            "UPDATE collaboration_config " +
+              "SET revision = revision + 1, " +
+              "implementation_role_id = CASE WHEN implementation_role_id = ? THEN NULL ELSE implementation_role_id END, " +
+              "review_role_id = CASE WHEN review_role_id = ? THEN NULL ELSE review_role_id END, " +
+              "discussion_role_id = CASE WHEN discussion_role_id = ? THEN NULL ELSE discussion_role_id END, " +
+              "updated_at = ? " +
+              "WHERE project_id = ? AND (implementation_role_id = ? OR review_role_id = ? OR discussion_role_id = ?)",
+          )
+          .run(roleId, roleId, roleId, ts, this.projectId, roleId, roleId, roleId);
+      }
+      this.db
+        .prepare("UPDATE roles SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL")
+        .run(ts, roleId);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* already rolled back */
+      }
+      throw error;
+    }
+    return { deleted: true, roleId };
+  }
+
   private requestResult(key: string | undefined, print: string): unknown | undefined {
     if (!key) return undefined;
     if (key.startsWith("__pa_internal__:")) throw new Error("reserved request key namespace");
@@ -598,7 +639,10 @@ export class WorkspaceStore {
   }
 
   hasRole(roleId: string): boolean {
-    return Boolean(this.db.prepare("SELECT 1 FROM roles WHERE id = ?").get(roleId));
+    const sql = this.hasColumn("roles", "deleted_at")
+      ? "SELECT 1 FROM roles WHERE id = ? AND deleted_at IS NULL"
+      : "SELECT 1 FROM roles WHERE id = ?";
+    return Boolean(this.db.prepare(sql).get(roleId));
   }
 
   private remember(key: string | undefined, print: string, value: unknown): void {
@@ -631,7 +675,7 @@ export class WorkspaceStore {
     });
     const previous = this.requestResult(input.requestId, print);
     if (previous) return previous as Message;
-    if (!this.db.prepare("SELECT id FROM roles WHERE id = ?").get(input.roleId)) {
+    if (!this.hasRole(input.roleId)) {
       throw new Error("message role is not configured");
     }
     for (const mention of mentions) {

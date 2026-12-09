@@ -1555,6 +1555,48 @@ function readSseStateSnapshot(host: WorkspaceHost): SseStateSnapshot | null {
   return { hasActiveWork, queueFingerprint, stateFingerprint };
 }
 
+function hasActiveWorkForRole(store: WorkspaceStore, roleId: string): boolean {
+  if (store.hasTable("run_queue_jobs") && store.hasTable("agent_requests")) {
+    const activeJob = store.db
+      .prepare(
+        "SELECT 1 AS found FROM run_queue_jobs q " +
+          "JOIN agent_requests ar ON ar.id = q.agent_request_id " +
+          "WHERE q.project_id = ? AND ar.role_id = ? AND q.state IN ('queued', 'starting', 'running') LIMIT 1",
+      )
+      .get(store.projectId, roleId) as { found?: number } | undefined;
+    if (activeJob?.found) return true;
+  }
+  if (store.hasTable("collaboration_steps")) {
+    const activeStep = store.db
+      .prepare(
+        "SELECT 1 AS found FROM collaboration_steps " +
+          "WHERE project_id = ? AND role_id = ? AND state IN ('reserved', 'queued', 'running') LIMIT 1",
+      )
+      .get(store.projectId, roleId) as { found?: number } | undefined;
+    if (activeStep?.found) return true;
+  }
+  if (store.hasTable("collaboration_discussions")) {
+    const activeDiscs = store.db
+      .prepare(
+        "SELECT participant_role_ids_json FROM collaboration_discussions " +
+          "WHERE project_id = ? AND state IN ('prepared', 'running')",
+      )
+      .all(store.projectId) as Array<{ participant_role_ids_json?: string }>;
+    for (const row of activeDiscs) {
+      if (typeof row.participant_role_ids_json !== "string") continue;
+      try {
+        const parsed = JSON.parse(row.participant_role_ids_json) as unknown;
+        if (Array.isArray(parsed) && parsed.includes(roleId)) {
+          return true;
+        }
+      } catch {
+        /* ignore malformed json */
+      }
+    }
+  }
+  return false;
+}
+
 export function createApp(host: WorkspaceHost, options: ServerOptions) {
   configureHostBackends(host);
   const staticRoot = options.staticDir ?? resolve("apps/web/dist");
@@ -1822,6 +1864,32 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       if (request.method === "DELETE" && (await handleBackendsDelete(host, request, url, options, response))) {
+        return;
+      }
+      const deleteRoleMatch = url.pathname.match(/^\/api\/roles\/([^/]+)$/);
+      if (request.method === "DELETE" && deleteRoleMatch) {
+        if (!checkOriginAndHost(request, options, response)) {
+          return;
+        }
+        if (!host.store) {
+          json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" });
+          return;
+        }
+        if (host.store.workspaceMode === "restored-read-only") {
+          json(response, 403, { error: "workspace is restored read-only", code: "READ_ONLY_RESTORE" });
+          return;
+        }
+        const targetRoleId = decodePathParam(deleteRoleMatch[1], "roleId");
+        if (hasActiveWorkForRole(host.store, targetRoleId)) {
+          json(response, 409, {
+            error: "该成员当前有活动任务，请先等待完成或取消后再删除",
+            code: "ROLE_BUSY",
+          });
+          return;
+        }
+        const result = host.store.deleteRole(targetRoleId);
+        onMemberConfigOrRoleChanged(host.store, targetRoleId, "removed");
+        json(response, 200, result);
         return;
       }
       if (request.method !== "POST") { json(response, 405, { error: "read-only" }); return; }

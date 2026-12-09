@@ -53,6 +53,7 @@ export function applySchema(db: DatabaseSync): void {
     ensureColumn(db, "roles", "model", "TEXT");
     ensureColumn(db, "roles", "effort", "TEXT");
     ensureColumn(db, "roles", "config_version", "INTEGER NOT NULL DEFAULT 1");
+    ensureColumn(db, "roles", "deleted_at", "TEXT");
     ensureColumn(db, "agent_requests", "backend", "TEXT NOT NULL DEFAULT 'codex-app-server'");
     ensureColumn(db, "agent_requests", "provider", "TEXT");
     ensureColumn(db, "agent_requests", "effort", "TEXT");

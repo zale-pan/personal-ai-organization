@@ -166,6 +166,29 @@ export async function saveBackendCredential(
   return { ok: response.ok, status: response.status, error: payload.error, backends: payload.backends };
 }
 
+export async function deleteRole(
+  token: string,
+  roleId: string,
+): Promise<{ deleted: boolean; roleId: string }> {
+  const response = await fetch(`/api/roles/${encodeURIComponent(roleId)}`, {
+    method: "DELETE",
+    headers: authHeaders(token),
+  });
+  const parsed = (await response.json().catch(() => ({}))) as {
+    deleted?: boolean;
+    roleId?: string;
+    error?: string;
+    code?: string;
+  };
+  if (!response.ok) {
+    const err = new Error(parsed.error ?? "删除成员失败") as ApiError;
+    err.code = parsed.code;
+    err.status = response.status;
+    throw err;
+  }
+  return { deleted: Boolean(parsed.deleted), roleId: parsed.roleId ?? roleId };
+}
+
 export async function clearBackendCredential(
   token: string,
   backend: ModelApiBackendId,
@@ -311,6 +334,7 @@ export function createApiClient(getToken: () => string) {
       baseUrl?: string | null;
     }) => saveBackendCredential(getToken(), input),
     clearBackendCredential: (backend: ModelApiBackendId) => clearBackendCredential(getToken(), backend),
+    deleteRole: (roleId: string) => deleteRole(getToken(), roleId),
     probeBackend: (backend: BackendProbeTarget = "all") => probeBackend(getToken(), backend),
     fetchRuns: (activeToken = getToken()) => fetchRuns(activeToken),
     fetchRunLogs: (runId: string, offset: number, activeToken = getToken()) =>

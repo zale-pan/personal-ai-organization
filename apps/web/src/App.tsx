@@ -836,6 +836,20 @@ export function App() {
       setError(reason instanceof Error ? reason.message : "更新角色配置失败");
     }
   };
+  const deleteRoleAction = async (roleId: string) => {
+    try {
+      await api.deleteRole(roleId);
+      if (viewerRef.current === roleId) {
+        viewerRef.current = "owner";
+        setViewer("owner");
+        await load(tokenRef.current, "owner");
+      } else {
+        await load();
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "删除成员失败");
+    }
+  };
   const createTask = async (title: string, dependsOnTaskIds?: string[]) => {
     try {
       const payload: Record<string, unknown> = { title, requestId: crypto.randomUUID() };
@@ -2506,6 +2520,7 @@ export function App() {
           restoreStatus={restoreStatus}
           onAddRole={addRole}
           onUpdateRoleConfig={updateRoleConfig}
+          onDeleteRole={deleteRoleAction}
           backendCapabilities={backendCapabilities}
           modelCredentials={modelCredentials}
           credentialsBusy={credentialsBusy}
