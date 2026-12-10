@@ -140,6 +140,7 @@ export function App() {
   const [navOpen, setNavOpen] = useState(false);
   const [bindingBusy, setBindingBusy] = useState(false);
   const autoOpenTriedRef = useRef(false);
+  const pairInFlightRef = useRef<Promise<{ ok: true; token: string } | { ok: false; error: string }> | null>(null);
   const projectPathInputRef = useRef<HTMLInputElement | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("members");
   const [inspectorOverlay, setInspectorOverlay] = useState(false);
@@ -367,6 +368,60 @@ export function App() {
       return () => {
         active = false;
         uninstallFlushBridge();
+      };
+    }
+    let pairPromise = pairInFlightRef.current;
+    if (!pairPromise && typeof window !== "undefined") {
+      const pairCode = new URLSearchParams(window.location.search).get("pair")?.trim() ?? "";
+      if (pairCode) {
+        window.history.replaceState(null, "", window.location.pathname);
+        pairPromise = (async () => {
+          try {
+            const response = await fetch("/api/auth/pair", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ code: pairCode }),
+            });
+            const payload = (await response.json().catch(() => ({}))) as {
+              token?: string;
+              error?: string;
+            };
+            if (!response.ok || typeof payload.token !== "string" || !payload.token) {
+              return { ok: false as const, error: payload.error || "配对码无效或已过期" };
+            }
+            return { ok: true as const, token: payload.token };
+          } catch (reason) {
+            return {
+              ok: false as const,
+              error: reason instanceof Error ? reason.message : "配对失败，请重新获取配对码",
+            };
+          }
+        })();
+        pairInFlightRef.current = pairPromise;
+      }
+    }
+    if (pairPromise) {
+      let active = true;
+      void pairPromise.then(async (result) => {
+        if (!active) return;
+        pairInFlightRef.current = null;
+        if (!result.ok) {
+          setError(result.error);
+          return;
+        }
+        try {
+          localStorage.setItem(tokenKey, result.token);
+        } catch {
+          /* ignore storage errors */
+        }
+        tokenRef.current = result.token;
+        setToken(result.token);
+        setTokenInput(result.token);
+        setError("");
+        await load(result.token);
+      });
+      return () => {
+        active = false;
       };
     }
     if (token) void load(token);

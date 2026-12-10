@@ -1,4 +1,9 @@
-import { createServer as createHttpServer, type ServerResponse } from "node:http";
+import {
+  createServer as createHttpServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, normalize, resolve } from "node:path";
@@ -80,6 +85,7 @@ import {
   isNewCodexRoute,
   json,
   parseRunRequest,
+  parseTrustedOriginsEnv,
   readJson,
   sameOrigin,
   sendDomainError,
@@ -89,6 +95,11 @@ import {
   type WorkspaceBinding,
   type WorkspaceHost,
 } from "./http-utils.ts";
+import {
+  detectTailscaleStatus,
+  isTailscaleIpv4,
+  OneTimePairingStore,
+} from "./tailscale.ts";
 import { handleStorageGet, handleStoragePost } from "./routes/storage.ts";
 import {
   deriveAgyStatus,
@@ -1520,7 +1531,19 @@ async function handleQueuePost(
   return true;
 }
 
+interface RemoteAccessRuntime {
+  trustedOrigins: Set<string>;
+  tailscaleOrigins: Set<string>;
+  pairingStore: OneTimePairingStore;
+  tailscaleServer: Server | null;
+  remoteUrl: string | null;
+  magicDnsUrl: string | null;
+  primaryOrigin: string | null;
+  disableTailscale: () => Promise<void>;
+}
+
 const serverSseHubMap = new WeakMap<ReturnType<typeof createHttpServer>, SseHub>();
+const serverRemoteRuntimeMap = new WeakMap<Server, RemoteAccessRuntime>();
 
 function readSseStateSnapshot(host: WorkspaceHost): SseStateSnapshot | null {
   const store = host.store;
@@ -1603,7 +1626,47 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
   const sseHub = new SseHub({
     getSnapshot: () => readSseStateSnapshot(host),
   });
-  const server = createHttpServer(async (request, response) => {
+  const trustedOrigins = new Set<string>(parseTrustedOriginsEnv());
+  if (options.origin) {
+    trustedOrigins.add(options.origin);
+  }
+  if (options.extraAllowedOrigins) {
+    for (const orig of options.extraAllowedOrigins) {
+      trustedOrigins.add(orig);
+    }
+  }
+  const effectiveOptions: ServerOptions = {
+    ...options,
+    extraAllowedOrigins: trustedOrigins,
+  };
+  const pairingStore = new OneTimePairingStore();
+  const tailscaleOrigins = new Set<string>();
+  const remoteRuntime: RemoteAccessRuntime = {
+    trustedOrigins,
+    tailscaleOrigins,
+    pairingStore,
+    tailscaleServer: null,
+    remoteUrl: null,
+    magicDnsUrl: null,
+    primaryOrigin: options.origin ?? null,
+    disableTailscale: async () => {
+      const activeTsServer = remoteRuntime.tailscaleServer;
+      remoteRuntime.tailscaleServer = null;
+      remoteRuntime.remoteUrl = null;
+      remoteRuntime.magicDnsUrl = null;
+      for (const orig of tailscaleOrigins) {
+        trustedOrigins.delete(orig);
+      }
+      tailscaleOrigins.clear();
+      if (activeTsServer) {
+        await new Promise<void>((done) => {
+          activeTsServer.close(() => done());
+          activeTsServer.closeIdleConnections?.();
+        });
+      }
+    },
+  };
+  const requestListener = async (request: IncomingMessage, response: ServerResponse) => {
     try {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
       if (request.method === "GET" && !url.pathname.startsWith("/api/")) {
@@ -1611,6 +1674,23 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         if (!target.startsWith(normalize(staticRoot)) || !serveStatic(target, response)) {
           json(response, 404, { error: "not found" });
         }
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/auth/pair") {
+        if (!checkOriginAndHost(request, effectiveOptions, response, trustedOrigins)) {
+          return;
+        }
+        if (host.hostLifecycle?.isStoppingOrStopped()) {
+          json(response, 503, { error: "service is shutting down", code: "SERVICE_STOPPING" });
+          return;
+        }
+        const data = await readJson(request);
+        const code = typeof data.code === "string" ? data.code : "";
+        if (!code || !pairingStore.redeem(code)) {
+          json(response, 401, { error: "配对码无效或已过期" });
+          return;
+        }
+        json(response, 200, { token: options.token });
         return;
       }
       if (
@@ -1627,17 +1707,17 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           json(response, 401, { error: "invalid local session token", code: "UNAUTHORIZED" });
           return;
         }
-        if (request.headers.origin !== undefined && !sameOrigin(request, options)) {
+        if (request.headers.origin !== undefined && !sameOrigin(request, effectiveOptions, trustedOrigins)) {
           json(response, 403, { error: "origin rejected", code: "FORBIDDEN" });
           return;
         }
-      } else if (!authorized(request, options)) {
+      } else if (!authorized(request, effectiveOptions)) {
         const authStatus = isBackupOrRestoreRoute(url.pathname) ? 403 : 401;
         json(response, authStatus, { error: "missing or invalid local session token" });
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/events") {
-        if (!checkOriginAndHost(request, options, response)) {
+        if (!checkOriginAndHost(request, effectiveOptions, response, trustedOrigins)) {
           return;
         }
         if (host.hostLifecycle?.isStoppingOrStopped()) {
@@ -1678,11 +1758,22 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         );
         return;
       }
+      if (request.method === "GET" && url.pathname === "/api/remote/tailscale") {
+        const detector = host.tailscaleDetector ?? detectTailscaleStatus;
+        const tailscale = await detector();
+        json(response, 200, {
+          tailscale,
+          enabled: remoteRuntime.tailscaleServer !== null,
+          remoteUrl: remoteRuntime.remoteUrl,
+          magicDnsUrl: remoteRuntime.magicDnsUrl,
+        });
+        return;
+      }
       if (request.method !== "GET" && host.hostLifecycle?.isStoppingOrStopped()) {
         json(response, 503, { error: "service is shutting down", code: "SERVICE_STOPPING" });
         return;
       }
-      if (request.method === "GET" && (await handleBackendsGet(host, request, url, options, response))) {
+      if (request.method === "GET" && (await handleBackendsGet(host, request, url, effectiveOptions, response))) {
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/state") {
@@ -1795,7 +1886,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       }
       const candidateDiffMatch = url.pathname.match(/^\/api\/candidates\/([^/]+)\/diff$/);
       if (request.method === "GET" && candidateDiffMatch) {
-        if (!checkOriginAndHost(request, options, response)) {
+        if (!checkOriginAndHost(request, effectiveOptions, response, trustedOrigins)) {
           return;
         }
         if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
@@ -1863,12 +1954,12 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         });
         return;
       }
-      if (request.method === "DELETE" && (await handleBackendsDelete(host, request, url, options, response))) {
+      if (request.method === "DELETE" && (await handleBackendsDelete(host, request, url, effectiveOptions, response))) {
         return;
       }
       const deleteRoleMatch = url.pathname.match(/^\/api\/roles\/([^/]+)$/);
       if (request.method === "DELETE" && deleteRoleMatch) {
-        if (!checkOriginAndHost(request, options, response)) {
+        if (!checkOriginAndHost(request, effectiveOptions, response, trustedOrigins)) {
           return;
         }
         if (!host.store) {
@@ -1896,12 +1987,90 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       if (
         !url.pathname.startsWith("/api/collaboration") &&
         !url.pathname.startsWith("/api/development") &&
-        !sameOrigin(request, options)
+        !sameOrigin(request, effectiveOptions, trustedOrigins)
       ) {
         json(response, 403, { error: "origin rejected" });
         return;
       }
       const data = await readJson(request);
+      if (url.pathname === "/api/remote/tailscale/enable") {
+        const detector = host.tailscaleDetector ?? detectTailscaleStatus;
+        const tailscale = await detector();
+        if (!tailscale.running || !tailscale.selfIp || !isTailscaleIpv4(tailscale.selfIp)) {
+          json(response, 400, {
+            error: "未检测到运行中的 Tailscale，请先安装并登录 Tailscale",
+            tailscale,
+          });
+          return;
+        }
+        if (remoteRuntime.tailscaleServer !== null) {
+          json(response, 200, {
+            enabled: true,
+            remoteUrl: remoteRuntime.remoteUrl,
+            magicDnsUrl: remoteRuntime.magicDnsUrl,
+            tailscale,
+          });
+          return;
+        }
+        const requestedPort =
+          typeof data.port === "number" &&
+          Number.isInteger(data.port) &&
+          data.port >= 0 &&
+          data.port <= 65535
+            ? data.port
+            : 0;
+        const bindIp = tailscale.selfIp;
+        const tsServer = createHttpServer(requestListener);
+        const actualPort = await new Promise<number>((resolvePort, rejectPort) => {
+          tsServer.once("error", rejectPort);
+          tsServer.listen(requestedPort, bindIp, () => {
+            tsServer.off("error", rejectPort);
+            const addr = tsServer.address();
+            if (!addr || typeof addr === "string") {
+              rejectPort(new Error("failed to resolve Tailscale listener address"));
+              return;
+            }
+            resolvePort(addr.port);
+          });
+        });
+        const remoteUrl = `http://${bindIp}:${actualPort}`;
+        const magicDnsUrl = tailscale.dnsName ? `https://${tailscale.dnsName}` : null;
+        trustedOrigins.add(remoteUrl);
+        tailscaleOrigins.add(remoteUrl);
+        if (magicDnsUrl) {
+          trustedOrigins.add(magicDnsUrl);
+          tailscaleOrigins.add(magicDnsUrl);
+        }
+        remoteRuntime.tailscaleServer = tsServer;
+        remoteRuntime.remoteUrl = remoteUrl;
+        remoteRuntime.magicDnsUrl = magicDnsUrl;
+        json(response, 200, {
+          enabled: true,
+          remoteUrl,
+          magicDnsUrl,
+          tailscale,
+        });
+        return;
+      }
+      if (url.pathname === "/api/remote/tailscale/disable") {
+        await remoteRuntime.disableTailscale();
+        json(response, 200, {
+          enabled: false,
+          remoteUrl: null,
+        });
+        return;
+      }
+      if (url.pathname === "/api/remote/pair") {
+        const { code, expiresAt } = pairingStore.issue();
+        const baseOrigin =
+          remoteRuntime.remoteUrl ??
+          remoteRuntime.primaryOrigin ??
+          options.origin ??
+          (request.socket?.localPort ? `http://127.0.0.1:${request.socket.localPort}` : "");
+        const pairUrl = `${baseOrigin}/?pair=${code}`;
+        json(response, 200, { code, expiresAt, pairUrl });
+        return;
+      }
       if (await handleUnboundBackendsPost(host, url.pathname, data, response)) {
         return;
       }
@@ -2144,10 +2313,13 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
     } catch (error) {
       sendDomainError(response, error);
     }
-  });
+  };
+  const server = createHttpServer(requestListener);
   serverSseHubMap.set(server, sseHub);
+  serverRemoteRuntimeMap.set(server, remoteRuntime);
   server.on("close", () => {
     sseHub.close();
+    void remoteRuntime.disableTailscale().catch(() => undefined);
   });
   return server;
 }
@@ -2159,13 +2331,20 @@ export function startServer(host: WorkspaceHost | WorkspaceStore, options: Serve
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("no address");
+      const origin = `http://127.0.0.1:${address.port}`;
+      const remoteRuntime = serverRemoteRuntimeMap.get(server);
+      if (remoteRuntime) {
+        remoteRuntime.primaryOrigin = origin;
+        remoteRuntime.trustedOrigins.add(origin);
+      }
       resolveServer({
-        url: `http://127.0.0.1:${address.port}`,
+        url: origin,
         emitStateChanged: (reason: string) => {
           serverSseHubMap.get(server)?.emitStateChanged(reason);
         },
         close: async () => {
           serverSseHubMap.get(server)?.close();
+          await serverRemoteRuntimeMap.get(server)?.disableTailscale();
           await effective.developmentLoop?.close();
           effective.developmentLoop = undefined;
           await effective.orchestrator?.close();

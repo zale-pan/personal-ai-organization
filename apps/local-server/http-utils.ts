@@ -20,10 +20,12 @@ import { WorkspaceRestoreError, type WorkspaceRestoreErrorCode } from "../../pac
 import { WorkspaceError, type WorkspaceErrorCode } from "../../packages/workspace/candidates.ts";
 import { ReadOnlyRestoreError, type WorkspaceMode, type WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import type { HostLifecycle } from "./lifecycle.ts";
+import type { TailscaleStatus } from "./tailscale.ts";
 
 export interface WorkspaceHost {
   store: WorkspaceStore | null;
   hostLifecycle?: HostLifecycle;
+  tailscaleDetector?: () => Promise<TailscaleStatus>;
   runs?: RunStore;
   runner?: LocalRunner;
   queue?: RunQueue;
@@ -47,6 +49,7 @@ export interface ServerOptions {
   token: string;
   origin?: string;
   staticDir?: string;
+  extraAllowedOrigins?: ReadonlySet<string>;
 }
 
 export interface WorkspaceBinding {
@@ -228,12 +231,73 @@ export function authorized(request: IncomingMessage, options: ServerOptions): bo
   return request.headers["x-pa-token"] === options.token;
 }
 
-export function sameOrigin(request: IncomingMessage, options: ServerOptions): boolean {
+export function parseTrustedOriginsEnv(raw = process.env.PA_TRUSTED_ORIGINS): string[] {
+  if (!raw || typeof raw !== "string") return [];
+  const origins: string[] = [];
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        origins.push(parsed.origin);
+      }
+    } catch {
+      /* ignore invalid origins */
+    }
+  }
+  return origins;
+}
+
+function collectAllowedHosts(
+  localPort: number | undefined,
+  options: ServerOptions,
+  extraAllowedOrigins?: ReadonlySet<string>,
+): Set<string> {
+  const hosts = new Set<string>();
+  if (localPort) {
+    hosts.add(`127.0.0.1:${localPort}`);
+  }
+  const addHosts = (origins?: ReadonlySet<string>) => {
+    if (!origins) return;
+    for (const entry of origins) {
+      try {
+        const parsed = new URL(entry);
+        if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.host) {
+          hosts.add(parsed.host);
+        }
+      } catch {
+        /* ignore invalid origin */
+      }
+    }
+  };
+  addHosts(options.extraAllowedOrigins);
+  addHosts(extraAllowedOrigins);
+  return hosts;
+}
+
+export function sameOrigin(
+  request: IncomingMessage,
+  options: ServerOptions,
+  extraAllowedOrigins?: ReadonlySet<string>,
+): boolean {
   const port = request.socket?.localPort;
   const expected = options.origin ?? (port ? `http://127.0.0.1:${port}` : "");
-  if (!expected || request.headers.origin !== expected) return false;
-  if (!options.origin && request.headers.host && request.headers.host !== `127.0.0.1:${port}`) {
-    return false;
+  const reqOrigin = request.headers.origin;
+  if (!reqOrigin) return false;
+  const isPrimary = Boolean(expected && reqOrigin === expected);
+  const isExtra =
+    Boolean(extraAllowedOrigins?.has(reqOrigin)) ||
+    Boolean(options.extraAllowedOrigins?.has(reqOrigin));
+  if (!isPrimary && !isExtra) return false;
+  if (!options.origin && request.headers.host) {
+    if (isPrimary && port && request.headers.host === `127.0.0.1:${port}`) {
+      return true;
+    }
+    const allowedHosts = collectAllowedHosts(port, options, extraAllowedOrigins);
+    if (!allowedHosts.has(request.headers.host)) {
+      return false;
+    }
   }
   return true;
 }
@@ -242,15 +306,19 @@ export function checkOriginAndHost(
   request: IncomingMessage,
   options: ServerOptions,
   response: ServerResponse,
+  extraAllowedOrigins?: ReadonlySet<string>,
 ): boolean {
-  if (request.headers.origin !== undefined && !sameOrigin(request, options)) {
+  if (request.headers.origin !== undefined && !sameOrigin(request, options, extraAllowedOrigins)) {
     sendError(response, 403, "origin rejected", "FORBIDDEN");
     return false;
   }
   const localPort = request.socket?.localPort;
-  if (!options.origin && localPort && request.headers.host && request.headers.host !== `127.0.0.1:${localPort}`) {
-    sendError(response, 403, "host rejected", "FORBIDDEN");
-    return false;
+  if (!options.origin && localPort && request.headers.host) {
+    const allowedHosts = collectAllowedHosts(localPort, options, extraAllowedOrigins);
+    if (!allowedHosts.has(request.headers.host)) {
+      sendError(response, 403, "host rejected", "FORBIDDEN");
+      return false;
+    }
   }
   return true;
 }
