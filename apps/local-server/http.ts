@@ -101,6 +101,7 @@ import {
   OneTimePairingStore,
 } from "./tailscale.ts";
 import { handleStorageGet, handleStoragePost } from "./routes/storage.ts";
+import { handleSupervisorGet, handleSupervisorPost } from "./routes/supervisor.ts";
 import {
   deriveAgyStatus,
   deriveCodexStatus,
@@ -1769,6 +1770,20 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         });
         return;
       }
+      if (
+        request.method === "GET" &&
+        (await handleSupervisorGet(
+          host,
+          request,
+          url,
+          effectiveOptions,
+          response,
+          trustedOrigins,
+          () => remoteRuntime.remoteUrl,
+        ))
+      ) {
+        return;
+      }
       if (request.method !== "GET" && host.hostLifecycle?.isStoppingOrStopped()) {
         json(response, 503, { error: "service is shutting down", code: "SERVICE_STOPPING" });
         return;
@@ -2071,6 +2086,9 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, 200, { code, expiresAt, pairUrl });
         return;
       }
+      if (await handleSupervisorPost(host, url.pathname, data, response, () => remoteRuntime.remoteUrl)) {
+        return;
+      }
       if (await handleUnboundBackendsPost(host, url.pathname, data, response)) {
         return;
       }
@@ -2319,6 +2337,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
   serverRemoteRuntimeMap.set(server, remoteRuntime);
   server.on("close", () => {
     sseHub.close();
+    host.supervisor?.close();
     void remoteRuntime.disableTailscale().catch(() => undefined);
   });
   return server;
@@ -2344,6 +2363,7 @@ export function startServer(host: WorkspaceHost | WorkspaceStore, options: Serve
         },
         close: async () => {
           serverSseHubMap.get(server)?.close();
+          effective.supervisor?.close();
           await serverRemoteRuntimeMap.get(server)?.disableTailscale();
           await effective.developmentLoop?.close();
           effective.developmentLoop = undefined;

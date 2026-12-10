@@ -2543,6 +2543,7 @@ export function App() {
       {isBound && draftMessage && <PlanDraftDialog message={draftMessage} onClose={() => setDraftMessage(null)} onSave={saveChatPlan} />}
       {settings && (
         <GroupSettings
+          token={token}
           initialTab={settingsTab}
           dockable={canDockInspector}
           docked={isInspectorDocked}

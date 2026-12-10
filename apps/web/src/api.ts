@@ -314,6 +314,144 @@ export async function fetchAttachmentBlob(
   return await response.blob();
 }
 
+export interface TailscaleStatusView {
+  installed: boolean;
+  running: boolean;
+  backendState: string | null;
+  selfIp: string | null;
+  dnsName: string | null;
+  reason?: string;
+}
+
+export interface RemoteTailscaleState {
+  tailscale: TailscaleStatusView;
+  enabled: boolean;
+  remoteUrl: string | null;
+  magicDnsUrl: string | null;
+}
+
+export interface PairingTicket {
+  code: string;
+  expiresAt: number;
+  pairUrl: string;
+}
+
+export type SupervisorChannelType = "ntfy" | "feishu" | "wecom" | "webhook";
+export type SupervisorAiBackend = "deepseek-api" | "openai-api";
+
+export interface SupervisorDeliveryItem {
+  id: string;
+  eventKind: "approval_required" | "run_failed" | "round_verified" | "test";
+  title: string;
+  summary: string;
+  priority: "urgent" | "normal" | "low";
+  aiTriaged: boolean;
+  suppressed: boolean;
+  delivered: boolean;
+  channelType: SupervisorChannelType;
+  error?: string;
+  timestamp: string;
+}
+
+export interface SupervisorSnapshotView {
+  config: {
+    enabled: boolean;
+    triggers: {
+      approvalRequired: boolean;
+      runFailed: boolean;
+      roundVerified: boolean;
+    };
+    aiTriage: {
+      enabled: boolean;
+      backend: SupervisorAiBackend;
+      model?: string | null;
+      maxDailyCalls: number;
+    };
+    cooldownSeconds: number;
+    channel: {
+      type: SupervisorChannelType;
+      url: string;
+      tokenConfigured: boolean;
+      maskedToken: string | null;
+    };
+  };
+  stats: {
+    dailyAiCalls: number;
+    lastCheckedAt: string | null;
+  };
+  recentDeliveries: SupervisorDeliveryItem[];
+}
+
+export interface SupervisorConfigPatch {
+  enabled?: boolean;
+  triggers?: {
+    approvalRequired?: boolean;
+    runFailed?: boolean;
+    roundVerified?: boolean;
+  };
+  aiTriage?: {
+    enabled?: boolean;
+    backend?: SupervisorAiBackend;
+    model?: string | null;
+    maxDailyCalls?: number;
+  };
+  cooldownSeconds?: number;
+  channel?: {
+    type?: SupervisorChannelType;
+    url?: string;
+    token?: string | null;
+  };
+}
+
+export async function fetchTailscaleRemote(token: string): Promise<RemoteTailscaleState> {
+  const response = await fetch("/api/remote/tailscale", { headers: authHeaders(token) });
+  const parsed = (await response.json()) as RemoteTailscaleState & { error?: string };
+  if (!response.ok) {
+    throw new Error(parsed.error ?? "获取远程状态失败");
+  }
+  return parsed;
+}
+
+export async function enableTailscaleRemote(token: string, port?: number): Promise<RemoteTailscaleState> {
+  return postJson<RemoteTailscaleState>(token, "/api/remote/tailscale/enable", port !== undefined ? { port } : {});
+}
+
+export async function disableTailscaleRemote(
+  token: string,
+): Promise<{ enabled: boolean; remoteUrl: string | null }> {
+  return postJson<{ enabled: boolean; remoteUrl: string | null }>(token, "/api/remote/tailscale/disable", {});
+}
+
+export async function createRemotePairLink(token: string): Promise<PairingTicket> {
+  return postJson<PairingTicket>(token, "/api/remote/pair", {});
+}
+
+export async function fetchSupervisorState(token: string): Promise<SupervisorSnapshotView> {
+  const response = await fetch("/api/supervisor", { headers: authHeaders(token) });
+  const parsed = (await response.json()) as SupervisorSnapshotView & { error?: string };
+  if (!response.ok) {
+    throw new Error(parsed.error ?? "获取值守状态失败");
+  }
+  return parsed;
+}
+
+export async function saveSupervisorConfig(
+  token: string,
+  patch: SupervisorConfigPatch,
+): Promise<SupervisorSnapshotView> {
+  return postJson<SupervisorSnapshotView>(token, "/api/supervisor/config", patch);
+}
+
+export async function sendSupervisorTestNotify(
+  token: string,
+): Promise<{ ok: boolean; delivered: boolean; error?: string }> {
+  return postJson<{ ok: boolean; delivered: boolean; error?: string }>(
+    token,
+    "/api/supervisor/test-notify",
+    {},
+  );
+}
+
 export function createApiClient(getToken: () => string) {
   return {
     postJson: <T = unknown>(path: string, payload: unknown) => postJson<T>(getToken(), path, payload),
@@ -344,5 +482,12 @@ export function createApiClient(getToken: () => string) {
       fetchRoundSummaryRaw(getToken(), roundId, viewer),
     fetchSpaceManage: () => fetchSpaceManage(getToken()),
     fetchAttachmentBlob: (sha256: string, viewer: string) => fetchAttachmentBlob(getToken(), sha256, viewer),
+    fetchTailscaleRemote: () => fetchTailscaleRemote(getToken()),
+    enableTailscaleRemote: (port?: number) => enableTailscaleRemote(getToken(), port),
+    disableTailscaleRemote: () => disableTailscaleRemote(getToken()),
+    createRemotePairLink: () => createRemotePairLink(getToken()),
+    fetchSupervisorState: () => fetchSupervisorState(getToken()),
+    saveSupervisorConfig: (patch: SupervisorConfigPatch) => saveSupervisorConfig(getToken(), patch),
+    sendSupervisorTestNotify: () => sendSupervisorTestNotify(getToken()),
   };
 }
