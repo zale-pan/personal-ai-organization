@@ -21,12 +21,13 @@ import { WorkspaceRestoreError, type WorkspaceRestoreErrorCode } from "../../pac
 import { WorkspaceError, type WorkspaceErrorCode } from "../../packages/workspace/candidates.ts";
 import { ReadOnlyRestoreError, type WorkspaceMode, type WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import type { HostLifecycle } from "./lifecycle.ts";
-import type { TailscaleStatus } from "./tailscale.ts";
+import type { RemoteAccessStore, TailscaleStatus } from "./tailscale.ts";
 
 export interface WorkspaceHost {
   store: WorkspaceStore | null;
   hostLifecycle?: HostLifecycle;
   tailscaleDetector?: () => Promise<TailscaleStatus>;
+  remoteAccessStore?: RemoteAccessStore;
   supervisor?: ProjectSupervisor;
   supervisorFetchImpl?: typeof fetch;
   runs?: RunStore;
@@ -230,8 +231,21 @@ export function readJson(request: IncomingMessage): Promise<Record<string, unkno
   });
 }
 
-export function authorized(request: IncomingMessage, options: ServerOptions): boolean {
-  return request.headers["x-pa-token"] === options.token;
+export function authorized(
+  request: IncomingMessage,
+  optionsOrToken: ServerOptions | string,
+  isExtraTokenValid?: (candidate: string) => boolean,
+): boolean {
+  const headerToken = request.headers["x-pa-token"];
+  if (typeof headerToken !== "string" || headerToken.length === 0) {
+    return false;
+  }
+  const expectedToken =
+    typeof optionsOrToken === "string" ? optionsOrToken : optionsOrToken.token;
+  if (headerToken === expectedToken) {
+    return true;
+  }
+  return Boolean(isExtraTokenValid?.(headerToken));
 }
 
 export function parseTrustedOriginsEnv(raw = process.env.PA_TRUSTED_ORIGINS): string[] {

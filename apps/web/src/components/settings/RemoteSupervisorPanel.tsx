@@ -5,6 +5,7 @@ import {
   enableTailscaleRemote,
   fetchSupervisorState,
   fetchTailscaleRemote,
+  revokeRemoteDevices,
   saveSupervisorConfig,
   sendSupervisorTestNotify,
   type PairingTicket,
@@ -62,6 +63,7 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
   const [remoteFeedback, setRemoteFeedback] = useState<string | null>(null);
   const [pairTicket, setPairTicket] = useState<PairingTicket | null>(null);
   const [copiedPair, setCopiedPair] = useState(false);
+  const [copiedRemoteUrl, setCopiedRemoteUrl] = useState(false);
 
   const [supervisor, setSupervisor] = useState<SupervisorSnapshotView | null>(null);
   const [enabled, setEnabled] = useState(false);
@@ -159,6 +161,33 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
         setCopiedPair(true);
         window.setTimeout(() => setCopiedPair(false), 1600);
       });
+    }
+  };
+
+  const handleCopyRemoteUrl = () => {
+    const targetUrl = remote?.remoteUrl ?? remote?.magicDnsUrl;
+    if (!targetUrl) return;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(targetUrl).then(() => {
+        setCopiedRemoteUrl(true);
+        window.setTimeout(() => setCopiedRemoteUrl(false), 1600);
+      });
+    }
+  };
+
+  const handleRevokeDevices = async () => {
+    if (!token || remoteBusy) return;
+    setRemoteBusy(true);
+    setRemoteFeedback(null);
+    try {
+      await revokeRemoteDevices(token);
+      setPairTicket(null);
+      const next = await fetchTailscaleRemote(token);
+      setRemote(next);
+    } catch (err) {
+      setRemoteFeedback(err instanceof Error ? err.message : "撤销设备失败");
+    } finally {
+      setRemoteBusy(false);
     }
   };
 
@@ -278,8 +307,19 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
 
         {remote?.enabled && (
           <div className="remote-pair-block">
-            <div className="row-between">
-              <span className="muted">{remote.remoteUrl ?? remote.magicDnsUrl}</span>
+            <div className="remote-pair-chip-wrap">
+              <div className="provider-cmd-chip remote-pair-chip">
+                <code>{remote.remoteUrl ?? remote.magicDnsUrl}</code>
+                <button
+                  type="button"
+                  className="provider-cmd-copy"
+                  aria-label="复制固定远程地址"
+                  title="复制固定远程地址"
+                  onClick={handleCopyRemoteUrl}
+                >
+                  {copiedRemoteUrl ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                </button>
+              </div>
               <button
                 type="button"
                 className="btn btn-soft btn-xs"
@@ -289,6 +329,7 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
                 生成手机配对链接
               </button>
             </div>
+            <span className="muted">固定地址，一次配对后长期有效</span>
             {pairTicket && (
               <div className="remote-pair-chip-wrap">
                 <div className="provider-cmd-chip remote-pair-chip">
@@ -306,6 +347,20 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
                 <span className="muted">5 分钟内单次有效</span>
               </div>
             )}
+          </div>
+        )}
+
+        {(remote?.pairedDeviceCount ?? 0) > 0 && (
+          <div className="row-between">
+            <span className="muted">已配对设备：{remote?.pairedDeviceCount} 台</span>
+            <button
+              type="button"
+              className="btn btn-soft btn-xs"
+              disabled={remoteBusy}
+              onClick={() => void handleRevokeDevices()}
+            >
+              撤销全部
+            </button>
           </div>
         )}
 

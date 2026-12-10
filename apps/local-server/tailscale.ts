@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 export interface TailscaleStatus {
   installed: boolean;
@@ -17,11 +18,14 @@ export interface DetectTailscaleOptions {
   platform?: NodeJS.Platform;
 }
 
+export const DEFAULT_TAILSCALE_PORT = 47821;
+
 const DEFAULT_DETECT_TIMEOUT_MS = 3000;
 const PAIRING_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 const PAIRING_CODE_LENGTH = 8;
 const DEFAULT_PAIRING_TTL_MS = 5 * 60 * 1000;
 const MAX_ACTIVE_PAIRING_CODES = 10;
+const REMOTE_ACCESS_FILENAME = "remote-access.json";
 
 export function isTailscaleIpv4(ip: string): boolean {
   if (typeof ip !== "string") return false;
@@ -231,5 +235,202 @@ export class OneTimePairingStore {
     }
     this.codes.delete(normalized);
     return now < expiresAt;
+  }
+}
+
+export interface StoredPairedDevice {
+  id: string;
+  label: string;
+  tokenHash: string;
+  createdAt: string;
+}
+
+export interface PublicPairedDevice {
+  id: string;
+  label: string;
+  createdAt: string;
+}
+
+export interface PersistedRemoteAccessState {
+  version: 1;
+  enabled: boolean;
+  port: number;
+  pairedDevices: StoredPairedDevice[];
+}
+
+export interface RemoteAccessConfigView {
+  enabled: boolean;
+  port: number;
+  pairedDeviceCount: number;
+  pairedDevices: PublicPairedDevice[];
+}
+
+export interface IssuedDeviceToken {
+  id: string;
+  token: string;
+  label: string;
+  createdAt: string;
+}
+
+export interface RemoteAccessStoreOptions {
+  dataRoot?: string | null;
+}
+
+function sha256Hex(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function isValidPortNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
+}
+
+function createDefaultRemoteAccessState(): PersistedRemoteAccessState {
+  return {
+    version: 1,
+    enabled: false,
+    port: DEFAULT_TAILSCALE_PORT,
+    pairedDevices: [],
+  };
+}
+
+function normalizePersistedRemoteAccessState(raw: unknown): PersistedRemoteAccessState {
+  const fallback = createDefaultRemoteAccessState();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return fallback;
+  }
+  const obj = raw as Record<string, unknown>;
+  const enabled = typeof obj.enabled === "boolean" ? obj.enabled : false;
+  const port = isValidPortNumber(obj.port) ? obj.port : DEFAULT_TAILSCALE_PORT;
+  const pairedDevices: StoredPairedDevice[] = [];
+  if (Array.isArray(obj.pairedDevices)) {
+    for (const item of obj.pairedDevices) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      if (
+        typeof rec.id === "string" &&
+        rec.id.trim().length > 0 &&
+        typeof rec.label === "string" &&
+        typeof rec.tokenHash === "string" &&
+        /^[0-9a-f]{64}$/i.test(rec.tokenHash) &&
+        typeof rec.createdAt === "string"
+      ) {
+        pairedDevices.push({
+          id: rec.id,
+          label: rec.label,
+          tokenHash: rec.tokenHash.toLowerCase(),
+          createdAt: rec.createdAt,
+        });
+      }
+    }
+  }
+  return {
+    version: 1,
+    enabled,
+    port,
+    pairedDevices,
+  };
+}
+
+export class RemoteAccessStore {
+  private readonly dataRoot: string | null;
+  private state: PersistedRemoteAccessState;
+
+  constructor(options?: RemoteAccessStoreOptions) {
+    const envRoot = process.env.PA_DESKTOP_DATA_ROOT?.trim() || null;
+    this.dataRoot =
+      options && "dataRoot" in options ? (options.dataRoot?.trim() || null) : envRoot;
+    this.state = this.loadFromDisk();
+  }
+
+  private filePath(): string | null {
+    if (!this.dataRoot) return null;
+    return join(this.dataRoot, REMOTE_ACCESS_FILENAME);
+  }
+
+  private loadFromDisk(): PersistedRemoteAccessState {
+    const path = this.filePath();
+    if (!path || !existsSync(path)) {
+      return createDefaultRemoteAccessState();
+    }
+    try {
+      const text = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
+      const parsed = JSON.parse(text) as unknown;
+      return normalizePersistedRemoteAccessState(parsed);
+    } catch {
+      return createDefaultRemoteAccessState();
+    }
+  }
+
+  private persist(): void {
+    const path = this.filePath();
+    if (!path || !this.dataRoot) return;
+    mkdirSync(this.dataRoot, { recursive: true });
+    const tmpPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+    writeFileSync(tmpPath, JSON.stringify(this.state, null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    renameSync(tmpPath, path);
+  }
+
+  getConfig(): RemoteAccessConfigView {
+    return {
+      enabled: this.state.enabled,
+      port: this.state.port,
+      pairedDeviceCount: this.state.pairedDevices.length,
+      pairedDevices: this.state.pairedDevices.map(({ id, label, createdAt }) => ({
+        id,
+        label,
+        createdAt,
+      })),
+    };
+  }
+
+  setEnabled(enabled: boolean, port?: number): void {
+    this.state.enabled = Boolean(enabled);
+    if (isValidPortNumber(port)) {
+      this.state.port = port;
+    }
+    this.persist();
+  }
+
+  issueDeviceToken(label = "Mobile"): IssuedDeviceToken {
+    const id = randomUUID();
+    const token = randomBytes(32).toString("hex");
+    const tokenHash = sha256Hex(token);
+    const createdAt = new Date().toISOString();
+    const cleanLabel = label.trim() || "Mobile";
+    this.state.pairedDevices.push({
+      id,
+      label: cleanLabel,
+      tokenHash,
+      createdAt,
+    });
+    this.persist();
+    return { id, token, label: cleanLabel, createdAt };
+  }
+
+  isValidDeviceToken(candidate: string): boolean {
+    if (typeof candidate !== "string" || candidate.length === 0) return false;
+    if (this.state.pairedDevices.length === 0) return false;
+    const candidateHashBuf = Buffer.from(sha256Hex(candidate), "hex");
+    let matched = false;
+    for (const device of this.state.pairedDevices) {
+      const expectedHashBuf = Buffer.from(device.tokenHash, "hex");
+      if (
+        expectedHashBuf.length === candidateHashBuf.length &&
+        timingSafeEqual(expectedHashBuf, candidateHashBuf)
+      ) {
+        matched = true;
+      }
+    }
+    return matched;
+  }
+
+  revokeAllDevices(): { revokedCount: number } {
+    const revokedCount = this.state.pairedDevices.length;
+    this.state.pairedDevices = [];
+    this.persist();
+    return { revokedCount };
   }
 }

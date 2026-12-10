@@ -328,7 +328,11 @@ export interface RemoteTailscaleState {
   enabled: boolean;
   remoteUrl: string | null;
   magicDnsUrl: string | null;
+  port?: number;
+  pairedDeviceCount?: number;
 }
+
+export type TailscaleRemoteState = RemoteTailscaleState;
 
 export interface PairingTicket {
   code: string;
@@ -426,6 +430,16 @@ export async function createRemotePairLink(token: string): Promise<PairingTicket
   return postJson<PairingTicket>(token, "/api/remote/pair", {});
 }
 
+export async function revokeRemoteDevices(
+  token: string,
+): Promise<{ revokedCount: number; pairedDeviceCount: number }> {
+  return postJson<{ revokedCount: number; pairedDeviceCount: number }>(
+    token,
+    "/api/remote/devices/revoke",
+    {},
+  );
+}
+
 export async function fetchSupervisorState(token: string): Promise<SupervisorSnapshotView> {
   const response = await fetch("/api/supervisor", { headers: authHeaders(token) });
   const parsed = (await response.json()) as SupervisorSnapshotView & { error?: string };
@@ -486,6 +500,7 @@ export function createApiClient(getToken: () => string) {
     enableTailscaleRemote: (port?: number) => enableTailscaleRemote(getToken(), port),
     disableTailscaleRemote: () => disableTailscaleRemote(getToken()),
     createRemotePairLink: () => createRemotePairLink(getToken()),
+    revokeRemoteDevices: () => revokeRemoteDevices(getToken()),
     fetchSupervisorState: () => fetchSupervisorState(getToken()),
     saveSupervisorConfig: (patch: SupervisorConfigPatch) => saveSupervisorConfig(getToken(), patch),
     sendSupervisorTestNotify: () => sendSupervisorTestNotify(getToken()),
