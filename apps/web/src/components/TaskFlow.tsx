@@ -371,7 +371,7 @@ export function TaskFlow({
 
       <div className="task-spine" role="group" aria-label="任务主干">
         {tasks.length === 0 ? (
-          <p className="meta">暂无任务。可在下方创建草稿任务。</p>
+          <p className="meta">暂无任务。在对话中讨论方案后，点击消息下方的「整理为方案」即可生成任务。</p>
         ) : (
           tasks.map((task) => {
             const isSelected = task.id === effectiveTaskId;

@@ -73,9 +73,6 @@ button:disabled, input:disabled, textarea:disabled, select:disabled { opacity: 0
   background: var(--bg-canvas);
   overflow: hidden;
 }
-.workbench.inspector-docked .pill-title {
-  max-width: 180px;
-}
 
 .float-top {
   position: absolute;
@@ -236,6 +233,7 @@ button:disabled, input:disabled, textarea:disabled, select:disabled { opacity: 0
   width: min(310px, calc(100vw - 32px));
   max-height: calc(100dvh - 80px);
   overflow-y: auto;
+  overflow-x: hidden;
   z-index: 35;
   background: var(--bg-glass-strong);
   backdrop-filter: blur(18px);
@@ -248,10 +246,13 @@ button:disabled, input:disabled, textarea:disabled, select:disabled { opacity: 0
 }
 .nav-section { display: flex; flex-direction: column; gap: 6px; }
 .nav-section-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 600; color: var(--ink-muted); }
-.nav-item { width: 100%; text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: 12px; display: flex; flex-direction: column; gap: 2px; color: var(--ink-primary); }
+.nav-item { width: 100%; min-width: 0; text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: 12px; display: flex; flex-direction: column; gap: 2px; color: var(--ink-primary); }
 .nav-item:hover { background: var(--bg-surface-subtle); }
 .nav-item.active { background: var(--bg-surface-hover); font-weight: 600; }
-.nav-item-sub { font-size: 11px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-item-sub { font-size: 11px; color: var(--ink-muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sub-fold .nav-item-sub,
+.nav-current-path { display: block; margin-top: 4px; white-space: normal; overflow-wrap: anywhere; word-break: break-all; overflow: visible; text-overflow: clip; }
+.nav-recent-empty { margin: 2px 0 4px; padding: 0 2px; font-size: 12px; }
 .nav-current-project .sub-fold { margin-top: 8px; }
 .nav-manual-open { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; }
 .chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -700,10 +701,8 @@ details.sub-fold > summary { cursor: pointer; color: var(--ink-muted); }
 }
 .composer-input::placeholder { color: var(--ink-muted); }
 .composer-input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-  border-radius: 8px;
-  box-shadow: 0 0 0 3px var(--focus-ring);
+  outline: none;
+  box-shadow: none;
 }
 .composer-status-row { padding: 0 6px; display: flex; flex-direction: column; gap: 4px; }
 
@@ -778,28 +777,6 @@ pre {
   flex-direction: column;
   overflow: hidden;
 }
-.settings-panel.settings-docked {
-  width: clamp(400px, 36vw, 480px);
-  flex: 0 0 auto;
-  height: 100%;
-  border-radius: 0;
-  border: 0;
-  border-left: 1px solid var(--line-soft);
-  box-shadow: none;
-  background: var(--bg-surface);
-  z-index: 28;
-}
-.settings-panel.settings-docked .settings-head {
-  padding: 18px 18px 14px;
-  border-bottom: 1px solid var(--line-hair);
-}
-.settings-panel.settings-docked .settings-body {
-  padding: 14px 18px 24px;
-  gap: 16px;
-}
-.settings-panel.settings-docked .soft-card {
-  padding: 16px;
-}
 .settings-head { padding: 24px 24px 18px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .settings-head.has-divider { border-bottom: 1px solid var(--line-hair); }
 .settings-head h2 { margin: 0; font-size: 16px; }
@@ -830,10 +807,10 @@ pre {
 }
 .stab:hover { background: var(--bg-surface-hover); color: var(--ink-primary); }
 .stab.active { background: var(--ink-primary); color: var(--ink-on-accent); }
-.settings-panel:not(.settings-docked) .settings-layout.has-rail {
+.settings-panel .settings-layout.has-rail {
   flex-direction: row;
 }
-.settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail {
+.settings-panel .settings-layout.has-rail > .settings-rail {
   width: 168px;
   flex: 0 0 168px;
   flex-direction: column;
@@ -844,7 +821,7 @@ pre {
   overflow-y: auto;
   overflow-x: hidden;
 }
-.settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail .stab {
+.settings-panel .settings-layout.has-rail > .settings-rail .stab {
   width: 100%;
   justify-content: flex-start;
   border-radius: 10px;
@@ -852,15 +829,15 @@ pre {
   background: transparent;
   text-align: left;
 }
-.settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail .stab:hover {
+.settings-panel .settings-layout.has-rail > .settings-rail .stab:hover {
   background: var(--bg-surface-hover);
   color: var(--ink-primary);
 }
-.settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail .stab.active {
+.settings-panel .settings-layout.has-rail > .settings-rail .stab.active {
   background: var(--ink-primary);
   color: var(--ink-on-accent);
 }
-.settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-body {
+.settings-panel .settings-layout.has-rail > .settings-body {
   padding-top: 16px;
 }
 .settings-body {
@@ -1438,30 +1415,30 @@ pre {
   width: 34px;
   height: 20px;
   border-radius: 999px;
-  border: 1px solid var(--line-soft);
-  background: var(--bg-surface-subtle);
+  border: 1.5px solid var(--line-strong);
+  background: var(--bg-surface-hover);
   padding: 0;
   flex-shrink: 0;
   cursor: pointer;
   transition: background-color 0.16s ease, border-color 0.16s ease;
 }
 .dev-switch.on {
-  background: var(--ink-primary);
-  border-color: var(--ink-primary);
+  background: var(--accent);
+  border-color: var(--accent);
 }
 .dev-switch-thumb {
   position: absolute;
-  top: 2px;
+  top: 1.5px;
   left: 2px;
   width: 14px;
   height: 14px;
   border-radius: 999px;
-  background: var(--ink-muted);
+  background: var(--ink-secondary);
   transition: transform 0.16s ease, background-color 0.16s ease;
 }
 .dev-switch.on .dev-switch-thumb {
-  transform: translateX(14px);
-  background: var(--ink-on-accent);
+  transform: translateX(13px);
+  background: #ffffff;
 }
 .settings-rail-footer {
   margin-top: auto;
@@ -1538,10 +1515,10 @@ pre {
 
 @media (max-width: 679px) {
   .settings-head.has-divider { border-bottom: 0; }
-  .settings-panel:not(.settings-docked) .settings-layout.has-rail {
+  .settings-panel .settings-layout.has-rail {
     flex-direction: column;
   }
-  .settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail {
+  .settings-panel .settings-layout.has-rail > .settings-rail {
     width: 100%;
     flex: 0 0 auto;
     flex-direction: row;
@@ -1552,21 +1529,21 @@ pre {
     overflow-x: auto;
     overflow-y: hidden;
   }
-  .settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail .stab {
+  .settings-panel .settings-layout.has-rail > .settings-rail .stab {
     width: auto;
     justify-content: center;
     border-radius: 999px;
     padding: 6px 13px;
     background: var(--bg-surface-subtle);
   }
-  .settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail .stab:hover {
+  .settings-panel .settings-layout.has-rail > .settings-rail .stab:hover {
     background: var(--bg-surface-hover);
   }
-  .settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-rail .stab.active {
+  .settings-panel .settings-layout.has-rail > .settings-rail .stab.active {
     background: var(--ink-primary);
     color: var(--ink-on-accent);
   }
-  .settings-panel:not(.settings-docked) .settings-layout.has-rail > .settings-body {
+  .settings-panel .settings-layout.has-rail > .settings-body {
     padding-top: 8px;
   }
   .settings-rail-footer {
@@ -1647,6 +1624,15 @@ pre {
 .remote-pair-chip {
   flex: 1 1 240px;
   min-width: 0;
+}
+.supervisor-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: opacity 0.16s ease;
+}
+.supervisor-controls.is-dimmed {
+  opacity: 0.5;
 }
 .supervisor-trigger-row {
   display: flex;
@@ -1802,7 +1788,8 @@ pre {
   transition: opacity 0.14s ease;
 }
 .nav-conv-row:hover .nav-conv-actions,
-.nav-conv-row:focus-within .nav-conv-actions {
+.nav-conv-row:focus-within .nav-conv-actions,
+.nav-conv-actions.confirming {
   opacity: 1;
 }
 .nav-conv-action-btn {
@@ -1819,9 +1806,13 @@ pre {
   background: var(--bg-surface);
   color: var(--ink-primary);
 }
-.nav-conv-action-btn.danger:hover:not(:disabled) {
+.nav-conv-action-btn.danger:hover:not(:disabled),
+.nav-conv-action-btn.danger.confirm {
   background: var(--err-bg);
   color: var(--err-ink);
+}
+.nav-conv-action-btn.danger.confirm {
+  font-weight: 600;
 }
 .nav-conv-edit {
   display: flex;

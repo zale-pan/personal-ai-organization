@@ -612,15 +612,15 @@ export function StorageBackupPanel({
                     检查并继续恢复
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="btn btn-soft secondary-btn"
+                  disabled={backupBusy}
+                  onClick={() => void onVerifyBackup()}
+                >
+                  校验备份
+                </button>
               </div>
-              <button
-                type="button"
-                className="btn btn-soft secondary-btn"
-                disabled={backupBusy}
-                onClick={() => void onVerifyBackup()}
-              >
-                校验备份
-              </button>
               <label className="field-label">
                 已生成备份目录（绝对路径）
                 <input
