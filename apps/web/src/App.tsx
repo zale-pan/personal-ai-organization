@@ -1044,6 +1044,7 @@ export function App() {
     const expectedKey = bindingKey(state.workspaceBinding);
     setCollabBusy(true);
     setCollabStatusMessage("");
+    setError("");
     try {
       await fn();
       if (bindingKey(bindingRef.current) !== expectedKey) return;
@@ -1320,10 +1321,21 @@ export function App() {
 
   const verifyDevelopmentRoundAction = (round: DevelopmentRoundSummary) =>
     runCollabAction("执行独立验收", async () => {
+      let expectedRevision = round.revision;
+      if (round.state === "dispatched") {
+        const submitted = await post(`/api/development/rounds/${encodeURIComponent(round.id)}/submit`, {
+          workspaceBinding: state?.workspaceBinding,
+          requestId: crypto.randomUUID(),
+          expectedRevision: round.revision,
+          manifestHash: round.manifestHash,
+          viewerRoleId: viewerRef.current,
+        }) as DevelopmentRoundSummary;
+        expectedRevision = submitted.revision;
+      }
       await post(`/api/development/rounds/${encodeURIComponent(round.id)}/verify`, {
         workspaceBinding: state?.workspaceBinding,
         requestId: crypto.randomUUID(),
-        expectedRevision: round.revision,
+        expectedRevision,
         manifestHash: round.manifestHash,
         viewerRoleId: viewerRef.current,
       });
@@ -2448,7 +2460,7 @@ export function App() {
               disabled={collabBusy || viewer !== "owner"}
               onClick={() => void verifyDevelopmentRoundAction(activeBuildRound)}
             >
-              开始验收
+              {collabBusy ? "验收中…" : "开始验收"}
             </button>
           )}
           {!approvedPlanReady && activeBuildRound?.state === "submitted" && (
@@ -2458,7 +2470,7 @@ export function App() {
               disabled={collabBusy}
               onClick={() => void verifyDevelopmentRoundAction(activeBuildRound)}
             >
-              执行独立验收
+              {collabBusy ? "验收中…" : "执行独立验收"}
             </button>
           )}
           {!approvedPlanReady &&

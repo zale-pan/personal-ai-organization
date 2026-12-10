@@ -1020,6 +1020,21 @@ async function handleDevelopmentPost(
       ["workspaceBinding", "requestId", "expectedRevision", "manifestHash", "viewerRoleId"],
       "verify development round",
     );
+    try {
+      const round = devLoop.getRound(id);
+      const reviewRole = host.store?.getRole(round.manifest.reviewRoleId);
+      const frozenReviewBackend = (
+        round.manifest as { reviewConfig?: { backend?: string } }
+      ).reviewConfig?.backend;
+      const reviewBackendId =
+        frozenReviewBackend ??
+        (reviewRole?.backend && reviewRole.backend !== "none"
+          ? reviewRole.backend
+          : reviewRole?.agentConfig || CODEX_BACKEND_ID);
+      await ensureBackendsReadyForIds(host, [reviewBackendId]);
+    } catch {
+      /* let devLoop.verifyRound surface not-found or domain errors */
+    }
     const updated = await devLoop.verifyRound(id, {
       requestId: body.requestId as string,
       expectedRevision: body.expectedRevision as number,
