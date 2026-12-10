@@ -1,0 +1,58 @@
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+export function discussionStateLabel(state: string): string {
+  switch (state) {
+    case "prepared":
+      return "待开始";
+    case "running":
+      return "进行中";
+    case "paused":
+      return "已暂停";
+    case "blocked":
+      return "已暂停";
+    case "failed":
+      return "失败";
+    case "budget_exhausted":
+      return "已达上限";
+    case "unknown":
+      return "已中断";
+    case "completed":
+      return "已完成";
+    case "cancelled":
+      return "已取消";
+    default:
+      return "已中断";
+  }
+}
+
+export function formatDiscussionError(raw: string | null | undefined): string {
+  if (!raw || !raw.trim()) {
+    return "执行未完成，请稍后重试";
+  }
+  const text = raw.trim();
+
+  if (/queue\s+job\s+['"]?[0-9a-f-]*['"]?\s+is\s+currently\s+running/i.test(text)) {
+    return "当前有其他任务正在执行，请稍候片刻后重试";
+  }
+  if (/codex(?:-app-server)?\s+(?:backend|executable)\s+is\s+not\s+configured/i.test(text)) {
+    return "Codex 尚未就绪，请在「设置 → 模型与接入」中点击探测";
+  }
+  if (/agy\s+(?:backend|executable)\s+is\s+not\s+configured/i.test(text) || /agy\s+is\s+unavailable/i.test(text)) {
+    return "Antigravity (AGY) 尚未就绪，请在「设置 → 模型与接入」中探测";
+  }
+  if (/deepseek-harness\s+is\s+unavailable/i.test(text) || /dsh\s+backend\s+is\s+not\s+configured/i.test(text)) {
+    return "DeepSeek Harness 尚未就绪，请在「设置 → 模型与接入」中检查配置";
+  }
+  if (/timed?\s*out|timeout/i.test(text)) {
+    return "响应超时，请稍后重试";
+  }
+
+  // Strip raw UUIDs and empty quotes left behind
+  const cleaned = text
+    .replace(UUID_RE, "")
+    .replace(/['"]\s*['"]/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  return cleaned || "执行未完成，请稍后重试";
+}
