@@ -96,7 +96,12 @@ export function ensureDsh(host: WorkspaceHost): DshBackend {
 }
 
 export function ensureAgy(host: WorkspaceHost): AgyBackend {
-  if (host.agy) return host.agy;
+  if (host.agy) {
+    const boundStore = (host.agy as unknown as { store?: unknown }).store ?? null;
+    if (!host.store || boundStore === host.store) {
+      return host.agy;
+    }
+  }
   host.agy = new AgyBackend(host.store, host.agyConfig ?? {});
   return host.agy;
 }

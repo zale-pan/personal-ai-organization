@@ -119,8 +119,8 @@ function buildCommonDirs(
     (useProcessFallback ? homedir() : "");
   if (userProfile) {
     if (kind === "codex") {
-      dirs.push(join(userProfile, ".codex", ".sandbox-bin"));
       dirs.push(join(userProfile, ".codex", "plugins", ".plugin-appserver"));
+      dirs.push(join(userProfile, ".codex", ".sandbox-bin"));
       const vscodeExtDir = join(userProfile, ".vscode", "extensions");
       const chatgptExts = safeListSubdirectories(vscodeExtDir)
         .filter((subdir) => subdir.toLowerCase().startsWith("openai.chatgpt-"))
