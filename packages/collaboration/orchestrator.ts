@@ -75,9 +75,9 @@ export class CollaborationOrchestrator {
   readonly collabStore: CollaborationStore;
   readonly queue: RunQueue;
   readonly providerStore: ProviderStore;
-  readonly codexBackend: CodexBackend | null;
-  readonly dshBackend: DshBackend | null;
-  readonly agyBackend: AgyBackend | null;
+  codexBackend: CodexBackend | null;
+  dshBackend: DshBackend | null;
+  agyBackend: AgyBackend | null;
   readonly options: CollaborationOptions;
 
   private readonly inFlight = new Map<string, Promise<void>>();

@@ -76,12 +76,57 @@ export function unconfiguredCodexStatus(): CodexStatus {
   };
 }
 
+export function isAutoDiscoveryEnabled(host: WorkspaceHost): boolean {
+  if (process.env.PA_DISABLE_AUTO_DISCOVERY === "1" || process.env.PA_AUTO_DISCOVER_BACKENDS === "0") {
+    return false;
+  }
+  if (typeof host.autoDiscoverEnabled === "boolean") {
+    return host.autoDiscoverEnabled;
+  }
+  return process.env.PA_AUTO_DISCOVER_BACKENDS === "1" || typeof process.send === "function";
+}
+
+export function syncHostBackendsToRuntime(host: WorkspaceHost): void {
+  if (!host.store) return;
+  if (host.codex) {
+    if (host.queue && host.queue.workspace === host.store) {
+      host.queue.registerBackend(host.codex);
+    }
+    if (host.orchestrator && host.orchestrator.store === host.store) {
+      host.orchestrator.codexBackend = host.codex;
+    }
+    if (host.developmentLoop && host.developmentLoop.store === host.store) {
+      host.developmentLoop.codexBackend = host.codex;
+    }
+  }
+  if (host.agy) {
+    if (host.queue && host.queue.workspace === host.store) {
+      host.queue.registerBackend(host.agy);
+    }
+    if (host.orchestrator && host.orchestrator.store === host.store) {
+      host.orchestrator.agyBackend = host.agy;
+    }
+    if (host.developmentLoop && host.developmentLoop.store === host.store) {
+      host.developmentLoop.agyBackend = host.agy;
+    }
+  }
+  if (host.dsh) {
+    if (host.orchestrator && host.orchestrator.store === host.store) {
+      host.orchestrator.dshBackend = host.dsh;
+    }
+    if (host.developmentLoop && host.developmentLoop.store === host.store) {
+      host.developmentLoop.dshBackend = host.dsh;
+    }
+  }
+}
+
 export function ensureCodex(host: WorkspaceHost): CodexBackend | null {
   if (!host.store) throw new Error("bind a workspace first");
   if (host.codex) return host.codex;
   const cfg = host.codexConfig ?? resolveCodexConfigFromEnv();
   if (!cfg) return null;
   host.codex = createCodexBackend(host.store, cfg);
+  syncHostBackendsToRuntime(host);
   return host.codex;
 }
 
@@ -92,6 +137,7 @@ export function ensureDsh(host: WorkspaceHost): DshBackend {
     dshHomeRoot: join(host.store.dataPath, "dsh-homes"),
     ...host.dshConfig,
   });
+  syncHostBackendsToRuntime(host);
   return host.dsh;
 }
 
@@ -103,6 +149,7 @@ export function ensureAgy(host: WorkspaceHost): AgyBackend {
     }
   }
   host.agy = new AgyBackend(host.store, host.agyConfig ?? {});
+  syncHostBackendsToRuntime(host);
   return host.agy;
 }
 
@@ -250,9 +297,7 @@ export async function autoDiscoverAndProbeHostBackends(
       if (host.store && host.store.workspaceMode !== "restored-read-only") {
         const codex = ensureCodex(host);
         if (codex) {
-          if (host.queue && host.queue.workspace === host.store) {
-            host.queue.registerBackend(codex);
-          }
+          syncHostBackendsToRuntime(host);
           await codex.check().catch(() => undefined);
         }
       } else {
@@ -498,6 +543,59 @@ export function hostCapabilities(host: WorkspaceHost) {
     deepseekApiStatusKind: deepseekCred ? "ready" : "unconfigured",
     deepseekApiActionHint: deepseekCred ? null : "在设置中配置 DEEPSEEK_API_KEY",
   });
+}
+
+export async function ensureBackendsReadyForIds(
+  host: WorkspaceHost,
+  backendIds: Iterable<string>,
+): Promise<void> {
+  if (!host.store || host.store.workspaceMode === "restored-read-only") return;
+  const needed = new Set(backendIds);
+  const canAutoDiscover = isAutoDiscoveryEnabled(host);
+
+  if (needed.has(CODEX_BACKEND_ID) || needed.has("codex")) {
+    if (!host.codex && host.codexConfig === undefined && canAutoDiscover) {
+      const envConfig = resolveCodexConfigFromEnv();
+      if (envConfig) {
+        host.codexConfig = envConfig;
+      } else {
+        const discovered = discoverInstalledCli("codex");
+        if (discovered.found && discovered.executable) {
+          host.codexConfig = {
+            executable: discovered.executable,
+            expectedVersion: null,
+            model: process.env.PA_CODEX_MODEL?.trim() || DEFAULT_CODEX_MODEL,
+          };
+        }
+      }
+    }
+    const codex = ensureCodex(host);
+    if (codex) {
+      syncHostBackendsToRuntime(host);
+      if (codex.getStatus().checkedAt === null) {
+        await codex.check().catch(() => undefined);
+      }
+    }
+  }
+
+  if (needed.has(AGY_BACKEND_ID)) {
+    if (!host.agy && host.agyConfig === undefined && !process.env.PA_AGY_EXECUTABLE && canAutoDiscover) {
+      const discovered = discoverInstalledCli("agy");
+      if (discovered.found && discovered.executable) {
+        host.agyConfig = { executable: discovered.executable };
+      }
+    }
+    const agy = ensureAgy(host);
+    syncHostBackendsToRuntime(host);
+    if ((host.agyConfig?.executable || process.env.PA_AGY_EXECUTABLE) && agy.getStatus().checkedAt === null) {
+      await agy.check(true).catch(() => undefined);
+    }
+  }
+
+  if (needed.has(DSH_BACKEND_ID)) {
+    ensureDsh(host);
+    syncHostBackendsToRuntime(host);
+  }
 }
 
 export async function ensureCodexCapabilitiesDiscovered(host: WorkspaceHost): Promise<void> {

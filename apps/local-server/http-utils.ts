@@ -25,6 +25,7 @@ import type { RemoteAccessStore, TailscaleStatus } from "./tailscale.ts";
 
 export interface WorkspaceHost {
   store: WorkspaceStore | null;
+  autoDiscoverEnabled?: boolean;
   hostLifecycle?: HostLifecycle;
   tailscaleDetector?: () => Promise<TailscaleStatus>;
   remoteAccessStore?: RemoteAccessStore;

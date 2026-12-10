@@ -29,6 +29,7 @@ if (autoEnableTailscale) {
 const autoDiscoverEnabled =
   process.env.PA_AUTO_DISCOVER_BACKENDS !== "0" &&
   (process.env.PA_AUTO_DISCOVER_BACKENDS === "1" || typeof process.send === "function");
+host.autoDiscoverEnabled = autoDiscoverEnabled;
 if (autoDiscoverEnabled) {
   void autoDiscoverAndProbeHostBackends(host, () => {
     running.emitStateChanged("backend-auto-discovery");

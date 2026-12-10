@@ -8,6 +8,7 @@ import {
   type DevelopmentRoundSummary,
 } from "./DevelopmentRound.tsx";
 import { providerStatusLabel, type DiscussionSummary } from "./GroupSettings.tsx";
+import { discussionStateLabel, formatDiscussionError } from "../discussion-status.ts";
 
 const STARTER_PROMPTS = [
   "帮我梳理这个项目的目录结构和核心模块",
@@ -132,27 +133,6 @@ function roleKindLabel(kind?: string): string {
   return kind ?? "";
 }
 
-function discussionStateLabel(state: string): string {
-  switch (state) {
-    case "prepared":
-      return "待开始";
-    case "running":
-      return "讨论中";
-    case "paused":
-      return "已暂停";
-    case "blocked":
-      return "已阻断";
-    case "unknown":
-      return "状态未知";
-    case "completed":
-      return "已完成";
-    case "cancelled":
-      return "已取消";
-    default:
-      return state;
-  }
-}
-
 export function ChatTimeline({
   workspaceName = "当前工作区",
   messages,
@@ -226,6 +206,7 @@ export function ChatTimeline({
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const [dismissedDiscussionIds, setDismissedDiscussionIds] = useState<Record<string, boolean>>({});
   const finishedDiscussions = discussions.filter(d => d.state === "completed" || d.state === "cancelled").length;
   const [atBottom, setAtBottom] = useState(true);
   const [hasUnseenUpdates, setHasUnseenUpdates] = useState(false);
@@ -686,14 +667,14 @@ export function ChatTimeline({
               .map((rid) => roles.find((r) => r.id === rid)?.name ?? `未知成员#${rid.slice(0, 6)}`)
               .join("、");
             const isTerminal = d.state === "completed" || d.state === "cancelled";
-            if (isTerminal && !showHistory) return null;
+            if (isTerminal && (!showTechnicalDetails || !showHistory)) return null;
             if (isTerminal) {
               return (
                 <details key={entry.id} className="flow-fold" data-testid="discussion-card">
                   <summary>
                     <span className="fold-summary-left">
                       <span className={`tag ${d.state === "completed" ? "ok" : "muted"}`}>
-                        {d.state === "completed" ? "讨论完成" : "讨论已取消"}
+                        {discussionStateLabel(d.state)}
                       </span>
                       <span>
                         {participantNames} · 已完成 {d.completedTurns}/{d.maxTurns} 轮
@@ -710,55 +691,118 @@ export function ChatTimeline({
                 </details>
               );
             }
-            return (
-              <article key={entry.id} className="flow-focus" data-testid="discussion-card" aria-label={`讨论 ${d.id}`}>
-                <div className="flow-head">
-                  <div>
-                    <h3 className="flow-title">Plan 模式 · 成员只读讨论 · {participantNames}</h3>
-                    <div className="flow-sub">
-                      已完成 {d.completedTurns}/{d.maxTurns} 轮（已预留 {d.reservedTurns} 轮）
-                    </div>
+
+            const isActive = d.state === "running" || d.state === "prepared";
+            if (isActive) {
+              return (
+                <div
+                  key={entry.id}
+                  className="disc-inline-strip tone-running"
+                  data-testid="discussion-card"
+                  role="status"
+                  aria-label={`${participantNames} ${d.state === "running" ? "正在思考" : "等待启动"}`}
+                >
+                  <div className="disc-inline-main">
+                    <span className="disc-inline-dot" aria-hidden="true" />
+                    <span className="disc-inline-who">{participantNames}</span>
+                    <span className="disc-inline-msg">
+                      {d.state === "running" ? "正在思考…" : "等待启动"}
+                    </span>
                   </div>
-                  <span className={`tag ${d.state === "running" ? "info" : d.state === "blocked" || d.state === "unknown" ? "err" : "warn"}`}>
-                    {discussionStateLabel(d.state)}
-                  </span>
-                </div>
-                {d.blockedReason && <div className="flow-note">阻断原因：{d.blockedReason}</div>}
-                {d.lastError && <div className="error">{d.lastError}</div>}
-                <details className="sub-fold">
-                  <summary>技术详情</summary>
-                  <div className="meta mono" style={{ marginTop: "4px" }}>
-                    讨论 ID：{d.id} · 任务：{d.taskId} · 轮次：{d.roundId}
-                  </div>
-                </details>
-                <div className="btn-row">
-                  {d.state === "prepared" && (
-                    <button type="button" className="btn btn-primary" disabled={readOnly || busy} onClick={() => void onStartDiscussion(d)}>
-                      开始协作
-                    </button>
-                  )}
-                  {(d.state === "paused" || d.state === "blocked" || d.state === "unknown") && (
+                  <div className="disc-inline-actions">
+                    {d.state === "prepared" && (
+                      <button
+                        type="button"
+                        className="disc-inline-btn primary"
+                        disabled={readOnly || busy}
+                        onClick={() => void onStartDiscussion(d)}
+                      >
+                        开始
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="btn btn-primary"
-                      disabled={readOnly || busy}
-                      onClick={() => void onResumeDiscussion(d, d.state === "unknown")}
-                    >
-                      继续协作
-                    </button>
-                  )}
-                  {(d.state === "prepared" || d.state === "running" || d.state === "paused" || d.state === "blocked") && (
-                    <button
-                      type="button"
-                      className="btn btn-soft"
+                      className="disc-inline-btn"
                       disabled={readOnly || busy}
                       onClick={() => void onCancelDiscussion(d)}
                     >
-                      取消讨论
+                      取消
                     </button>
+                  </div>
+                  {showTechnicalDetails && (
+                    <details className="sub-fold disc-inline-tech">
+                      <summary>技术详情</summary>
+                      <div className="meta mono">
+                        讨论 ID：{d.id} · 任务：{d.taskId} · 轮次：{d.roundId} · 进度：{d.completedTurns}/{d.maxTurns}
+                      </div>
+                    </details>
                   )}
                 </div>
-              </article>
+              );
+            }
+
+            if (dismissedDiscussionIds[d.id]) return null;
+            const isErrorTone = d.state === "failed" || d.state === "unknown" || d.state === "budget_exhausted";
+            const canResume = d.state === "paused" || d.state === "blocked" || d.state === "unknown";
+            const canCancelOnBackend = d.state === "paused" || d.state === "blocked";
+            const rawDetail = d.lastError || d.blockedReason || null;
+            const friendlyDetail = formatDiscussionError(rawDetail);
+            const handleDismissOrCancel = () => {
+              if (!canCancelOnBackend || readOnly) {
+                setDismissedDiscussionIds((prev) => ({ ...prev, [d.id]: true }));
+                return;
+              }
+              void onCancelDiscussion(d).catch(() => {
+                setDismissedDiscussionIds((prev) => ({ ...prev, [d.id]: true }));
+              });
+            };
+
+            return (
+              <div
+                key={entry.id}
+                className={`disc-inline-strip ${isErrorTone ? "tone-err" : "tone-warn"}`}
+                data-testid="discussion-card"
+                role="status"
+                aria-label={`${participantNames} ${discussionStateLabel(d.state)}`}
+              >
+                <div className="disc-inline-main">
+                  <span className={`disc-inline-badge ${isErrorTone ? "err" : "warn"}`}>
+                    {discussionStateLabel(d.state)}
+                  </span>
+                  <span className="disc-inline-who">{participantNames}</span>
+                  <span className="disc-inline-sep" aria-hidden="true">·</span>
+                  <span className="disc-inline-msg">{friendlyDetail}</span>
+                </div>
+                <div className="disc-inline-actions">
+                  {canResume && (
+                    <button
+                      type="button"
+                      className="disc-inline-btn primary"
+                      disabled={readOnly || busy}
+                      onClick={() => void onResumeDiscussion(d, d.state === "unknown")}
+                    >
+                      重试
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="disc-inline-btn"
+                    disabled={canCancelOnBackend && !readOnly && busy}
+                    onClick={handleDismissOrCancel}
+                  >
+                    关闭
+                  </button>
+                </div>
+                {showTechnicalDetails && (
+                  <details className="sub-fold disc-inline-tech">
+                    <summary>技术详情</summary>
+                    <div className="meta mono">
+                      讨论 ID：{d.id} · 状态：{d.state} · 任务：{d.taskId} · 轮次：{d.roundId}
+                      {rawDetail ? ` · 原始错误：${rawDetail}` : ""}
+                    </div>
+                  </details>
+                )}
+              </div>
             );
           }
 
@@ -801,7 +845,15 @@ export function ChatTimeline({
             />
           );
         })}
-        {finishedDiscussions > 0 && <button type="button" className="btn btn-ghost history-toggle" onClick={() => setShowHistory(!showHistory)}>{showHistory ? "收起讨论记录" : `讨论记录 · ${finishedDiscussions}`}</button>}
+        {showTechnicalDetails && finishedDiscussions > 0 && (
+          <button
+            type="button"
+            className="btn btn-ghost history-toggle"
+            onClick={() => setShowHistory(!showHistory)}
+          >
+            {showHistory ? "收起讨论记录" : `讨论记录 · ${finishedDiscussions}`}
+          </button>
+        )}
         {hasActiveWork && (
           <div className="activity-pulse-card" role="status" aria-live="polite">
             <span className="pulse-dot" aria-hidden="true" />

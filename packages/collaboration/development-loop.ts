@@ -539,9 +539,9 @@ export class DevelopmentLoopController {
   readonly collabStore: CollaborationStore;
   readonly queue: RunQueue;
   readonly providerStore: ProviderStore;
-  readonly codexBackend: CodexBackend | null;
-  readonly dshBackend: DshBackend | null;
-  readonly agyBackend: AgyBackend | null;
+  codexBackend: CodexBackend | null;
+  dshBackend: DshBackend | null;
+  agyBackend: AgyBackend | null;
   openAiApiBackend: ModelApiBackend | null;
   deepSeekApiBackend: ModelApiBackend | null;
   readonly options: CollaborationOptions;

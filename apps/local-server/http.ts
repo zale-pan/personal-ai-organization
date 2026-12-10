@@ -115,6 +115,7 @@ import {
   deriveCodexStatus,
   ensureAgy,
   ensureAgyCapabilitiesDiscovered,
+  ensureBackendsReadyForIds,
   ensureCodex,
   ensureCodexCapabilitiesDiscovered,
   ensureDeepSeekApi,
@@ -126,6 +127,7 @@ import {
   handleCodexPost,
   handleUnboundBackendsPost,
   hostCapabilities,
+  syncHostBackendsToRuntime,
 } from "./routes/backends.ts";
 
 export type { ServerOptions, WorkspaceHost } from "./http-utils.ts";
@@ -242,6 +244,8 @@ function ensureOrchestrator(host: WorkspaceHost): CollaborationOrchestrator {
       dsh,
       agy,
     );
+  } else {
+    syncHostBackendsToRuntime(host);
   }
   return host.orchestrator;
 }
@@ -270,6 +274,8 @@ function ensureDevelopmentLoop(host: WorkspaceHost): DevelopmentLoopController {
       openAiApi,
       deepSeekApi,
     );
+  } else {
+    syncHostBackendsToRuntime(host);
   }
   return host.developmentLoop;
 }
@@ -646,6 +652,17 @@ async function handleCollaborationPost(
   if (discStartMatch) {
     const id = decodePathParam(discStartMatch[1], "discussionId");
     const body = validateAllowedJsonBody(data, ["workspaceBinding", "expectedRevision", "requestId"], "start discussion");
+    try {
+      const disc = collabStore.getDiscussion(id);
+      const rolesById = new Map(host.store.listRoles().map((r) => [r.id, r]));
+      const neededBackends = disc.participantRoleIds
+        .map((rid) => rolesById.get(rid))
+        .filter((r): r is NonNullable<typeof r> => Boolean(r))
+        .map((r) => r.backend || r.agentConfig || "none");
+      await ensureBackendsReadyForIds(host, neededBackends);
+    } catch {
+      /* let orchestrator.startDiscussion surface not-found or domain errors */
+    }
     const orchestrator = ensureOrchestrator(host);
     json(
       response,
@@ -666,6 +683,17 @@ async function handleCollaborationPost(
       ["workspaceBinding", "expectedRevision", "requestId", "rebuildSession"],
       "resume discussion",
     );
+    try {
+      const disc = collabStore.getDiscussion(id);
+      const rolesById = new Map(host.store.listRoles().map((r) => [r.id, r]));
+      const neededBackends = disc.participantRoleIds
+        .map((rid) => rolesById.get(rid))
+        .filter((r): r is NonNullable<typeof r> => Boolean(r))
+        .map((r) => r.backend || r.agentConfig || "none");
+      await ensureBackendsReadyForIds(host, neededBackends);
+    } catch {
+      /* let orchestrator.resumeDiscussion surface not-found or domain errors */
+    }
     const orchestrator = ensureOrchestrator(host);
     json(
       response,
@@ -1146,9 +1174,14 @@ async function dispatchChatMentions(
     };
   }
 
+  const rolesById = new Map(host.store.listRoles().map((r) => [r.id, r]));
+  const targetBackends = uniqueMentions
+    .map((rid) => rolesById.get(rid))
+    .filter((r): r is NonNullable<typeof r> => Boolean(r))
+    .map((r) => r.backend || r.agentConfig || "none");
+  await ensureBackendsReadyForIds(host, targetBackends);
   await ensureCodexCapabilitiesDiscovered(host);
   await ensureAgyCapabilitiesDiscovered(host);
-  const rolesById = new Map(host.store.listRoles().map((r) => [r.id, r]));
   const capabilities = hostCapabilities(host);
   const codexStatus = deriveCodexStatus(host);
   const dshStatus = ensureDsh(host).getStatus();
