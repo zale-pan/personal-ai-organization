@@ -42,6 +42,7 @@ export interface PlanSummary {
   reviewRequestId: string | null;
   reviewDiscussionId: string | null;
   reviewResultMessageId: string | null;
+  sourceMessageId?: string | null;
   decision: "approve" | "reject" | null;
   decisionReason: string | null;
   decisionRequestId: string | null;

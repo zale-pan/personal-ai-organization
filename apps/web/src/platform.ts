@@ -131,6 +131,7 @@ export interface DesktopBridge {
     }) => Promise<DesktopCredentialsStatusResult>;
     clear: (params: { backend: ModelApiCredentialBackend }) => Promise<DesktopCredentialsStatusResult>;
   };
+  setTitleBarTheme?: (theme: "light" | "dark") => Promise<{ ok: boolean; code?: string; message?: string }>;
 }
 
 declare global {
@@ -165,6 +166,11 @@ export function installDesktopDraftFlushBridge(): () => void {
 
 export function isDesktopPlatform(): boolean {
   return typeof window !== "undefined" && Boolean(window.desktopAPI && typeof window.desktopAPI.bootstrap === "function");
+}
+
+export function syncDesktopTitleBarTheme(theme: "light" | "dark"): void {
+  if (!isDesktopPlatform() || typeof window.desktopAPI?.setTitleBarTheme !== "function") return;
+  void window.desktopAPI.setTitleBarTheme(theme).catch(() => undefined);
 }
 
 export function isMacPlatform(): boolean {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { CloseIcon, PlusIcon } from "./Icons.tsx";
+import { AtelierLogo, CloseIcon, PlusIcon } from "./Icons.tsx";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { formatShortcut, isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
 import type { ConversationItem } from "../types.ts";
@@ -12,6 +12,8 @@ interface RoleSummary {
 
 export function ProjectNavigation({
   open,
+  pinned = false,
+  searchFocusSeq = 0,
   bound = true,
   currentName,
   currentRoot,
@@ -34,6 +36,8 @@ export function ProjectNavigation({
   onOpenShortcutHelp,
 }: {
   open: boolean;
+  pinned?: boolean;
+  searchFocusSeq?: number;
   bound?: boolean;
   currentName: string;
   currentRoot: string;
@@ -71,7 +75,7 @@ export function ProjectNavigation({
   const desktop = isDesktopPlatform();
   const readOnly = currentMode === "restored-read-only";
 
-  useFocusTrap(drawerRef, open);
+  useFocusTrap(drawerRef, open && !pinned);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredConversations = useMemo(() => {
@@ -97,6 +101,14 @@ export function ProjectNavigation({
   }, [normalizedQuery, totalSelectable]);
 
   useEffect(() => {
+    if (searchFocusSeq > 0) {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    }
+  }, [searchFocusSeq]);
+
+  useEffect(() => {
+    if (pinned) return;
     if (!open) {
       setSearchQuery("");
       setKbdIndex(-1);
@@ -123,9 +135,13 @@ export function ProjectNavigation({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose, editingConvId, confirmDeleteConvId]);
+  }, [pinned, open, onClose, editingConvId, confirmDeleteConvId]);
 
-  if (!open) return null;
+  if (!pinned && !open) return null;
+
+  const closeIfOverlay = () => {
+    if (!pinned) onClose();
+  };
 
   const handleCreateConversation = async () => {
     if (readOnly || busy || convBusy || !onCreateConversation) return;
@@ -133,7 +149,7 @@ export function ProjectNavigation({
     setConvBusy(true);
     try {
       await onCreateConversation();
-      onClose();
+      closeIfOverlay();
     } catch (reason) {
       setNavError(reason instanceof Error ? reason.message : "新建对话失败");
     } finally {
@@ -211,7 +227,7 @@ export function ProjectNavigation({
       await onSwitchProject(trimmed, name?.trim() || undefined);
       setManualPath("");
       setManualName("");
-      onClose();
+      closeIfOverlay();
     } catch (reason) {
       setNavError(reason instanceof Error ? reason.message : "切换项目失败");
     } finally {
@@ -250,7 +266,7 @@ export function ProjectNavigation({
         const conv = filteredConversations[kbdIndex];
         if (conv) {
           onSelectConversation?.(conv.id);
-          onClose();
+          closeIfOverlay();
         }
       } else {
         const proj = filteredRecent[kbdIndex - filteredConversations.length];
@@ -261,273 +277,296 @@ export function ProjectNavigation({
     }
   };
 
+  const navBody = (
+    <div className={pinned ? "sidebar-scroll" : "nav-drawer-body"}>
+      <div className="nav-section">
+        <div className="nav-search-wrap">
+          <input
+            ref={searchInputRef}
+            type="search"
+            className="nav-search-input"
+            aria-label="搜索对话或最近项目"
+            placeholder="搜索对话或最近项目…"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={handleSearchKeyDown}
+          />
+        </div>
+        {bound ? (
+          <div className="nav-item active nav-current-project">
+            <span>
+              {currentName} {currentMode === "restored-read-only" ? "（恢复只读）" : ""}
+            </span>
+            {currentRoot && (
+              <details className="sub-fold"><summary>项目位置</summary><span className="nav-item-sub mono">{currentRoot}</span></details>
+            )}
+          </div>
+        ) : (
+          <div className="nav-item">
+            <span className="meta">尚未打开本地项目</span>
+          </div>
+        )}
+        {corruptWarning && (
+          <div className="error" role="alert">
+            {corruptWarning}
+          </div>
+        )}
+        {navError && (
+          <div className="error" role="alert">
+            {navError}
+          </div>
+        )}
+      </div>
+
+      {bound && (
+        <div className="nav-section nav-conv-section" aria-label="对话列表区域">
+          <div className="nav-section-head">
+            <span>对话</span>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              title={`新建对话 (${formatShortcut("N")})`}
+              disabled={readOnly || busy || convBusy || !onCreateConversation}
+              onClick={() => void handleCreateConversation()}
+            >
+              <PlusIcon size={12} />
+              <span>新建</span>
+            </button>
+          </div>
+          <div className="nav-conv-list" aria-label="对话列表">
+            {filteredConversations.length === 0 ? (
+              <p className="meta nav-recent-empty">无匹配对话</p>
+            ) : filteredConversations.map((conv, idx) => {
+              const isActive = conv.id === activeConversationId;
+              const isEditing = editingConvId === conv.id;
+              const isConfirmingDelete = confirmDeleteConvId === conv.id;
+              const isKbdActive = idx === kbdIndex;
+              return (
+                <div
+                  key={conv.id}
+                  className={`nav-conv-row ${isActive ? "active" : ""} ${isEditing ? "editing" : ""} ${isConfirmingDelete ? "confirming" : ""} ${isKbdActive ? "kbd-active" : ""}`}
+                >
+                  {isEditing ? (
+                    <div className="nav-conv-edit">
+                      <input
+                        type="text"
+                        className="ctrl nav-conv-edit-input"
+                        aria-label="重命名对话标题"
+                        autoFocus
+                        disabled={convBusy}
+                        value={editingTitle}
+                        onChange={(e) => setEditingTitle(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void commitRename(conv.id);
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            cancelRename();
+                          }
+                        }}
+                      />
+                      <div className="nav-conv-edit-actions">
+                        <button
+                          type="button"
+                          className="nav-conv-action-btn"
+                          disabled={convBusy || !editingTitle.trim()}
+                          onClick={() => void commitRename(conv.id)}
+                        >
+                          保存
+                        </button>
+                        <button
+                          type="button"
+                          className="nav-conv-action-btn"
+                          disabled={convBusy}
+                          onClick={cancelRename}
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="nav-conv-main"
+                        aria-current={isActive ? "true" : undefined}
+                        onClick={() => {
+                          onSelectConversation?.(conv.id);
+                          closeIfOverlay();
+                        }}
+                      >
+                        <span className={`conv-mode-pill ${conv.mode === "build" ? "build" : "plan"}`}>
+                          {conv.mode === "build" ? "Build" : "Plan"}
+                        </span>
+                        <span className="nav-conv-title" title={conv.title}>
+                          {conv.title}
+                        </span>
+                        <span className="nav-conv-count" aria-label={`${conv.messageCount} 条消息`}>
+                          {conv.messageCount}
+                        </span>
+                      </button>
+                      {!readOnly && (
+                        <div className={`nav-conv-actions ${isConfirmingDelete ? "confirming" : ""}`}>
+                          {isConfirmingDelete ? (
+                            <>
+                              <button
+                                type="button"
+                                className="nav-conv-action-btn danger confirm"
+                                disabled={busy || convBusy}
+                                onClick={() => void handleDeleteConversation(conv.id)}
+                              >
+                                {convBusy ? "删除中…" : "确认删除"}
+                              </button>
+                              <button
+                                type="button"
+                                className="nav-conv-action-btn"
+                                disabled={convBusy}
+                                onClick={() => setConfirmDeleteConvId(null)}
+                              >
+                                取消
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="nav-conv-action-btn"
+                                disabled={convBusy}
+                                onClick={() => startRename(conv)}
+                              >
+                                重命名
+                              </button>
+                              <button
+                                type="button"
+                                className="nav-conv-action-btn danger"
+                                disabled={busy || convBusy}
+                                onClick={() => setConfirmDeleteConvId(conv.id)}
+                              >
+                                删除
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div className="nav-section">
+        <div className="nav-section-head">
+          <span>最近项目</span>
+          {desktop && (
+            <button
+              type="button"
+              className="btn btn-soft btn-xs"
+              disabled={switching || busy}
+              onClick={() => void handleNativePick()}
+            >
+              打开文件夹
+            </button>
+          )}
+        </div>
+        {filteredRecent.length === 0 ? (
+          <p className="meta nav-recent-empty">{normalizedQuery ? "无匹配项目" : "暂无最近项目"}</p>
+        ) : (
+          <div className="nav-recent-list" aria-label="最近项目列表">
+            {filteredRecent.map((item, idx) => {
+              const isKbdActive = filteredConversations.length + idx === kbdIndex;
+              return (
+                <button
+                  key={item.path}
+                  type="button"
+                  className={`nav-item ${isKbdActive ? "kbd-active" : ""}`}
+                  disabled={switching}
+                  onClick={() => void handleOpenPath(item.path, item.name)}
+                >
+                  <span>{item.name?.trim() || item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path}</span>
+                  <span className="nav-item-sub mono" title={item.path}>{item.path}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <details className="sub-fold" open={!desktop}><summary>通过路径打开</summary><div className="nav-manual-open">
+          <input
+            type="text"
+            className="ctrl"
+            aria-label="switch-project-path"
+            placeholder="输入项目目录绝对路径"
+            disabled={switching}
+            value={manualPath}
+            onChange={(e) => setManualPath(e.target.value)}
+          />
+          <input
+            type="text"
+            className="ctrl"
+            aria-label="switch-project-name"
+            placeholder="项目名称（可选）"
+            disabled={switching}
+            value={manualName}
+            onChange={(e) => setManualName(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={switching || !manualPath.trim()}
+            onClick={() => void handleOpenPath(manualPath, manualName)}
+          >
+            {switching ? "切换中…" : "打开或初始化目录"}
+          </button>
+        </div></details>
+      </div>
+
+      {onOpenShortcutHelp && (
+        <div className="nav-footer">
+          <button
+            type="button"
+            className="nav-shortcut-btn"
+            onClick={onOpenShortcutHelp}
+          >
+            <span>快捷键 (?)</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  if (pinned) {
+    return (
+      <aside ref={drawerRef} className="sidebar-fixed" aria-label="项目与工作区导航">
+        <div className="sidebar-brand-bar">
+          <div className="sidebar-brand">
+            <AtelierLogo size={20} />
+            <span className="sidebar-brand-name">Atelier</span>
+          </div>
+          <kbd className="nav-kbd" aria-hidden="true">{formatShortcut("K")}</kbd>
+        </div>
+        {navBody}
+      </aside>
+    );
+  }
+
   return (
     <>
       <div className="nav-backdrop" onClick={onClose} aria-hidden="true" />
       <aside ref={drawerRef} className="float-nav-drawer" role="dialog" aria-modal="true" aria-label="项目与工作区导航">
-        <div className="nav-section">
-          <div className="nav-section-head">
-            <span>Personal AI Organization</span>
-            <button ref={closeRef} type="button" className="btn btn-ghost plan-dialog-close" onClick={onClose} aria-label="关闭项目导航" title="关闭 (Esc)">
-              <CloseIcon size={16} />
-            </button>
+        <div className="nav-section-head nav-drawer-brand">
+          <div className="sidebar-brand">
+            <AtelierLogo size={20} />
+            <span className="sidebar-brand-name">Atelier</span>
           </div>
-          <div className="nav-search-wrap">
-            <input
-              ref={searchInputRef}
-              type="search"
-              className="nav-search-input"
-              aria-label="搜索对话或最近项目"
-              placeholder="搜索对话或最近项目…"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={handleSearchKeyDown}
-            />
-          </div>
-          {bound ? (
-            <div className="nav-item active">
-              <span>
-                {currentName} {currentMode === "restored-read-only" ? "（恢复只读）" : ""}
-              </span>
-              {currentRoot && (
-                <details className="sub-fold"><summary>项目位置</summary><span className="nav-item-sub mono">{currentRoot}</span></details>
-              )}
-            </div>
-          ) : (
-            <div className="nav-item">
-              <span className="meta">尚未打开本地项目</span>
-            </div>
-          )}
-          {corruptWarning && (
-            <div className="error" role="alert">
-              {corruptWarning}
-            </div>
-          )}
-          {navError && (
-            <div className="error" role="alert">
-              {navError}
-            </div>
-          )}
+          <button ref={closeRef} type="button" className="btn btn-ghost plan-dialog-close" onClick={onClose} aria-label="关闭项目导航" title="关闭 (Esc)">
+            <CloseIcon size={16} />
+          </button>
         </div>
-
-        {bound && (
-          <div className="nav-section nav-conv-section" aria-label="对话列表区域">
-            <div className="nav-section-head">
-              <span>对话</span>
-              <button
-                type="button"
-                className="btn btn-soft btn-xs"
-                title={`新建对话 (${formatShortcut("N")})`}
-                disabled={readOnly || busy || convBusy || !onCreateConversation}
-                onClick={() => void handleCreateConversation()}
-              >
-                <PlusIcon size={12} />
-                <span>新建</span>
-              </button>
-            </div>
-            <div className="nav-conv-list" aria-label="对话列表">
-              {filteredConversations.length === 0 ? (
-                <p className="meta nav-recent-empty">无匹配对话</p>
-              ) : filteredConversations.map((conv, idx) => {
-                const isActive = conv.id === activeConversationId;
-                const isEditing = editingConvId === conv.id;
-                const isConfirmingDelete = confirmDeleteConvId === conv.id;
-                const isKbdActive = idx === kbdIndex;
-                return (
-                  <div
-                    key={conv.id}
-                    className={`nav-conv-row ${isActive ? "active" : ""} ${isEditing ? "editing" : ""} ${isConfirmingDelete ? "confirming" : ""} ${isKbdActive ? "kbd-active" : ""}`}
-                  >
-                    {isEditing ? (
-                      <div className="nav-conv-edit">
-                        <input
-                          type="text"
-                          className="ctrl nav-conv-edit-input"
-                          aria-label="重命名对话标题"
-                          autoFocus
-                          disabled={convBusy}
-                          value={editingTitle}
-                          onChange={(e) => setEditingTitle(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              void commitRename(conv.id);
-                            } else if (e.key === "Escape") {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              cancelRename();
-                            }
-                          }}
-                        />
-                        <div className="nav-conv-edit-actions">
-                          <button
-                            type="button"
-                            className="nav-conv-action-btn"
-                            disabled={convBusy || !editingTitle.trim()}
-                            onClick={() => void commitRename(conv.id)}
-                          >
-                            保存
-                          </button>
-                          <button
-                            type="button"
-                            className="nav-conv-action-btn"
-                            disabled={convBusy}
-                            onClick={cancelRename}
-                          >
-                            取消
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className="nav-conv-main"
-                          aria-current={isActive ? "true" : undefined}
-                          onClick={() => {
-                            onSelectConversation?.(conv.id);
-                            onClose();
-                          }}
-                        >
-                          <span className={`conv-mode-pill ${conv.mode === "build" ? "build" : "plan"}`}>
-                            {conv.mode === "build" ? "Build" : "Plan"}
-                          </span>
-                          <span className="nav-conv-title" title={conv.title}>
-                            {conv.title}
-                          </span>
-                          <span className="nav-conv-count" aria-label={`${conv.messageCount} 条消息`}>
-                            {conv.messageCount}
-                          </span>
-                        </button>
-                        {!readOnly && (
-                          <div className={`nav-conv-actions ${isConfirmingDelete ? "confirming" : ""}`}>
-                            {isConfirmingDelete ? (
-                              <>
-                                <button
-                                  type="button"
-                                  className="nav-conv-action-btn danger confirm"
-                                  disabled={busy || convBusy}
-                                  onClick={() => void handleDeleteConversation(conv.id)}
-                                >
-                                  {convBusy ? "删除中…" : "确认删除"}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="nav-conv-action-btn"
-                                  disabled={convBusy}
-                                  onClick={() => setConfirmDeleteConvId(null)}
-                                >
-                                  取消
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  className="nav-conv-action-btn"
-                                  disabled={convBusy}
-                                  onClick={() => startRename(conv)}
-                                >
-                                  重命名
-                                </button>
-                                <button
-                                  type="button"
-                                  className="nav-conv-action-btn danger"
-                                  disabled={busy || convBusy}
-                                  onClick={() => setConfirmDeleteConvId(conv.id)}
-                                >
-                                  删除
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        <div className="nav-section">
-          <div className="nav-section-head">
-            <span>最近项目</span>
-            {desktop && (
-              <button
-                type="button"
-                className="btn btn-soft btn-xs"
-                disabled={switching || busy}
-                onClick={() => void handleNativePick()}
-              >
-                打开文件夹
-              </button>
-            )}
-          </div>
-          {filteredRecent.length === 0 ? (
-            <p className="meta nav-recent-empty">{normalizedQuery ? "无匹配项目" : "暂无最近项目"}</p>
-          ) : (
-            <div className="nav-recent-list" aria-label="最近项目列表">
-              {filteredRecent.map((item, idx) => {
-                const isKbdActive = filteredConversations.length + idx === kbdIndex;
-                return (
-                  <button
-                    key={item.path}
-                    type="button"
-                    className={`nav-item ${isKbdActive ? "kbd-active" : ""}`}
-                    disabled={switching}
-                    onClick={() => void handleOpenPath(item.path, item.name)}
-                  >
-                    <span>{item.name?.trim() || item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path}</span>
-                    <span className="nav-item-sub mono" title={item.path}>{item.path}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          <details className="sub-fold" open={!desktop}><summary>通过路径打开</summary><div className="nav-manual-open">
-            <input
-              type="text"
-              className="ctrl"
-              aria-label="switch-project-path"
-              placeholder="输入项目目录绝对路径"
-              disabled={switching}
-              value={manualPath}
-              onChange={(e) => setManualPath(e.target.value)}
-            />
-            <input
-              type="text"
-              className="ctrl"
-              aria-label="switch-project-name"
-              placeholder="项目名称（可选）"
-              disabled={switching}
-              value={manualName}
-              onChange={(e) => setManualName(e.target.value)}
-            />
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={switching || !manualPath.trim()}
-              onClick={() => void handleOpenPath(manualPath, manualName)}
-            >
-              {switching ? "切换中…" : "打开或初始化目录"}
-            </button>
-          </div></details>
-        </div>
-
-        {onOpenShortcutHelp && (
-          <div className="nav-footer">
-            <button
-              type="button"
-              className="nav-shortcut-btn"
-              onClick={onOpenShortcutHelp}
-            >
-              <span>快捷键 (?)</span>
-            </button>
-          </div>
-        )}
-
+        {navBody}
       </aside>
     </>
   );

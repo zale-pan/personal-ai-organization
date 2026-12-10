@@ -202,3 +202,35 @@ export function PaperclipIcon({ size = 16, ...props }: IconProps) {
     </svg>
   );
 }
+
+export function AtelierLogo({ size = 22, ...props }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      {...props}
+    >
+      <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="var(--atelier-mark-bg, #111318)" />
+      <path
+        d="M7 17.8L11.6 6.2H12.4L17 17.8"
+        stroke="var(--atelier-mark-fg, #f2f7f8)"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <line
+        x1="9.1"
+        y1="14.2"
+        x2="14.9"
+        y2="14.2"
+        stroke="var(--atelier-mark-fg, #f2f7f8)"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+      />
+      <circle cx="17.5" cy="7.2" r="1.75" fill="var(--ok-dot, #52d62c)" />
+    </svg>
+  );
+}
