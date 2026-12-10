@@ -93,7 +93,7 @@ export interface DevelopmentRoundActionInput {
 }
 
 export interface SubmitDevelopmentRoundInput extends DevelopmentRoundActionInput {
-  report: unknown;
+  report?: unknown;
 }
 
 export interface ApplyDevelopmentRoundInput extends DevelopmentRoundActionInput {
@@ -2219,16 +2219,20 @@ export class DevelopmentLoopController {
         throw new CollaborationError("conflict", "manifestHash does not match frozen development round");
       }
 
-      const report = this.normalizeSubmissionReport(input.report, round.manifestHash);
+      const autoSynthesize = input.report === undefined || input.report === null;
+      let report: DevelopmentSubmissionReport | null = autoSynthesize
+        ? null
+        : this.normalizeSubmissionReport(input.report, round.manifestHash);
 
       if (row.submit_request_id === requestId) {
-        if (!round.submission || canonicalJson(round.submission) !== canonicalJson(report)) {
+        if (!round.submission || (report !== null && canonicalJson(round.submission) !== canonicalJson(report))) {
           throw new CollaborationError("conflict", "submit requestId reused with different report content");
         }
         return round;
       }
 
       if (
+        report !== null &&
         round.state === "submitted" &&
         round.submission &&
         canonicalJson(round.submission) === canonicalJson(report)
@@ -2254,7 +2258,7 @@ export class DevelopmentLoopController {
         .run(nowIso(), round.id);
 
       // 1. Project identity check
-      if (report.projectId !== undefined && report.projectId !== this.store.projectId) {
+      if (report && report.projectId !== undefined && report.projectId !== this.store.projectId) {
         const reason = `submission report projectId '${report.projectId}' does not match workspace '${this.store.projectId}'`;
         this.store.db
           .prepare("UPDATE development_rounds SET failure_reason = ?, updated_at = ? WHERE id = ?")
@@ -2267,8 +2271,16 @@ export class DevelopmentLoopController {
         throw new CollaborationError("conflict", "development round has no dispatched implementation job");
       }
       const job = this.queue.get(round.jobId);
-      if (job.state !== "succeeded" || job.runId !== report.runId) {
-        const reason = `submission report runId '${report.runId}' does not match succeeded implementation job run '${String(job.runId)}' (state=${job.state})`;
+      if (autoSynthesize) {
+        if (job.state !== "succeeded" || !job.runId) {
+          const reason = `cannot auto-submit development round: implementation job run '${String(job.runId)}' is in state '${job.state}' (expected 'succeeded')`;
+          this.store.db
+            .prepare("UPDATE development_rounds SET failure_reason = ?, updated_at = ? WHERE id = ?")
+            .run(reason, nowIso(), round.id);
+          throw new CollaborationError("conflict", reason);
+        }
+      } else if (job.state !== "succeeded" || job.runId !== report!.runId) {
+        const reason = `submission report runId '${report!.runId}' does not match succeeded implementation job run '${String(job.runId)}' (state=${job.state})`;
         this.store.db
           .prepare("UPDATE development_rounds SET failure_reason = ?, updated_at = ? WHERE id = ?")
           .run(reason, nowIso(), round.id);
@@ -2313,16 +2325,48 @@ export class DevelopmentLoopController {
         }
       }
 
+      if (autoSynthesize) {
+        const synthesizedFiles: DevelopmentSubmissionReport["files"] = [];
+        for (const mp of round.manifest.paths) {
+          assertContained(candidate.sourcePath, resolve(candidate.sourcePath, mp.path));
+          const diskFile = scanned.files.get(mp.path);
+          if (!diskFile) {
+            const reason = `submitted file '${mp.path}' is missing in candidate workspace`;
+            this.store.db
+              .prepare("UPDATE development_rounds SET failure_reason = ?, updated_at = ? WHERE id = ?")
+              .run(reason, nowIso(), round.id);
+            throw new CollaborationError("conflict", reason);
+          }
+          synthesizedFiles.push({
+            path: mp.path,
+            operation: mp.operation,
+            sha256: diskFile.sha256,
+            bytes: diskFile.bytes,
+          });
+        }
+        report = this.normalizeSubmissionReport(
+          {
+            runId: job.runId,
+            projectId: this.store.projectId,
+            manifestHash: round.manifestHash,
+            files: synthesizedFiles,
+            success: true,
+            summary: "auto-submitted from candidate",
+          },
+          round.manifestHash,
+        );
+      }
+
       // Check report.files against manifest.paths and actual disk bytes
-      if (report.files.length !== round.manifest.paths.length) {
-        const reason = `submitted files count (${report.files.length}) does not match frozen manifest scope (${round.manifest.paths.length})`;
+      if (report!.files.length !== round.manifest.paths.length) {
+        const reason = `submitted files count (${report!.files.length}) does not match frozen manifest scope (${round.manifest.paths.length})`;
         this.store.db
           .prepare("UPDATE development_rounds SET failure_reason = ?, updated_at = ? WHERE id = ?")
           .run(reason, nowIso(), round.id);
         throw new CollaborationError("conflict", reason);
       }
 
-      for (const rf of report.files) {
+      for (const rf of report!.files) {
         const allowedOp = manifestPathMap.get(rf.path);
         if (!allowedOp || allowedOp !== rf.operation) {
           const reason = `submitted file '${rf.path}' (${rf.operation}) is outside frozen manifest scope`;

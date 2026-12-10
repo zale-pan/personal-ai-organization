@@ -2883,3 +2883,98 @@ test("dispatched development rounds expose linked run_queue_jobs.state as jobSta
     await h.cleanup();
   }
 });
+
+test("POST /api/development/rounds/:id/submit auto-synthesizes report from succeeded candidate when report is omitted so verify can immediately proceed", async () => {
+  const h = await createDevHarness();
+  try {
+    const ctx = await h.createApprovedPlan();
+    const frzRes = await h.api("POST", "/api/development/rounds", {
+      workspaceBinding: h.workspaceBinding,
+      requestId: "frz-auto-sub",
+      planId: ctx.plan.planId,
+      version: ctx.plan.version,
+      fingerprint: ctx.plan.fingerprint,
+      commands: h.defaultCommands,
+    });
+    assert.equal(frzRes.status, 201, JSON.stringify(frzRes.json));
+
+    const roundId = String(frzRes.json.id);
+    const dispRes = await h.api("POST", `/api/development/rounds/${roundId}/dispatch`, {
+      workspaceBinding: h.workspaceBinding,
+      requestId: "disp-auto-sub",
+      expectedRevision: frzRes.json.revision,
+      manifestHash: frzRes.json.manifestHash,
+    });
+    assert.equal(dispRes.status, 200, JSON.stringify(dispRes.json));
+    assert.equal(dispRes.json.state, "dispatched");
+
+    const job = await h.waitQueueJob(String(dispRes.json.jobId));
+    assert.equal(job.state, "succeeded");
+
+    const dispatchedRound = (await h.api("GET", `/api/development/rounds/${roundId}`)).json;
+    const candPath = join(h.root, ".personal-agent", "workspaces", String(dispatchedRound.candidateId), "source");
+    writeFileSync(join(candPath, "input.txt"), "alpha-verified\n", "utf8");
+
+    // Safety check: out-of-scope file must still be rejected during auto-submit
+    writeFileSync(join(candPath, "rogue.txt"), "unauthorized\n", "utf8");
+    const rogueSubmit = await h.api("POST", `/api/development/rounds/${roundId}/submit`, {
+      workspaceBinding: h.workspaceBinding,
+      requestId: "sub-auto-rogue",
+      expectedRevision: dispatchedRound.revision,
+      manifestHash: dispatchedRound.manifestHash,
+    });
+    assert.equal(rogueSubmit.status, 409, JSON.stringify(rogueSubmit.json));
+    rmSync(join(candPath, "rogue.txt"), { force: true });
+
+    // Auto-submit with omitted report synthesizes submission from succeeded job + candidate
+    const subRes = await h.api("POST", `/api/development/rounds/${roundId}/submit`, {
+      workspaceBinding: h.workspaceBinding,
+      requestId: "sub-auto-1",
+      expectedRevision: dispatchedRound.revision,
+      manifestHash: dispatchedRound.manifestHash,
+    });
+    assert.equal(subRes.status, 200, JSON.stringify(subRes.json));
+    assert.equal(subRes.json.state, "submitted");
+    assert.equal(subRes.json.writePermission, false);
+    const submission = subRes.json.submission as {
+      runId: string;
+      projectId?: string;
+      manifestHash: string;
+      summary?: string;
+      success: boolean;
+      files: Array<{ path: string; operation: string; sha256: string }>;
+    };
+    assert.ok(submission);
+    assert.equal(submission.runId, job.runId);
+    assert.equal(submission.projectId, h.host.store!.projectId);
+    assert.equal(submission.manifestHash, dispatchedRound.manifestHash);
+    assert.equal(submission.success, true);
+    assert.equal(submission.summary, "auto-submitted from candidate");
+    assert.equal(submission.files.length, 1);
+    assert.equal(submission.files[0].path, "input.txt");
+    assert.equal(submission.files[0].operation, "modify");
+    assert.equal(submission.files[0].sha256, sha256Text("alpha-verified\n"));
+
+    // Idempotent replay of the same auto-submit requestId succeeds
+    const subReplay = await h.api("POST", `/api/development/rounds/${roundId}/submit`, {
+      workspaceBinding: h.workspaceBinding,
+      requestId: "sub-auto-1",
+      expectedRevision: dispatchedRound.revision,
+      manifestHash: dispatchedRound.manifestHash,
+    });
+    assert.equal(subReplay.status, 200, JSON.stringify(subReplay.json));
+    assert.equal(subReplay.json.revision, subRes.json.revision);
+
+    // Verify can immediately proceed using submitted round's revision
+    const verRes = await h.api("POST", `/api/development/rounds/${roundId}/verify`, {
+      workspaceBinding: h.workspaceBinding,
+      requestId: "ver-auto-1",
+      expectedRevision: subRes.json.revision,
+      manifestHash: subRes.json.manifestHash,
+    });
+    assert.equal(verRes.status, 200, JSON.stringify(verRes.json));
+    assert.equal(verRes.json.state, "verified", JSON.stringify(verRes.json));
+  } finally {
+    await h.cleanup();
+  }
+});
