@@ -52,7 +52,7 @@ import {
 import { postMessage } from "../../packages/memory/messages.ts";
 import { readAllStoredResources } from "../../packages/memory/resource-store.ts";
 import { SpaceManager, type LifecycleProvider } from "../../packages/memory/space-manager.ts";
-import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { DEFAULT_CONVERSATION_ID, WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import {
   createCandidate,
   getCandidate,
@@ -104,6 +104,12 @@ import {
 } from "./tailscale.ts";
 import { handleStorageGet, handleStoragePost } from "./routes/storage.ts";
 import { handleSupervisorGet, handleSupervisorPost } from "./routes/supervisor.ts";
+import {
+  handleConversationsDelete,
+  handleConversationsGet,
+  handleConversationsPatch,
+  handleConversationsPost,
+} from "./routes/conversations.ts";
 import {
   deriveAgyStatus,
   deriveCodexStatus,
@@ -1929,7 +1935,15 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         if (roleId && !host.store.hasRole(roleId)) {
           json(response, 403, { error: "unknown role" }); return;
         }
+        const requestedConvIdRaw = url.searchParams.get("conversationId");
+        const requestedConvId =
+          requestedConvIdRaw !== null && requestedConvIdRaw.trim().length > 0
+            ? requestedConvIdRaw.trim()
+            : undefined;
         await ensureDevelopmentLoop(host).waitForShortMutations();
+        const conversations = host.store.listConversations();
+        const activeConversationId = requestedConvId ?? conversations[0]?.id ?? DEFAULT_CONVERSATION_ID;
+        const handoffs = host.store.listConversationHandoffs(activeConversationId);
         const provider = new ProviderStore(host.store);
         const collabStore = new CollaborationStore(host.store);
         const codexStatus = deriveCodexStatus(host);
@@ -1973,7 +1987,10 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           capabilities: buildCapabilities(host.store),
           workspaceBinding: getWorkspaceBinding(host),
           roles: deriveRolesWithProviderStatus(host),
-          messages: host.store.listMessages(roleId),
+          conversations,
+          activeConversationId,
+          handoffs,
+          messages: host.store.listMessages(roleId, requestedConvId),
           tasks: host.store.listTasks(),
           candidates: listWorkspaceCandidates(host.store),
           graph: buildProjection(host.store, { viewerRoleId: roleId, observedSummaryFailures }),
@@ -2001,6 +2018,12 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       if (request.method === "GET" && (await handleCollaborationGet(host, url, response))) {
+        return;
+      }
+      if (
+        request.method === "GET" &&
+        (await handleConversationsGet(host, request, url, effectiveOptions, response, trustedOrigins))
+      ) {
         return;
       }
       if (request.method === "GET" && (await handleDevelopmentGet(host, url, response))) {
@@ -2117,6 +2140,18 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         const result = host.store.deleteRole(targetRoleId);
         onMemberConfigOrRoleChanged(host.store, targetRoleId, "removed");
         json(response, 200, result);
+        return;
+      }
+      if (
+        request.method === "PATCH" &&
+        (await handleConversationsPatch(host, request, url, effectiveOptions, response, trustedOrigins))
+      ) {
+        return;
+      }
+      if (
+        request.method === "DELETE" &&
+        (await handleConversationsDelete(host, request, url, effectiveOptions, response, trustedOrigins))
+      ) {
         return;
       }
       if (request.method !== "POST") { json(response, 405, { error: "read-only" }); return; }
@@ -2241,6 +2276,19 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
+      if (
+        await handleConversationsPost(
+          host,
+          request,
+          url.pathname,
+          data,
+          effectiveOptions,
+          response,
+          trustedOrigins,
+        )
+      ) {
+        return;
+      }
       if (await handleQueuePost(host, url.pathname, data, response)) {
         return;
       }
@@ -2355,6 +2403,10 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         const author = String(data.author ?? "");
         const message = postMessage(host.store, {
           roleId: String(data.roleId ?? ""),
+          conversationId:
+            typeof data.conversationId === "string" && data.conversationId.trim().length > 0
+              ? data.conversationId.trim()
+              : undefined,
           author,
           body: String(data.body ?? ""),
           audience: Array.isArray(data.audience) ? data.audience.map(String) : [],

@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS roles (
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
   role_id TEXT NOT NULL REFERENCES roles(id),
+  conversation_id TEXT,
   author TEXT NOT NULL,
   body TEXT NOT NULL,
   audience TEXT NOT NULL DEFAULT '',
@@ -650,3 +651,29 @@ CREATE TABLE IF NOT EXISTS member_bindings (
 
 CREATE INDEX IF NOT EXISTS member_bindings_project_status
   ON member_bindings(project_id, status);
+
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'plan' CHECK (mode IN ('plan', 'build')),
+  source_conversation_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  archived_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS conversations_project_updated
+  ON conversations(project_id, archived_at, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS conversation_handoffs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  from_conversation_id TEXT NOT NULL,
+  to_conversation_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'build' CHECK (mode IN ('plan', 'build')),
+  source_message_ids_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
