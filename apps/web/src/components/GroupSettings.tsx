@@ -3,10 +3,11 @@ import type { ContextDeliveryProjectionItem } from "../App.tsx";
 import type { ThemePreference } from "../theme.ts";
 import type { PlanSummary } from "./PlanCard.tsx";
 import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
-import { BuildIcon, FolderIcon, RefreshIcon } from "./Icons.tsx";
+import { BuildIcon, FolderIcon, RadioIcon, RefreshIcon, SettingsIcon } from "./Icons.tsx";
 import { TaskFlow, type LoadedRoundSummary, type TaskFlowGraph } from "./TaskFlow.tsx";
 import { CredentialsProbePanel } from "./settings/CredentialsProbePanel.tsx";
 import { ExecutionPanel } from "./settings/ExecutionPanel.tsx";
+import { RemoteSupervisorPanel } from "./settings/RemoteSupervisorPanel.tsx";
 import { StorageBackupPanel } from "./settings/StorageBackupPanel.tsx";
 
 export interface CollaborationConfigSummary {
@@ -506,7 +507,7 @@ interface State {
   };
 }
 
-export type SettingsTabId = "members" | "tasks" | "queue" | "storage" | "advanced";
+export type SettingsTabId = "members" | "tasks" | "queue" | "storage" | "remote" | "advanced";
 
 const DEV_MODE_STORAGE_KEY = "pa_dev_mode";
 
@@ -520,6 +521,7 @@ function loadDevMode(): boolean {
 
 export function GroupSettings({
   state,
+  token = "",
   initialTab = "members",
   dockable = false,
   docked = false,
@@ -628,6 +630,7 @@ export function GroupSettings({
   onRecoverDevelopmentRoundClosure,
 }: {
   state: State;
+  token?: string;
   initialTab?: SettingsTabId;
   dockable?: boolean;
   docked?: boolean;
@@ -906,7 +909,7 @@ export function GroupSettings({
 
   const canShowDockToggle = isBound && dockable && Boolean(onToggleDocked) && (activeTab === "tasks" || activeTab === "members");
   const isDockedPanel = isBound && docked && (activeTab === "tasks" || activeTab === "members");
-  const showSettingsTabs = isBound && activeTab !== "members" && activeTab !== "tasks";
+  const showSettingsTabs = !isBound || (activeTab !== "members" && activeTab !== "tasks");
 
   const renderAppearanceAndDevCard = () => (
     <section className="soft-card" aria-label="appearance-settings">
@@ -988,25 +991,37 @@ export function GroupSettings({
             role="tablist"
             aria-label="应用设置分区"
           >
-            {(
-              [
-                ["storage", "数据管理", FolderIcon],
-                ["queue", "执行与恢复", RefreshIcon],
-                ...(devMode ? ([["advanced", "开发者工具", BuildIcon]] as const) : []),
-              ] as const
-            ).map(([id, label, Icon]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === id}
-                className={`stab ${activeTab === id ? "active" : ""}`}
-                onClick={() => setActiveTab(id)}
-              >
-                <Icon size={15} />
-                <span>{label}</span>
-              </button>
-            ))}
+            {(isBound
+              ? ([
+                  ["storage", "数据管理", FolderIcon],
+                  ["queue", "执行与恢复", RefreshIcon],
+                  ["remote", "远程与值守", RadioIcon],
+                  ...(devMode ? ([["advanced", "开发者工具", BuildIcon]] as const) : []),
+                ] as const)
+              : ([
+                  ["members", "模型与凭证", SettingsIcon],
+                  ["remote", "远程与值守", RadioIcon],
+                ] as const)
+            ).map(([id, label, Icon]) => {
+              const isSelected = !isBound
+                ? id === "remote"
+                  ? activeTab === "remote"
+                  : activeTab !== "remote"
+                : activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  className={`stab ${isSelected ? "active" : ""}`}
+                  onClick={() => setActiveTab(id)}
+                >
+                  <Icon size={15} />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
             <div className="settings-rail-footer">
               <div className="dev-mode-row compact">
                 <span>开发者模式</span>
@@ -1026,7 +1041,7 @@ export function GroupSettings({
         )}
 
         <div className="settings-body">
-          {!isBound && (
+          {!isBound && activeTab !== "remote" && (
             <>
               <CredentialsProbePanel
                 devMode={devMode}
@@ -1043,6 +1058,8 @@ export function GroupSettings({
               {renderAppearanceAndDevCard()}
             </>
           )}
+
+          {activeTab === "remote" && <RemoteSupervisorPanel token={token} />}
 
           {isBound && isRestoredReadOnly && (
             <div className="status-box" role="status">

@@ -1608,3 +1608,106 @@ pre {
   .onboarding-card { padding: 16px; }
   .settings-head, .settings-tabs, .settings-body { padding-left: 14px; padding-right: 14px; }
 }
+
+/* Remote Access & AI Supervisor Panel */
+.remote-supervisor-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.remote-card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.remote-hint-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+.remote-hint-line code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+.remote-pair-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.remote-pair-chip-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.remote-pair-chip {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.supervisor-trigger-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.trigger-pill {
+  border: 1px solid var(--line-soft);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.trigger-pill.active {
+  background: var(--ink-primary);
+  color: var(--ink-on-accent);
+  border-color: var(--ink-primary);
+}
+.supervisor-triage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.supervisor-triage-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+.supervisor-select {
+  width: auto;
+  min-width: 140px;
+}
+.supervisor-channel-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.supervisor-channel-type {
+  width: auto;
+  min-width: 124px;
+}
+.supervisor-channel-url {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.supervisor-feedback.ok {
+  font-size: 12.5px;
+  color: var(--ok-ink, var(--ink-secondary));
+}
+.supervisor-deliveries {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

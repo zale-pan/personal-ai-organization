@@ -12,6 +12,7 @@ import type { LocalRunner } from "../../packages/execution/local-runner.ts";
 import type { ModelApiBackend, ModelApiBackendOptions } from "../../packages/execution/model-api-backend.ts";
 import { QueueError, type QueueErrorCode, type RunQueue } from "../../packages/execution/run-queue.ts";
 import type { RunStore } from "../../packages/execution/run-store.ts";
+import type { ProjectSupervisor } from "../../packages/execution/supervisor.ts";
 import { ResourceError, type ResourceErrorCode } from "../../packages/memory/resource-store.ts";
 import { RoundSummaryError, type RoundSummaryErrorCode } from "../../packages/memory/round-summary.ts";
 import { SpaceManagerError, type LifecycleProvider, type SpaceManagerErrorCode } from "../../packages/memory/space-manager.ts";
@@ -26,6 +27,8 @@ export interface WorkspaceHost {
   store: WorkspaceStore | null;
   hostLifecycle?: HostLifecycle;
   tailscaleDetector?: () => Promise<TailscaleStatus>;
+  supervisor?: ProjectSupervisor;
+  supervisorFetchImpl?: typeof fetch;
   runs?: RunStore;
   runner?: LocalRunner;
   queue?: RunQueue;
