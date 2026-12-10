@@ -2228,8 +2228,13 @@ export function App() {
       projectPathInputRef.current?.focus();
     }, 0);
   };
+  const conversations: ConversationItem[] = state.conversations ?? [];
+  const currentConversationId =
+    activeConversationId ?? state.activeConversationId ?? conversations[0]?.id ?? null;
+  const currentConversation: ConversationItem | null =
+    conversations.find((c) => c.id === currentConversationId) ?? conversations[0] ?? null;
   const effectiveWorkMode: WorkMode = isRestoredReadOnly ? "plan" : workMode;
-  const changeWorkMode = (nextMode: WorkMode) => {
+  const syncLocalWorkMode = (nextMode: WorkMode) => {
     if (isRestoredReadOnly) return;
     setWorkMode(nextMode);
     try {
@@ -2238,18 +2243,30 @@ export function App() {
       /* ignore storage errors */
     }
   };
-  const conversations: ConversationItem[] = state.conversations ?? [];
-  const currentConversationId =
-    activeConversationId ?? state.activeConversationId ?? conversations[0]?.id ?? null;
-  const currentConversation: ConversationItem | null =
-    conversations.find((c) => c.id === currentConversationId) ?? conversations[0] ?? null;
+  const changeWorkMode = (nextMode: WorkMode) => {
+    if (isRestoredReadOnly) return;
+    syncLocalWorkMode(nextMode);
+    if (state?.bound && currentConversationId) {
+      setState((previous) =>
+        previous && previous.bound && previous.conversations
+          ? {
+              ...previous,
+              conversations: previous.conversations.map((c) =>
+                c.id === currentConversationId ? { ...c, mode: nextMode } : c,
+              ),
+            }
+          : previous,
+      );
+      void api.updateConversation(currentConversationId, { mode: nextMode }).catch(() => undefined);
+    }
+  };
 
   const selectConversationAction = (conversationId: string) => {
     activeConversationIdRef.current = conversationId;
     setActiveConversationId(conversationId);
     const target = conversations.find((c) => c.id === conversationId);
     if (target) {
-      changeWorkMode(target.mode);
+      syncLocalWorkMode(target.mode);
     }
     void load(tokenRef.current, viewerRef.current, conversationId);
   };
@@ -2259,7 +2276,7 @@ export function App() {
     const conv = res.conversation;
     activeConversationIdRef.current = conv.id;
     setActiveConversationId(conv.id);
-    changeWorkMode(conv.mode);
+    syncLocalWorkMode(conv.mode);
     await load(tokenRef.current, viewerRef.current, conv.id);
   };
 
@@ -2279,7 +2296,7 @@ export function App() {
       setActiveConversationId(nextId);
       const fallback = conversations.find((c) => c.id === nextId);
       if (fallback) {
-        changeWorkMode(fallback.mode);
+        syncLocalWorkMode(fallback.mode);
       }
     }
     await load(tokenRef.current, viewerRef.current, nextId);
@@ -2291,7 +2308,7 @@ export function App() {
     const target = res.targetConversation;
     activeConversationIdRef.current = target.id;
     setActiveConversationId(target.id);
-    changeWorkMode(target.mode);
+    syncLocalWorkMode(target.mode);
     await load(tokenRef.current, viewerRef.current, target.id);
   };
   const latestPlanById = new Map<string, PlanSummary>();

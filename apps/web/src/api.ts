@@ -79,15 +79,15 @@ export async function createConversation(
   return postJson<{ conversation: ConversationItem }>(token, "/api/conversations", input ?? {});
 }
 
-export async function renameConversation(
+export async function updateConversation(
   token: string,
   id: string,
-  title: string,
+  input: { title?: string; mode?: "plan" | "build" },
 ): Promise<{ conversation: ConversationItem }> {
   const response = await fetch(`/api/conversations/${encodeURIComponent(id)}`, {
     method: "PATCH",
     headers: authHeaders(token, true),
-    body: JSON.stringify({ title }),
+    body: JSON.stringify(input),
   });
   const parsed = (await response.json().catch(() => ({}))) as {
     conversation?: ConversationItem;
@@ -95,12 +95,20 @@ export async function renameConversation(
     code?: string;
   };
   if (!response.ok || !parsed.conversation) {
-    const err = new Error(parsed.error ?? "重命名对话失败") as ApiError;
+    const err = new Error(parsed.error ?? "更新对话失败") as ApiError;
     err.code = parsed.code;
     err.status = response.status;
     throw err;
   }
   return { conversation: parsed.conversation };
+}
+
+export async function renameConversation(
+  token: string,
+  id: string,
+  title: string,
+): Promise<{ conversation: ConversationItem }> {
+  return updateConversation(token, id, { title });
 }
 
 export async function deleteConversation(
@@ -564,6 +572,8 @@ export function createApiClient(getToken: () => string) {
       fetchState(activeToken, role, conversationId),
     createConversation: (input?: { title?: string; mode?: "plan" | "build" }) =>
       createConversation(getToken(), input),
+    updateConversation: (id: string, input: { title?: string; mode?: "plan" | "build" }) =>
+      updateConversation(getToken(), id, input),
     renameConversation: (id: string, title: string) => renameConversation(getToken(), id, title),
     deleteConversation: (id: string) => deleteConversation(getToken(), id),
     handoffConversation: (
