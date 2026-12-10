@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
-import { AtelierLogo, BuildIcon, FolderIcon, MenuIcon, MoonIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
+import { AtelierLogo, BuildIcon, FolderIcon, MenuIcon, MoonIcon, PlusIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
 import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.tsx";
@@ -2858,137 +2858,146 @@ export function App() {
 
   return (
     <main className={`workbench ${settings ? "settings-open" : ""}`}>
-      <ProjectNavigation
-        open={navOpen}
-        pinned={isDesktopViewport}
-        searchFocusSeq={navSearchFocusSeq}
-        bound={isBound}
-        currentName={isBound ? (state.workspace?.name ?? "当前工作区") : "未打开项目"}
-        currentRoot={isBound ? (state.workspaceBinding?.root ?? state.workspace?.dataPath ?? "") : ""}
-        currentMode={isBound ? (state.workspaceMode ?? null) : null}
-        recentProjects={validRecentProjects}
-        corruptWarning={desktopCorruptWarning}
-        viewer={viewer}
-        roles={state.roles ?? []}
-        busy={isHostBusy}
-        conversations={conversations}
-        activeConversationId={currentConversationId}
-        onClose={() => setNavOpen(false)}
-        onSwitchProject={(p, n) => bind(p, n)}
-        onViewerChange={changeViewer}
-        onOpenSettingsTab={(tab) => openSettingsFrom(null, { taskId: "", tab })}
-        onSelectConversation={selectConversationAction}
-        onCreateConversation={createConversationAction}
-        onRenameConversation={renameConversationAction}
-        onDeleteConversation={deleteConversationAction}
-        onOpenShortcutHelp={() => {
-          setNavOpen(false);
-          setShortcutHelpOpen(true);
-        }}
-      />
-
-      <section className="chat">
-        <header className="workbench-header float-top">
-          <div className="workbench-header-left">
+      <header className="atelier-topbar">
+        <div className="atelier-topbar-left">
+          <button
+            type="button"
+            className="header-action-btn icon-only mobile-nav-trigger"
+            aria-label="项目导航"
+            title={`项目导航 (${formatShortcut("K")})`}
+            onClick={() => setNavOpen((prev) => !prev)}
+          >
+            <MenuIcon size={15} />
+          </button>
+          <div className="atelier-topbar-brand">
+            <AtelierLogo size={20} />
+            <span className="atelier-topbar-title">Atelier</span>
+          </div>
+          {isBound ? (
+            <>
+              <span className="nav-crumb-sep" aria-hidden="true">/</span>
+              <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
+              <h1 className="nav-crumb-workspace" title={state.workspace?.name}>
+                {state.workspace?.name}
+              </h1>
+              {currentConversation?.title && (
+                <>
+                  <span className="nav-crumb-sep hide-xs" aria-hidden="true">/</span>
+                  <span className="nav-crumb-conv hide-xs" title={currentConversation.title}>
+                    {currentConversation.title}
+                  </span>
+                </>
+              )}
+              <span
+                className={`conv-mode-pill topbar-mode-pill ${effectiveWorkMode === "build" ? "build" : "plan"}`}
+                title={effectiveWorkMode === "build" ? "Build 模式" : "Plan 模式"}
+                aria-label={effectiveWorkMode === "build" ? "Build 模式" : "Plan 模式"}
+              >
+                {effectiveWorkMode === "build" ? "BUILD" : "PLAN"}
+              </span>
+              {!isRestoredReadOnly && (
+                <button
+                  type="button"
+                  className="header-action-btn icon-only topbar-new-chat-btn"
+                  aria-label="新建对话"
+                  title={`新建对话 (${formatShortcut("N")})`}
+                  disabled={isHostBusy}
+                  onClick={() => void createConversationAction().catch(() => undefined)}
+                >
+                  <PlusIcon size={14} />
+                </button>
+              )}
+            </>
+          ) : (
+            <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
+          )}
+        </div>
+        <div className="atelier-topbar-right">
+          {!sseConnected && (
+            <span className="header-offline-pill" role="status">
+              离线重连中
+            </span>
+          )}
+          {isBound && !isRestoredReadOnly && (state.messages?.length ?? 0) > 0 && (
             <button
               type="button"
-              className="project-nav-trigger mobile-nav-trigger"
-              aria-label="项目导航"
-              title={`项目导航 (${formatShortcut("K")})`}
-              onClick={() => setNavOpen((prev) => !prev)}
+              className="header-action-btn"
+              title="会话流转：将当前定稿内容交接到目标对话"
+              onClick={() => {
+                const digest = buildHandoffDigest(state.messages ?? [], state.roles ?? []);
+                setHandoffDraft(digest);
+              }}
             >
-              <MenuIcon size={15} />
-              <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
-              {isBound ? (
-                <>
-                  <span className="nav-crumb-workspace">{state.workspace?.name}</span>
-                  {currentConversation?.title && (
-                    <>
-                      <span className="nav-crumb-sep hide-xs" aria-hidden="true">/</span>
-                      <span className="nav-crumb-conv hide-xs" title={currentConversation.title}>
-                        {currentConversation.title}
-                      </span>
-                    </>
-                  )}
-                </>
-              ) : (
-                <span className="nav-crumb-workspace">选择项目</span>
-              )}
-              <kbd className="nav-kbd hide-xs" aria-hidden="true">{formatShortcut("K")}</kbd>
+              <span>流转</span>
             </button>
-            <div className="desktop-header-crumb">
-              <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
-              {isBound ? (
-                <>
-                  <h1 className="nav-crumb-workspace">{state.workspace?.name}</h1>
-                  {currentConversation?.title && (
-                    <>
-                      <span className="nav-crumb-sep" aria-hidden="true">/</span>
-                      <span className="nav-crumb-conv" title={currentConversation.title}>
-                        {currentConversation.title}
-                      </span>
-                    </>
-                  )}
-                </>
-              ) : (
-                <h1 className="nav-crumb-workspace">Atelier</h1>
-              )}
-            </div>
-            {!sseConnected && (
-              <span className="header-offline-pill" role="status">
-                离线重连中
+          )}
+          <button
+            type="button"
+            className="header-action-btn icon-only"
+            aria-label="切换深浅主题"
+            title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+            onClick={toggleTheme}
+          >
+            {theme === "dark" ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+          </button>
+          <button
+            ref={settingsBtnRef}
+            type="button"
+            className="header-action-btn icon-only"
+            aria-label={
+              isBound && pendingApprovalsCount > 0
+                ? `应用设置（${pendingApprovalsCount} 项待审批）`
+                : "应用设置"
+            }
+            title={`工作台设置（成员 · 任务 · 远程） (${formatShortcut(",")})`}
+            onClick={(e) =>
+              openSettingsFrom(e.currentTarget, {
+                taskId: "",
+                tab: isBound && pendingApprovalsCount > 0 ? "members" : isBound ? settingsTab : "members",
+              })
+            }
+          >
+            <SettingsIcon size={15} />
+            {isBound && pendingApprovalsCount > 0 && (
+              <span className="header-count-badge" aria-hidden="true">
+                {pendingApprovalsCount > 99 ? "99+" : pendingApprovalsCount}
               </span>
             )}
-          </div>
-          <div className="workbench-header-right">
-            {isBound && !isRestoredReadOnly && (state.messages?.length ?? 0) > 0 && (
-              <button
-                type="button"
-                className="header-action-btn"
-                title="会话流转：将当前定稿内容交接到目标对话"
-                onClick={() => {
-                  const digest = buildHandoffDigest(state.messages ?? [], state.roles ?? []);
-                  setHandoffDraft(digest);
-                }}
-              >
-                <span>流转</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="header-action-btn icon-only"
-              aria-label="切换深浅主题"
-              title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-              onClick={toggleTheme}
-            >
-              {theme === "dark" ? <SunIcon size={15} /> : <MoonIcon size={15} />}
-            </button>
-            <button
-              ref={settingsBtnRef}
-              type="button"
-              className="header-action-btn icon-only"
-              aria-label={
-                isBound && pendingApprovalsCount > 0
-                  ? `应用设置（${pendingApprovalsCount} 项待审批）`
-                  : "应用设置"
-              }
-              title={`工作台设置（成员 · 任务 · 远程） (${formatShortcut(",")})`}
-              onClick={(e) =>
-                openSettingsFrom(e.currentTarget, {
-                  taskId: "",
-                  tab: isBound && pendingApprovalsCount > 0 ? "members" : isBound ? settingsTab : "members",
-                })
-              }
-            >
-              <SettingsIcon size={15} />
-              {isBound && pendingApprovalsCount > 0 && (
-                <span className="header-count-badge" aria-hidden="true">
-                  {pendingApprovalsCount > 99 ? "99+" : pendingApprovalsCount}
-                </span>
-              )}
-            </button>
-          </div>
-        </header>
+          </button>
+        </div>
+      </header>
+
+      <div className="workbench-body">
+        <ProjectNavigation
+          open={navOpen}
+          pinned={isDesktopViewport}
+          searchFocusSeq={navSearchFocusSeq}
+          bound={isBound}
+          currentName={isBound ? (state.workspace?.name ?? "当前工作区") : "未打开项目"}
+          currentRoot={isBound ? (state.workspaceBinding?.root ?? state.workspace?.dataPath ?? "") : ""}
+          currentMode={isBound ? (state.workspaceMode ?? null) : null}
+          recentProjects={validRecentProjects}
+          corruptWarning={desktopCorruptWarning}
+          viewer={viewer}
+          roles={state.roles ?? []}
+          busy={isHostBusy}
+          conversations={conversations}
+          activeConversationId={currentConversationId}
+          onClose={() => setNavOpen(false)}
+          onSwitchProject={(p, n) => bind(p, n)}
+          onViewerChange={changeViewer}
+          onOpenSettingsTab={(tab) => openSettingsFrom(null, { taskId: "", tab })}
+          onSelectConversation={selectConversationAction}
+          onCreateConversation={createConversationAction}
+          onRenameConversation={renameConversationAction}
+          onDeleteConversation={deleteConversationAction}
+          onOpenShortcutHelp={() => {
+            setNavOpen(false);
+            setShortcutHelpOpen(true);
+          }}
+        />
+
+        <section className="chat">
 
         {hasBanner && (
           <div className="float-notice-wrap">
@@ -3186,7 +3195,8 @@ export function App() {
           buildActionStrip={isBound ? buildActionStrip : null}
           onSend={send}
         />
-      </section>
+        </section>
+      </div>
       {isBound && draftMessage && <PlanDraftDialog message={draftMessage} onClose={() => setDraftMessage(null)} onSave={saveChatPlan} />}
       {isBound && handoffDraft && currentConversation && (
         <HandoffDialog
