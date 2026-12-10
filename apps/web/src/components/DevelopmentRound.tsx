@@ -99,6 +99,7 @@ export interface DevelopmentRoundSummary {
   writePermission: boolean;
   manifestHash: string;
   jobId: string | null;
+  jobState?: string | null;
   agentRequestId: string | null;
   reviewJobId: string | null;
   reviewSessionId: string | null;
@@ -156,6 +157,101 @@ export function developmentStateLabel(state: DevelopmentRoundSummary["state"]): 
   }
 }
 
+export interface DevRoundDisplayStatus {
+  label: string;
+  implementationLabel: string;
+  isActivelyRunning: boolean;
+  isDispatchedSucceeded: boolean;
+  isDispatchedTerminalFailure: boolean;
+  effectiveJobState: string | null;
+}
+
+export function resolveDevRoundDisplayStatus(
+  round: DevelopmentRoundSummary,
+  queueJobs?: Array<{ id: string; state: string }>,
+): DevRoundDisplayStatus {
+  const matchedQueueJobState =
+    round.jobId && queueJobs
+      ? queueJobs.find((job) => job.id === round.jobId)?.state ?? null
+      : null;
+  const effectiveJobState = matchedQueueJobState ?? round.jobState ?? null;
+
+  if (round.state === "dispatched") {
+    if (effectiveJobState === "succeeded") {
+      return {
+        label: "实施完成 · 待验收",
+        implementationLabel: "实施已完成",
+        isActivelyRunning: false,
+        isDispatchedSucceeded: true,
+        isDispatchedTerminalFailure: false,
+        effectiveJobState,
+      };
+    }
+    if (effectiveJobState === "failed") {
+      return {
+        label: "实施失败",
+        implementationLabel: "实施失败",
+        isActivelyRunning: false,
+        isDispatchedSucceeded: false,
+        isDispatchedTerminalFailure: true,
+        effectiveJobState,
+      };
+    }
+    if (effectiveJobState === "cancelled") {
+      return {
+        label: "实施已取消",
+        implementationLabel: "实施已取消",
+        isActivelyRunning: false,
+        isDispatchedSucceeded: false,
+        isDispatchedTerminalFailure: true,
+        effectiveJobState,
+      };
+    }
+    if (effectiveJobState === "timed_out") {
+      return {
+        label: "实施超时",
+        implementationLabel: "实施超时",
+        isActivelyRunning: false,
+        isDispatchedSucceeded: false,
+        isDispatchedTerminalFailure: true,
+        effectiveJobState,
+      };
+    }
+    if (effectiveJobState === "interrupted_unknown") {
+      return {
+        label: "实施已中断",
+        implementationLabel: "实施已中断",
+        isActivelyRunning: false,
+        isDispatchedSucceeded: false,
+        isDispatchedTerminalFailure: true,
+        effectiveJobState,
+      };
+    }
+    return {
+      label: "实施中",
+      implementationLabel: "实施中",
+      isActivelyRunning: true,
+      isDispatchedSucceeded: false,
+      isDispatchedTerminalFailure: false,
+      effectiveJobState,
+    };
+  }
+
+  const isActivelyRunning =
+    round.state === "running" ||
+    round.state === "verifying" ||
+    round.state === "applying";
+
+  return {
+    label: developmentStateLabel(round.state),
+    implementationLabel: implementationStatusText(round),
+    isActivelyRunning,
+    isDispatchedSucceeded: false,
+    isDispatchedTerminalFailure: false,
+    effectiveJobState,
+  };
+}
+
 function implementationStatusText(round: DevelopmentRoundSummary): string {
   switch (round.state) {
     case "frozen":
@@ -178,7 +274,13 @@ function implementationStatusText(round: DevelopmentRoundSummary): string {
   }
 }
 
-function reviewVerdictText(round: DevelopmentRoundSummary): string {
+function reviewVerdictText(
+  round: DevelopmentRoundSummary,
+  displayStatus?: DevRoundDisplayStatus,
+): string {
+  if (displayStatus?.isDispatchedSucceeded) {
+    return "待独立验收";
+  }
   switch (round.state) {
     case "failed":
       return "验收未通过";
@@ -221,6 +323,7 @@ function adoptionStatusText(round: DevelopmentRoundSummary): string {
 
 export function DevelopmentRound({
   round,
+  queueJobs,
   viewer,
   readOnly,
   busy,
@@ -234,6 +337,7 @@ export function DevelopmentRound({
   onFetchCandidateDiff,
 }: {
   round: DevelopmentRoundSummary;
+  queueJobs?: Array<{ id: string; state: string }>;
   viewer: string;
   readOnly: boolean;
   busy: boolean;
@@ -301,8 +405,12 @@ export function DevelopmentRound({
     return { label: "~ 修改", tone: "info" };
   };
 
+  const displayStatus = resolveDevRoundDisplayStatus(round, queueJobs);
+
   const toneClass =
-    round.state === "failed" || round.state === "apply_conflict"
+    round.state === "failed" ||
+    round.state === "apply_conflict" ||
+    displayStatus.isDispatchedTerminalFailure
       ? "tone-err"
       : round.state === "verified" || round.state === "applied"
         ? "tone-ok"
@@ -311,11 +419,15 @@ export function DevelopmentRound({
           : "";
 
   const badgeTone =
-    round.state === "failed" || round.state === "apply_conflict"
+    round.state === "failed" ||
+    round.state === "apply_conflict" ||
+    displayStatus.isDispatchedTerminalFailure
       ? "err"
       : round.state === "verified" || round.state === "applied"
         ? "ok"
-        : round.state === "unknown" || round.state === "submitted"
+        : round.state === "unknown" ||
+            round.state === "submitted" ||
+            displayStatus.isDispatchedSucceeded
           ? "warn"
           : "info";
 
@@ -334,17 +446,17 @@ export function DevelopmentRound({
             写权限：{round.writePermission ? "候选区允许路径可写" : "已关闭（仅只读）"}
           </div>
         </div>
-        <span className={`tag ${badgeTone}`}>{developmentStateLabel(round.state)}</span>
+        <span className={`tag ${badgeTone}`}>{displayStatus.label}</span>
       </div>
 
       <div className="trio-row" data-testid="run-vs-verdict">
         <div className="trio-cell">
           <span className="trio-label">实施进度</span>
-          <span className="trio-val">{implementationStatusText(round)}</span>
+          <span className="trio-val">{displayStatus.implementationLabel}</span>
         </div>
         <div className="trio-cell">
           <span className="trio-label">独立验收</span>
-          <span className="trio-val">{reviewVerdictText(round)}</span>
+          <span className="trio-val">{reviewVerdictText(round, displayStatus)}</span>
         </div>
         <div className="trio-cell" data-testid="closure-status">
           <span className="trio-label">采纳与收尾</span>

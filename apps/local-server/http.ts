@@ -2004,14 +2004,19 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           agentRequests: visibleAgentRequests,
           agentSessions: provider.listSessions(undefined, roleId),
           agentApprovals: provider.listApprovals(undefined, roleId),
-          collaboration: {
-            config: collabStore.getConfig(),
-            discussions: collabStore.listDiscussions(roleId),
-            plans: collabStore.listPlans(roleId),
-            knowledge: listKnowledge(host.store, roleId),
-            developmentRounds: ensureDevelopmentLoop(host).listRounds(roleId),
-          },
-          developmentRounds: ensureDevelopmentLoop(host).listRounds(roleId),
+          ...(() => {
+            const developmentRounds = ensureDevelopmentLoop(host).listRounds(roleId);
+            return {
+              collaboration: {
+                config: collabStore.getConfig(),
+                discussions: collabStore.listDiscussions(roleId),
+                plans: collabStore.listPlans(roleId),
+                knowledge: listKnowledge(host.store, roleId),
+                developmentRounds,
+              },
+              developmentRounds,
+            };
+          })(),
           spaceOperations: new SpaceManager(host.store, { lifecycle: resolveLifecycleProvider(host) }).listOperations(),
           hostLifecycle: host.hostLifecycle?.getState() ?? null,
         });

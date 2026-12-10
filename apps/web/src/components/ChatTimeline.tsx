@@ -159,6 +159,7 @@ export function ChatTimeline({
   discussions,
   plans,
   developmentRounds,
+  queueJobs,
   roles,
   messageBindings,
   viewer,
@@ -193,6 +194,7 @@ export function ChatTimeline({
   discussions: DiscussionSummary[];
   plans: PlanSummary[];
   developmentRounds: DevelopmentRoundSummary[];
+  queueJobs?: Array<{ id: string; state: string }>;
   roles: TimelineRole[];
   messageBindings?: Record<string, { taskId: string; roundId: string; source: string }>;
   viewer: string;
@@ -784,6 +786,7 @@ export function ChatTimeline({
             <DevelopmentRound
               key={entry.id}
               round={round}
+              queueJobs={queueJobs}
               viewer={viewer}
               readOnly={readOnly}
               busy={busy}
