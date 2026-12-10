@@ -283,11 +283,11 @@ button:disabled, input:disabled, textarea:disabled, select:disabled { opacity: 0
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 100px 20px 176px;
+  padding: 100px 20px 24px;
 }
 .stream-scroll.has-banner { padding-top: 124px; }
 .stream-inner { max-width: 800px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; }
-.center-blank { max-width: 600px; width: 100%; margin: 8vh auto 0; text-align: left; color: var(--ink-secondary); }
+.center-blank { max-width: 600px; width: 100%; margin: 4vh auto 0; text-align: left; color: var(--ink-secondary); }
 .onboarding-card {
   background: var(--bg-surface);
   border: 1px solid var(--line-hair);
@@ -556,10 +556,11 @@ button:disabled, input:disabled, textarea:disabled, select:disabled { opacity: 0
 .task-flow-shortcut { display: inline-flex; align-items: center; gap: 5px; background: var(--bg-surface); color: var(--ink-primary); border: 1px solid var(--line-soft); border-radius: 999px; padding: 3px 10px; font-size: 12px; }
 
 .new-msg-pill {
-  position: absolute;
-  bottom: 108px;
-  left: 50%;
-  transform: translateX(-50%);
+  position: sticky;
+  bottom: 12px;
+  display: block;
+  width: fit-content;
+  margin: 12px auto 0;
   z-index: 23;
   border: 1px solid var(--line-soft);
   background: var(--ink-primary);
@@ -688,12 +689,11 @@ details.sub-fold > summary { cursor: pointer; color: var(--ink-muted); }
 
 /* Floating Pill Composer */
 .float-bottom-wrap {
-  position: absolute;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
+  position: relative;
+  flex-shrink: 0;
   width: min(800px, calc(100% - 40px));
-  z-index: 24;
+  margin: 8px auto 20px;
+  z-index: 20;
 }
 
 .composer-pill {
@@ -865,9 +865,10 @@ details.sub-fold > summary { cursor: pointer; color: var(--ink-muted); }
 
 /* Run Log Dock */
 .run-detail {
+  flex-shrink: 0;
   max-width: 720px;
   width: calc(100% - 28px);
-  margin: 0 auto 108px;
+  margin: 8px auto 4px;
   padding: 12px 14px;
   border-radius: 16px;
   background: var(--bg-surface);
@@ -1695,8 +1696,8 @@ pre {
   .float-top { left: 10px; right: 10px; top: 12px; }
   .float-top-right { gap: 2px; }
   .pill-btn { padding: 0 10px; }
-  .stream-scroll { padding: 80px 16px 190px; }
-  .float-bottom-wrap { bottom: 12px; width: calc(100% - 24px); }
+  .stream-scroll { padding: 80px 16px 20px; }
+  .float-bottom-wrap { width: calc(100% - 24px); margin: 6px auto 12px; }
   .drawer-backdrop { padding: 6px; }
   .settings-body { padding-left: 14px; padding-right: 14px; }
   .soft-card { padding: 14px; }
@@ -1716,9 +1717,9 @@ pre {
   .pill-btn.icon-btn { width: 34px; padding: 0; }
   .pill-title { max-width: 128px; font-size: 12.5px; }
   .hide-xs { display: none !important; }
-  .stream-scroll { padding: 66px 12px 176px; }
+  .stream-scroll { padding: 66px 12px 16px; }
   .stream-scroll.has-banner { padding-top: 124px; }
-  .float-bottom-wrap { width: calc(100% - 20px); bottom: 12px; }
+  .float-bottom-wrap { width: calc(100% - 20px); margin: 6px auto 12px; }
   .composer-tool-btn { padding: 0 8px; }
   .mode-seg-btn { padding: 0 8px; font-size: 11.5px; }
   .onboarding-card { padding: 16px; }
