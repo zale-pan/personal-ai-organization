@@ -121,6 +121,42 @@ function taskStateLabel(state?: string): string {
   }
 }
 
+function nodeStatusColor(kind: "task" | "round", stateOrVerdict?: string): string {
+  switch (stateOrVerdict) {
+    case "verified":
+    case "completed":
+    case "done":
+      return "var(--ok-ink)";
+    case "active":
+    case "running":
+      return "var(--info-ink)";
+    case "failed":
+    case "blocked":
+      return "var(--err-ink)";
+    case "deferred":
+      return "var(--warn-ink)";
+    case "draft":
+    case "unknown":
+      return "var(--ink-muted)";
+    default:
+      return kind === "task" ? "var(--accent)" : "var(--ink-muted)";
+  }
+}
+
+function truncateGraphLabel(text: string, maxUnits: number): string {
+  let units = 0;
+  let out = "";
+  for (const ch of text) {
+    const step = ch.charCodeAt(0) > 127 ? 2 : 1;
+    if (units + step > maxUnits) {
+      return `${out.trimEnd()}…`;
+    }
+    units += step;
+    out += ch;
+  }
+  return out;
+}
+
 export function TaskFlow({
   projectId,
   viewer,
@@ -349,7 +385,54 @@ export function TaskFlow({
     }
   }, [graph?.revision, summaryOpenRoundId, selectedRoundId, viewer, projectId]);
 
-  const svgHeight = Math.max(96, 36 + Math.max(tasks.length, rounds.length) * 34);
+  const handleSelectTaskNode = (taskId: string) => {
+    setNotice("");
+    onSelectTask(taskId);
+    if (selectedRoundId) {
+      const detail = graph?.roundDetails?.[selectedRoundId];
+      if (detail && detail.taskId !== taskId) {
+        onSelectRound("");
+        setSummaryOpenRoundId("");
+        setSummaryState({ loading: false, data: null, error: "", viewer, projectId });
+      }
+    }
+  };
+
+  const handleSelectRoundNode = (round: TaskFlowNode) => {
+    setNotice("");
+    const parentTaskId =
+      round.taskId ||
+      containsEdges.find((e) => e.to === round.id)?.from ||
+      graph?.roundDetails?.[round.id]?.taskId ||
+      effectiveTaskId;
+    if (parentTaskId) {
+      onSelectTask(parentTaskId);
+    }
+    onSelectRound(round.id);
+    setSummaryOpenRoundId("");
+    setSummaryState({ loading: false, data: null, error: "", viewer, projectId });
+  };
+
+  const PAD_X = 24;
+  const PAD_Y = 24;
+  const NODE_H = 44;
+  const ROW_GAP = 14;
+  const ROW_STEP = NODE_H + ROW_GAP;
+  const TASK_W = 220;
+  const ROUND_W = 244;
+  const COL_GAP = 72;
+  const DEP_GUTTER = depEdges.length > 0 ? 32 : 0;
+  const taskX = PAD_X + DEP_GUTTER;
+  const roundX = taskX + TASK_W + COL_GAP;
+  const rowCount = Math.max(tasks.length, rounds.length, 1);
+  const svgHeight = Math.max(
+    96,
+    PAD_Y * 2 + rowCount * NODE_H + Math.max(0, rowCount - 1) * ROW_GAP,
+  );
+  const svgWidth = Math.max(
+    320,
+    rounds.length > 0 ? roundX + ROUND_W + PAD_X : taskX + TASK_W + PAD_X,
+  );
 
   return (
     <section className="task-flow" aria-label="任务流程">
@@ -383,18 +466,7 @@ export function TaskFlow({
                 className={`task-node-btn ${isSelected ? "selected" : ""}`}
                 aria-pressed={isSelected}
                 data-task-id={task.id}
-                onClick={() => {
-                  setNotice("");
-                  onSelectTask(task.id);
-                  if (selectedRoundId) {
-                    const detail = graph?.roundDetails?.[selectedRoundId];
-                    if (detail && detail.taskId !== task.id) {
-                      onSelectRound("");
-                      setSummaryOpenRoundId("");
-                      setSummaryState({ loading: false, data: null, error: "", viewer, projectId });
-                    }
-                  }
-                }}
+                onClick={() => handleSelectTaskNode(task.id)}
               >
                 <span>{task.label}</span>
                 {taskPrereqs > 0 && <small className="dep-tag">前置 {taskPrereqs}</small>}
@@ -404,78 +476,208 @@ export function TaskFlow({
         )}
       </div>
 
-      <svg
-        data-testid="relationship-graph"
-        viewBox={`0 0 360 ${svgHeight}`}
-        width="100%"
-        role="img"
-        aria-label="任务主干与 round 分支关系图"
-      >
-        <defs>
-          <marker id="dep-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-            <path d="M0,0 L8,4 L0,8 Z" fill="#6156c4" />
-          </marker>
-        </defs>
-        {depEdges.map((edge) => {
-          const fromIdx = tasks.findIndex((t) => t.id === edge.from);
-          const toIdx = tasks.findIndex((t) => t.id === edge.to);
-          if (fromIdx < 0 || toIdx < 0) return null;
-          const y1 = 24 + fromIdx * 34;
-          const y2 = 24 + toIdx * 34;
-          const midX = 16 + ((fromIdx + toIdx) % 3) * 8;
-          return (
-            <path
-              key={`dep-${edge.from}-${edge.to}`}
-              d={`M 40 ${y1} Q ${midX} ${(y1 + y2) / 2} 40 ${y2}`}
-              fill="none"
-              stroke="#6156c4"
-              strokeWidth="2"
-              markerEnd="url(#dep-arrow)"
-            />
-          );
-        })}
-        {containsEdges.map((edge) => {
-          const fromIdx = tasks.findIndex((t) => t.id === edge.from);
-          const toIdx = rounds.findIndex((r) => r.id === edge.to);
-          return fromIdx >= 0 && toIdx >= 0 ? (
-            <line
-              key={`cnt-${edge.from}-${edge.to}`}
-              x1="52"
-              y1={24 + fromIdx * 34}
-              x2="268"
-              y2={24 + toIdx * 34}
-              stroke="#5b7896"
-              strokeWidth="1.5"
-            />
-          ) : null;
-        })}
-        {tasks.map((task, index) => (
-          <g key={task.id}>
-            <circle
-              cx="40"
-              cy={24 + index * 34}
-              r="11"
-              fill={task.id === effectiveTaskId ? "#6156c4" : "#244a72"}
-            />
-            <text x="58" y={28 + index * 34} fontSize="11" fill="#1d2733">
-              {task.label.slice(0, 18)}
-            </text>
-          </g>
-        ))}
-        {rounds.map((round, index) => (
-          <g key={round.id}>
-            <circle
-              cx="280"
-              cy={24 + index * 34}
-              r="10"
-              fill={round.id === selectedRoundId ? "#6156c4" : "#7a9ab5"}
-            />
-            <text x="296" y={28 + index * 34} fontSize="10" fill="#51657c">
-              {round.label.slice(0, 12)}
-            </text>
-          </g>
-        ))}
-      </svg>
+      <div className="task-graph-canvas">
+        <svg
+          data-testid="relationship-graph"
+          viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+          width={svgWidth}
+          height={svgHeight}
+          role="img"
+          aria-label="任务主干与 round 分支关系图"
+        >
+          <defs>
+            <marker
+              id="dep-arrow"
+              markerWidth="7"
+              markerHeight="7"
+              refX="6"
+              refY="3.5"
+              orient="auto"
+            >
+              <path d="M0,0.5 L6.5,3.5 L0,6.5 Z" fill="var(--accent)" />
+            </marker>
+          </defs>
+
+          {depEdges.map((edge) => {
+            const fromIdx = tasks.findIndex((t) => t.id === edge.from);
+            const toIdx = tasks.findIndex((t) => t.id === edge.to);
+            if (fromIdx < 0 || toIdx < 0) return null;
+            const y1 = PAD_Y + fromIdx * ROW_STEP + NODE_H / 2;
+            const y2 = PAD_Y + toIdx * ROW_STEP + NODE_H / 2;
+            const curveX = Math.max(10, taskX - 20 - ((fromIdx + toIdx) % 3) * 6);
+            return (
+              <path
+                key={`dep-${edge.from}-${edge.to}`}
+                className="task-graph-edge task-graph-edge-dep"
+                d={`M ${taskX} ${y1} C ${curveX} ${y1}, ${curveX} ${y2}, ${taskX - 3} ${y2}`}
+                fill="none"
+                stroke="var(--accent)"
+                strokeWidth="1.75"
+                strokeDasharray="4 3"
+                markerEnd="url(#dep-arrow)"
+              />
+            );
+          })}
+
+          {containsEdges.map((edge) => {
+            const fromIdx = tasks.findIndex((t) => t.id === edge.from);
+            const toIdx = rounds.findIndex((r) => r.id === edge.to);
+            if (fromIdx < 0 || toIdx < 0) return null;
+            const x1 = taskX + TASK_W;
+            const y1 = PAD_Y + fromIdx * ROW_STEP + NODE_H / 2;
+            const x2 = roundX;
+            const y2 = PAD_Y + toIdx * ROW_STEP + NODE_H / 2;
+            const cx1 = x1 + COL_GAP * 0.5;
+            const cx2 = x2 - COL_GAP * 0.5;
+            const isHighlighted = edge.from === effectiveTaskId || edge.to === selectedRoundId;
+            return (
+              <path
+                key={`cnt-${edge.from}-${edge.to}`}
+                className={`task-graph-edge ${isHighlighted ? "highlighted" : ""}`}
+                d={`M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`}
+                fill="none"
+                stroke={isHighlighted ? "var(--accent)" : "var(--line-strong)"}
+                strokeWidth={isHighlighted ? 2 : 1.5}
+                strokeLinecap="round"
+              />
+            );
+          })}
+
+          {tasks.map((task, index) => {
+            const y = PAD_Y + index * ROW_STEP;
+            const isSelected = task.id === effectiveTaskId;
+            const stateText = taskStateLabel(task.state);
+            const dotColor = nodeStatusColor("task", task.state);
+            const badgeW = 48;
+            const badgeH = 20;
+            const badgeX = taskX + TASK_W - badgeW - 10;
+            const badgeY = y + (NODE_H - badgeH) / 2;
+            return (
+              <g
+                key={task.id}
+                className={`task-graph-node ${isSelected ? "selected" : ""}`}
+                role="button"
+                tabIndex={0}
+                aria-label={`任务：${task.label}（${stateText}）`}
+                aria-pressed={isSelected}
+                onClick={() => handleSelectTaskNode(task.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleSelectTaskNode(task.id);
+                  }
+                }}
+              >
+                <title>{`${task.label} · ${stateText}`}</title>
+                <rect
+                  x={taskX}
+                  y={y}
+                  width={TASK_W}
+                  height={NODE_H}
+                  rx={12}
+                  ry={12}
+                  className="task-graph-card"
+                />
+                <circle cx={taskX + 16} cy={y + NODE_H / 2} r={4} fill={dotColor} />
+                <text
+                  x={taskX + 28}
+                  y={y + NODE_H / 2}
+                  dominantBaseline="central"
+                  className="task-graph-label"
+                >
+                  {truncateGraphLabel(task.label, 18)}
+                </text>
+                <rect
+                  x={badgeX}
+                  y={badgeY}
+                  width={badgeW}
+                  height={badgeH}
+                  rx={10}
+                  ry={10}
+                  className="task-graph-badge-bg"
+                />
+                <text
+                  x={badgeX + badgeW / 2}
+                  y={y + NODE_H / 2}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  className="task-graph-badge-text"
+                >
+                  {truncateGraphLabel(stateText, 6)}
+                </text>
+              </g>
+            );
+          })}
+
+          {rounds.map((round, index) => {
+            const y = PAD_Y + index * ROW_STEP;
+            const isSelected = round.id === selectedRoundId;
+            const detail = graph?.roundDetails?.[round.id];
+            const verdict = detail?.verdict ?? round.state ?? "draft";
+            const badgeText = verdictLabel(verdict);
+            const dotColor = nodeStatusColor("round", verdict);
+            const badgeW = 50;
+            const badgeH = 20;
+            const badgeX = roundX + ROUND_W - badgeW - 10;
+            const badgeY = y + (NODE_H - badgeH) / 2;
+            return (
+              <g
+                key={round.id}
+                className={`task-graph-node ${isSelected ? "selected" : ""}`}
+                role="button"
+                tabIndex={0}
+                aria-label={`轮次：${round.label}（${badgeText}）`}
+                aria-pressed={isSelected}
+                onClick={() => handleSelectRoundNode(round)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleSelectRoundNode(round);
+                  }
+                }}
+              >
+                <title>{`${round.label} · ${badgeText}`}</title>
+                <rect
+                  x={roundX}
+                  y={y}
+                  width={ROUND_W}
+                  height={NODE_H}
+                  rx={12}
+                  ry={12}
+                  className="task-graph-card"
+                />
+                <circle cx={roundX + 16} cy={y + NODE_H / 2} r={4} fill={dotColor} />
+                <text
+                  x={roundX + 28}
+                  y={y + NODE_H / 2}
+                  dominantBaseline="central"
+                  className="task-graph-label"
+                >
+                  {truncateGraphLabel(round.label, 21)}
+                </text>
+                <rect
+                  x={badgeX}
+                  y={badgeY}
+                  width={badgeW}
+                  height={badgeH}
+                  rx={10}
+                  ry={10}
+                  className="task-graph-badge-bg"
+                />
+                <text
+                  x={badgeX + badgeW / 2}
+                  y={y + NODE_H / 2}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  className="task-graph-badge-text"
+                >
+                  {truncateGraphLabel(badgeText, 6)}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
 
       {effectiveTask && (
         <div className="task-flow-selected">

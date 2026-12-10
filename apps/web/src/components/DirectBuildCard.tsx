@@ -57,7 +57,7 @@ export function DirectBuildCard({
   const [diffData, setDiffData] = useState<CandidateDiffPreviewData | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
 
-  if (build.state === "discarded") {
+  if (build.state === "discarded" || (build.state === "ready" && build.changedFilesCount === 0)) {
     return null;
   }
 
@@ -70,7 +70,7 @@ export function DirectBuildCard({
         aria-live="polite"
       >
         <span className="pulse-dot" aria-hidden="true" />
-        <span className="direct-build-strip-text">Build · {build.roleName} 正在编写代码…</span>
+        <span className="direct-build-strip-text">Build · {build.roleName} 正在处理…</span>
       </div>
     );
   }
