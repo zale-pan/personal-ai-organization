@@ -14,6 +14,16 @@ import {
 } from "../../packages/graph/projection.ts";
 import { CollaborationStore, validateAllowedJsonBody } from "../../packages/collaboration/collaboration-store.ts";
 import { CollaborationError } from "../../packages/collaboration/contracts.ts";
+import {
+  applyDirectBuild,
+  discardDirectBuild,
+  effectiveRoleBackend,
+  isDirectBuildCandidate,
+  listDirectBuilds,
+  recoverInterruptedDirectBuilds,
+  selectDirectBuildRole,
+  startDirectBuild,
+} from "../../packages/collaboration/direct-build.ts";
 import { DevelopmentLoopController } from "../../packages/collaboration/development-loop.ts";
 import { draftRound, draftTask } from "../../packages/collaboration/drafts.ts";
 import { CollaborationOrchestrator } from "../../packages/collaboration/orchestrator.ts";
@@ -180,6 +190,7 @@ function getWorkspaceBinding(host: WorkspaceHost): WorkspaceBinding | null {
 export function configureHostBackends(host: WorkspaceHost): void {
   if (!host.store) return;
   new CollaborationStore(host.store).reconcileOnOpen();
+  recoverInterruptedDirectBuilds(host.store);
   try {
     ensureRuns(host);
     ensureQueue(host);
@@ -1145,7 +1156,7 @@ function deriveRolesWithProviderStatus(host: WorkspaceHost) {
 
 async function dispatchChatMentions(
   host: WorkspaceHost,
-  message: { id: string; audience?: string[]; mentions: string[]; requestId?: string | null },
+  message: { id: string; conversationId?: string; audience?: string[]; mentions: string[]; requestId?: string | null },
 ): Promise<Record<string, unknown>> {
   if (!host.store) {
     return { status: "blocked", code: "UNBOUND_WORKSPACE", reason: "bind a workspace first" };
@@ -1264,12 +1275,14 @@ async function dispatchChatMentions(
   );
   if (isModelApiTarget) {
     const readyCandidates = listWorkspaceCandidates(host.store).filter((c) => c.state === "ready" && !c.materialsCleaned);
-    const candidate = readyCandidates.at(-1);
+    let candidate: { taskId: string; roundId: string; candidateId: string } | undefined = readyCandidates.at(-1);
     if (!candidate) {
-      return {
-        status: "blocked",
-        code: "MISSING_CANDIDATE",
-        reason: "no ready candidate in workspace; create a task, round, and candidate before dispatching @mentions",
+      const discussionScope =
+        getActiveProjectDiscussionScope(host.store) ?? (await ensureProjectDiscussionScope(host.store));
+      candidate = {
+        taskId: discussionScope.taskId,
+        roundId: discussionScope.roundId,
+        candidateId: discussionScope.candidateId,
       };
     }
     for (const target of targets) {
@@ -1299,6 +1312,7 @@ async function dispatchChatMentions(
         roleId: target.roleId,
         candidateId: candidate.candidateId,
         sessionId: null,
+        conversationId: message.conversationId,
         prompt: promptBody,
         backend: target.backend,
         provider: target.provider,
@@ -1622,18 +1636,36 @@ function readSseStateSnapshot(host: WorkspaceHost): SseStateSnapshot | null {
       (SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), '') FROM collaboration_steps WHERE project_id = ?) AS steps
   `).get(pid, pid, pid, pid, pid, pid, pid, pid, pid, pid, pid, pid, pid, pid) as Record<string, unknown> | undefined;
   if (!row) return null;
+  const directBuildRow = store.hasTable("direct_builds")
+    ? (store.db
+        .prepare(
+          "SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), '') AS builds, " +
+            "COALESCE(SUM(CASE WHEN state = 'running' THEN 1 ELSE 0 END), 0) AS active_builds " +
+            "FROM direct_builds WHERE project_id = ?",
+        )
+        .get(pid) as { builds?: string; active_builds?: number } | undefined)
+    : undefined;
   const hasActiveWork =
     Number(row.active_jobs ?? 0) > 0 ||
     Number(row.active_runs ?? 0) > 0 ||
     Number(row.active_discs ?? 0) > 0 ||
     Number(row.active_plans ?? 0) > 0 ||
-    Number(row.active_dev ?? 0) > 0;
+    Number(row.active_dev ?? 0) > 0 ||
+    Number(directBuildRow?.active_builds ?? 0) > 0;
   const queueFingerprint = `${String(row.q_jobs ?? "")}|${String(row.approvals ?? "")}|${String(row.sessions ?? "")}`;
-  const stateFingerprint = `${queueFingerprint}|${String(row.runs ?? "")}|${String(row.msgs ?? "")}|${String(row.discs ?? "")}|${String(row.plans ?? "")}|${String(row.dev_rounds ?? "")}|${String(row.steps ?? "")}`;
+  const stateFingerprint = `${queueFingerprint}|${String(row.runs ?? "")}|${String(row.msgs ?? "")}|${String(row.discs ?? "")}|${String(row.plans ?? "")}|${String(row.dev_rounds ?? "")}|${String(row.steps ?? "")}|${String(directBuildRow?.builds ?? "")}`;
   return { hasActiveWork, queueFingerprint, stateFingerprint };
 }
 
 function hasActiveWorkForRole(store: WorkspaceStore, roleId: string): boolean {
+  if (store.hasTable("direct_builds")) {
+    const activeBuild = store.db
+      .prepare(
+        "SELECT 1 AS found FROM direct_builds WHERE project_id = ? AND role_id = ? AND state = 'running' LIMIT 1",
+      )
+      .get(store.projectId, roleId) as { found?: number } | undefined;
+    if (activeBuild?.found) return true;
+  }
   if (store.hasTable("run_queue_jobs") && store.hasTable("agent_requests")) {
     const activeJob = store.db
       .prepare(
@@ -1977,6 +2009,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         const conversations = host.store.listConversations();
         const activeConversationId = requestedConvId ?? conversations[0]?.id ?? DEFAULT_CONVERSATION_ID;
         const handoffs = host.store.listConversationHandoffs(activeConversationId);
+        const directBuilds = await listDirectBuilds(host.store, activeConversationId);
         const provider = new ProviderStore(host.store);
         const collabStore = new CollaborationStore(host.store);
         const codexStatus = deriveCodexStatus(host);
@@ -2023,6 +2056,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           conversations,
           activeConversationId,
           handoffs,
+          directBuilds,
           messages: host.store.listMessages(roleId, requestedConvId),
           tasks: host.store.listTasks(),
           candidates: listWorkspaceCandidates(host.store),
@@ -2093,7 +2127,13 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         } catch {
           throw new WorkspaceError("INVALID_INPUT", "malformed candidate id");
         }
-        json(response, 200, await buildCandidateDiffPreview(host.store, decodedId));
+        json(
+          response,
+          200,
+          await buildCandidateDiffPreview(host.store, decodedId, {
+            includeUnscopedCandidateFiles: isDirectBuildCandidate(host.store, decodedId),
+          }),
+        );
         return;
       }
       const candidateMatch = url.pathname.match(/^\/api\/candidates\/([^/]+)$/);
@@ -2436,6 +2476,22 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, 200, updated);
         return;
       }
+      const directBuildApplyMatch = url.pathname.match(/^\/api\/direct-builds\/([^/]+)\/apply$/);
+      if (directBuildApplyMatch) {
+        const buildId = decodePathParam(directBuildApplyMatch[1], "directBuildId");
+        const updated = await applyDirectBuild(host.store, buildId);
+        sseHub.emitStateChanged("direct_build_applied");
+        json(response, 200, updated);
+        return;
+      }
+      const directBuildDiscardMatch = url.pathname.match(/^\/api\/direct-builds\/([^/]+)\/discard$/);
+      if (directBuildDiscardMatch) {
+        const buildId = decodePathParam(directBuildDiscardMatch[1], "directBuildId");
+        const updated = await discardDirectBuild(host.store, buildId);
+        sseHub.emitStateChanged("direct_build_discarded");
+        json(response, 200, updated);
+        return;
+      }
       if (url.pathname === "/api/messages") {
         const attachments = attachmentBytes(data.attachments);
         const author = String(data.author ?? "");
@@ -2443,6 +2499,8 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           typeof data.roleId === "string" && data.roleId.trim().length > 0
             ? data.roleId.trim()
             : null;
+        const requestedMode = data.mode === "build" ? "build" : data.mode === "plan" ? "plan" : undefined;
+        const autoDispatch = data.autoDispatch === true;
         const message = postMessage(host.store, {
           roleId: rawRoleId,
           conversationId:
@@ -2456,8 +2514,139 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           requestId: typeof data.requestId === "string" ? data.requestId : undefined,
           attachments,
         });
-        if (author.trim().toLowerCase() === "user" && message.mentions.length > 0) {
+        const authorLower = author.trim().toLowerCase();
+        const isUserAuthor = authorLower === "user" || authorLower === "owner";
+        if (requestedMode === "build" && isUserAuthor) {
+          const allRoles = host.store.listRoles();
+          const role = selectDirectBuildRole(allRoles, message.mentions);
+          if (!role) {
+            json(response, 201, {
+              ...message,
+              dispatch: {
+                status: "blocked",
+                mode: "direct_build",
+                code: "NO_CONFIGURED_ROLE",
+                reason: "当前没有可用的 AI 成员，请先在设置中为至少一个成员配置执行后端",
+              },
+            });
+            return;
+          }
+          const effBackend = effectiveRoleBackend(role);
+          await ensureBackendsReadyForIds(host, [effBackend]);
+          await ensureCodexCapabilitiesDiscovered(host);
+          await ensureAgyCapabilitiesDiscovered(host);
+          const capabilities = hostCapabilities(host);
+          const cfgCheck = isRoleBackendConfigValid(role, capabilities);
+          if (!cfgCheck.valid) {
+            json(response, 201, {
+              ...message,
+              dispatch: {
+                status: "blocked",
+                mode: "direct_build",
+                code: "INVALID_ROLE_CONFIG",
+                reason: `role '${role.id}' has invalid backend config: ${cfgCheck.reason ?? "invalid"}`,
+              },
+            });
+            return;
+          }
+          if (effBackend === CODEX_BACKEND_ID && !deriveCodexStatus(host).executableConfigured) {
+            json(response, 201, {
+              ...message,
+              dispatch: {
+                status: "blocked",
+                mode: "direct_build",
+                code: "BACKEND_UNAVAILABLE",
+                reason: `codex-app-server executable is not configured for role '${role.id}'`,
+              },
+            });
+            return;
+          }
+          if (effBackend === DSH_BACKEND_ID && !ensureDsh(host).getStatus().available) {
+            json(response, 201, {
+              ...message,
+              dispatch: {
+                status: "blocked",
+                mode: "direct_build",
+                code: "BACKEND_UNAVAILABLE",
+                reason: `deepseek-harness is unavailable for role '${role.id}'`,
+              },
+            });
+            return;
+          }
+          if (effBackend === AGY_BACKEND_ID && !deriveAgyStatus(host).available) {
+            json(response, 201, {
+              ...message,
+              dispatch: {
+                status: "blocked",
+                mode: "direct_build",
+                code: "BACKEND_UNAVAILABLE",
+                reason: deriveAgyStatus(host).reason ?? `agy is unavailable for role '${role.id}'`,
+              },
+            });
+            return;
+          }
+          if (effBackend === OPENAI_API_BACKEND_ID || effBackend === DEEPSEEK_API_BACKEND_ID) {
+            const cfg = effBackend === OPENAI_API_BACKEND_ID ? host.openAiApiConfig : host.deepSeekApiConfig;
+            if (!resolveModelApiKey(effBackend, cfg ?? undefined)) {
+              json(response, 201, {
+                ...message,
+                dispatch: {
+                  status: "blocked",
+                  mode: "direct_build",
+                  code: "BACKEND_UNAVAILABLE",
+                  reason: `missing API key credential for ${effBackend} (role '${role.id}'); 0 outbound requests sent`,
+                },
+              });
+              return;
+            }
+          }
+          const build = await startDirectBuild({
+            store: host.store,
+            queue: ensureQueue(host),
+            codexBackend: ensureCodex(host),
+            capabilities,
+            message,
+            role,
+            onStateChanged: (reason) => sseHub.emitStateChanged(reason),
+          });
+          json(response, 201, {
+            ...message,
+            dispatch: {
+              status: "dispatched",
+              mode: "direct_build",
+              directBuildId: build.id,
+              roleId: role.id,
+              candidateId: build.candidateId,
+            },
+          });
+          return;
+        }
+        if (authorLower === "user" && message.mentions.length > 0) {
           const dispatch = await dispatchChatMentions(host, message);
+          json(response, 201, { ...message, dispatch });
+          return;
+        }
+        if (autoDispatch && isUserAuthor && message.mentions.length === 0) {
+          const allRoles = host.store.listRoles();
+          const defaultRole =
+            allRoles.find((r) => r.kind === "discussion" && effectiveRoleBackend(r) !== "none") ??
+            allRoles.find((r) => effectiveRoleBackend(r) !== "none") ??
+            null;
+          if (!defaultRole) {
+            json(response, 201, {
+              ...message,
+              dispatch: {
+                status: "blocked",
+                code: "NO_CONFIGURED_ROLE",
+                reason: "当前没有已配置的 AI 成员，请先在设置中配置成员后端",
+              },
+            });
+            return;
+          }
+          const dispatch = await dispatchChatMentions(host, {
+            ...message,
+            mentions: [defaultRole.id],
+          });
           json(response, 201, { ...message, dispatch });
           return;
         }

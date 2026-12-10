@@ -878,6 +878,7 @@ export function App() {
   const send = async (message: ComposerMessage, requestId: string) => {
     setSending(true);
     try {
+      const sendMode: WorkMode = state?.workspaceMode === "restored-read-only" ? "plan" : workMode;
       const result = await post("/api/messages", {
         roleId: message.roleId ?? null,
         author: "user",
@@ -885,18 +886,46 @@ export function App() {
         mentions: message.mentions,
         requestId,
         attachments: message.attachments,
+        mode: sendMode,
+        autoDispatch: true,
         ...(activeConversationIdRef.current ? { conversationId: activeConversationIdRef.current } : {}),
-      }) as { dispatch?: { status?: string; reason?: string } };
+      }) as { dispatch?: { status?: string; mode?: string; reason?: string } };
       await load();
       return { saved: true, notice: result.dispatch?.status === "dispatched"
-        ? "已发送，等待成员回复"
+        ? (result.dispatch.mode === "direct_build" ? "已启动 Build 执行，正在编写代码" : "已发送，等待成员回复")
         : result.dispatch?.status === "blocked"
           ? `消息已保存，暂未投递：${result.dispatch.reason ?? "请检查成员连接与协作配置"}`
-          : message.mentions.length ? "消息已保存，投递状态尚未确认" : "已保存 · @ 成员可邀请回复" };
+          : message.mentions.length ? "消息已保存，投递状态尚未确认" : "已保存" };
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "发送失败");
       return false;
     } finally { setSending(false); }
+  };
+
+  const applyDirectBuildAction = async (build: { id: string }) => {
+    setCollabBusy(true);
+    setError("");
+    try {
+      await post(`/api/direct-builds/${encodeURIComponent(build.id)}/apply`, {});
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "应用改动失败");
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+
+  const discardDirectBuildAction = async (build: { id: string }) => {
+    setCollabBusy(true);
+    setError("");
+    try {
+      await post(`/api/direct-builds/${encodeURIComponent(build.id)}/discard`, {});
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "放弃改动失败");
+    } finally {
+      setCollabBusy(false);
+    }
   };
 
   const addRole = async (name: string, kind: string, agentConfig: string, model?: string, effort?: string) => {
@@ -2320,7 +2349,9 @@ export function App() {
   const viewerDisplayName =
     viewer === "owner" ? "群主" : viewerRole?.name ?? `未知成员#${viewer.slice(0, 6)}`;
   const hasBanner = Boolean(isRestoredReadOnly || error || desktopCorruptWarning || viewer !== "owner");
-  const hasActiveWork = hasActiveQueueJob || hasActiveCollaboration;
+  const directBuilds = state.directBuilds ?? [];
+  const hasActiveDirectBuild = directBuilds.some((b) => b.state === "running");
+  const hasActiveWork = hasActiveQueueJob || hasActiveCollaboration || hasActiveDirectBuild;
   const sseTone = sseConnected ? "live" : hasActiveWork ? "reconnecting" : "idle";
   const sseTooltip = sseConnected ? "实时连接已就绪" : "正在重连…";
   const activeBuildRoundStatus = activeBuildRound
@@ -2340,6 +2371,7 @@ export function App() {
   const isHostBusy = Boolean(
     hasActiveQueueJob ||
       hasActiveCollaboration ||
+      hasActiveDirectBuild ||
       (state.runs ?? []).some((r) => r.state === "created" || r.state === "running"),
   );
 
@@ -2688,6 +2720,7 @@ export function App() {
               discussions={discussions}
               plans={latestPlans}
               developmentRounds={developmentRounds}
+              directBuilds={directBuilds}
               queueJobs={state.queue}
               roles={state.roles ?? []}
               messageBindings={state.graph?.messageBindings}
@@ -2716,6 +2749,8 @@ export function App() {
               onApplyRound={applyDevelopmentRoundAction}
               onCloseRound={closeDevelopmentRoundAction}
               onRecoverRoundClosure={recoverDevelopmentRoundClosureAction}
+              onApplyDirectBuild={applyDirectBuildAction}
+              onDiscardDirectBuild={discardDirectBuildAction}
               onFetchCandidateDiff={fetchCandidateDiff}
             />
 

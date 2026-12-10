@@ -2213,3 +2213,145 @@ pre {
   white-space: nowrap;
   font-size: 12px;
 }
+
+/* Direct Build cards & strips */
+.direct-build-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin: 6px 0;
+  border-radius: 10px;
+  font-size: 13px;
+  border: 1px solid var(--line-soft);
+  background: var(--bg-surface-subtle);
+  color: var(--ink-secondary);
+}
+.direct-build-applied {
+  border-color: color-mix(in srgb, #16a34a 35%, var(--line-soft));
+  background: color-mix(in srgb, #16a34a 8%, var(--bg-surface));
+  color: #15803d;
+  font-weight: 500;
+}
+.direct-build-card {
+  margin: 8px 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line-soft);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.direct-build-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.direct-build-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.direct-build-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.direct-build-badge {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--line-soft);
+  color: var(--ink-secondary);
+}
+.direct-build-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.direct-build-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.direct-build-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.direct-build-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--bg-surface-subtle);
+  font-size: 12.5px;
+}
+.direct-build-file-status {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.direct-build-file-status.status-added {
+  background: color-mix(in srgb, #16a34a 14%, transparent);
+  color: #15803d;
+}
+.direct-build-file-status.status-modified {
+  background: color-mix(in srgb, #2563eb 12%, transparent);
+  color: #1d4ed8;
+}
+.direct-build-file-status.status-deleted {
+  background: color-mix(in srgb, #dc2626 12%, transparent);
+  color: #b91c1c;
+}
+.direct-build-file-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-primary);
+}
+.direct-build-file-stats {
+  flex-shrink: 0;
+  font-size: 12px;
+}
+.diff-stat-add {
+  color: #15803d;
+}
+.diff-stat-del {
+  color: #b91c1c;
+}
+.direct-build-diff-panel {
+  border-top: 1px solid var(--line-soft);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.direct-build-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 420px;
+  overflow-y: auto;
+}
+.direct-build-diff-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 4px;
+  color: var(--ink-secondary);
+}

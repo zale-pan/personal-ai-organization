@@ -1138,6 +1138,8 @@ export function createDshQueueBackend(workspace: WorkspaceStore, dshBackend: Dsh
             author,
             body: res.finalResponse,
             audience: request.visibility,
+            conversationId: request.conversationId ?? undefined,
+            agentRequestId: request.id,
             sessionId: activeSession.id,
             turnId: res.turnId ?? res.messageId ?? `turn-${randomUUID()}`,
             itemId: res.messageId ?? `msg-${randomUUID()}`,

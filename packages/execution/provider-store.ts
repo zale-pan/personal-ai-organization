@@ -39,6 +39,7 @@ export interface CreateAgentRequestInput {
   roleId: string;
   candidateId: string;
   sessionId: string | null;
+  conversationId?: string | null;
   prompt: string;
   backend?: string;
   provider?: string | null;
@@ -61,6 +62,7 @@ export interface AgentRequestRecord {
   roleId: string;
   candidateId: string;
   sessionId: string | null;
+  conversationId: string | null;
   purpose: AgentPurpose;
   contextSnapshotId: string | null;
   contextDeliveryId: string | null;
@@ -313,6 +315,7 @@ export class ProviderStore {
       roleId: String(row.role_id),
       candidateId: String(row.candidate_id),
       sessionId: row.session_id === null ? null : String(row.session_id),
+      conversationId: row.conversation_id == null ? null : String(row.conversation_id),
       purpose: rawPurpose === "planning" ? "planning" : "execute",
       contextSnapshotId: row.context_snapshot_id == null ? null : String(row.context_snapshot_id),
       contextDeliveryId: row.context_delivery_id == null ? null : String(row.context_delivery_id),
@@ -543,13 +546,17 @@ export class ProviderStore {
 
         const id = randomUUID();
         const createdAt = now();
+        const conversationId =
+          typeof input.conversationId === "string" && input.conversationId.trim().length > 0
+            ? input.conversationId.trim()
+            : null;
         this.workspace.db
           .prepare(
             "INSERT INTO agent_requests (" +
-              "id, project_id, request_id, task_id, round_id, role_id, candidate_id, session_id, purpose, context_snapshot_id, context_delivery_id, visibility_json, " +
+              "id, project_id, request_id, task_id, round_id, role_id, candidate_id, session_id, conversation_id, purpose, context_snapshot_id, context_delivery_id, visibility_json, " +
               "prompt, backend, provider, model, effort, member_config_version, member_config_fingerprint, " +
               "effective_policy, candidate_baseline_hash, input_version, schema_version, input_hash, created_at" +
-              ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           )
           .run(
             id,
@@ -560,6 +567,7 @@ export class ProviderStore {
             roleId,
             candidateId,
             input.sessionId,
+            conversationId,
             purpose,
             contextSnapshotId,
             contextDeliveryId,
@@ -1121,11 +1129,88 @@ export class ProviderStore {
     return row ? this.rowToAttempt(row) : null;
   }
 
+  private resolveConversationIdForAssistantMessage(input: {
+    conversationId?: string | null;
+    agentRequestId?: string | null;
+    sessionId: string;
+    attempt: number;
+  }): string | undefined {
+    if (typeof input.conversationId === "string" && input.conversationId.trim().length > 0) {
+      return input.conversationId.trim();
+    }
+    let agentRequestId =
+      typeof input.agentRequestId === "string" && input.agentRequestId.trim().length > 0
+        ? input.agentRequestId.trim()
+        : null;
+    let jobId: string | null = null;
+    if (!agentRequestId && this.workspace.hasTable("agent_attempts")) {
+      const attemptRow =
+        (this.workspace.db
+          .prepare(
+            "SELECT agent_request_id, job_id FROM agent_attempts " +
+              "WHERE project_id = ? AND session_id = ? AND attempt = ? ORDER BY created_at DESC LIMIT 1",
+          )
+          .get(this.workspace.projectId, input.sessionId, input.attempt) as
+          | { agent_request_id?: string | null; job_id?: string | null }
+          | undefined) ??
+        (this.workspace.db
+          .prepare(
+            "SELECT agent_request_id, job_id FROM agent_attempts " +
+              "WHERE project_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1",
+          )
+          .get(this.workspace.projectId, input.sessionId) as
+          | { agent_request_id?: string | null; job_id?: string | null }
+          | undefined);
+      if (attemptRow?.agent_request_id) {
+        agentRequestId = String(attemptRow.agent_request_id);
+      }
+      if (attemptRow?.job_id) {
+        jobId = String(attemptRow.job_id);
+      }
+    }
+    if (agentRequestId && this.workspace.hasTable("agent_requests")) {
+      const reqRow = this.workspace.db
+        .prepare("SELECT conversation_id FROM agent_requests WHERE id = ? AND project_id = ?")
+        .get(agentRequestId, this.workspace.projectId) as { conversation_id?: string | null } | undefined;
+      if (typeof reqRow?.conversation_id === "string" && reqRow.conversation_id.trim().length > 0) {
+        return reqRow.conversation_id.trim();
+      }
+      if (
+        this.workspace.hasTable("collaboration_steps") &&
+        this.workspace.hasTable("collaboration_discussions")
+      ) {
+        const discRow = this.workspace.db
+          .prepare(
+            "SELECT m.conversation_id AS conv_id " +
+              "FROM collaboration_steps s " +
+              "JOIN collaboration_discussions d ON d.id = s.discussion_id " +
+              "JOIN messages m ON m.id = d.trigger_message_id " +
+              "WHERE s.agent_request_id = ? AND s.project_id = ? LIMIT 1",
+          )
+          .get(agentRequestId, this.workspace.projectId) as { conv_id?: string | null } | undefined;
+        if (typeof discRow?.conv_id === "string" && discRow.conv_id.trim().length > 0) {
+          return discRow.conv_id.trim();
+        }
+      }
+    }
+    if (jobId && this.workspace.hasTable("direct_builds")) {
+      const dbRow = this.workspace.db
+        .prepare("SELECT conversation_id FROM direct_builds WHERE job_id = ? AND project_id = ? LIMIT 1")
+        .get(jobId, this.workspace.projectId) as { conversation_id?: string | null } | undefined;
+      if (typeof dbRow?.conversation_id === "string" && dbRow.conversation_id.trim().length > 0) {
+        return dbRow.conversation_id.trim();
+      }
+    }
+    return undefined;
+  }
+
   persistTurnAssistantMessage(input: {
     roleId: string;
     author: string;
     body: string;
     audience?: string[];
+    conversationId?: string | null;
+    agentRequestId?: string | null;
     sessionId: string;
     turnId: string;
     itemId: string;
@@ -1133,8 +1218,10 @@ export class ProviderStore {
   }): Message {
     this.workspace.assertWritable("ProviderStore.persistTurnAssistantMessage");
     const requestId = `codex-msg:${this.workspace.projectId}:${input.sessionId}:${input.attempt}:${input.turnId}:${input.itemId}`;
+    const resolvedConversationId = this.resolveConversationIdForAssistantMessage(input);
     return this.workspace.sendMessage({
       roleId: input.roleId,
+      ...(resolvedConversationId ? { conversationId: resolvedConversationId } : {}),
       author: input.author,
       body: input.body,
       audience: input.audience ?? [],
