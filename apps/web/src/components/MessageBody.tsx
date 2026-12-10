@@ -3,12 +3,18 @@ import { CheckIcon, CopyIcon } from "./Icons.tsx";
 
 // Render text only: model HTML and URLs never become executable markup.
 function inline(text: string): ReactNode[] {
-  return text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g).map((part, index) =>
-    part.startsWith("**") && part.endsWith("**")
-      ? <strong key={index}>{part.slice(2, -2)}</strong>
-      : part.startsWith("`") && part.endsWith("`")
-        ? <code key={index}>{part.slice(1, -1)}</code>
-        : <Fragment key={index}>{part}</Fragment>);
+  return text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*(?!\s)[^*\n]+?(?<!\s)\*)/g).map((part, index) => {
+    if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+      return <code key={index}>{part.slice(1, -1)}</code>;
+    }
+    if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
+      return <strong key={index}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("*") && part.endsWith("*") && part.length >= 3) {
+      return <em key={index}>{part.slice(1, -1)}</em>;
+    }
+    return <Fragment key={index}>{part}</Fragment>;
+  });
 }
 
 const cells = (line: string) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(cell => cell.trim());
@@ -157,9 +163,28 @@ export function MessageBody({ body }: { body: string }) {
       index += 2;
       while (index < lines.length && lines[index].trim() && lines[index].includes("|")) rows.push(cells(lines[index++]));
       blocks.push(<div className="message-table-wrap" key={start}><table><thead><tr>{headers.map((cell,i) => <th key={i} scope="col">{inline(cell)}</th>)}</tr></thead><tbody>{rows.map((row,i) => <tr key={i}>{headers.map((_,j) => <td key={j}>{inline(row[j] ?? "")}</td>)}</tr>)}</tbody></table></div>);
-    } else if (/^#{1,6}\s/.test(line)) {
-      blocks.push(<h3 key={start}>{inline(line.replace(/^#{1,6}\s+/, ""))}</h3>);
+    } else if (/^(#{1,6})\s/.test(line)) {
+      const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
+      const level = headingMatch ? headingMatch[1].length : 3;
+      const content = inline(headingMatch ? headingMatch[2] : line.replace(/^#{1,6}\s+/, ""));
+      if (level === 1) blocks.push(<h1 key={start}>{content}</h1>);
+      else if (level === 2) blocks.push(<h2 key={start}>{content}</h2>);
+      else if (level === 3) blocks.push(<h3 key={start}>{content}</h3>);
+      else blocks.push(<h4 key={start}>{content}</h4>);
       index++;
+    } else if (/^\s*(?:-{3,}|\*{3,})\s*$/.test(line)) {
+      blocks.push(<hr key={start} />);
+      index++;
+    } else if (/^\s*>\s?/.test(line)) {
+      const quoteLines: string[] = [];
+      while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
+        quoteLines.push(lines[index++].replace(/^\s*>\s?/, ""));
+      }
+      blocks.push(
+        <blockquote key={start}>
+          <p>{inline(quoteLines.join("\n"))}</p>
+        </blockquote>,
+      );
     } else if (/^\s*[-*+]\s/.test(line) || /^\s*\d+[.)]\s/.test(line)) {
       const ordered = /^\s*\d+[.)]\s/.test(line);
       const pattern = ordered ? /^\s*\d+[.)]\s+/ : /^\s*[-*+]\s+/;
@@ -171,7 +196,7 @@ export function MessageBody({ body }: { body: string }) {
     } else {
       const paragraph = [line]; index++;
       while (index < lines.length && lines[index].trim() &&
-        !/^(\s*```|#{1,6}\s|\s*[-*+]\s|\s*\d+[.)]\s)/.test(lines[index]) &&
+        !/^(\s*```|#{1,6}\s|\s*(?:-{3,}|\*{3,})\s*$|\s*>\s?|\s*[-*+]\s|\s*\d+[.)]\s)/.test(lines[index]) &&
         !(lines[index].includes("|") && index + 1 < lines.length && tableDivider(lines[index+1]))) paragraph.push(lines[index++]);
       blocks.push(<p key={start}>{inline(paragraph.join("\n"))}</p>);
     }

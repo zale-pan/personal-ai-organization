@@ -2709,16 +2709,6 @@ export function App() {
             </button>
           </div>
           <div className="float-top-right">
-            {isBound && isRestoredReadOnly && (
-              <span className="pill-status-tag warn" aria-label="恢复副本只读标识">
-                恢复副本 · 只读
-              </span>
-            )}
-            {isBound && viewer !== "owner" && (
-              <span className="pill-status-tag info" aria-label="当前视角标识">
-                视角：{viewerDisplayName}
-              </span>
-            )}
             {isBound && !isRestoredReadOnly && (state.messages?.length ?? 0) > 0 && (
               <button
                 type="button"
@@ -2787,7 +2777,7 @@ export function App() {
             )}
             {isBound && viewer !== "owner" && (
               <div className="float-notice" role="status">
-                <span>当前为角色视角（{state.roles?.find((r) => r.id === viewer)?.name ?? viewer}），仅群主可批准方案或执行回写。</span>
+                <span>当前为角色视角（{viewerDisplayName}），仅群主可批准方案或执行回写。</span>
                 <button type="button" className="btn btn-soft" onClick={() => changeViewer("owner")}>返回我的视角</button>
               </div>
             )}
@@ -2822,6 +2812,35 @@ export function App() {
                   <FolderIcon size={15} />
                   <span>{bindingBusy ? "正在打开…" : "打开项目目录"}</span>
                 </button>
+                {validRecentProjects.length > 0 && (
+                  <div className="unbound-recent" aria-label="最近项目">
+                    <span className="unbound-recent-label">最近打开</span>
+                    <div className="unbound-recent-grid">
+                      {validRecentProjects.slice(0, 4).map((item) => {
+                        const displayName =
+                          item.name?.trim() ||
+                          item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ||
+                          item.path;
+                        return (
+                          <button
+                            key={item.path}
+                            type="button"
+                            className="unbound-recent-card"
+                            disabled={bindingBusy}
+                            title={item.path}
+                            onClick={() => void bind(item.path, item.name).catch(() => undefined)}
+                          >
+                            <FolderIcon size={15} className="unbound-recent-icon" />
+                            <span className="unbound-recent-text">
+                              <span className="unbound-recent-name">{displayName}</span>
+                              <span className="unbound-recent-path mono">{item.path}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 {!desktopMode && (
                   <div className="unbound-browser-bar">
                     <input
