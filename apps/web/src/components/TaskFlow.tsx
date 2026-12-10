@@ -774,7 +774,7 @@ export function TaskFlow({
                                 </p>
                                 <button
                                   type="button"
-                                  className="secondary-btn"
+                                  className="btn btn-soft btn-xs secondary-btn"
                                   onClick={() => void loadSummary(round.id)}
                                 >
                                   查看原始摘要（v{detail.summaryRef.version}）

@@ -3,7 +3,7 @@ import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.ts
 import { BuildIcon, FolderIcon, MenuIcon, MoonIcon, SettingsIcon, SunIcon, TasksIcon, UsersIcon } from "./components/Icons.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
-import { ChatTimeline, type TimelineMessage } from "./components/ChatTimeline.tsx";
+import { ChatTimeline, type PendingTimelineMessage, type TimelineMessage } from "./components/ChatTimeline.tsx";
 import { ProjectNavigation } from "./components/ProjectNavigation.tsx";
 import { type PlanSummary } from "./components/PlanCard.tsx";
 import {
@@ -64,6 +64,11 @@ import {
 export type { ContextDeliveryProjectionItem } from "./types.ts";
 
 export type WorkMode = "plan" | "build";
+
+interface PendingMessage extends PendingTimelineMessage {
+  payload: ComposerMessage;
+  requestId: string;
+}
 
 const tokenKey = "pa_token";
 const locatorKey = "pa_backup_restore_locator";
@@ -181,7 +186,9 @@ export function App() {
   const [viewer, setViewer] = useState("owner");
   const [projectPath, setProjectPath] = useState("");
   const [projectName, setProjectName] = useState("我的个人项目");
-  const [sending, setSending] = useState(false);
+  const [pendingMessages, setPendingMessages] = useState<PendingMessage[]>([]);
+  const [conversationSwitching, setConversationSwitching] = useState(false);
+  const [busyDirectBuildId, setBusyDirectBuildId] = useState<string | null>(null);
   const [selectedRun, setSelectedRun] = useState("");
   const [runLogs, setRunLogs] = useState("");
   const [roundTask, setRoundTask] = useState("");
@@ -292,6 +299,9 @@ export function App() {
         setCodexBusy(false);
         setCollabStatusMessage("");
         setCollabBusy(false);
+        setBusyDirectBuildId(null);
+        setPendingMessages([]);
+        setConversationSwitching(false);
         setContextDeliveries({ available: true, items: [] });
         setMemberRuntime(null);
         setHandoffDraft(null);
@@ -876,7 +886,21 @@ export function App() {
   };
 
   const send = async (message: ComposerMessage, requestId: string) => {
-    setSending(true);
+    const targetConversationId =
+      activeConversationIdRef.current ?? state?.activeConversationId ?? state?.conversations?.[0]?.id ?? "default";
+    const tempId = makeOpId("pending");
+    const createdAt = new Date().toISOString();
+    const pendingItem: PendingMessage = {
+      tempId,
+      conversationId: targetConversationId,
+      body: message.body,
+      createdAt,
+      status: "sending",
+      attachments: message.attachments.map(({ name, mime }) => ({ name, mime })),
+      payload: message,
+      requestId,
+    };
+    setPendingMessages((prev) => [...prev, pendingItem]);
     try {
       const sendMode: WorkMode = state?.workspaceMode === "restored-read-only" ? "plan" : workMode;
       const result = await post("/api/messages", {
@@ -888,22 +912,70 @@ export function App() {
         attachments: message.attachments,
         mode: sendMode,
         autoDispatch: true,
-        ...(activeConversationIdRef.current ? { conversationId: activeConversationIdRef.current } : {}),
+        ...(targetConversationId && targetConversationId !== "default"
+          ? { conversationId: targetConversationId }
+          : activeConversationIdRef.current
+            ? { conversationId: activeConversationIdRef.current }
+            : {}),
       }) as { dispatch?: { status?: string; mode?: string; reason?: string } };
       await load();
-      return { saved: true, notice: result.dispatch?.status === "dispatched"
-        ? (result.dispatch.mode === "direct_build" ? "已发送，等待回复" : "已发送，等待成员回复")
-        : result.dispatch?.status === "blocked"
-          ? `消息已保存，暂未投递：${result.dispatch.reason ?? "请检查成员连接与协作配置"}`
-          : message.mentions.length ? "消息已保存，投递状态尚未确认" : "已保存" };
+      setPendingMessages((prev) => prev.filter((item) => item.tempId !== tempId));
+      return {
+        saved: true,
+        notice:
+          result.dispatch?.status === "blocked"
+            ? `消息已保存，暂未投递：${result.dispatch.reason ?? "请检查成员连接与协作配置"}`
+            : "",
+      };
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "发送失败");
+      const errMsg = reason instanceof Error ? reason.message : "发送失败";
+      setPendingMessages((prev) =>
+        prev.map((item) => (item.tempId === tempId ? { ...item, status: "failed", error: errMsg } : item)),
+      );
       return false;
-    } finally { setSending(false); }
+    }
+  };
+
+  const retryPendingMessage = (tempId: string) => {
+    const target = pendingMessages.find((item) => item.tempId === tempId);
+    if (!target || target.status === "sending") return;
+    setPendingMessages((prev) =>
+      prev.map((item) => (item.tempId === tempId ? { ...item, status: "sending", error: undefined } : item)),
+    );
+    const sendMode: WorkMode = state?.workspaceMode === "restored-read-only" ? "plan" : workMode;
+    void post("/api/messages", {
+      roleId: target.payload.roleId ?? null,
+      author: "user",
+      body: target.payload.body,
+      mentions: target.payload.mentions,
+      requestId: target.requestId,
+      attachments: target.payload.attachments,
+      mode: sendMode,
+      autoDispatch: true,
+      ...(target.conversationId && target.conversationId !== "default"
+        ? { conversationId: target.conversationId }
+        : activeConversationIdRef.current
+          ? { conversationId: activeConversationIdRef.current }
+          : {}),
+    })
+      .then(async () => {
+        await load();
+        setPendingMessages((prev) => prev.filter((item) => item.tempId !== tempId));
+      })
+      .catch((reason) => {
+        const errMsg = reason instanceof Error ? reason.message : "发送失败";
+        setPendingMessages((prev) =>
+          prev.map((item) => (item.tempId === tempId ? { ...item, status: "failed", error: errMsg } : item)),
+        );
+      });
+  };
+
+  const dismissPendingMessage = (tempId: string) => {
+    setPendingMessages((prev) => prev.filter((item) => item.tempId !== tempId));
   };
 
   const applyDirectBuildAction = async (build: { id: string }) => {
-    setCollabBusy(true);
+    setBusyDirectBuildId(build.id);
     setError("");
     try {
       await post(`/api/direct-builds/${encodeURIComponent(build.id)}/apply`, {});
@@ -911,12 +983,12 @@ export function App() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "应用改动失败");
     } finally {
-      setCollabBusy(false);
+      setBusyDirectBuildId((current) => (current === build.id ? null : current));
     }
   };
 
   const discardDirectBuildAction = async (build: { id: string }) => {
-    setCollabBusy(true);
+    setBusyDirectBuildId(build.id);
     setError("");
     try {
       await post(`/api/direct-builds/${encodeURIComponent(build.id)}/discard`, {});
@@ -924,7 +996,7 @@ export function App() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "放弃改动失败");
     } finally {
-      setCollabBusy(false);
+      setBusyDirectBuildId((current) => (current === build.id ? null : current));
     }
   };
 
@@ -2278,13 +2350,19 @@ export function App() {
   };
 
   const selectConversationAction = (conversationId: string) => {
+    if (conversationId === activeConversationIdRef.current) return;
     activeConversationIdRef.current = conversationId;
     setActiveConversationId(conversationId);
     const target = conversations.find((c) => c.id === conversationId);
     if (target) {
       syncLocalWorkMode(target.mode);
     }
-    void load(tokenRef.current, viewerRef.current, conversationId);
+    setConversationSwitching(true);
+    void load(tokenRef.current, viewerRef.current, conversationId).finally(() => {
+      if (activeConversationIdRef.current === conversationId) {
+        setConversationSwitching(false);
+      }
+    });
   };
 
   const createConversationAction = async () => {
@@ -2293,7 +2371,14 @@ export function App() {
     activeConversationIdRef.current = conv.id;
     setActiveConversationId(conv.id);
     syncLocalWorkMode(conv.mode);
-    await load(tokenRef.current, viewerRef.current, conv.id);
+    setConversationSwitching(true);
+    try {
+      await load(tokenRef.current, viewerRef.current, conv.id);
+    } finally {
+      if (activeConversationIdRef.current === conv.id) {
+        setConversationSwitching(false);
+      }
+    }
   };
 
   const renameConversationAction = async (id: string, title: string) => {
@@ -2307,15 +2392,23 @@ export function App() {
       activeConversationIdRef.current === id || !activeConversationIdRef.current
         ? res.fallbackConversationId
         : activeConversationIdRef.current;
-    if (nextId !== activeConversationIdRef.current) {
+    const switched = nextId !== activeConversationIdRef.current;
+    if (switched) {
       activeConversationIdRef.current = nextId;
       setActiveConversationId(nextId);
       const fallback = conversations.find((c) => c.id === nextId);
       if (fallback) {
         syncLocalWorkMode(fallback.mode);
       }
+      setConversationSwitching(true);
     }
-    await load(tokenRef.current, viewerRef.current, nextId);
+    try {
+      await load(tokenRef.current, viewerRef.current, nextId);
+    } finally {
+      if (switched && activeConversationIdRef.current === nextId) {
+        setConversationSwitching(false);
+      }
+    }
   };
 
   const submitHandoffAction = async (payload: HandoffSubmitPayload) => {
@@ -2325,7 +2418,14 @@ export function App() {
     activeConversationIdRef.current = target.id;
     setActiveConversationId(target.id);
     syncLocalWorkMode(target.mode);
-    await load(tokenRef.current, viewerRef.current, target.id);
+    setConversationSwitching(true);
+    try {
+      await load(tokenRef.current, viewerRef.current, target.id);
+    } finally {
+      if (activeConversationIdRef.current === target.id) {
+        setConversationSwitching(false);
+      }
+    }
   };
   const latestPlanById = new Map<string, PlanSummary>();
   for (const plan of state.collaboration?.plans ?? []) {
@@ -2692,7 +2792,20 @@ export function App() {
               </div>
             )}
             {desktopCorruptWarning && <p role="alert" className="error">{desktopCorruptWarning}</p>}
-            {error && <p role="alert" className="error">{error}</p>}
+            {error && (
+              <div role="alert" className="error error-dismissible">
+                <span className="error-text">{error}</span>
+                <button
+                  type="button"
+                  className="error-close-btn"
+                  aria-label="关闭错误提示"
+                  title="关闭"
+                  onClick={() => setError("")}
+                >
+                  ×
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -2743,7 +2856,12 @@ export function App() {
           <>
             <ChatTimeline
               workspaceName={state.workspace?.name ?? "当前工作区"}
+              conversationId={currentConversationId}
+              conversationSwitching={conversationSwitching}
               messages={state.messages ?? []}
+              pendingMessages={pendingMessages.filter(
+                (item) => item.conversationId === (currentConversationId ?? "default"),
+              )}
               discussions={discussions}
               plans={latestPlans}
               developmentRounds={developmentRounds}
@@ -2754,6 +2872,7 @@ export function App() {
               viewer={viewer}
               readOnly={isRestoredReadOnly}
               busy={collabBusy}
+              busyDirectBuildId={busyDirectBuildId}
               hasBanner={hasBanner}
               hasActiveWork={showTimelineActivity}
               activityLabel={showTimelineActivity ? activityStatusText : ""}
@@ -2762,6 +2881,8 @@ export function App() {
               onOpenMembersSettings={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
               onDraftPlan={message => { chatPlanTaskRef.current = null; setDraftMessage(message); }}
               onHandoffMessage={message => setHandoffDraft({ content: message.body, sourceMessageIds: [message.id] })}
+              onRetryPendingMessage={retryPendingMessage}
+              onDismissPendingMessage={dismissPendingMessage}
               onDownloadAttachment={download}
               onOpenTaskFlow={(opener, binding) => openSettingsFrom(opener, binding)}
               onStartDiscussion={startDiscussionAction}
@@ -2808,7 +2929,6 @@ export function App() {
           overlayOpen={navOpen || settings || Boolean(draftMessage) || Boolean(handoffDraft)}
           viewer={isBound ? viewer : "owner"}
           roles={isBound ? (state.roles ?? []) : []}
-          sending={sending}
           readOnly={isRestoredReadOnly}
           unbound={!isBound}
           onUnboundSend={desktopMode ? handleOpenProjectFolder : undefined}

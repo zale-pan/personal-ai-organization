@@ -45,8 +45,19 @@ export interface TimelineMessage {
   source?: { sessionId?: string; turnId?: string; itemId?: string; attempt?: number } | null;
 }
 
+export interface PendingTimelineMessage {
+  tempId: string;
+  conversationId: string;
+  body: string;
+  createdAt: string;
+  status: "sending" | "failed";
+  error?: string;
+  attachments?: Array<{ name: string; mime: string }>;
+}
+
 type TimelineEntry =
   | { kind: "message"; id: string; sortKey: string; order: number; data: TimelineMessage }
+  | { kind: "pending_message"; id: string; sortKey: string; order: number; data: PendingTimelineMessage }
   | { kind: "discussion"; id: string; sortKey: string; order: number; data: DiscussionSummary }
   | { kind: "plan"; id: string; sortKey: string; order: number; data: PlanSummary }
   | { kind: "round"; id: string; sortKey: string; order: number; data: DevelopmentRoundSummary }
@@ -137,7 +148,10 @@ function roleKindLabel(kind?: string): string {
 
 export function ChatTimeline({
   workspaceName = "当前工作区",
+  conversationId = null,
+  conversationSwitching = false,
   messages,
+  pendingMessages = [],
   discussions,
   plans,
   developmentRounds,
@@ -148,6 +162,7 @@ export function ChatTimeline({
   viewer,
   readOnly,
   busy,
+  busyDirectBuildId = null,
   hasBanner,
   hasActiveWork = false,
   activityLabel = "",
@@ -156,6 +171,8 @@ export function ChatTimeline({
   onOpenMembersSettings,
   onDraftPlan,
   onHandoffMessage,
+  onRetryPendingMessage,
+  onDismissPendingMessage,
   onDownloadAttachment,
   onOpenTaskFlow,
   onStartDiscussion,
@@ -175,7 +192,10 @@ export function ChatTimeline({
   onFetchCandidateDiff,
 }: {
   workspaceName?: string;
+  conversationId?: string | null;
+  conversationSwitching?: boolean;
   messages: TimelineMessage[];
+  pendingMessages?: PendingTimelineMessage[];
   discussions: DiscussionSummary[];
   plans: PlanSummary[];
   developmentRounds: DevelopmentRoundSummary[];
@@ -186,6 +206,7 @@ export function ChatTimeline({
   viewer: string;
   readOnly: boolean;
   busy: boolean;
+  busyDirectBuildId?: string | null;
   hasBanner: boolean;
   hasActiveWork?: boolean;
   activityLabel?: string;
@@ -194,6 +215,8 @@ export function ChatTimeline({
   onOpenMembersSettings?: (opener: HTMLElement | null) => void;
   onDraftPlan?: (message: TimelineMessage) => void;
   onHandoffMessage?: (message: TimelineMessage) => void;
+  onRetryPendingMessage?: (tempId: string) => void;
+  onDismissPendingMessage?: (tempId: string) => void;
   onDownloadAttachment: (attachment: TimelineAttachment) => Promise<void>;
   onOpenTaskFlow: (opener: HTMLElement | null, binding: { taskId: string; roundId?: string }) => void;
   onStartDiscussion: (disc: DiscussionSummary) => Promise<void>;
@@ -268,6 +291,15 @@ export function ChatTimeline({
         data: m,
       });
     });
+    pendingMessages.forEach((pm) => {
+      list.push({
+        kind: "pending_message",
+        id: `pending:${pm.tempId}`,
+        sortKey: pm.createdAt,
+        order: 1,
+        data: pm,
+      });
+    });
     discussions.forEach((d) => {
       list.push({
         kind: "discussion",
@@ -311,9 +343,16 @@ export function ChatTimeline({
       return a.id.localeCompare(b.id);
     });
     return list;
-  }, [messages, discussions, plans, developmentRounds, directBuilds]);
+  }, [messages, pendingMessages, discussions, plans, developmentRounds, directBuilds]);
 
   useEffect(() => {
+    prevCountRef.current = 0;
+    setHasUnseenUpdates(false);
+    setAtBottom(true);
+  }, [conversationId]);
+
+  useEffect(() => {
+    if (conversationSwitching) return;
     const count = entries.length;
     if (count > prevCountRef.current) {
       if (atBottom && scrollRef.current) {
@@ -323,7 +362,7 @@ export function ChatTimeline({
       }
     }
     prevCountRef.current = count;
-  }, [entries.length, atBottom]);
+  }, [entries.length, atBottom, conversationSwitching, conversationId]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -348,7 +387,7 @@ export function ChatTimeline({
       aria-label="messages"
       onScroll={handleScroll}
     >
-      <div className="stream-inner">
+      <div className={`stream-inner${conversationSwitching ? " switching" : ""}`}>
         {entries.length === 0 && (
           <div className="empty center-blank">
             <div className="onboarding-card">
@@ -404,6 +443,63 @@ export function ChatTimeline({
         )}
 
         {entries.map((entry) => {
+          if (entry.kind === "pending_message") {
+            const pm = entry.data;
+            const timeLabel = formatMessageTime(pm.createdAt);
+            return (
+              <article
+                key={entry.id}
+                className={`message right msg-user-wrap msg-pending ${pm.status === "failed" ? "msg-pending-failed" : "msg-pending-sending"}`}
+                data-testid="pending-message"
+              >
+                <div className="bubble msg-user-bubble">
+                  <MessageBody body={pm.body} />
+                  {pm.attachments && pm.attachments.length > 0 && (
+                    <div className="attach-row">
+                      {pm.attachments.map((attachment, idx) => (
+                        <span key={`${attachment.name}-${idx}`} className="attach-pill">
+                          📎 {attachment.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="msg-user-footer">
+                  {pm.status === "sending" ? (
+                    <span className="msg-pending-status" role="status">发送中…</span>
+                  ) : (
+                    <div className="msg-pending-error-row" role="alert">
+                      <span className="msg-pending-error-text">{pm.error || "发送失败"}</span>
+                      {onRetryPendingMessage && (
+                        <button
+                          type="button"
+                          className="msg-action-btn msg-pending-retry-btn"
+                          onClick={() => onRetryPendingMessage(pm.tempId)}
+                        >
+                          重试
+                        </button>
+                      )}
+                      {onDismissPendingMessage && (
+                        <button
+                          type="button"
+                          className="msg-action-btn msg-pending-dismiss-btn"
+                          onClick={() => onDismissPendingMessage(pm.tempId)}
+                        >
+                          删除
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {timeLabel && (
+                    <time className="msg-time" dateTime={pm.createdAt}>
+                      {timeLabel}
+                    </time>
+                  )}
+                </div>
+              </article>
+            );
+          }
+
           if (entry.kind === "message") {
             const message = entry.data;
             const authorLower = message.author.toLowerCase();
@@ -849,7 +945,7 @@ export function ChatTimeline({
                 key={entry.id}
                 build={entry.data}
                 readOnly={readOnly}
-                busy={busy}
+                busy={busyDirectBuildId === entry.data.id}
                 onApply={onApplyDirectBuild}
                 onDiscard={onDiscardDirectBuild}
                 onFetchCandidateDiff={onFetchCandidateDiff}
