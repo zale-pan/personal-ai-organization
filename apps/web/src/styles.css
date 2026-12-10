@@ -3,7 +3,7 @@
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   color: var(--ink-primary);
-  background: var(--bg-canvas);
+  background: var(--bg-frame);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -34,7 +34,7 @@ html, body {
   margin: 0;
   padding: 0;
   height: 100%;
-  background: var(--bg-canvas);
+  background: var(--bg-frame);
   color: var(--ink-primary);
   font-size: 14px;
   line-height: 1.6;
@@ -81,8 +81,8 @@ h1, h2, h3, h4 { letter-spacing: -0.015em; }
   color: var(--ink-primary);
 }
 .login button {
-  background: var(--ink-primary);
-  color: var(--ink-on-accent);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
   border: 0;
   padding: 9px 16px;
   border-radius: var(--radius-pill);
@@ -90,14 +90,15 @@ h1, h2, h3, h4 { letter-spacing: -0.015em; }
 }
 .login button:hover:not(:disabled) { background: var(--btn-primary-hover); }
 
-/* Main Native Workbench Shell */
+/* Main Native Workbench Shell — Swiss 3-Layer Framed Desktop Shell */
 .workbench {
   position: relative;
   height: 100dvh;
   width: 100%;
   display: flex;
   flex-direction: row;
-  background: var(--bg-canvas);
+  background: var(--bg-frame);
+  padding: 8px;
   overflow: hidden;
 }
 
@@ -114,7 +115,6 @@ h1, h2, h3, h4 { letter-spacing: -0.015em; }
   padding: 0 16px;
   border-bottom: 1px solid var(--line-hair);
   background: var(--bg-header);
-  backdrop-filter: blur(16px);
 }
 
 .workbench-header-left,
@@ -189,6 +189,7 @@ h1, h2, h3, h4 { letter-spacing: -0.015em; }
 }
 
 .header-action-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -213,6 +214,17 @@ h1, h2, h3, h4 { letter-spacing: -0.015em; }
   width: 30px;
   padding: 0;
 }
+.header-indicator-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn-ink);
+  box-shadow: 0 0 0 1.5px var(--bg-header);
+  pointer-events: none;
+}
 .pill-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: var(--radius-pill); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .pill-badge.warn { background: var(--warn-bg); color: var(--warn-ink); }
 .pill-badge.info { background: var(--info-bg); color: var(--info-ink); }
@@ -224,7 +236,7 @@ h1, h2, h3, h4 { letter-spacing: -0.015em; }
   flex-shrink: 0;
   display: inline-block;
 }
-.sse-dot.live { background: var(--ok-ink); }
+.sse-dot.live { background: var(--ok-dot); }
 .sse-dot.reconnecting { background: var(--warn-ink); animation: sse-pulse 1.6s ease-in-out infinite; }
 .sse-dot.idle { background: var(--ink-muted); opacity: 0.55; }
 
@@ -372,7 +384,7 @@ h1, h2, h3, h4 { letter-spacing: -0.015em; }
 .soft-chip { border: 0; background: var(--bg-surface-subtle); color: var(--ink-secondary); padding: 5px 10px; border-radius: 999px; font-size: 12px; }
 .soft-chip:hover { background: var(--bg-surface-hover); color: var(--ink-primary); }
 
-/* Chat Stream — 720px Golden Reading Canvas */
+/* Chat Stream — Elevated Workspace Sheet & 720px Golden Reading Canvas */
 .chat {
   flex: 1;
   display: flex;
@@ -382,6 +394,10 @@ h1, h2, h3, h4 { letter-spacing: -0.015em; }
   height: 100%;
   position: relative;
   overflow: hidden;
+  background: var(--bg-canvas);
+  border-radius: 14px;
+  border: 1px solid var(--line-hair);
+  box-shadow: 0 2px 12px rgba(17, 24, 39, 0.05);
 }
 .stream-scroll {
   flex: 1;
@@ -995,7 +1011,7 @@ details.sub-fold > :not(summary) { margin-top: 6px; }
   white-space: nowrap;
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
-.btn-primary { background: var(--ink-primary); color: var(--ink-on-accent); }
+.btn-primary { background: var(--btn-primary-bg); color: var(--btn-primary-ink); }
 .btn-primary:hover:not(:disabled) { background: var(--btn-primary-hover); }
 .btn-soft, .secondary-btn { background: var(--btn-soft-bg); color: var(--ink-primary); }
 .btn-soft:hover:not(:disabled), .secondary-btn:hover:not(:disabled) { background: var(--btn-soft-hover); }
@@ -2365,6 +2381,8 @@ pre {
 }
 
 @media (max-width: 600px) {
+  .workbench { padding: 0; }
+  .chat { border-radius: 0; border: 0; box-shadow: none; }
   .workbench-header.float-top { padding: 0 10px; gap: 6px; }
   .workbench-header-right { gap: 2px; }
   .header-action-btn { padding: 0 7px; }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
-import { BuildIcon, FolderIcon, MenuIcon, MoonIcon, SettingsIcon, SunIcon, TasksIcon, UsersIcon } from "./components/Icons.tsx";
+import { BuildIcon, FolderIcon, MenuIcon, MoonIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
 import { ChatTimeline, type PendingTimelineMessage, type TimelineMessage } from "./components/ChatTimeline.tsx";
@@ -2490,9 +2490,6 @@ export function App() {
     (d) => !d.triggerMessageId || currentMessageIds.has(d.triggerMessageId),
   );
   const pendingApprovalsCount = (state.agentApprovals ?? []).filter((a) => a.state === "pending").length;
-  const activeQueueCount = (state.queue ?? []).filter(
-    (job) => job.state === "queued" || job.state === "starting" || job.state === "running",
-  ).length;
   const activeDevelopmentRounds = developmentRounds.filter((dr) =>
     dr.state === "frozen" ||
     dr.state === "dispatched" ||
@@ -2502,7 +2499,6 @@ export function App() {
     dr.state === "verified" ||
     dr.state === "applying",
   );
-  const activeTasksCount = activeQueueCount + activeDevelopmentRounds.length;
   const approvedPlanReady = latestPlans.find(
     (p) =>
       p.state === "approved" &&
@@ -2809,31 +2805,6 @@ export function App() {
               </button>
             )}
             <button
-              ref={settingsBtnRef}
-              type="button"
-              className="header-action-btn"
-              aria-label={isBound && pendingApprovalsCount > 0 ? `成员（${pendingApprovalsCount} 项待审批）` : "成员"}
-              onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
-            >
-              <UsersIcon size={14} className="hide-xs" />
-              <span>成员</span>
-              {isBound && pendingApprovalsCount > 0 && (
-                <span className="pill-badge warn">待审批 {pendingApprovalsCount}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className="header-action-btn"
-              title={isBound && activeTasksCount > 0 ? `任务（${activeTasksCount} 项进行中）` : "任务"}
-              onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: isBound ? "tasks" : "members" })}
-            >
-              <TasksIcon size={14} className="hide-xs" />
-              <span>任务</span>
-              {isBound && activeTasksCount > 0 && (
-                <span className="pill-badge info" aria-hidden="true">{activeTasksCount}</span>
-              )}
-            </button>
-            <button
               type="button"
               className="header-action-btn icon-only"
               aria-label="切换深浅主题"
@@ -2843,13 +2814,22 @@ export function App() {
               {theme === "dark" ? <SunIcon size={15} /> : <MoonIcon size={15} />}
             </button>
             <button
+              ref={settingsBtnRef}
               type="button"
               className="header-action-btn icon-only"
               aria-label="应用设置"
-              title="设置 (Ctrl+,)"
-              onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: isBound ? "storage" : "members" })}
+              title="工作台设置（成员 · 任务 · 远程） (Ctrl+,)"
+              onClick={(e) =>
+                openSettingsFrom(e.currentTarget, {
+                  taskId: "",
+                  tab: isBound && pendingApprovalsCount > 0 ? "members" : isBound ? settingsTab : "members",
+                })
+              }
             >
               <SettingsIcon size={15} />
+              {isBound && pendingApprovalsCount > 0 && (
+                <span className="header-indicator-dot" aria-hidden="true" />
+              )}
             </button>
           </div>
         </header>
