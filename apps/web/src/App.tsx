@@ -7,7 +7,7 @@ import { ChatTimeline, type TimelineMessage } from "./components/ChatTimeline.ts
 import { ProjectNavigation } from "./components/ProjectNavigation.tsx";
 import { type PlanSummary } from "./components/PlanCard.tsx";
 import {
-  developmentStateLabel,
+  resolveDevRoundDisplayStatus,
   type CandidateDiffPreviewData,
   type DevelopmentRoundSummary,
 } from "./components/DevelopmentRound.tsx";
@@ -511,11 +511,7 @@ export function App() {
       ((state.collaboration?.discussions ?? []).some((d) => d.state === "running") ||
         (state.collaboration?.plans ?? []).some((p) => p.state === "review_pending") ||
         (state.developmentRounds ?? state.collaboration?.developmentRounds ?? []).some(
-          (dr) =>
-            dr.state === "dispatched" ||
-            dr.state === "running" ||
-            dr.state === "verifying" ||
-            dr.state === "applying",
+          (dr) => resolveDevRoundDisplayStatus(dr, state.queue).isActivelyRunning,
         )),
   );
 
@@ -2327,24 +2323,20 @@ export function App() {
   const hasActiveWork = hasActiveQueueJob || hasActiveCollaboration;
   const sseTone = sseConnected ? "live" : hasActiveWork ? "reconnecting" : "idle";
   const sseTooltip = sseConnected ? "实时连接已就绪" : "正在重连…";
+  const activeBuildRoundStatus = activeBuildRound
+    ? resolveDevRoundDisplayStatus(activeBuildRound, state.queue)
+    : null;
+  const activeBuildRoundHasChildRetry = Boolean(
+    activeBuildRound && developmentRounds.some((dr) => dr.parentRoundId === activeBuildRound.id),
+  );
   const activeDiscussion = discussions.find((d) => d.state === "running");
   const reviewingPlan = latestPlans.find((p) => p.state === "review_pending");
   const runningDevRound = developmentRounds.find(
-    (dr) =>
-      dr.state === "dispatched" ||
-      dr.state === "running" ||
-      dr.state === "verifying" ||
-      dr.state === "applying",
+    (dr) => resolveDevRoundDisplayStatus(dr, state.queue).isActivelyRunning,
   );
-  const activityStatusText = runningDevRound
-    ? `开发轮次进行中 · ${developmentStateLabel(runningDevRound.state)}`
-    : activeDiscussion
-      ? `成员讨论进行中（${activeDiscussion.completedTurns}/${activeDiscussion.maxTurns} 轮）`
-      : reviewingPlan
-        ? `方案「${reviewingPlan.title}」正在独立审核`
-        : hasActiveQueueJob
-          ? "执行队列任务正在运行…"
-          : "成员正在协作处理中…";
+  const runningDevRoundStatus = runningDevRound
+    ? resolveDevRoundDisplayStatus(runningDevRound, state.queue)
+    : null;
   const isHostBusy = Boolean(
     hasActiveQueueJob ||
       hasActiveCollaboration ||
@@ -2360,10 +2352,40 @@ export function App() {
             <span>
               <strong>Build 就绪</strong> · 方案「{approvedPlanReady.title}」已批准，可直接下发实施
             </span>
-          ) : activeBuildRound ? (
-            <span>
-              <strong>Build 进行中</strong> · 开发轮次 v{activeBuildRound.version}（{developmentStateLabel(activeBuildRound.state)}）
-            </span>
+          ) : activeBuildRound && activeBuildRoundStatus ? (
+            activeBuildRoundStatus.isDispatchedSucceeded ? (
+              <span>
+                <strong>Build 待验收</strong> · 开发轮次 v{activeBuildRound.version}（实施已完成）
+              </span>
+            ) : activeBuildRoundStatus.isDispatchedTerminalFailure ? (
+              <span>
+                <strong>Build 未完成</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
+              </span>
+            ) : activeBuildRoundStatus.isActivelyRunning ? (
+              <span>
+                <strong>Build 进行中</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
+              </span>
+            ) : activeBuildRound.state === "submitted" ? (
+              <span>
+                <strong>Build 待验收</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
+              </span>
+            ) : activeBuildRound.state === "verified" ? (
+              <span>
+                <strong>Build 待回写</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
+              </span>
+            ) : activeBuildRound.state === "frozen" ? (
+              <span>
+                <strong>Build 待下发</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
+              </span>
+            ) : activeBuildRound.state === "failed" || activeBuildRound.state === "apply_conflict" ? (
+              <span>
+                <strong>Build 未完成</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
+              </span>
+            ) : (
+              <span>
+                <strong>Build 状态</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
+              </span>
+            )
           ) : null}
         </div>
         <div className="build-action-strip-actions">
@@ -2387,6 +2409,16 @@ export function App() {
               下发实施
             </button>
           )}
+          {!approvedPlanReady && activeBuildRound && activeBuildRoundStatus?.isDispatchedSucceeded && (
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={collabBusy || viewer !== "owner"}
+              onClick={() => void verifyDevelopmentRoundAction(activeBuildRound)}
+            >
+              开始验收
+            </button>
+          )}
           {!approvedPlanReady && activeBuildRound?.state === "submitted" && (
             <button
               type="button"
@@ -2397,6 +2429,19 @@ export function App() {
               执行独立验收
             </button>
           )}
+          {!approvedPlanReady &&
+            activeBuildRound?.state === "failed" &&
+            viewer === "owner" &&
+            !activeBuildRoundHasChildRetry && (
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                disabled={collabBusy}
+                onClick={() => void retryDevelopmentRoundAction(activeBuildRound)}
+              >
+                开启修正轮
+              </button>
+            )}
           {!approvedPlanReady && activeBuildRound?.state === "verified" && viewer === "owner" && (
             <button
               type="button"
@@ -2423,6 +2468,42 @@ export function App() {
         </div>
       </div>
     ) : null;
+
+  const isBuildStripShowingRunningRound = Boolean(
+    isBound &&
+      buildActionStrip &&
+      !approvedPlanReady &&
+      activeBuildRound &&
+      runningDevRound &&
+      activeBuildRound.id === runningDevRound.id,
+  );
+  const hasOtherActiveQueueJob = Boolean(
+    state?.bound &&
+      (state.queue ?? []).some(
+        (job) =>
+          (job.state === "starting" || job.state === "running") &&
+          (!runningDevRound?.jobId || job.id !== runningDevRound.jobId),
+      ),
+  );
+  const suppressDuplicateActivityPill = Boolean(
+    isBuildStripShowingRunningRound &&
+      !activeDiscussion &&
+      !reviewingPlan &&
+      !hasOtherActiveQueueJob,
+  );
+  const showTimelineActivity = hasActiveWork && !suppressDuplicateActivityPill;
+  const activityStatusText =
+    runningDevRound && runningDevRoundStatus && !isBuildStripShowingRunningRound
+      ? `开发轮次进行中 · ${runningDevRoundStatus.label}`
+      : activeDiscussion
+        ? `成员讨论进行中（${activeDiscussion.completedTurns}/${activeDiscussion.maxTurns} 轮）`
+        : reviewingPlan
+          ? `方案「${reviewingPlan.title}」正在独立审核`
+          : hasActiveQueueJob
+            ? "执行队列任务正在运行…"
+            : runningDevRound && runningDevRoundStatus
+              ? `开发轮次进行中 · ${runningDevRoundStatus.label}`
+              : "成员正在协作处理中…";
 
   return (
     <main className={`workbench ${settings ? "settings-open" : ""}`}>
@@ -2607,14 +2688,15 @@ export function App() {
               discussions={discussions}
               plans={latestPlans}
               developmentRounds={developmentRounds}
+              queueJobs={state.queue}
               roles={state.roles ?? []}
               messageBindings={state.graph?.messageBindings}
               viewer={viewer}
               readOnly={isRestoredReadOnly}
               busy={collabBusy}
               hasBanner={hasBanner}
-              hasActiveWork={hasActiveWork}
-              activityLabel={activityStatusText}
+              hasActiveWork={showTimelineActivity}
+              activityLabel={showTimelineActivity ? activityStatusText : ""}
               showTechnicalDetails={showTechnicalDetails}
               onPickStarterPrompt={(text) => setStarterPrompt((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }))}
               onOpenMembersSettings={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}

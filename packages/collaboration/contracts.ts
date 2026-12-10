@@ -340,6 +340,7 @@ export interface DevelopmentRoundRecord {
   manifest: DevelopmentManifest;
   commands: DevelopmentCommandSpec[];
   jobId: string | null;
+  jobState?: string | null;
   agentRequestId: string | null;
   reviewJobId: string | null;
   reviewSessionId: string | null;

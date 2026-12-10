@@ -718,6 +718,14 @@ export class DevelopmentLoopController {
         ? (JSON.parse(row.apply_progress_json) as { requestId?: string; committedPaths?: string[] })
         : null;
 
+    const jobId = row.job_id === null || row.job_id === undefined ? null : String(row.job_id);
+    const jobState =
+      "job_state" in row
+        ? typeof row.job_state === "string" && row.job_state.length > 0
+          ? row.job_state
+          : null
+        : this.readJobState(jobId);
+
     return {
       id: String(row.id),
       projectId: String(row.project_id),
@@ -736,7 +744,8 @@ export class DevelopmentLoopController {
       manifestHash: String(row.manifest_hash),
       manifest,
       commands,
-      jobId: row.job_id === null || row.job_id === undefined ? null : String(row.job_id),
+      jobId,
+      jobState,
       agentRequestId: row.agent_request_id === null || row.agent_request_id === undefined ? null : String(row.agent_request_id),
       reviewJobId: row.review_job_id === null || row.review_job_id === undefined ? null : String(row.review_job_id),
       reviewSessionId: row.review_session_id === null || row.review_session_id === undefined ? null : String(row.review_session_id),
@@ -754,6 +763,16 @@ export class DevelopmentLoopController {
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     };
+  }
+
+  private readJobState(jobId: string | null): string | null {
+    if (!jobId || !this.store.hasTable("run_queue_jobs")) {
+      return null;
+    }
+    const row = this.store.db
+      .prepare("SELECT state FROM run_queue_jobs WHERE id = ? AND project_id = ?")
+      .get(jobId, this.store.projectId) as { state?: unknown } | undefined;
+    return row && typeof row.state === "string" && row.state.length > 0 ? row.state : null;
   }
 
   private readRoundClosure(devRoundId: string): DevelopmentRoundClosure {
@@ -854,9 +873,21 @@ export class DevelopmentLoopController {
 
   listRounds(viewerRoleId?: string): DevelopmentRoundRecord[] {
     if (!this.hasTable()) return [];
-    const rows = this.store.db
-      .prepare("SELECT * FROM development_rounds WHERE project_id = ? ORDER BY created_at ASC, id ASC")
-      .all(this.store.projectId) as Array<Record<string, unknown>>;
+    const rows = (
+      this.store.hasTable("run_queue_jobs")
+        ? this.store.db
+            .prepare(
+              `SELECT dr.*, q.state AS job_state
+               FROM development_rounds dr
+               LEFT JOIN run_queue_jobs q ON q.id = dr.job_id AND q.project_id = dr.project_id
+               WHERE dr.project_id = ?
+               ORDER BY dr.created_at ASC, dr.id ASC`,
+            )
+            .all(this.store.projectId)
+        : this.store.db
+            .prepare("SELECT * FROM development_rounds WHERE project_id = ? ORDER BY created_at ASC, id ASC")
+            .all(this.store.projectId)
+    ) as Array<Record<string, unknown>>;
     const out: DevelopmentRoundRecord[] = [];
     for (const row of rows) {
       const round = this.rowToRound(row);

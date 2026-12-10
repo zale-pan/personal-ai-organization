@@ -2811,3 +2811,75 @@ test("P3-T03 round-005 CTX-F04: buildIndependentReviewPrompt never truncates man
     await h.cleanup();
   }
 });
+
+test("dispatched development rounds expose linked run_queue_jobs.state as jobState", async () => {
+  const h = await createDevHarness();
+  try {
+    const ctx = await h.createApprovedPlan();
+    const frzRes = await h.api("POST", "/api/development/rounds", {
+      workspaceBinding: h.workspaceBinding,
+      requestId: "frz-job-state",
+      planId: ctx.plan.planId,
+      version: ctx.plan.version,
+      fingerprint: ctx.plan.fingerprint,
+      commands: h.defaultCommands,
+    });
+    assert.equal(frzRes.status, 201, JSON.stringify(frzRes.json));
+    assert.equal(frzRes.json.jobId, null);
+    assert.equal(frzRes.json.jobState, null);
+
+    const roundId = String(frzRes.json.id);
+    const dispRes = await h.api("POST", `/api/development/rounds/${roundId}/dispatch`, {
+      workspaceBinding: h.workspaceBinding,
+      requestId: "disp-job-state",
+      expectedRevision: frzRes.json.revision,
+      manifestHash: frzRes.json.manifestHash,
+    });
+    assert.equal(dispRes.status, 200, JSON.stringify(dispRes.json));
+    assert.equal(dispRes.json.state, "dispatched");
+    const jobId = String(dispRes.json.jobId);
+    assert.ok(jobId);
+
+    const job = await h.waitQueueJob(jobId);
+    assert.equal(job.state, "succeeded");
+
+    const singleRes = await h.api("GET", `/api/development/rounds/${roundId}`);
+    assert.equal(singleRes.status, 200);
+    assert.equal(singleRes.json.state, "dispatched");
+    assert.equal(singleRes.json.jobState, "succeeded");
+
+    const listRes = await h.api("GET", "/api/development/rounds");
+    assert.equal(listRes.status, 200);
+    const listed = (listRes.json as unknown as Array<{ id: string; state: string; jobState?: string | null }>).find(
+      (r) => r.id === roundId,
+    );
+    assert.ok(listed);
+    assert.equal(listed.state, "dispatched");
+    assert.equal(listed.jobState, "succeeded");
+
+    const stateRes = await h.api("GET", "/api/state");
+    assert.equal(stateRes.status, 200);
+    const stateRound = (
+      stateRes.json.developmentRounds as Array<{ id: string; state: string; jobState?: string | null }>
+    ).find((r) => r.id === roundId);
+    assert.ok(stateRound);
+    assert.equal(stateRound.state, "dispatched");
+    assert.equal(stateRound.jobState, "succeeded");
+
+    // Verify terminal failure state on run_queue_jobs is also faithfully reflected
+    h.host.store!.db
+      .prepare("UPDATE run_queue_jobs SET state = 'failed' WHERE id = ? AND project_id = ?")
+      .run(jobId, h.host.store!.projectId);
+
+    const failedStateRes = await h.api("GET", "/api/state");
+    assert.equal(failedStateRes.status, 200);
+    const failedRound = (
+      failedStateRes.json.developmentRounds as Array<{ id: string; state: string; jobState?: string | null }>
+    ).find((r) => r.id === roundId);
+    assert.ok(failedRound);
+    assert.equal(failedRound.state, "dispatched");
+    assert.equal(failedRound.jobState, "failed");
+  } finally {
+    await h.cleanup();
+  }
+});
