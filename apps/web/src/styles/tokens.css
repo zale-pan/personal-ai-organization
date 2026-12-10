@@ -2,10 +2,10 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* Unified 4-Tier Radius System */
-  --radius-sm: 7px;
-  --radius-md: 11px;
-  --radius-lg: 15px;
+  /* Unified 4-Tier Machined Radius System */
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --radius-lg: 12px;
   --radius-pill: 999px;
 
   /* Modular Font & Typographic Scale (6-step) */
@@ -18,15 +18,17 @@
   --text-lg: 18px;
   --text-xl: 24px;
 
-  /* 60% Neutral Frame & Secondary — True 3-Layer Swiss Industrial Precision (Silver / Mist / Pure White) */
-  --bg-sidebar: #dfe5e9;
-  --bg-frame: #dfe5e9;
-  --bg-header: #f4f7f9;
-  --bg-canvas: #f4f7f9;
+  /* 60% Neutral Frame & Secondary — True 3-Layer Swiss Industrial Cargo Hierarchy (Silver / Mist / Pure White) */
+  --bg-sidebar: #dbe1e4;
+  --bg-frame: #dbe1e4;
+  --bg-header: #f2f7f8;
+  --bg-card-inactive: #f2f7f8;
+  --bg-card-active: #ffffff;
+  --bg-canvas: #f5f8f9;
   --bg-surface: #ffffff;
   --bg-surface-subtle: #edf2f5;
   --bg-surface-hover: #e3ebef;
-  --bg-user-bubble: #e4ecef;
+  --bg-user-bubble: #e6eef2;
   --bg-code: #ffffff;
   --bg-code-header: #edf2f5;
   --bg-glass: rgba(255, 255, 255, 0.88);
@@ -103,30 +105,30 @@
   --role-disc: #b45309;
   --role-sys: #7a8699;
 
-  /* Multi-Role 6-Color Functional Palette (Light) */
-  --role-tone-0: #0369a1;
-  --role-tone-0-bg: #e0f2fe;
-  --role-tone-0-border: #bae6fd;
+  /* Multi-Role 6-Color Solid Vivid Swiss Functional Blocks (Light — WCAG AA) */
+  --role-tone-0: #0b2230;
+  --role-tone-0-bg: #8ce0f5;
+  --role-tone-0-border: #6cd4ee;
 
-  --role-tone-1: #4f46e5;
-  --role-tone-1-bg: #e0e7ff;
-  --role-tone-1-border: #c7d2fe;
+  --role-tone-1: #ffffff;
+  --role-tone-1-bg: #6d6dfb;
+  --role-tone-1-border: #5a5af2;
 
-  --role-tone-2: #9a4e00;
-  --role-tone-2-bg: #fef3c7;
-  --role-tone-2-border: #fde68a;
+  --role-tone-2: #231400;
+  --role-tone-2-bg: #f7b454;
+  --role-tone-2-border: #eea43b;
 
-  --role-tone-3: #a16207;
-  --role-tone-3-bg: #fef9c3;
-  --role-tone-3-border: #fef08a;
+  --role-tone-3: #1e1b00;
+  --role-tone-3-bg: #f3df2b;
+  --role-tone-3-border: #e3ce18;
 
-  --role-tone-4: #15803d;
-  --role-tone-4-bg: #dcfce7;
-  --role-tone-4-border: #bbf7d0;
+  --role-tone-4: #0f1f00;
+  --role-tone-4-bg: #9bf02a;
+  --role-tone-4-border: #84dc18;
 
-  --role-tone-5: #7c3aed;
-  --role-tone-5-bg: #ede9fe;
-  --role-tone-5-border: #ddd6fe;
+  --role-tone-5: #11163a;
+  --role-tone-5-bg: #95a4fc;
+  --role-tone-5-border: #7e8ff7;
 
   /* Elevation */
   --shadow-sheet: 0 2px 12px rgba(17, 24, 39, 0.05);
@@ -140,15 +142,17 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Layered Surfaces — Industrial Dark Scheme A (#16181A / #1D2023 / #262A2E) */
+  /* Layered Surfaces — Industrial Dark Swiss Cargo (#16181A / #1D2023 / #282C2F) */
   --bg-sidebar: #16181a;
   --bg-frame: #16181a;
   --bg-canvas: #1d2023;
-  --bg-header: #1d2023;
-  --bg-surface: #262a2e;
+  --bg-header: #23272a;
+  --bg-card-inactive: #22262a;
+  --bg-card-active: #2b3036;
+  --bg-surface: #282c2f;
   --bg-surface-subtle: #2c3136;
   --bg-surface-hover: #333940;
-  --bg-user-bubble: #2c3137;
+  --bg-user-bubble: #2b3036;
   --bg-code: #181b1e;
   --bg-code-header: #22262a;
   --bg-glass: rgba(38, 42, 46, 0.88);
@@ -226,30 +230,30 @@
   --role-disc: #e9d714;
   --role-sys: #76808e;
 
-  /* Multi-Role 6-Color Functional Palette (Dark — WCAG AA on #1d2023 / #282c2f) */
-  --role-tone-0: #38bdf8;
-  --role-tone-0-bg: rgba(56, 189, 248, 0.15);
-  --role-tone-0-border: rgba(56, 189, 248, 0.30);
+  /* Multi-Role 6-Color Solid Vivid Swiss Functional Blocks (Dark — WCAG AA) */
+  --role-tone-0: #081b26;
+  --role-tone-0-bg: #38bdf8;
+  --role-tone-0-border: #0ea5e9;
 
-  --role-tone-1: #818cf8;
-  --role-tone-1-bg: rgba(129, 140, 248, 0.16);
-  --role-tone-1-border: rgba(129, 140, 248, 0.32);
+  --role-tone-1: #ffffff;
+  --role-tone-1-bg: #6d6dfb;
+  --role-tone-1-border: #5a5af2;
 
-  --role-tone-2: #fbbf24;
-  --role-tone-2-bg: rgba(251, 191, 36, 0.15);
-  --role-tone-2-border: rgba(251, 191, 36, 0.30);
+  --role-tone-2: #1f1200;
+  --role-tone-2-bg: #f7b454;
+  --role-tone-2-border: #eea43b;
 
-  --role-tone-3: #e9d714;
-  --role-tone-3-bg: rgba(233, 215, 20, 0.14);
-  --role-tone-3-border: rgba(233, 215, 20, 0.28);
+  --role-tone-3: #1c1900;
+  --role-tone-3-bg: #e9d714;
+  --role-tone-3-border: #d4c30d;
 
-  --role-tone-4: #4ade80;
-  --role-tone-4-bg: rgba(74, 222, 128, 0.15);
-  --role-tone-4-border: rgba(74, 222, 128, 0.30);
+  --role-tone-4: #0d1b00;
+  --role-tone-4-bg: #9bf02a;
+  --role-tone-4-border: #84dc18;
 
-  --role-tone-5: #c084fc;
-  --role-tone-5-bg: rgba(192, 132, 252, 0.16);
-  --role-tone-5-border: rgba(192, 132, 252, 0.32);
+  --role-tone-5: #111433;
+  --role-tone-5-bg: #a5b4fc;
+  --role-tone-5-border: #818cf8;
 
   /* Elevation */
   --shadow-sheet: 0 2px 14px rgba(0, 0, 0, 0.32);

@@ -354,7 +354,7 @@ export function ProjectNavigation({
             <span>对话</span>
             <button
               type="button"
-              className="nav-section-action"
+              className="nav-section-action nav-new-conv-btn"
               title={`新建对话 (${formatShortcut("N")})`}
               disabled={readOnly || busy || convBusy || !onCreateConversation}
               onClick={() => void handleCreateConversation()}
@@ -427,13 +427,15 @@ export function ProjectNavigation({
                           closeIfOverlay();
                         }}
                       >
-                        <span
-                          className={`conv-mode-dot ${conv.mode === "build" ? "build" : "plan"}`}
-                          title={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
-                          aria-label={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
-                        />
                         <span className="nav-conv-title" title={conv.title}>
                           {conv.title}
+                        </span>
+                        <span
+                          className={`conv-mode-pill ${conv.mode === "build" ? "build" : "plan"}`}
+                          title={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
+                          aria-label={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
+                        >
+                          {conv.mode === "build" ? "BUILD" : "PLAN"}
                         </span>
                         {conv.messageCount > 0 && (
                           <span className="nav-conv-count" aria-label={`${conv.messageCount} 条消息`}>
@@ -626,12 +628,6 @@ export function ProjectNavigation({
   if (pinned) {
     return (
       <aside ref={drawerRef} className="sidebar-fixed" aria-label="项目与工作区导航">
-        <div className="sidebar-brand-bar">
-          <div className="sidebar-brand">
-            <AtelierLogo size={20} />
-            <span className="sidebar-brand-name">Atelier</span>
-          </div>
-        </div>
         {navBody}
         {navFooter}
       </aside>
