@@ -205,6 +205,36 @@ button:disabled, input:disabled, textarea:disabled, select:disabled { opacity: 0
   overflow-wrap: anywhere;
   margin: 0;
 }
+.error-dismissible {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.error-text {
+  flex: 1;
+  min-width: 0;
+}
+.error-close-btn {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+.error-close-btn:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  opacity: 1;
+}
 
 .status-box {
   background: var(--info-bg);
@@ -286,7 +316,18 @@ button:disabled, input:disabled, textarea:disabled, select:disabled { opacity: 0
   padding: 100px 20px 24px;
 }
 .stream-scroll.has-banner { padding-top: 124px; }
-.stream-inner { max-width: 800px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; }
+.stream-inner {
+  max-width: 800px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  transition: opacity 0.14s ease;
+}
+.stream-inner.switching {
+  opacity: 0.38;
+  pointer-events: none;
+}
 .center-blank { max-width: 600px; width: 100%; margin: 4vh auto 0; text-align: left; color: var(--ink-secondary); }
 .onboarding-card {
   background: var(--bg-surface);
@@ -350,6 +391,39 @@ button:disabled, input:disabled, textarea:disabled, select:disabled { opacity: 0
   justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
+}
+.msg-pending-sending .msg-user-bubble {
+  opacity: 0.72;
+}
+.msg-pending-failed .msg-user-bubble {
+  border: 1px solid var(--err-border);
+}
+.msg-pending-status {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+.msg-pending-error-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--err-ink);
+}
+.msg-pending-error-text {
+  background: var(--err-bg);
+  border: 1px solid var(--err-border);
+  border-radius: 8px;
+  padding: 2px 8px;
+  max-width: 360px;
+  overflow-wrap: anywhere;
+}
+.msg-pending-retry-btn {
+  color: var(--accent);
+  font-weight: 600;
+}
+.msg-pending-dismiss-btn {
+  color: var(--err-ink);
 }
 .msg-handoff-tag {
   display: inline-flex;
@@ -942,7 +1016,8 @@ details.sub-fold > summary { cursor: pointer; color: var(--ink-muted); }
   background: transparent;
   resize: none;
   min-height: 38px;
-  max-height: 130px;
+  max-height: 200px;
+  overflow-y: auto;
   padding: 6px 4px;
   font-size: 15px;
   line-height: 1.5;
@@ -2277,9 +2352,9 @@ pre {
   color: var(--ink-secondary);
 }
 .direct-build-applied {
-  border-color: color-mix(in srgb, #16a34a 35%, var(--line-soft));
-  background: color-mix(in srgb, #16a34a 8%, var(--bg-surface));
-  color: #15803d;
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
+  color: var(--ok-ink);
   font-weight: 500;
 }
 .direct-build-card {
@@ -2352,16 +2427,16 @@ pre {
   flex-shrink: 0;
 }
 .direct-build-file-status.status-added {
-  background: color-mix(in srgb, #16a34a 14%, transparent);
-  color: #15803d;
+  background: var(--ok-bg);
+  color: var(--ok-ink);
 }
 .direct-build-file-status.status-modified {
-  background: color-mix(in srgb, #2563eb 12%, transparent);
-  color: #1d4ed8;
+  background: var(--info-bg);
+  color: var(--info-ink);
 }
 .direct-build-file-status.status-deleted {
-  background: color-mix(in srgb, #dc2626 12%, transparent);
-  color: #b91c1c;
+  background: var(--err-bg);
+  color: var(--err-ink);
 }
 .direct-build-file-path {
   flex: 1;
@@ -2376,10 +2451,10 @@ pre {
   font-size: 12px;
 }
 .diff-stat-add {
-  color: #15803d;
+  color: var(--diff-add-ink);
 }
 .diff-stat-del {
-  color: #b91c1c;
+  color: var(--diff-del-ink);
 }
 .direct-build-diff-panel {
   border-top: 1px solid var(--line-soft);

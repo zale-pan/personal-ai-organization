@@ -42,10 +42,6 @@ function present(body: string, label: string): boolean {
   return new RegExp(`(^|\\s)@${label.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}(?=\\s|$)`).test(body);
 }
 
-function hex(bytes: ArrayBuffer): string {
-  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 export function ChatComposer({
   workspaceRoot = "",
   projectId = "",
@@ -53,7 +49,7 @@ export function ChatComposer({
   overlayOpen = false,
   viewer = "owner",
   roles,
-  sending,
+  sending: _sending = false,
   readOnly = false,
   unbound = false,
   onUnboundSend,
@@ -69,7 +65,7 @@ export function ChatComposer({
   overlayOpen?: boolean;
   viewer?: string;
   roles: ComposerRole[];
-  sending: boolean;
+  sending?: boolean;
   readOnly?: boolean;
   unbound?: boolean;
   onUnboundSend?: () => void;
@@ -91,9 +87,7 @@ export function ChatComposer({
   const [error, setError] = useState("");
   const [draftWarning, setDraftWarning] = useState("");
   const [deliveryNotice, setDeliveryNotice] = useState("");
-  const [status, setStatus] = useState<"idle" | "saved" | "failed">("idle");
 
-  const draftRequest = useRef<{ key: string; id: string } | null>(null);
   const submitting = useRef(false);
   const version = useRef(0);
   const draftRevisionRef = useRef<number>(0);
@@ -222,7 +216,6 @@ export function ChatComposer({
     const seq = ++loadSeqRef.current;
     writeSeqRef.current += 1;
     version.current += 1;
-    draftRequest.current = null;
     draftRevisionRef.current = 0;
     dirtyRef.current = false;
 
@@ -278,7 +271,7 @@ export function ChatComposer({
       setActive(0);
       setError("");
       setDraftWarning(res.legacyRecoveryNotice || "");
-      setStatus("idle");
+      setDeliveryNotice("");
       if (fileInput.current) fileInput.current.value = "";
     });
     loadPromiseRef.current = readPromise;
@@ -376,9 +369,9 @@ export function ChatComposer({
     bodyRef.current = `${bodyRef.current}${bodyRef.current && !bodyRef.current.endsWith(" ") ? " " : ""}@${label} `;
     selectedRef.current = [...selectedRef.current, role.id];
     setError("");
+    setDeliveryNotice("");
     setBody(bodyRef.current);
     setSelected(selectedRef.current);
-    setStatus("idle");
     setMenu(false);
     setShowAll(false);
     setActive(0);
@@ -408,7 +401,7 @@ export function ChatComposer({
     }
     setBody(value);
     setSelected(nextSelected);
-    setStatus("idle");
+    if (deliveryNotice) setDeliveryNotice("");
     scheduleDraftSave();
     if (value.endsWith("@")) {
       setShowAll(false);
@@ -416,6 +409,15 @@ export function ChatComposer({
     }
     if (!value.includes("@")) setMenu(false);
   };
+
+  useEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const nextHeight = Math.min(el.scrollHeight, 200);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > 200 ? "auto" : "hidden";
+  }, [body]);
 
   const lastStarterSeqRef = useRef(0);
   useEffect(() => {
@@ -432,7 +434,6 @@ export function ChatComposer({
     if (!bodyRef.current.trim() && filesRef.current.length === 0) return;
     if (unbound) {
       setError("请先选择一个项目目录");
-      setStatus("failed");
       onUnboundSend?.();
       return;
     }
@@ -442,10 +443,9 @@ export function ChatComposer({
       body: bodyRef.current,
       selected: [...selectedRef.current],
       files: [...filesRef.current],
-      version: version.current,
     };
+    let payload: ComposerMessage;
     try {
-      const roleId: string | null = null;
       const attachments = await Promise.all(
         snapshot.files.map(async (file) => {
           const bytes = new Uint8Array(await file.arrayBuffer());
@@ -455,60 +455,58 @@ export function ChatComposer({
             name: file.name,
             mime: file.type || "application/octet-stream",
             data: btoa(binary),
-            sha: hex(await crypto.subtle.digest("SHA-256", bytes)),
           };
         }),
       );
-      const key = JSON.stringify({
+      payload = {
         body: snapshot.body,
-        selected: snapshot.selected,
-        attachments: attachments.map((item) => ({ name: item.name, mime: item.mime, sha: item.sha })),
-      });
-      if (!draftRequest.current || draftRequest.current.key !== key) {
-        draftRequest.current = { key, id: crypto.randomUUID() };
+        roleId: null,
+        mentions: snapshot.selected,
+        attachments,
+      };
+    } catch {
+      setError("附件读取失败，草稿和附件已保留");
+      submitting.current = false;
+      return;
+    }
+
+    const requestId = crypto.randomUUID();
+    if (
+      scopeRef.current.workspaceRoot === submitScope.workspaceRoot &&
+      scopeRef.current.projectId === submitScope.projectId &&
+      scopeRef.current.viewer === submitScope.viewer
+    ) {
+      version.current += 1;
+      bodyRef.current = "";
+      selectedRef.current = [];
+      filesRef.current = [];
+      attachmentNoticeRef.current = false;
+      savedAttachmentDescsRef.current = [];
+      setBody("");
+      setSelected([]);
+      setFiles([]);
+      setAttachmentNotice(false);
+      setSavedAttachmentNames([]);
+      setError("");
+      setDeliveryNotice("");
+      setMenu(false);
+      setShowAll(false);
+      if (area.current) {
+        area.current.style.height = "auto";
+        area.current.style.overflowY = "hidden";
       }
-      const ok = await onSend(
-        {
-          body: snapshot.body,
-          roleId,
-          mentions: snapshot.selected,
-          attachments: attachments.map(({ name, mime, data }) => ({ name, mime, data })),
-        },
-        draftRequest.current.id,
-      );
-      if (typeof ok === "boolean" ? ok : ok.saved) {
-        setDeliveryNotice(typeof ok === "boolean" ? "消息已保存" : ok.notice);
-        setError("");
-        setStatus("saved");
-        draftRequest.current = null;
-        if (
-          scopeRef.current.workspaceRoot === submitScope.workspaceRoot &&
-          scopeRef.current.projectId === submitScope.projectId &&
-          scopeRef.current.viewer === submitScope.viewer &&
-          version.current === snapshot.version
-        ) {
-          bodyRef.current = "";
-          selectedRef.current = [];
-          filesRef.current = [];
-          attachmentNoticeRef.current = false;
-          savedAttachmentDescsRef.current = [];
-          setBody("");
-          setSelected([]);
-          setFiles([]);
-          setAttachmentNotice(false);
-          setSavedAttachmentNames([]);
-          if (fileInput.current) fileInput.current.value = "";
-          await flushDraftNow(submitScope.workspaceRoot, submitScope.projectId, submitScope.viewer);
-        }
-      } else {
-        setStatus("failed");
-        setError("发送失败，草稿和附件已保留；重试沿用同一请求");
+      if (fileInput.current) fileInput.current.value = "";
+      void flushDraftNow(submitScope.workspaceRoot, submitScope.projectId, submitScope.viewer);
+    }
+    submitting.current = false;
+
+    try {
+      const ok = await onSend(payload, requestId);
+      if (typeof ok === "object" && ok.saved && ok.notice) {
+        setDeliveryNotice(ok.notice);
       }
     } catch {
-      setStatus("failed");
-      setError("附件读取失败，草稿和附件已保留");
-    } finally {
-      submitting.current = false;
+      // Send failures are surfaced directly on the optimistic message bubble
     }
   };
 
@@ -587,7 +585,7 @@ export function ChatComposer({
             aria-label="输入消息"
             data-testid="message-body"
             value={body}
-            disabled={sending || readOnly}
+            disabled={readOnly}
             placeholder={composerPlaceholder}
             onChange={(event) => change(event.target.value)}
             onBlur={() => {
@@ -605,7 +603,7 @@ export function ChatComposer({
               } else if (event.key === "ArrowUp" && menu) {
                 event.preventDefault();
                 setActive((value) => (candidates.length > 0 ? (value - 1 + candidates.length) % candidates.length : 0));
-              } else if (event.key === "Enter" && menu) {
+              } else if ((event.key === "Enter" || event.key === "Tab") && menu) {
                 event.preventDefault();
                 const role = candidates[active] ?? candidates[0];
                 if (role) addMention(role);
@@ -630,7 +628,7 @@ export function ChatComposer({
               type="file"
               multiple
               hidden
-              disabled={sending || readOnly}
+              disabled={readOnly}
               onChange={(event) => {
                 version.current += 1;
                 filesRef.current = Array.from(event.target.files ?? []);
@@ -643,14 +641,14 @@ export function ChatComposer({
                 setFiles(filesRef.current);
                 setAttachmentNotice(false);
                 setSavedAttachmentNames(filesRef.current.map((f) => f.name));
-                setStatus("idle");
+                setDeliveryNotice("");
                 scheduleDraftSave();
               }}
             />
             <button
               type="button"
               className="composer-tool-btn file-button"
-              disabled={sending || readOnly}
+              disabled={readOnly}
               title="添加附件"
               aria-label="添加附件"
               onClick={() => fileInput.current?.click()}
@@ -661,7 +659,7 @@ export function ChatComposer({
             <button
               type="button"
               className="composer-tool-btn"
-              disabled={sending || readOnly}
+              disabled={readOnly}
               title="@ 提及成员"
               aria-label="@ 提及"
               onClick={() => {
@@ -679,7 +677,6 @@ export function ChatComposer({
                 role="radio"
                 aria-checked={workMode === "plan"}
                 className={`mode-seg-btn ${workMode === "plan" ? "active" : ""}`}
-                disabled={sending}
                 title="Plan 模式：只读讨论与方案整理"
                 onClick={() => onWorkModeChange?.("plan")}
               >
@@ -691,7 +688,7 @@ export function ChatComposer({
                 role="radio"
                 aria-checked={workMode === "build"}
                 className={`mode-seg-btn ${workMode === "build" ? "active" : ""}`}
-                disabled={readOnly || sending}
+                disabled={readOnly}
                 title={readOnly ? "只读恢复副本仅支持 Plan 模式" : "Build 模式：允许成员修改代码与推进实施"}
                 onClick={() => {
                   if (!readOnly) onWorkModeChange?.("build");
@@ -708,17 +705,17 @@ export function ChatComposer({
             <button
               type="button"
               className="send-circle"
-              disabled={sending || readOnly}
+              disabled={readOnly}
               aria-label="发送"
-              title={sending ? "发送中…" : "发送"}
+              title="发送"
               onClick={() => void submit()}
             >
-              {sending ? "…" : <SendIcon size={16} />}
+              <SendIcon size={16} />
             </button>
           </div>
         </div>
 
-        {(readOnly || attachmentNotice || draftWarning || error || status !== "idle") && (
+        {(readOnly || attachmentNotice || draftWarning || error || deliveryNotice) && (
           <div className="composer-status-row">
             {readOnly && <p className="hint">恢复副本为只读模式，不允许写入或启动本地诊断。</p>}
             {attachmentNotice && files.length === 0 && (
@@ -736,12 +733,11 @@ export function ChatComposer({
                 {error}
               </p>
             )}
-            {status === "saved" && (
+            {deliveryNotice && (
               <p className="hint" role="status">
                 {deliveryNotice}
               </p>
             )}
-            {status === "failed" && <p className="hint">未保存；请重试。</p>}
           </div>
         )}
       </div>

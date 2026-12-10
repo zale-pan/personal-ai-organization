@@ -1328,6 +1328,7 @@ export function GroupSettings({
                         {isEditing && onUpdateRoleConfig && (
                           <div className="role-edit-row">
                             <select
+                              className="ctrl"
                               aria-label={`edit-role-agent-${role.id}`}
                               value={editAgent}
                               onChange={(event) => {
@@ -1352,6 +1353,7 @@ export function GroupSettings({
                             {editAgent !== "none" && editOpts.models.length > 0 && (
                               <>
                                 <select
+                                  className="ctrl"
                                   aria-label={`edit-role-model-${role.id}`}
                                   value={editModel}
                                   onChange={(event) => {
@@ -1366,6 +1368,7 @@ export function GroupSettings({
                                   ))}
                                 </select>
                                 <select
+                                  className="ctrl"
                                   aria-label={`edit-role-effort-${role.id}`}
                                   value={editEffort}
                                   onChange={(event) => setEditEffort(event.target.value)}
