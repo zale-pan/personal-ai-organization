@@ -37,6 +37,7 @@ export function applySchema(db: DatabaseSync): void {
     ensureColumn(db, "messages", "agent_item_id", "TEXT");
     ensureColumn(db, "messages", "agent_attempt", "INTEGER");
     ensureColumn(db, "messages", "mentions", "TEXT NOT NULL DEFAULT '[]'");
+    ensureColumn(db, "messages", "conversation_id", "TEXT");
     ensureColumn(db, "agent_requests", "purpose", "TEXT NOT NULL DEFAULT 'execute'");
     ensureColumn(db, "agent_requests", "context_snapshot_id", "TEXT");
     ensureColumn(db, "agent_requests", "visibility_json", "TEXT NOT NULL DEFAULT '[]'");

@@ -90,10 +90,47 @@ export interface MessageSourceRef {
   attempt: number;
 }
 
+export const DEFAULT_CONVERSATION_ID = "default";
+export type ConversationMode = "plan" | "build";
+
+export interface ConversationRecord {
+  id: string;
+  projectId: string;
+  title: string;
+  mode: ConversationMode;
+  sourceConversationId: string | null;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt: string | null;
+}
+
+export interface ConversationHandoffRecord {
+  id: string;
+  projectId: string;
+  fromConversationId: string;
+  toConversationId: string;
+  title: string;
+  content: string;
+  mode: ConversationMode;
+  sourceMessageIds: string[];
+  createdAt: string;
+}
+
+export interface ConversationHandoffInput {
+  fromConversationId: string;
+  toConversationId?: string | null;
+  targetTitle?: string;
+  mode?: ConversationMode;
+  content: string;
+  sourceMessageIds?: string[];
+}
+
 export interface MessageInput {
   roleId: string;
   author: string;
   body: string;
+  conversationId?: string;
   audience?: string[];
   mentions?: string[];
   attachments?: AttachmentInput[];
@@ -105,6 +142,7 @@ export interface Message {
   audience?: string[];
   id: string;
   roleId: string;
+  conversationId: string;
   author: string;
   body: string;
   createdAt: string;
@@ -252,6 +290,9 @@ export class WorkspaceStore {
     this.restoreId = restoreId;
     this.restoreInfo = restoreInfo;
     this.db.exec("PRAGMA busy_timeout = 5000");
+    if (this.workspaceMode !== "restored-read-only") {
+      this.ensureDefaultConversation();
+    }
   }
 
   assertWritable(operation = "write"): void {
@@ -663,12 +704,24 @@ export class WorkspaceStore {
       maxItems: 2,
       unique: true,
     });
+    const explicitConversationId =
+      typeof input.conversationId === "string" && input.conversationId.trim().length > 0
+        ? input.conversationId.trim()
+        : undefined;
+    const resolvedConversationId =
+      explicitConversationId ??
+      this.getConversation(DEFAULT_CONVERSATION_ID)?.id ??
+      this.listConversations()[0]?.id ??
+      DEFAULT_CONVERSATION_ID;
     const print = fingerprint({
       roleId: input.roleId,
       author: input.author,
       body: input.body,
       audience,
       ...(mentions.length > 0 ? { mentions } : {}),
+      ...(explicitConversationId && explicitConversationId !== DEFAULT_CONVERSATION_ID
+        ? { conversationId: explicitConversationId }
+        : {}),
       attachments: (input.attachments ?? []).map((item) => ({
         name: item.name, mime: item.mime, sha: sha256(item.bytes),
       })),
@@ -677,6 +730,9 @@ export class WorkspaceStore {
     if (previous) return previous as Message;
     if (!this.hasRole(input.roleId)) {
       throw new Error("message role is not configured");
+    }
+    if (explicitConversationId && !this.getConversation(explicitConversationId)) {
+      throw new CollaborationError("not_found", `conversation '${explicitConversationId}' not found`);
     }
     for (const mention of mentions) {
       if (!this.hasRole(mention)) {
@@ -693,29 +749,95 @@ export class WorkspaceStore {
     });
     const messageId = randomUUID();
     const createdAt = now();
+    const hasConvCol = this.hasMessageConversationIdColumn();
     try {
       this.db.exec("BEGIN IMMEDIATE");
-      this.db.prepare(
-        "INSERT INTO messages (id, role_id, author, body, audience, mentions, request_id, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      ).run(
-        messageId,
-        input.roleId,
-        input.author,
-        input.body,
-        audience.join(","),
-        JSON.stringify(mentions),
-        input.requestId ?? null,
-        input.source?.sessionId ?? null,
-        input.source?.turnId ?? null,
-        input.source?.itemId ?? null,
-        input.source?.attempt ?? null,
-        createdAt,
-      );
+      if (hasConvCol) {
+        this.db.prepare(
+          "INSERT INTO messages (id, role_id, conversation_id, author, body, audience, mentions, request_id, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).run(
+          messageId,
+          input.roleId,
+          resolvedConversationId,
+          input.author,
+          input.body,
+          audience.join(","),
+          JSON.stringify(mentions),
+          input.requestId ?? null,
+          input.source?.sessionId ?? null,
+          input.source?.turnId ?? null,
+          input.source?.itemId ?? null,
+          input.source?.attempt ?? null,
+          createdAt,
+        );
+      } else {
+        this.db.prepare(
+          "INSERT INTO messages (id, role_id, author, body, audience, mentions, request_id, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).run(
+          messageId,
+          input.roleId,
+          input.author,
+          input.body,
+          audience.join(","),
+          JSON.stringify(mentions),
+          input.requestId ?? null,
+          input.source?.sessionId ?? null,
+          input.source?.turnId ?? null,
+          input.source?.itemId ?? null,
+          input.source?.attempt ?? null,
+          createdAt,
+        );
+      }
       for (const attachment of prepared) {
         this.db.prepare(
           "INSERT INTO attachments (id, message_id, name, mime, object_sha, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         ).run(randomUUID(), messageId, attachment.name, attachment.mime, attachment.digest, createdAt);
+      }
+      if (this.hasTable("conversations")) {
+        const convRow = this.db
+          .prepare("SELECT id, title FROM conversations WHERE id = ? AND project_id = ? AND archived_at IS NULL")
+          .get(resolvedConversationId, this.projectId) as { id?: string; title?: string } | undefined;
+        if (convRow) {
+          let nextTitle: string | null = null;
+          const authorNorm = input.author.trim().toLowerCase();
+          if (
+            (authorNorm === "owner" || authorNorm === "user") &&
+            (convRow.title === "新对话" || convRow.title === "默认对话")
+          ) {
+            const countRow = hasConvCol
+              ? (this.db
+                  .prepare(
+                    "SELECT COUNT(*) AS cnt FROM messages " +
+                    "WHERE (conversation_id = ? OR (? = 'default' AND conversation_id IS NULL)) " +
+                    "AND LOWER(TRIM(author)) IN ('owner', 'user')",
+                  )
+                  .get(resolvedConversationId, resolvedConversationId) as { cnt?: number } | undefined)
+              : (this.db
+                  .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE LOWER(TRIM(author)) IN ('owner', 'user')")
+                  .get() as { cnt?: number } | undefined);
+            if (Number(countRow?.cnt ?? 0) === 1) {
+              const firstLine =
+                input.body
+                  .split(/\r?\n/)
+                  .map((line) => line.trim())
+                  .find((line) => line.length > 0) ?? "";
+              if (firstLine.length > 0) {
+                nextTitle = firstLine.length > 28 ? firstLine.slice(0, 28) : firstLine;
+              }
+            }
+          }
+          if (nextTitle !== null) {
+            this.db
+              .prepare("UPDATE conversations SET title = ?, updated_at = ? WHERE id = ? AND project_id = ?")
+              .run(nextTitle, createdAt, resolvedConversationId, this.projectId);
+          } else {
+            this.db
+              .prepare("UPDATE conversations SET updated_at = ? WHERE id = ? AND project_id = ?")
+              .run(createdAt, resolvedConversationId, this.projectId);
+          }
+        }
       }
       const message = this.getMessage(messageId);
       this.remember(input.requestId, print, message);
@@ -728,6 +850,7 @@ export class WorkspaceStore {
   }
 
   private messagesHasMentionsColumn: boolean | null = null;
+  private messagesHasConversationIdColumn: boolean | null = null;
 
   private hasMessageMentionsColumn(): boolean {
     if (this.messagesHasMentionsColumn === null) {
@@ -737,13 +860,405 @@ export class WorkspaceStore {
     return this.messagesHasMentionsColumn;
   }
 
+  private hasMessageConversationIdColumn(): boolean {
+    if (this.messagesHasConversationIdColumn === null) {
+      const cols = this.db.prepare("PRAGMA table_info(messages)").all() as Array<{ name?: string }>;
+      this.messagesHasConversationIdColumn = cols.some((c) => c.name === "conversation_id");
+    }
+    return this.messagesHasConversationIdColumn;
+  }
+
+  private ensureDefaultConversation(): void {
+    if (!this.hasTable("conversations")) return;
+    const active = this.db
+      .prepare("SELECT id FROM conversations WHERE project_id = ? AND archived_at IS NULL LIMIT 1")
+      .get(this.projectId) as { id?: string } | undefined;
+    if (!active) {
+      const ts = now();
+      const existingDefault = this.db
+        .prepare("SELECT id FROM conversations WHERE id = ?")
+        .get(DEFAULT_CONVERSATION_ID) as { id?: string } | undefined;
+      if (existingDefault) {
+        this.db
+          .prepare("UPDATE conversations SET archived_at = NULL, updated_at = ? WHERE id = ?")
+          .run(ts, DEFAULT_CONVERSATION_ID);
+      } else {
+        this.db
+          .prepare(
+            "INSERT INTO conversations (id, project_id, title, mode, source_conversation_id, created_at, updated_at, archived_at) " +
+            "VALUES (?, ?, ?, 'plan', NULL, ?, ?, NULL)",
+          )
+          .run(DEFAULT_CONVERSATION_ID, this.projectId, "默认对话", ts, ts);
+      }
+    }
+    if (this.hasMessageConversationIdColumn()) {
+      this.db
+        .prepare("UPDATE messages SET conversation_id = ? WHERE conversation_id IS NULL")
+        .run(DEFAULT_CONVERSATION_ID);
+    }
+  }
+
+  private synthesizeDefaultConversation(): ConversationRecord {
+    const msgRow = this.db
+      .prepare("SELECT COUNT(*) AS cnt, MIN(created_at) AS min_at, MAX(created_at) AS max_at FROM messages")
+      .get() as { cnt?: number; min_at?: string | null; max_at?: string | null } | undefined;
+    const wsRow = this.db
+      .prepare("SELECT created_at FROM workspace LIMIT 1")
+      .get() as { created_at?: string } | undefined;
+    const fallbackTs = wsRow?.created_at ?? now();
+    return {
+      id: DEFAULT_CONVERSATION_ID,
+      projectId: this.projectId,
+      title: "默认对话",
+      mode: "plan",
+      sourceConversationId: null,
+      messageCount: Number(msgRow?.cnt ?? 0),
+      createdAt: String(msgRow?.min_at ?? fallbackTs),
+      updatedAt: String(msgRow?.max_at ?? fallbackTs),
+      archivedAt: null,
+    };
+  }
+
+  private countMessagesForConversation(conversationId: string): number {
+    if (this.hasMessageConversationIdColumn()) {
+      const row = this.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM messages WHERE conversation_id = ? OR (? = 'default' AND conversation_id IS NULL)",
+        )
+        .get(conversationId, conversationId) as { cnt?: number } | undefined;
+      return Number(row?.cnt ?? 0);
+    }
+    if (conversationId === DEFAULT_CONVERSATION_ID) {
+      const row = this.db.prepare("SELECT COUNT(*) AS cnt FROM messages").get() as { cnt?: number } | undefined;
+      return Number(row?.cnt ?? 0);
+    }
+    return 0;
+  }
+
+  private mapConversationRow(row: Record<string, unknown>): ConversationRecord {
+    const id = String(row.id);
+    const modeRaw = String(row.mode ?? "plan");
+    const mode: ConversationMode = modeRaw === "build" ? "build" : "plan";
+    return {
+      id,
+      projectId: String(row.project_id),
+      title: String(row.title),
+      mode,
+      sourceConversationId:
+        typeof row.source_conversation_id === "string" && row.source_conversation_id.length > 0
+          ? row.source_conversation_id
+          : null,
+      messageCount: this.countMessagesForConversation(id),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+      archivedAt: typeof row.archived_at === "string" ? row.archived_at : null,
+    };
+  }
+
+  listConversations(): ConversationRecord[] {
+    if (!this.hasTable("conversations")) {
+      return [this.synthesizeDefaultConversation()];
+    }
+    const rows = this.db
+      .prepare(
+        "SELECT id, project_id, title, mode, source_conversation_id, created_at, updated_at, archived_at " +
+        "FROM conversations WHERE project_id = ? AND archived_at IS NULL " +
+        "ORDER BY updated_at DESC, created_at DESC, id ASC",
+      )
+      .all(this.projectId) as Array<Record<string, unknown>>;
+    if (rows.length === 0) {
+      return [this.synthesizeDefaultConversation()];
+    }
+    return rows.map((row) => this.mapConversationRow(row));
+  }
+
+  getConversation(id: string): ConversationRecord | null {
+    if (!this.hasTable("conversations")) {
+      return id === DEFAULT_CONVERSATION_ID ? this.synthesizeDefaultConversation() : null;
+    }
+    const row = this.db
+      .prepare(
+        "SELECT id, project_id, title, mode, source_conversation_id, created_at, updated_at, archived_at " +
+        "FROM conversations WHERE id = ? AND project_id = ? AND archived_at IS NULL",
+      )
+      .get(id, this.projectId) as Record<string, unknown> | undefined;
+    if (!row) {
+      if (id === DEFAULT_CONVERSATION_ID && this.workspaceMode === "restored-read-only") {
+        const anyRow = this.db
+          .prepare("SELECT 1 FROM conversations WHERE project_id = ? LIMIT 1")
+          .get(this.projectId);
+        if (!anyRow) {
+          return this.synthesizeDefaultConversation();
+        }
+      }
+      return null;
+    }
+    return this.mapConversationRow(row);
+  }
+
+  createConversation(input?: {
+    title?: string;
+    mode?: ConversationMode;
+    sourceConversationId?: string | null;
+  }): ConversationRecord {
+    this.assertWritable("createConversation");
+    let title = "新对话";
+    if (input?.title !== undefined) {
+      if (typeof input.title !== "string") {
+        throw new CollaborationError("invalid_input", "conversation title must be a string");
+      }
+      const trimmed = input.title.trim();
+      if (trimmed.length > 120) {
+        throw new CollaborationError("invalid_input", "conversation title must be at most 120 characters");
+      }
+      if (trimmed.length > 0) {
+        title = trimmed;
+      }
+    }
+    const mode: ConversationMode = input?.mode ?? "plan";
+    if (mode !== "plan" && mode !== "build") {
+      throw new CollaborationError("invalid_input", "conversation mode must be 'plan' or 'build'");
+    }
+    const sourceConversationId =
+      typeof input?.sourceConversationId === "string" && input.sourceConversationId.trim().length > 0
+        ? input.sourceConversationId.trim()
+        : null;
+    const id = randomUUID();
+    const ts = now();
+    this.db
+      .prepare(
+        "INSERT INTO conversations (id, project_id, title, mode, source_conversation_id, created_at, updated_at, archived_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+      )
+      .run(id, this.projectId, title, mode, sourceConversationId, ts, ts);
+    return this.getConversation(id)!;
+  }
+
+  renameConversation(id: string, title: string): ConversationRecord {
+    this.assertWritable("renameConversation");
+    if (typeof title !== "string") {
+      throw new CollaborationError("invalid_input", "conversation title must be a string");
+    }
+    const trimmed = title.trim();
+    if (trimmed.length === 0) {
+      throw new CollaborationError("invalid_input", "conversation title must not be empty");
+    }
+    if (trimmed.length > 120) {
+      throw new CollaborationError("invalid_input", "conversation title must be at most 120 characters");
+    }
+    const existing = this.getConversation(id);
+    if (!existing) {
+      throw new CollaborationError("not_found", `conversation '${id}' not found`);
+    }
+    const ts = now();
+    this.db
+      .prepare("UPDATE conversations SET title = ?, updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL")
+      .run(trimmed, ts, id, this.projectId);
+    return this.getConversation(id)!;
+  }
+
+  deleteConversation(id: string): { deleted: boolean; conversationId: string; fallbackConversationId: string } {
+    this.assertWritable("deleteConversation");
+    const existing = this.getConversation(id);
+    if (!existing) {
+      throw new CollaborationError("not_found", `conversation '${id}' not found`);
+    }
+    const ts = now();
+    let fallbackConversationId: string;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare("UPDATE conversations SET archived_at = ?, updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL")
+        .run(ts, ts, id, this.projectId);
+      const remaining = this.db
+        .prepare(
+          "SELECT id FROM conversations WHERE project_id = ? AND archived_at IS NULL " +
+          "ORDER BY updated_at DESC, created_at DESC, id ASC LIMIT 1",
+        )
+        .get(this.projectId) as { id?: string } | undefined;
+      if (remaining?.id) {
+        fallbackConversationId = remaining.id;
+      } else {
+        fallbackConversationId = randomUUID();
+        this.db
+          .prepare(
+            "INSERT INTO conversations (id, project_id, title, mode, source_conversation_id, created_at, updated_at, archived_at) " +
+            "VALUES (?, ?, ?, 'plan', NULL, ?, ?, NULL)",
+          )
+          .run(fallbackConversationId, this.projectId, "新对话", ts, ts);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* already rolled back */
+      }
+      throw error;
+    }
+    return { deleted: true, conversationId: id, fallbackConversationId };
+  }
+
+  handoffConversation(input: ConversationHandoffInput): {
+    handoff: ConversationHandoffRecord;
+    targetConversation: ConversationRecord;
+    message: Message;
+  } {
+    this.assertWritable("handoffConversation");
+    const fromConv = this.getConversation(input.fromConversationId);
+    if (!fromConv) {
+      throw new CollaborationError("not_found", `source conversation '${input.fromConversationId}' not found`);
+    }
+    if (typeof input.content !== "string" || input.content.trim().length === 0) {
+      throw new CollaborationError("invalid_input", "handoff content must not be empty");
+    }
+    const trimmedContent = input.content.trim();
+    const mode: ConversationMode = input.mode ?? "build";
+    if (mode !== "plan" && mode !== "build") {
+      throw new CollaborationError("invalid_input", "handoff mode must be 'plan' or 'build'");
+    }
+    const sourceMessageIds = normalizeStringArray(input.sourceMessageIds, "sourceMessageIds", {
+      allowEmpty: true,
+      unique: true,
+    });
+    const activeRoles = this.listRoles();
+    const targetRole = activeRoles[0] ?? this.listRoles({ includeDeleted: true })[0];
+    if (!targetRole) {
+      throw new CollaborationError("invalid_input", "workspace has no role configured for handoff message");
+    }
+
+    let targetConv: ConversationRecord;
+    const explicitTargetId =
+      typeof input.toConversationId === "string" && input.toConversationId.trim().length > 0
+        ? input.toConversationId.trim()
+        : null;
+    if (explicitTargetId) {
+      const existingTarget = this.getConversation(explicitTargetId);
+      if (!existingTarget) {
+        throw new CollaborationError("not_found", `target conversation '${explicitTargetId}' not found`);
+      }
+      targetConv = existingTarget;
+    } else {
+      const rawTitle = input.targetTitle?.trim() || `开发：${fromConv.title}`;
+      const targetTitle = rawTitle.length > 120 ? rawTitle.slice(0, 120) : rawTitle;
+      targetConv = this.createConversation({
+        title: targetTitle,
+        mode,
+        sourceConversationId: fromConv.id,
+      });
+    }
+
+    const handoffId = randomUUID();
+    const ts = now();
+    this.db
+      .prepare(
+        "INSERT INTO conversation_handoffs (id, project_id, from_conversation_id, to_conversation_id, title, content, mode, source_message_ids_json, created_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        handoffId,
+        this.projectId,
+        fromConv.id,
+        targetConv.id,
+        targetConv.title,
+        trimmedContent,
+        mode,
+        JSON.stringify(sourceMessageIds),
+        ts,
+      );
+
+    const handoffBody = `【来自「${fromConv.title}」的会话流转】\n\n${trimmedContent}`;
+    const message = this.sendMessage({
+      roleId: targetRole.id,
+      author: "owner",
+      body: handoffBody,
+      conversationId: targetConv.id,
+    });
+
+    const handoff: ConversationHandoffRecord = {
+      id: handoffId,
+      projectId: this.projectId,
+      fromConversationId: fromConv.id,
+      toConversationId: targetConv.id,
+      title: targetConv.title,
+      content: trimmedContent,
+      mode,
+      sourceMessageIds,
+      createdAt: ts,
+    };
+
+    return {
+      handoff,
+      targetConversation: this.getConversation(targetConv.id) ?? targetConv,
+      message,
+    };
+  }
+
+  listConversationHandoffs(conversationId?: string): ConversationHandoffRecord[] {
+    if (!this.hasTable("conversation_handoffs")) {
+      return [];
+    }
+    const rows = (
+      conversationId
+        ? this.db
+            .prepare(
+              "SELECT id, project_id, from_conversation_id, to_conversation_id, title, content, mode, source_message_ids_json, created_at " +
+              "FROM conversation_handoffs WHERE project_id = ? AND (from_conversation_id = ? OR to_conversation_id = ?) " +
+              "ORDER BY created_at DESC, id DESC",
+            )
+            .all(this.projectId, conversationId, conversationId)
+        : this.db
+            .prepare(
+              "SELECT id, project_id, from_conversation_id, to_conversation_id, title, content, mode, source_message_ids_json, created_at " +
+              "FROM conversation_handoffs WHERE project_id = ? ORDER BY created_at DESC, id DESC",
+            )
+            .all(this.projectId)
+    ) as Array<Record<string, unknown>>;
+
+    return rows.map((row) => {
+      let sourceMessageIds: string[] = [];
+      if (typeof row.source_message_ids_json === "string" && row.source_message_ids_json.trim().length > 0) {
+        try {
+          const parsed = JSON.parse(row.source_message_ids_json) as unknown;
+          if (Array.isArray(parsed)) {
+            sourceMessageIds = parsed.filter((item): item is string => typeof item === "string");
+          }
+        } catch {
+          /* ignore malformed json */
+        }
+      }
+      return {
+        id: String(row.id),
+        projectId: String(row.project_id),
+        fromConversationId: String(row.from_conversation_id),
+        toConversationId: String(row.to_conversation_id),
+        title: String(row.title),
+        content: String(row.content),
+        mode: String(row.mode) === "plan" ? "plan" : "build",
+        sourceMessageIds,
+        createdAt: String(row.created_at),
+      };
+    });
+  }
+
   getMessage(id: string): Message {
     const hasMentions = this.hasMessageMentionsColumn();
-    const row = this.db.prepare(
-      hasMentions
-        ? "SELECT id, role_id, author, body, mentions, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at FROM messages WHERE id = ?"
-        : "SELECT id, role_id, author, body, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at FROM messages WHERE id = ?",
-    ).get(id) as Record<string, unknown> | undefined;
+    const hasConv = this.hasMessageConversationIdColumn();
+    const selectCols = [
+      "id",
+      "role_id",
+      ...(hasConv ? ["conversation_id"] : []),
+      "author",
+      "body",
+      ...(hasMentions ? ["mentions"] : []),
+      "agent_session_id",
+      "agent_turn_id",
+      "agent_item_id",
+      "agent_attempt",
+      "created_at",
+    ].join(", ");
+    const row = this.db.prepare(`SELECT ${selectCols} FROM messages WHERE id = ?`).get(id) as
+      Record<string, unknown> | undefined;
     if (!row) throw new Error("message not found");
     const attachments = this.db.prepare(
       "SELECT name, mime, object_sha FROM attachments WHERE message_id = ? ORDER BY created_at",
@@ -755,10 +1270,15 @@ export class WorkspaceStore {
         parsedMentions = parsed.filter((item): item is string => typeof item === "string");
       }
     }
+    const conversationId =
+      typeof row.conversation_id === "string" && row.conversation_id.length > 0
+        ? row.conversation_id
+        : DEFAULT_CONVERSATION_ID;
     const msg: Message = {
       audience: this.getMessageAudience(id) ?? [],
       id: String(row.id),
       roleId: String(row.role_id),
+      conversationId,
       author: String(row.author),
       body: String(row.body),
       createdAt: String(row.created_at),
@@ -800,12 +1320,25 @@ export class WorkspaceStore {
     ).get(digest, roleId));
   }
 
-  listMessages(roleId?: string): Message[] {
-    const rows = roleId
-      ? this.db.prepare(
-        "SELECT id FROM messages WHERE audience = '' OR instr(','||audience||',', ','||?||',') > 0 ORDER BY created_at, id",
-      ).all(roleId) as Array<{ id: string }>
-      : this.db.prepare("SELECT id FROM messages ORDER BY created_at, id").all() as Array<{ id: string }>;
+  listMessages(roleId?: string, conversationId?: string): Message[] {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (roleId) {
+      clauses.push("(audience = '' OR instr(','||audience||',', ','||?||',') > 0)");
+      params.push(roleId);
+    }
+    if (conversationId !== undefined) {
+      if (this.hasMessageConversationIdColumn()) {
+        clauses.push("(conversation_id = ? OR (? = 'default' AND conversation_id IS NULL))");
+        params.push(conversationId, conversationId);
+      } else if (conversationId !== DEFAULT_CONVERSATION_ID) {
+        return [];
+      }
+    }
+    const whereClause = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(`SELECT id FROM messages${whereClause} ORDER BY created_at, id`)
+      .all(...params) as Array<{ id: string }>;
     return rows.map((row) => this.getMessage(row.id));
   }
 

@@ -1,0 +1,520 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { startServer } from "../../apps/local-server/http.ts";
+import { createBackup } from "../../packages/memory/workspace-backup.ts";
+import { restoreBackup } from "../../packages/memory/workspace-restore.ts";
+import {
+  DEFAULT_CONVERSATION_ID,
+  WorkspaceStore,
+  type ConversationHandoffRecord,
+  type ConversationRecord,
+  type Message,
+} from "../../packages/workspace/project-store.ts";
+import { createTempTestDir } from "./test-root.ts";
+
+function root(): string {
+  return createTempTestDir("conversations-");
+}
+
+function cleanup(path: string): void {
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch {
+    /* disposable scratch */
+  }
+}
+
+test("conversations CRUD, fallback on deleting last conversation, and title validation", async () => {
+  const path = root();
+  const store = WorkspaceStore.initialize(path, "ConvCRUD", [
+    { id: "impl", name: "Implementation", kind: "implementation" },
+  ]);
+  const server = await startServer({ store }, { token: "conv-token" });
+  const headers = {
+    "content-type": "application/json",
+    "x-pa-token": "conv-token",
+    origin: server.url,
+  };
+
+  try {
+    // Default conversation exists automatically on initialize/open
+    const listRes0 = await fetch(`${server.url}/api/conversations`, {
+      headers: { "x-pa-token": "conv-token" },
+    });
+    assert.equal(listRes0.status, 200);
+    const list0 = (await listRes0.json()) as { conversations: ConversationRecord[] };
+    assert.equal(list0.conversations.length, 1);
+    assert.equal(list0.conversations[0].id, DEFAULT_CONVERSATION_ID);
+    assert.equal(list0.conversations[0].title, "默认对话");
+    assert.equal(list0.conversations[0].mode, "plan");
+
+    // Create a new conversation
+    const createRes = await fetch(`${server.url}/api/conversations`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title: "架构讨论", mode: "plan" }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = ((await createRes.json()) as { conversation: ConversationRecord }).conversation;
+    assert.equal(created.title, "架构讨论");
+    assert.equal(created.mode, "plan");
+    assert.equal(created.messageCount, 0);
+
+    // Rename validation: empty title and >120 chars rejected
+    const emptyRename = await fetch(`${server.url}/api/conversations/${created.id}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ title: "   " }),
+    });
+    assert.equal(emptyRename.status, 400);
+
+    const longRename = await fetch(`${server.url}/api/conversations/${created.id}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ title: "x".repeat(121) }),
+    });
+    assert.equal(longRename.status, 400);
+
+    // Valid rename
+    const renameRes = await fetch(`${server.url}/api/conversations/${created.id}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ title: "  核心架构讨论  " }),
+    });
+    assert.equal(renameRes.status, 200);
+    const renamed = ((await renameRes.json()) as { conversation: ConversationRecord }).conversation;
+    assert.equal(renamed.title, "核心架构讨论");
+
+    // Delete the created conversation -> fallback is default
+    const delRes1 = await fetch(`${server.url}/api/conversations/${created.id}`, {
+      method: "DELETE",
+      headers,
+    });
+    assert.equal(delRes1.status, 200);
+    const del1 = (await delRes1.json()) as {
+      deleted: boolean;
+      conversationId: string;
+      fallbackConversationId: string;
+    };
+    assert.equal(del1.deleted, true);
+    assert.equal(del1.conversationId, created.id);
+    assert.equal(del1.fallbackConversationId, DEFAULT_CONVERSATION_ID);
+
+    // Delete the last remaining conversation ("default") -> creates a fresh fallback "新对话"
+    const delRes2 = await fetch(`${server.url}/api/conversations/${DEFAULT_CONVERSATION_ID}`, {
+      method: "DELETE",
+      headers,
+    });
+    assert.equal(delRes2.status, 200);
+    const del2 = (await delRes2.json()) as {
+      deleted: boolean;
+      conversationId: string;
+      fallbackConversationId: string;
+    };
+    assert.equal(del2.deleted, true);
+    assert.notEqual(del2.fallbackConversationId, DEFAULT_CONVERSATION_ID);
+
+    const listResFinal = await fetch(`${server.url}/api/conversations`, {
+      headers: { "x-pa-token": "conv-token" },
+    });
+    const listFinal = (await listResFinal.json()) as { conversations: ConversationRecord[] };
+    assert.equal(listFinal.conversations.length, 1);
+    assert.equal(listFinal.conversations[0].id, del2.fallbackConversationId);
+    assert.equal(listFinal.conversations[0].title, "新对话");
+  } finally {
+    await server.close();
+    store.close();
+    cleanup(path);
+  }
+});
+
+test("message isolation between conversations and auto-titling from first owner message", async () => {
+  const path = root();
+  const store = WorkspaceStore.initialize(path, "ConvIsolation", [
+    { id: "impl", name: "Implementation", kind: "implementation" },
+  ]);
+  const server = await startServer({ store }, { token: "iso-token" });
+  const headers = {
+    "content-type": "application/json",
+    "x-pa-token": "iso-token",
+    origin: server.url,
+  };
+
+  try {
+    // Create a second conversation with default title "新对话"
+    const convBRes = await fetch(`${server.url}/api/conversations`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(convBRes.status, 201);
+    const convB = ((await convBRes.json()) as { conversation: ConversationRecord }).conversation;
+    assert.equal(convB.title, "新对话");
+
+    // Send first owner message to default conversation (long first line + second line) -> auto-titled to 28 chars
+    const longFirstLine = "实现多会话隔离与会话流转功能需求梳理以及边界条件分析1234567890";
+    const m1Res = await fetch(`${server.url}/api/messages`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        roleId: "impl",
+        author: "owner",
+        body: `${longFirstLine}\n第二行不应该出现在标题里`,
+        conversationId: DEFAULT_CONVERSATION_ID,
+      }),
+    });
+    assert.equal(m1Res.status, 201);
+    const m1 = (await m1Res.json()) as Message;
+    assert.equal(m1.conversationId, DEFAULT_CONVERSATION_ID);
+
+    const defaultConvAfter1 = store.getConversation(DEFAULT_CONVERSATION_ID);
+    assert.equal(defaultConvAfter1?.title, longFirstLine.slice(0, 28));
+    assert.equal(defaultConvAfter1?.messageCount, 1);
+
+    // Second owner message must NOT overwrite the title
+    const m2Res = await fetch(`${server.url}/api/messages`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        roleId: "impl",
+        author: "owner",
+        body: "这是第二条消息",
+        conversationId: DEFAULT_CONVERSATION_ID,
+      }),
+    });
+    assert.equal(m2Res.status, 201);
+    assert.equal(store.getConversation(DEFAULT_CONVERSATION_ID)?.title, longFirstLine.slice(0, 28));
+
+    // Send a message to convB
+    const mBRes = await fetch(`${server.url}/api/messages`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        roleId: "impl",
+        author: "owner",
+        body: "修复登录超时 Bug",
+        conversationId: convB.id,
+      }),
+    });
+    assert.equal(mBRes.status, 201);
+    const mB = (await mBRes.json()) as Message;
+    assert.equal(mB.conversationId, convB.id);
+    assert.equal(store.getConversation(convB.id)?.title, "修复登录超时 Bug");
+
+    // GET /api/state?conversationId=default returns only default messages
+    const stateDefault = (await (
+      await fetch(`${server.url}/api/state?conversationId=${DEFAULT_CONVERSATION_ID}`, {
+        headers: { "x-pa-token": "iso-token" },
+      })
+    ).json()) as {
+      activeConversationId: string;
+      conversations: ConversationRecord[];
+      messages: Message[];
+    };
+    assert.equal(stateDefault.activeConversationId, DEFAULT_CONVERSATION_ID);
+    assert.equal(stateDefault.messages.length, 2);
+    assert.ok(stateDefault.messages.every((m) => m.conversationId === DEFAULT_CONVERSATION_ID));
+
+    // GET /api/state?conversationId=convB returns only convB messages
+    const stateB = (await (
+      await fetch(`${server.url}/api/state?conversationId=${convB.id}`, {
+        headers: { "x-pa-token": "iso-token" },
+      })
+    ).json()) as {
+      activeConversationId: string;
+      messages: Message[];
+    };
+    assert.equal(stateB.activeConversationId, convB.id);
+    assert.equal(stateB.messages.length, 1);
+    assert.equal(stateB.messages[0].body, "修复登录超时 Bug");
+
+    // GET /api/state without conversationId returns ALL messages (backward compatibility)
+    const stateAll = (await (
+      await fetch(`${server.url}/api/state`, {
+        headers: { "x-pa-token": "iso-token" },
+      })
+    ).json()) as {
+      conversations: ConversationRecord[];
+      messages: Message[];
+    };
+    assert.equal(stateAll.conversations.length, 2);
+    assert.equal(stateAll.messages.length, 3);
+  } finally {
+    await server.close();
+    store.close();
+    cleanup(path);
+  }
+});
+
+test("conversation handoff to new Build conversation and to existing conversation without polluting source", async () => {
+  const path = root();
+  const store = WorkspaceStore.initialize(path, "ConvHandoff", [
+    { id: "impl", name: "Implementation", kind: "implementation" },
+  ]);
+  const server = await startServer({ store }, { token: "ho-token" });
+  const headers = {
+    "content-type": "application/json",
+    "x-pa-token": "ho-token",
+    origin: server.url,
+  };
+
+  try {
+    // Seed a source Plan conversation with a message
+    const planConv = store.createConversation({ title: "支付模块方案", mode: "plan" });
+    const srcMsg = store.sendMessage({
+      roleId: "impl",
+      author: "owner",
+      body: "我们需要支持微信和支付宝回调幂等性",
+      conversationId: planConv.id,
+    });
+
+    // 1. Handoff to a NEW Build conversation
+    const hoNewRes = await fetch(`${server.url}/api/conversations/${planConv.id}/handoff`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        content: "请按幂等表设计实现回调处理与单元测试",
+        sourceMessageIds: [srcMsg.id],
+      }),
+    });
+    assert.equal(hoNewRes.status, 201);
+    const hoNew = (await hoNewRes.json()) as {
+      handoff: ConversationHandoffRecord;
+      targetConversation: ConversationRecord;
+      message: Message;
+    };
+    assert.equal(hoNew.targetConversation.title, "开发：支付模块方案");
+    assert.equal(hoNew.targetConversation.mode, "build");
+    assert.equal(hoNew.targetConversation.sourceConversationId, planConv.id);
+    assert.equal(hoNew.targetConversation.messageCount, 1);
+    assert.equal(hoNew.handoff.fromConversationId, planConv.id);
+    assert.equal(hoNew.handoff.toConversationId, hoNew.targetConversation.id);
+    assert.deepEqual(hoNew.handoff.sourceMessageIds, [srcMsg.id]);
+    assert.equal(hoNew.message.conversationId, hoNew.targetConversation.id);
+    assert.equal(
+      hoNew.message.body,
+      "【来自「支付模块方案」的会话流转】\n\n请按幂等表设计实现回调处理与单元测试",
+    );
+
+    // Source conversation must NOT be polluted
+    const srcMessagesAfter1 = store.listMessages(undefined, planConv.id);
+    assert.equal(srcMessagesAfter1.length, 1);
+    assert.equal(srcMessagesAfter1[0].id, srcMsg.id);
+
+    // 2. Handoff to an EXISTING conversation
+    const existingBuild = store.createConversation({ title: "已有开发会话", mode: "build" });
+    const hoExistRes = await fetch(`${server.url}/api/conversations/${planConv.id}/handoff`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        toConversationId: existingBuild.id,
+        content: "补充：需要记录回调验签失败日志",
+        mode: "build",
+      }),
+    });
+    assert.equal(hoExistRes.status, 201);
+    const hoExist = (await hoExistRes.json()) as {
+      handoff: ConversationHandoffRecord;
+      targetConversation: ConversationRecord;
+      message: Message;
+    };
+    assert.equal(hoExist.targetConversation.id, existingBuild.id);
+    assert.equal(hoExist.targetConversation.title, "已有开发会话");
+    assert.equal(hoExist.targetConversation.messageCount, 1);
+    assert.equal(
+      hoExist.message.body,
+      "【来自「支付模块方案」的会话流转】\n\n补充：需要记录回调验签失败日志",
+    );
+
+    // Source still has only its original 1 message
+    assert.equal(store.listMessages(undefined, planConv.id).length, 1);
+
+    // /api/state?conversationId=... returns handoffs for both source and target
+    const stateTarget = (await (
+      await fetch(`${server.url}/api/state?conversationId=${existingBuild.id}`, {
+        headers: { "x-pa-token": "ho-token" },
+      })
+    ).json()) as { handoffs: ConversationHandoffRecord[] };
+    assert.equal(stateTarget.handoffs.length, 1);
+    assert.equal(stateTarget.handoffs[0].id, hoExist.handoff.id);
+  } finally {
+    await server.close();
+    store.close();
+    cleanup(path);
+  }
+});
+
+test("HTTP auth/origin/unbound enforcement and legacy read-only restored DB compatibility", async () => {
+  const path = root();
+  const unboundServer = await startServer({ store: null }, { token: "unbound-tok" });
+  try {
+    // Unbound workspace returns 409
+    assert.equal(
+      (await fetch(`${unboundServer.url}/api/conversations`, { headers: { "x-pa-token": "unbound-tok" } })).status,
+      409,
+    );
+    assert.equal(
+      (
+        await fetch(`${unboundServer.url}/api/conversations`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-pa-token": "unbound-tok",
+            origin: unboundServer.url,
+          },
+          body: JSON.stringify({ title: "Should fail" }),
+        })
+      ).status,
+      409,
+    );
+  } finally {
+    await unboundServer.close();
+  }
+
+  // Create a workspace with a message, drop conversation tables to simulate a legacy DB,
+  // then back up and restore it as a real restored-read-only workspace.
+  const srcRoot = join(path, "src");
+  const backupDest = join(path, "backups");
+  const restoreTarget = join(path, "restored");
+  mkdirSync(backupDest, { recursive: true });
+  const writableStore = WorkspaceStore.initialize(srcRoot, "LegacyRO", [
+    { id: "impl", name: "Implementation", kind: "implementation" },
+  ]);
+  writableStore.sendMessage({ roleId: "impl", author: "user", body: "legacy message" });
+  writableStore.db.exec("DROP TABLE conversation_handoffs");
+  writableStore.db.exec("DROP TABLE conversations");
+  const backup = await createBackup(writableStore, {
+    projectId: writableStore.projectId,
+    operationId: "bk-legacy-conv",
+    destinationRoot: backupDest,
+    includeProjectPaths: [],
+  });
+  const projectId = writableStore.projectId;
+  writableStore.close();
+
+  await restoreBackup({
+    backupPath: backup.backupPath,
+    expectedManifestHash: backup.manifestHash,
+    expectedProjectId: projectId,
+    operationId: "restore-legacy-conv",
+    targetRoot: restoreTarget,
+  });
+
+  const dbPath = join(restoreTarget, ".personal-agent", "state.sqlite");
+  const beforeSha = createHash("sha256").update(readFileSync(dbPath)).digest("hex");
+  const roStore = WorkspaceStore.open(restoreTarget);
+  assert.equal(roStore.workspaceMode, "restored-read-only");
+  const server = await startServer({ store: roStore }, { token: "ro-tok" });
+
+  try {
+    // Auth & Origin enforcement
+    assert.equal((await fetch(`${server.url}/api/conversations`)).status, 401);
+    assert.equal(
+      (
+        await fetch(`${server.url}/api/conversations`, {
+          headers: { "x-pa-token": "ro-tok", origin: "http://evil.example" },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${server.url}/api/conversations`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-pa-token": "ro-tok", origin: "http://evil.example" },
+          body: JSON.stringify({ title: "Bad origin" }),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${server.url}/api/conversations/${DEFAULT_CONVERSATION_ID}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", "x-pa-token": "ro-tok", origin: "http://evil.example" },
+          body: JSON.stringify({ title: "Bad origin" }),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${server.url}/api/conversations/${DEFAULT_CONVERSATION_ID}`, {
+          method: "DELETE",
+          headers: { "x-pa-token": "ro-tok", origin: "http://evil.example" },
+        })
+      ).status,
+      403,
+    );
+
+    // Read-only legacy DB synthesizes default conversation without writing
+    const convRes = await fetch(`${server.url}/api/conversations`, {
+      headers: { "x-pa-token": "ro-tok" },
+    });
+    assert.equal(convRes.status, 200);
+    const convPayload = (await convRes.json()) as { conversations: ConversationRecord[] };
+    assert.equal(convPayload.conversations.length, 1);
+    assert.equal(convPayload.conversations[0].id, DEFAULT_CONVERSATION_ID);
+    assert.equal(convPayload.conversations[0].title, "默认对话");
+    assert.equal(convPayload.conversations[0].messageCount, 1);
+
+    const stateRes = await fetch(`${server.url}/api/state?conversationId=${DEFAULT_CONVERSATION_ID}`, {
+      headers: { "x-pa-token": "ro-tok" },
+    });
+    assert.equal(stateRes.status, 200);
+    const statePayload = (await stateRes.json()) as {
+      conversations: ConversationRecord[];
+      activeConversationId: string;
+      handoffs: ConversationHandoffRecord[];
+      messages: Message[];
+    };
+    assert.equal(statePayload.activeConversationId, DEFAULT_CONVERSATION_ID);
+    assert.equal(statePayload.conversations.length, 1);
+    assert.deepEqual(statePayload.handoffs, []);
+    assert.equal(statePayload.messages.length, 1);
+    assert.equal(statePayload.messages[0].body, "legacy message");
+
+    // Mutations on restored-read-only return 403 READ_ONLY_RESTORE
+    const roHeaders = {
+      "content-type": "application/json",
+      "x-pa-token": "ro-tok",
+      origin: server.url,
+    };
+    const roCreate = await fetch(`${server.url}/api/conversations`, {
+      method: "POST",
+      headers: roHeaders,
+      body: JSON.stringify({ title: "Nope" }),
+    });
+    assert.equal(roCreate.status, 403);
+    assert.equal(((await roCreate.json()) as { code: string }).code, "READ_ONLY_RESTORE");
+
+    const roPatch = await fetch(`${server.url}/api/conversations/${DEFAULT_CONVERSATION_ID}`, {
+      method: "PATCH",
+      headers: roHeaders,
+      body: JSON.stringify({ title: "Nope" }),
+    });
+    assert.equal(roPatch.status, 403);
+
+    const roDelete = await fetch(`${server.url}/api/conversations/${DEFAULT_CONVERSATION_ID}`, {
+      method: "DELETE",
+      headers: roHeaders,
+    });
+    assert.equal(roDelete.status, 403);
+
+    const roHandoff = await fetch(`${server.url}/api/conversations/${DEFAULT_CONVERSATION_ID}/handoff`, {
+      method: "POST",
+      headers: roHeaders,
+      body: JSON.stringify({ content: "Nope" }),
+    });
+    assert.equal(roHandoff.status, 403);
+  } finally {
+    await server.close();
+    roStore.close();
+    const afterSha = createHash("sha256").update(readFileSync(dbPath)).digest("hex");
+    assert.equal(afterSha, beforeSha, "read-only legacy database must remain byte-for-byte untouched");
+    cleanup(path);
+  }
+});
