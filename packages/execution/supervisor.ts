@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { WorkspaceStore } from "../workspace/project-store.ts";
+import { maskApiKey, validateBaseUrl } from "./backend-probe.ts";
 import { resolveModelApiBaseUrl, resolveModelApiKey } from "./model-api-backend.ts";
 import { DEEPSEEK_OFFICIAL_BASE_URL, OPENAI_OFFICIAL_BASE_URL } from "./model-api-codecs.ts";
 import { DEEPSEEK_API_DEFAULT_MODEL, OPENAI_API_DEFAULT_MODEL } from "./role-backends.ts";
@@ -20,7 +21,19 @@ export interface SupervisorTriggersConfig {
 export interface SupervisorAiTriageConfig {
   enabled: boolean;
   backend: SupervisorAiBackend;
+  apiKey?: string | null;
+  baseUrl?: string | null;
   model?: string | null;
+  maxDailyCalls: number;
+}
+
+export interface PublicSupervisorAiTriageConfig {
+  enabled: boolean;
+  backend: SupervisorAiBackend;
+  apiKeyConfigured: boolean;
+  maskedApiKey: string | null;
+  baseUrl: string | null;
+  model: string | null;
   maxDailyCalls: number;
 }
 
@@ -48,7 +61,7 @@ export interface PublicSupervisorChannelConfig {
 export interface PublicSupervisorConfig {
   enabled: boolean;
   triggers: SupervisorTriggersConfig;
-  aiTriage: SupervisorAiTriageConfig;
+  aiTriage: PublicSupervisorAiTriageConfig;
   cooldownSeconds: number;
   channel: PublicSupervisorChannelConfig;
 }
@@ -155,6 +168,8 @@ export function createDefaultSupervisorConfig(): SupervisorConfig {
     aiTriage: {
       enabled: false,
       backend: "deepseek-api",
+      apiKey: null,
+      baseUrl: null,
       model: null,
       maxDailyCalls: DEFAULT_SUPERVISOR_MAX_DAILY_AI_CALLS,
     },
@@ -609,6 +624,22 @@ export function normalizeSupervisorConfigPatch(
       }
       next.aiTriage.backend = ai.backend as SupervisorAiBackend;
     }
+    if ("apiKey" in ai) {
+      if (ai.apiKey === null || ai.apiKey === "") {
+        next.aiTriage.apiKey = null;
+      } else if (typeof ai.apiKey === "string") {
+        next.aiTriage.apiKey = ai.apiKey.trim() || null;
+      } else if (ai.apiKey !== undefined) {
+        throw new Error("aiTriage.apiKey 必须是字符串或 null");
+      }
+    }
+    if (ai.baseUrl !== undefined) {
+      const baseCheck = validateBaseUrl(ai.baseUrl as string | null | undefined);
+      if (!baseCheck.ok) {
+        throw new Error(baseCheck.reason ?? "aiTriage.baseUrl 格式无效");
+      }
+      next.aiTriage.baseUrl = baseCheck.value;
+    }
     if (ai.model !== undefined) {
       if (ai.model === null) {
         next.aiTriage.model = null;
@@ -788,22 +819,35 @@ export class ProjectSupervisor {
     };
   }
 
+  getPublicConfig(): PublicSupervisorConfig {
+    const token = this.config.channel.token;
+    const aiApiKey = this.config.aiTriage.apiKey;
+    return {
+      enabled: this.config.enabled,
+      triggers: { ...this.config.triggers },
+      aiTriage: {
+        enabled: this.config.aiTriage.enabled,
+        backend: this.config.aiTriage.backend,
+        apiKeyConfigured: Boolean(typeof aiApiKey === "string" && aiApiKey.trim()),
+        maskedApiKey: maskApiKey(aiApiKey),
+        baseUrl: this.config.aiTriage.baseUrl?.trim() || null,
+        model: this.config.aiTriage.model?.trim() || null,
+        maxDailyCalls: this.config.aiTriage.maxDailyCalls,
+      },
+      cooldownSeconds: this.config.cooldownSeconds,
+      channel: {
+        type: this.config.channel.type,
+        url: this.config.channel.url,
+        tokenConfigured: Boolean(typeof token === "string" && token.trim()),
+        maskedToken: maskChannelToken(token),
+      },
+    };
+  }
+
   getPublicSnapshot(): SupervisorSnapshot {
     this.refreshDailyCounter();
-    const token = this.config.channel.token;
     return {
-      config: {
-        enabled: this.config.enabled,
-        triggers: { ...this.config.triggers },
-        aiTriage: { ...this.config.aiTriage },
-        cooldownSeconds: this.config.cooldownSeconds,
-        channel: {
-          type: this.config.channel.type,
-          url: this.config.channel.url,
-          tokenConfigured: Boolean(typeof token === "string" && token.trim()),
-          maskedToken: maskChannelToken(token),
-        },
-      },
+      config: this.getPublicConfig(),
       stats: {
         dailyAiCalls: this.dailyAiCalls,
         lastCheckedAt: this.lastCheckedAt,
@@ -969,16 +1013,18 @@ export class ProjectSupervisor {
       this.dailyAiCalls < this.config.aiTriage.maxDailyCalls
     ) {
       const creds = this.resolveAiCredentials?.(this.config.aiTriage.backend);
+      const effectiveApiKey = this.config.aiTriage.apiKey?.trim() || creds?.apiKey?.trim() || null;
+      const effectiveBaseUrl = this.config.aiTriage.baseUrl?.trim() || creds?.baseUrl?.trim() || null;
       const hasCred = Boolean(
-        resolveModelApiKey(this.config.aiTriage.backend, { apiKey: creds?.apiKey }),
+        resolveModelApiKey(this.config.aiTriage.backend, { apiKey: effectiveApiKey }),
       );
       if (hasCred) {
         this.dailyAiCalls += 1;
         const triaged = await runAiTriage(event, {
           backend: this.config.aiTriage.backend,
-          model: this.config.aiTriage.model,
-          apiKey: creds?.apiKey,
-          baseUrl: creds?.baseUrl,
+          model: this.config.aiTriage.model?.trim() || null,
+          apiKey: effectiveApiKey,
+          baseUrl: effectiveBaseUrl,
           fetchImpl: this.fetchImpl,
         });
         if (triaged) {
@@ -1028,6 +1074,9 @@ export class ProjectSupervisor {
       this.cooldownByFingerprint.set(event.fingerprint, nowMs);
     }
 
+    const safeError = result.error
+      ? redactTokenFromText(result.error, this.config.aiTriage.apiKey)
+      : undefined;
     const record: SupervisorDeliveryRecord = {
       id: randomUUID(),
       eventKind: event.kind,
@@ -1038,7 +1087,7 @@ export class ProjectSupervisor {
       suppressed: false,
       delivered: result.ok,
       channelType: this.config.channel.type,
-      ...(result.error ? { error: result.error } : {}),
+      ...(safeError ? { error: safeError } : {}),
       timestamp,
     };
     this.recordDelivery(record);

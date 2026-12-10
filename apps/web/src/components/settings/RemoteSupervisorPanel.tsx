@@ -12,6 +12,7 @@ import {
   type RemoteTailscaleState,
   type SupervisorAiBackend,
   type SupervisorChannelType,
+  type SupervisorConfigPatch,
   type SupervisorSnapshotView,
 } from "../../api.ts";
 import { CheckIcon, CopyIcon, RefreshIcon } from "../Icons.tsx";
@@ -72,6 +73,10 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
   const [roundVerified, setRoundVerified] = useState(true);
   const [aiEnabled, setAiEnabled] = useState(false);
   const [aiBackend, setAiBackend] = useState<SupervisorAiBackend>("deepseek-api");
+  const [aiApiKeyInput, setAiApiKeyInput] = useState("");
+  const [aiBaseUrl, setAiBaseUrl] = useState("");
+  const [aiModel, setAiModel] = useState("");
+  const [showAiAdvanced, setShowAiAdvanced] = useState(false);
   const [channelType, setChannelType] = useState<SupervisorChannelType>("ntfy");
   const [channelUrl, setChannelUrl] = useState("");
   const [supBusy, setSupBusy] = useState(false);
@@ -85,6 +90,8 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
     setRoundVerified(snap.config.triggers.roundVerified);
     setAiEnabled(snap.config.aiTriage.enabled);
     setAiBackend(snap.config.aiTriage.backend);
+    setAiBaseUrl(snap.config.aiTriage.baseUrl ?? "");
+    setAiModel(snap.config.aiTriage.model ?? "");
     setChannelType(snap.config.channel.type);
     setChannelUrl(snap.config.channel.url);
   }, []);
@@ -191,6 +198,19 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
     }
   };
 
+  const buildAiTriagePatch = (): NonNullable<SupervisorConfigPatch["aiTriage"]> => {
+    const patch: NonNullable<SupervisorConfigPatch["aiTriage"]> = {
+      enabled: aiEnabled,
+      backend: aiBackend,
+      baseUrl: aiBaseUrl.trim() || null,
+      model: aiModel.trim() || null,
+    };
+    if (aiApiKeyInput.trim()) {
+      patch.apiKey = aiApiKeyInput.trim();
+    }
+    return patch;
+  };
+
   const persistSupervisor = async (nextEnabled = enabled) => {
     if (!token || supBusy) return;
     setSupBusy(true);
@@ -203,21 +223,40 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
           runFailed,
           roundVerified,
         },
-        aiTriage: {
-          enabled: aiEnabled,
-          backend: aiBackend,
-        },
+        aiTriage: buildAiTriagePatch(),
         channel: {
           type: channelType,
           url: channelUrl.trim(),
         },
       });
       syncSupervisorForm(snap);
+      setAiApiKeyInput("");
       setSupFeedback({ ok: true, text: "已保存" });
     } catch (err) {
       setSupFeedback({
         ok: false,
         text: err instanceof Error ? err.message : "保存失败",
+      });
+    } finally {
+      setSupBusy(false);
+    }
+  };
+
+  const handleClearAiApiKey = async () => {
+    if (!token || supBusy) return;
+    setSupBusy(true);
+    setSupFeedback(null);
+    try {
+      const snap = await saveSupervisorConfig(token, {
+        aiTriage: { apiKey: "" },
+      });
+      setSupervisor(snap);
+      setAiApiKeyInput("");
+      setSupFeedback({ ok: true, text: "已清除专用 Key，将复用全局 Key" });
+    } catch (err) {
+      setSupFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : "清除失败",
       });
     } finally {
       setSupBusy(false);
@@ -244,10 +283,11 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
         const snap = await saveSupervisorConfig(token, {
           enabled,
           triggers: { approvalRequired, runFailed, roundVerified },
-          aiTriage: { enabled: aiEnabled, backend: aiBackend },
+          aiTriage: buildAiTriagePatch(),
           channel: { type: channelType, url: channelUrl.trim() },
         });
         syncSupervisorForm(snap);
+        setAiApiKeyInput("");
       }
       const res = await sendSupervisorTestNotify(token);
       await refreshSupervisor();
@@ -268,6 +308,8 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
 
   const badge = tailscaleStatusBadge(remote);
   const recentTop3 = (supervisor?.recentDeliveries ?? []).slice(0, 3);
+  const aiApiKeyConfigured = supervisor?.config.aiTriage.apiKeyConfigured ?? false;
+  const aiMaskedApiKey = supervisor?.config.aiTriage.maskedApiKey ?? null;
 
   return (
     <div className="remote-supervisor-stack">
@@ -429,17 +471,84 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
                 <span className="dev-switch-thumb" />
               </button>
             </div>
-            <select
-              className="ctrl supervisor-select"
-              aria-label="AI 摘要后端"
-              disabled={!aiEnabled}
-              value={aiBackend}
-              onChange={(e) => setAiBackend(e.target.value as SupervisorAiBackend)}
-            >
-              <option value="deepseek-api">DeepSeek API</option>
-              <option value="openai-api">OpenAI API</option>
-            </select>
+            <div className="supervisor-triage-controls">
+              <select
+                className="ctrl supervisor-select"
+                aria-label="AI 摘要后端"
+                disabled={!aiEnabled}
+                value={aiBackend}
+                onChange={(e) => setAiBackend(e.target.value as SupervisorAiBackend)}
+              >
+                <option value="deepseek-api">DeepSeek API</option>
+                <option value="openai-api">OpenAI API</option>
+              </select>
+              <button
+                type="button"
+                className={`btn btn-soft btn-xs supervisor-advanced-toggle ${showAiAdvanced ? "is-open" : ""}`}
+                disabled={!aiEnabled}
+                aria-expanded={showAiAdvanced}
+                onClick={() => setShowAiAdvanced((prev) => !prev)}
+              >
+                自定义接口/模型
+              </button>
+            </div>
           </div>
+
+          {aiEnabled && (
+            <div className="supervisor-ai-config">
+              <div className="supervisor-apikey-row">
+                <input
+                  type="password"
+                  className="ctrl supervisor-apikey-input"
+                  aria-label="值守专用 API Key"
+                  autoComplete="off"
+                  value={aiApiKeyInput}
+                  onChange={(e) => setAiApiKeyInput(e.target.value)}
+                  placeholder={
+                    aiApiKeyConfigured
+                      ? `已配置专用 Key (${aiMaskedApiKey ?? "***"})，留空保持不变`
+                      : "值守专用 API Key（留空则复用全局 Key）"
+                  }
+                />
+                {aiApiKeyConfigured && (
+                  <>
+                    <span className="tag ok supervisor-apikey-badge">
+                      专用 Key: {aiMaskedApiKey ?? "***"}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-soft btn-xs"
+                      disabled={supBusy}
+                      onClick={() => void handleClearAiApiKey()}
+                    >
+                      清除
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {showAiAdvanced && (
+                <div className="supervisor-advanced-row">
+                  <input
+                    type="url"
+                    className="ctrl supervisor-advanced-input"
+                    aria-label="值守自定义 Base URL"
+                    value={aiBaseUrl}
+                    onChange={(e) => setAiBaseUrl(e.target.value)}
+                    placeholder="可选，如 https://api.deepseek.com"
+                  />
+                  <input
+                    type="text"
+                    className="ctrl supervisor-advanced-input"
+                    aria-label="值守自定义模型名"
+                    value={aiModel}
+                    onChange={(e) => setAiModel(e.target.value)}
+                    placeholder="可选，如 deepseek-chat / gpt-5-mini"
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="supervisor-channel-row">
             <select

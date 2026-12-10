@@ -1,5 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { ProjectSupervisor, type SupervisorAiBackend } from "../../../packages/execution/supervisor.ts";
+import {
+  ProjectSupervisor,
+  redactTokenFromText,
+  type SupervisorAiBackend,
+} from "../../../packages/execution/supervisor.ts";
 import { checkOriginAndHost, json, type ServerOptions, type WorkspaceHost } from "../http-utils.ts";
 
 export function ensureSupervisor(
@@ -54,8 +58,14 @@ export async function handleSupervisorPost(
       const snapshot = supervisor.updateConfig(data);
       json(response, 200, snapshot);
     } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : "无效的值守配置";
+      const aiObj =
+        data.aiTriage && typeof data.aiTriage === "object"
+          ? (data.aiTriage as Record<string, unknown>)
+          : null;
+      const rawApiKey = typeof aiObj?.apiKey === "string" ? aiObj.apiKey : null;
       json(response, 400, {
-        error: err instanceof Error ? err.message : "无效的值守配置",
+        error: redactTokenFromText(rawMsg, rawApiKey),
         code: "INVALID_INPUT",
       });
     }

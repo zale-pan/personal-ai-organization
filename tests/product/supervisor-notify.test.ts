@@ -363,3 +363,198 @@ test("HTTP /api/supervisor routes mask token, validate URL, and deliver test-not
     rmSync(dataRoot, { recursive: true, force: true });
   }
 });
+
+test("HTTP /api/supervisor dedicated aiTriage apiKey + baseUrl + model precedence, masking, and clearing", async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), "pa-supervisor-apikey-"));
+  const prevDataRoot = process.env.PA_DESKTOP_DATA_ROOT;
+  process.env.PA_DESKTOP_DATA_ROOT = dataRoot;
+
+  const aiCalls: Array<{ url: string; auth: string | null; model: string | null }> = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    if (url.includes("/chat/completions") || url.includes("/responses")) {
+      const parsedBody = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
+      aiCalls.push({
+        url,
+        auth: headers.get("authorization"),
+        model: parsedBody.model ?? null,
+      });
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  notify: true,
+                  priority: "urgent",
+                  title: "专用 Key 摘要",
+                  summary: "已通过专用接口完成降噪。",
+                  suggestedAction: "查看详情",
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("ok", { status: 200 });
+  };
+
+  const token = "supervisor-apikey-test-token";
+  const sharedKey = "sk-shared-deepseek-1111";
+  const dedicatedKey = "sk-dedicated-supervisor-9876";
+  const host: WorkspaceHost = {
+    store: null,
+    supervisorFetchImpl: fakeFetch,
+    deepSeekApiConfig: {
+      apiKey: sharedKey,
+      baseUrl: "https://shared.example.com",
+    },
+  };
+  const server = await startServer(host, { token });
+
+  try {
+    // 1. Invalid aiTriage.baseUrl rejected with 400 (and never leaks raw apiKey)
+    const badBaseRes = await fetch(`${server.url}/api/supervisor/config`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-pa-token": token,
+        origin: server.url,
+      },
+      body: JSON.stringify({
+        aiTriage: {
+          apiKey: dedicatedKey,
+          baseUrl: "https://user:pass@evil.example.com",
+        },
+      }),
+    });
+    assert.equal(badBaseRes.status, 400);
+    const badBaseText = await badBaseRes.text();
+    assert.ok(!badBaseText.includes(dedicatedKey), "raw dedicated apiKey must never leak in 400 error");
+
+    // 2. Save dedicated apiKey + custom baseUrl + custom model
+    const saveRes = await fetch(`${server.url}/api/supervisor/config`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-pa-token": token,
+        origin: server.url,
+      },
+      body: JSON.stringify({
+        enabled: true,
+        aiTriage: {
+          enabled: true,
+          backend: "deepseek-api",
+          apiKey: `  ${dedicatedKey}  `,
+          baseUrl: "https://custom-ai.example.com/",
+          model: "deepseek-reasoner-mini",
+          maxDailyCalls: 20,
+        },
+        channel: {
+          type: "ntfy",
+          url: "https://ntfy.sh/pa-dedicated-key-test",
+        },
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+    const saveText = await saveRes.text();
+    assert.ok(!saveText.includes(dedicatedKey), "raw dedicated apiKey must never appear in POST response");
+
+    // 3. GET /api/supervisor masks apiKey and exposes baseUrl + model
+    const getRes = await fetch(`${server.url}/api/supervisor`, {
+      headers: { "x-pa-token": token },
+    });
+    assert.equal(getRes.status, 200);
+    const getText = await getRes.text();
+    assert.ok(!getText.includes(dedicatedKey), "raw dedicated apiKey must never appear in GET response");
+    const getBody = JSON.parse(getText) as {
+      config: {
+        aiTriage: {
+          apiKey?: string;
+          apiKeyConfigured: boolean;
+          maskedApiKey: string | null;
+          baseUrl: string | null;
+          model: string | null;
+        };
+      };
+    };
+    assert.equal(getBody.config.aiTriage.apiKey, undefined);
+    assert.equal(getBody.config.aiTriage.apiKeyConfigured, true);
+    assert.equal(getBody.config.aiTriage.maskedApiKey, "sk-***9876");
+    assert.equal(getBody.config.aiTriage.baseUrl, "https://custom-ai.example.com");
+    assert.equal(getBody.config.aiTriage.model, "deepseek-reasoner-mini");
+
+    // 4. processEvent / runAiTriage uses dedicated key + custom baseUrl + model over shared credentials
+    assert.ok(host.supervisor);
+    const rec1 = await host.supervisor.processEvent(makeEvent({ fingerprint: "fp-dedicated-1" }));
+    assert.ok(rec1);
+    assert.equal(rec1.aiTriaged, true);
+    assert.equal(rec1.delivered, true);
+    assert.equal(aiCalls.length, 1);
+    assert.equal(aiCalls[0].url, "https://custom-ai.example.com/v1/chat/completions");
+    assert.equal(aiCalls[0].auth, `Bearer ${dedicatedKey}`);
+    assert.equal(aiCalls[0].model, "deepseek-reasoner-mini");
+
+    // 5. Omitting apiKey in subsequent update preserves dedicated key
+    const preserveRes = await fetch(`${server.url}/api/supervisor/config`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-pa-token": token,
+        origin: server.url,
+      },
+      body: JSON.stringify({
+        aiTriage: {
+          maxDailyCalls: 25,
+        },
+      }),
+    });
+    assert.equal(preserveRes.status, 200);
+    const preserveBody = (await preserveRes.json()) as {
+      config: { aiTriage: { apiKeyConfigured: boolean; maskedApiKey: string | null } };
+    };
+    assert.equal(preserveBody.config.aiTriage.apiKeyConfigured, true);
+    assert.equal(preserveBody.config.aiTriage.maskedApiKey, "sk-***9876");
+
+    // 6. Sending apiKey: "" clears dedicated key cleanly and falls back to shared key
+    const clearRes = await fetch(`${server.url}/api/supervisor/config`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-pa-token": token,
+        origin: server.url,
+      },
+      body: JSON.stringify({
+        aiTriage: {
+          apiKey: "",
+          baseUrl: null,
+        },
+      }),
+    });
+    assert.equal(clearRes.status, 200);
+    const clearBody = (await clearRes.json()) as {
+      config: { aiTriage: { apiKeyConfigured: boolean; maskedApiKey: string | null; baseUrl: string | null } };
+    };
+    assert.equal(clearBody.config.aiTriage.apiKeyConfigured, false);
+    assert.equal(clearBody.config.aiTriage.maskedApiKey, null);
+    assert.equal(clearBody.config.aiTriage.baseUrl, null);
+
+    const rec2 = await host.supervisor.processEvent(makeEvent({ fingerprint: "fp-fallback-shared-2" }));
+    assert.ok(rec2);
+    assert.equal(rec2.aiTriaged, true);
+    assert.equal(aiCalls.length, 2);
+    assert.equal(aiCalls[1].url, "https://shared.example.com/v1/chat/completions");
+    assert.equal(aiCalls[1].auth, `Bearer ${sharedKey}`);
+  } finally {
+    await server.close();
+    if (prevDataRoot === undefined) {
+      delete process.env.PA_DESKTOP_DATA_ROOT;
+    } else {
+      process.env.PA_DESKTOP_DATA_ROOT = prevDataRoot;
+    }
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
