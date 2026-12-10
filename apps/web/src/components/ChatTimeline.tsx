@@ -101,6 +101,7 @@ export function ChatTimeline({
   onPickStarterPrompt,
   onOpenMembersSettings,
   onDraftPlan,
+  onHandoffMessage,
   onDownloadAttachment,
   onOpenTaskFlow,
   onStartDiscussion,
@@ -134,6 +135,7 @@ export function ChatTimeline({
   onPickStarterPrompt?: (text: string) => void;
   onOpenMembersSettings?: (opener: HTMLElement | null) => void;
   onDraftPlan?: (message: TimelineMessage) => void;
+  onHandoffMessage?: (message: TimelineMessage) => void;
   onDownloadAttachment: (attachment: TimelineAttachment) => Promise<void>;
   onOpenTaskFlow: (opener: HTMLElement | null, binding: { taskId: string; roundId?: string }) => void;
   onStartDiscussion: (disc: DiscussionSummary) => Promise<void>;
@@ -376,6 +378,16 @@ export function ChatTimeline({
                         整理为方案
                       </button>
                     )}
+                    {!readOnly && onHandoffMessage && (
+                      <button
+                        type="button"
+                        className="msg-action-btn"
+                        disabled={busy}
+                        onClick={() => onHandoffMessage(message)}
+                      >
+                        流转
+                      </button>
+                    )}
                     {binding && (
                       <button
                         type="button"
@@ -465,6 +477,16 @@ export function ChatTimeline({
                       onClick={() => onDraftPlan(message)}
                     >
                       整理为方案
+                    </button>
+                  )}
+                  {!readOnly && onHandoffMessage && (
+                    <button
+                      type="button"
+                      className="msg-action-btn"
+                      disabled={busy}
+                      onClick={() => onHandoffMessage(message)}
+                    >
+                      流转
                     </button>
                   )}
                   {binding && (

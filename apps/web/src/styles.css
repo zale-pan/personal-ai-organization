@@ -1711,3 +1711,218 @@ pre {
   gap: 6px;
   flex-wrap: wrap;
 }
+
+/* Multi-Conversation Section in ProjectNavigation */
+.nav-conv-section {
+  border-top: 1px solid var(--line-hair);
+  padding-top: 10px;
+}
+.nav-conv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.nav-conv-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-radius: 12px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.nav-conv-row:hover {
+  background: var(--bg-surface-subtle);
+}
+.nav-conv-row.active {
+  background: var(--bg-surface-hover);
+  border-color: var(--line-soft);
+}
+.nav-conv-main {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--ink-primary);
+}
+.nav-conv-title {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+}
+.nav-conv-row.active .nav-conv-title {
+  font-weight: 600;
+}
+.nav-conv-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+.conv-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  height: 17px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.conv-mode-pill.plan {
+  background: var(--info-bg);
+  color: var(--info-ink);
+}
+.conv-mode-pill.build {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+}
+.nav-conv-count {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+.nav-conv-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  opacity: 0.72;
+  transition: opacity 0.14s ease;
+}
+.nav-conv-row:hover .nav-conv-actions,
+.nav-conv-row:focus-within .nav-conv-actions {
+  opacity: 1;
+}
+.nav-conv-action-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 6px;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.nav-conv-action-btn:hover:not(:disabled) {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+}
+.nav-conv-action-btn.danger:hover:not(:disabled) {
+  background: var(--err-bg);
+  color: var(--err-ink);
+}
+.nav-conv-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.nav-conv-edit-input {
+  width: 100%;
+  padding: 5px 8px;
+  font-size: 12.5px;
+}
+.nav-conv-edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+/* Conversation Handoff Dialog */
+.handoff-dialog {
+  width: min(560px, calc(100vw - 24px));
+}
+.handoff-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.handoff-radio-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: var(--bg-surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.handoff-radio-pill input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.handoff-radio-pill:hover:not(.disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--ink-primary);
+}
+.handoff-radio-pill.active {
+  background: var(--ink-primary);
+  color: var(--ink-on-accent);
+  border-color: var(--ink-primary);
+  font-weight: 600;
+}
+.handoff-radio-pill.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.handoff-new-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.handoff-mode-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.handoff-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: var(--bg-surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.handoff-mode-pill:hover:not(:disabled):not(.active) {
+  background: var(--bg-surface-hover);
+  color: var(--ink-primary);
+}
+.handoff-mode-pill.active {
+  background: var(--ink-primary);
+  color: var(--ink-on-accent);
+  border-color: var(--ink-primary);
+}
+.handoff-content-input {
+  resize: vertical;
+  min-height: 140px;
+}
+.handoff-source-hint {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
