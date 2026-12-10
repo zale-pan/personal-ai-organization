@@ -234,15 +234,25 @@ export interface MemberRuntimeSnapshotSummary {
 
 export function memberRuntimeStatusLabel(entry?: MemberRuntimeEntrySummary | null): string {
   if (!entry) return "待准备";
-  switch (entry.status) {
+  switch (entry.status as string) {
     case "unprepared":
       return "待准备";
+    case "not_prepared":
+      return "待初始化";
     case "preparing":
       return "准备中";
+    case "ready":
+      return "已就绪";
     case "ready_without_session":
       return "可对话·首次消息建会话";
     case "connected":
       return entry.nativeSessionId && entry.nativeThreadId ? "已连接" : "需要重建";
+    case "unconfigured":
+      return "未配置";
+    case "stale":
+      return "配置已变更";
+    case "failed":
+      return "异常";
     case "blocked":
       return "受阻";
     case "rebuild_required":
@@ -253,6 +263,33 @@ export function memberRuntimeStatusLabel(entry?: MemberRuntimeEntrySummary | nul
       return "已关闭";
     default:
       return entry.status;
+  }
+}
+
+export function memberRuntimeReasonLabel(reason?: string | null): string {
+  if (!reason) return "";
+  switch (reason) {
+    case "not_prepared":
+      return "待初始化";
+    case "ready":
+      return "已就绪";
+    case "unconfigured":
+      return "未配置";
+    case "stale":
+    case "member_config_changed":
+      return "配置已变更";
+    case "failed":
+      return "异常";
+    case "unacknowledged_unknown_turn":
+      return "存在未确认的异常轮次";
+    case "context_delivery_rebuild_required":
+      return "上下文投递需要重建会话";
+    case "backend_unavailable":
+      return "后端不可用";
+    case "session_closed":
+      return "会话已关闭";
+    default:
+      return reason;
   }
 }
 
@@ -523,9 +560,6 @@ export function GroupSettings({
   state,
   token = "",
   initialTab = "members",
-  dockable = false,
-  docked = false,
-  onToggleDocked,
   hasModalAbove = false,
   showTechnicalDetails = false,
   onShowTechnicalDetails,
@@ -632,9 +666,6 @@ export function GroupSettings({
   state: State;
   token?: string;
   initialTab?: SettingsTabId;
-  dockable?: boolean;
-  docked?: boolean;
-  onToggleDocked?: () => void;
   hasModalAbove?: boolean;
   showTechnicalDetails?: boolean;
   onShowTechnicalDetails?: (value: boolean) => void;
@@ -907,8 +938,6 @@ export function GroupSettings({
     };
   }, [onClose, hasModalAbove]);
 
-  const canShowDockToggle = isBound && dockable && Boolean(onToggleDocked) && (activeTab === "tasks" || activeTab === "members");
-  const isDockedPanel = isBound && docked && (activeTab === "tasks" || activeTab === "members");
   const showSettingsTabs = !isBound || (activeTab !== "members" && activeTab !== "tasks");
 
   const renderAppearanceAndDevCard = () => (
@@ -935,7 +964,7 @@ export function GroupSettings({
           ))}
         </div>
       </div>
-      <div className="dev-mode-row">
+      <label className="dev-mode-row" style={{ cursor: "pointer" }}>
         <span>开发者模式</span>
         <button
           type="button"
@@ -947,18 +976,18 @@ export function GroupSettings({
         >
           <span className="dev-switch-thumb" />
         </button>
-      </div>
+      </label>
     </section>
   );
 
   const panel = (
     <aside
-      className={`settings settings-panel ${isDockedPanel ? "settings-docked" : ""}`}
+      className="settings settings-panel"
       role="dialog"
-      aria-modal={isDockedPanel ? undefined : true}
+      aria-modal={true}
       aria-label="group-settings"
     >
-      <header className={`settings-head ${showSettingsTabs && !isDockedPanel ? "has-divider" : ""}`}>
+      <header className={`settings-head ${showSettingsTabs ? "has-divider" : ""}`}>
         <div>
           <h2>{!isBound ? "设置" : activeTab === "members" ? "成员" : activeTab === "tasks" ? "任务" : "设置"}</h2>
 
@@ -967,27 +996,16 @@ export function GroupSettings({
           {isBound && viewer !== "owner" && <span className="tag info" aria-label="settings-viewer-badge">
             {`角色视角：${resolveRoleName(state.roles, viewer)}`}
           </span>}
-          {canShowDockToggle && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-xs"
-              onClick={onToggleDocked}
-              aria-pressed={isDockedPanel}
-              title={isDockedPanel ? "切换为宽屏覆盖抽屉" : "停靠在右侧与聊天并排查看"}
-            >
-              {isDockedPanel ? "宽屏抽屉" : "停靠侧栏"}
-            </button>
-          )}
           <button ref={closeBtnRef} type="button" className="btn btn-soft" onClick={onClose}>
             关闭 (Esc)
           </button>
         </div>
       </header>
 
-      <div className={`settings-layout ${showSettingsTabs && !isDockedPanel ? "has-rail" : ""}`}>
+      <div className={`settings-layout ${showSettingsTabs ? "has-rail" : ""}`}>
         {showSettingsTabs && (
           <nav
-            className={isDockedPanel ? "settings-tabs" : "settings-rail settings-tabs"}
+            className="settings-rail settings-tabs"
             role="tablist"
             aria-label="应用设置分区"
           >
@@ -1023,7 +1041,7 @@ export function GroupSettings({
               );
             })}
             <div className="settings-rail-footer">
-              <div className="dev-mode-row compact">
+              <label className="dev-mode-row compact" style={{ cursor: "pointer" }}>
                 <span>开发者模式</span>
                 <button
                   type="button"
@@ -1035,7 +1053,7 @@ export function GroupSettings({
                 >
                   <span className="dev-switch-thumb" />
                 </button>
-              </div>
+              </label>
             </div>
           </nav>
         )}
@@ -1292,7 +1310,7 @@ export function GroupSettings({
                             <span className="status-warn"> · 配置失效，待修正{role.configReason ? `（${role.configReason}）` : ""}</span>
                           )}
                           {rt?.reason && rt.status !== "connected" && rt.status !== "ready_without_session" && (
-                            <span className="status-warn"> · 原因：{rt.reason}</span>
+                            <span className="status-warn"> · 原因：{memberRuntimeReasonLabel(rt.reason)}</span>
                           )}
                         </div>
 
@@ -1839,10 +1857,6 @@ export function GroupSettings({
       </div>
     </aside>
   );
-
-  if (isDockedPanel) {
-    return panel;
-  }
 
   return (
     <div className="drawer-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>

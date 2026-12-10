@@ -387,95 +387,97 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
           </button>
         </div>
 
-        <div className="supervisor-trigger-row" role="group" aria-label="触发事件">
-          <button
-            type="button"
-            className={`trigger-pill ${approvalRequired ? "active" : ""}`}
-            aria-pressed={approvalRequired}
-            onClick={() => setApprovalRequired((prev) => !prev)}
-          >
-            待审批
-          </button>
-          <button
-            type="button"
-            className={`trigger-pill ${runFailed ? "active" : ""}`}
-            aria-pressed={runFailed}
-            onClick={() => setRunFailed((prev) => !prev)}
-          >
-            运行失败
-          </button>
-          <button
-            type="button"
-            className={`trigger-pill ${roundVerified ? "active" : ""}`}
-            aria-pressed={roundVerified}
-            onClick={() => setRoundVerified((prev) => !prev)}
-          >
-            验收待合并
-          </button>
-        </div>
-
-        <div className="supervisor-triage-row">
-          <div className="supervisor-triage-toggle">
-            <span>AI 摘要降噪</span>
+        <div className={`supervisor-controls ${!enabled ? "is-dimmed" : ""}`}>
+          <div className="supervisor-trigger-row" role="group" aria-label="触发事件">
             <button
               type="button"
-              role="switch"
-              aria-checked={aiEnabled}
-              aria-label="AI 摘要降噪"
-              className={`dev-switch ${aiEnabled ? "on" : ""}`}
-              onClick={() => setAiEnabled((prev) => !prev)}
+              className={`trigger-pill ${approvalRequired ? "active" : ""}`}
+              aria-pressed={approvalRequired}
+              onClick={() => setApprovalRequired((prev) => !prev)}
             >
-              <span className="dev-switch-thumb" />
+              待审批
+            </button>
+            <button
+              type="button"
+              className={`trigger-pill ${runFailed ? "active" : ""}`}
+              aria-pressed={runFailed}
+              onClick={() => setRunFailed((prev) => !prev)}
+            >
+              运行失败
+            </button>
+            <button
+              type="button"
+              className={`trigger-pill ${roundVerified ? "active" : ""}`}
+              aria-pressed={roundVerified}
+              onClick={() => setRoundVerified((prev) => !prev)}
+            >
+              验收待合并
             </button>
           </div>
-          <select
-            className="ctrl supervisor-select"
-            aria-label="AI 摘要后端"
-            disabled={!aiEnabled}
-            value={aiBackend}
-            onChange={(e) => setAiBackend(e.target.value as SupervisorAiBackend)}
-          >
-            <option value="deepseek-api">DeepSeek API</option>
-            <option value="openai-api">OpenAI API</option>
-          </select>
-        </div>
 
-        <div className="supervisor-channel-row">
-          <select
-            className="ctrl supervisor-channel-type"
-            aria-label="推送通道类型"
-            value={channelType}
-            onChange={(e) => setChannelType(e.target.value as SupervisorChannelType)}
-          >
-            <option value="ntfy">ntfy (安卓)</option>
-            <option value="feishu">飞书</option>
-            <option value="wecom">企业微信</option>
-            <option value="webhook">Webhook</option>
-          </select>
-          <input
-            type="url"
-            className="ctrl supervisor-channel-url"
-            aria-label="推送通道地址"
-            value={channelUrl}
-            onChange={(e) => setChannelUrl(e.target.value)}
-            placeholder={CHANNEL_PLACEHOLDERS[channelType]}
-          />
-          <button
-            type="button"
-            className="btn btn-primary btn-xs"
-            disabled={supBusy}
-            onClick={() => void persistSupervisor(enabled)}
-          >
-            保存
-          </button>
-          <button
-            type="button"
-            className="btn btn-soft btn-xs"
-            disabled={supBusy || !channelUrl.trim()}
-            onClick={() => void handleTestNotify()}
-          >
-            测试通知
-          </button>
+          <div className="supervisor-triage-row">
+            <div className="supervisor-triage-toggle">
+              <span>AI 摘要降噪</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={aiEnabled}
+                aria-label="AI 摘要降噪"
+                className={`dev-switch ${aiEnabled ? "on" : ""}`}
+                onClick={() => setAiEnabled((prev) => !prev)}
+              >
+                <span className="dev-switch-thumb" />
+              </button>
+            </div>
+            <select
+              className="ctrl supervisor-select"
+              aria-label="AI 摘要后端"
+              disabled={!aiEnabled}
+              value={aiBackend}
+              onChange={(e) => setAiBackend(e.target.value as SupervisorAiBackend)}
+            >
+              <option value="deepseek-api">DeepSeek API</option>
+              <option value="openai-api">OpenAI API</option>
+            </select>
+          </div>
+
+          <div className="supervisor-channel-row">
+            <select
+              className="ctrl supervisor-channel-type"
+              aria-label="推送通道类型"
+              value={channelType}
+              onChange={(e) => setChannelType(e.target.value as SupervisorChannelType)}
+            >
+              <option value="ntfy">ntfy (安卓)</option>
+              <option value="feishu">飞书</option>
+              <option value="wecom">企业微信</option>
+              <option value="webhook">Webhook</option>
+            </select>
+            <input
+              type="url"
+              className="ctrl supervisor-channel-url"
+              aria-label="推送通道地址"
+              value={channelUrl}
+              onChange={(e) => setChannelUrl(e.target.value)}
+              placeholder={CHANNEL_PLACEHOLDERS[channelType]}
+            />
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={supBusy}
+              onClick={() => void persistSupervisor(enabled)}
+            >
+              保存
+            </button>
+            <button
+              type="button"
+              className="btn btn-soft btn-xs"
+              disabled={supBusy || !channelUrl.trim()}
+              onClick={() => void handleTestNotify()}
+            >
+              测试通知
+            </button>
+          </div>
         </div>
 
         {supFeedback && (

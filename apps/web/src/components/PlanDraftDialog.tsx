@@ -174,17 +174,15 @@ export function PlanDraftDialog({ message, onClose, onSave }: {
 
             <section className="plan-dialog-section">
               <h3 className="plan-section-title">验收条件</h3>
-              <label className="plan-field-label">
-                <span>验收条件</span>
-                <textarea
-                  required
-                  className="ctrl"
-                  rows={3}
-                  placeholder="每行一个可检查的结果"
-                  value={acceptance}
-                  onChange={e => setAcceptance(e.target.value)}
-                />
-              </label>
+              <textarea
+                required
+                aria-label="验收条件"
+                className="ctrl"
+                rows={3}
+                placeholder="每行一个可检查的结果"
+                value={acceptance}
+                onChange={e => setAcceptance(e.target.value)}
+              />
             </section>
           </fieldset>
 

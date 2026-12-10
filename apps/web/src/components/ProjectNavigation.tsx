@@ -59,6 +59,7 @@ export function ProjectNavigation({
   const [convBusy, setConvBusy] = useState(false);
   const [editingConvId, setEditingConvId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
+  const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<string | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const desktop = isDesktopPlatform();
   const readOnly = currentMode === "restored-read-only";
@@ -67,6 +68,7 @@ export function ProjectNavigation({
     if (!open) {
       setEditingConvId(null);
       setEditingTitle("");
+      setConfirmDeleteConvId(null);
       return;
     }
     closeRef.current?.focus();
@@ -78,12 +80,16 @@ export function ProjectNavigation({
           setEditingTitle("");
           return;
         }
+        if (confirmDeleteConvId) {
+          setConfirmDeleteConvId(null);
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose, editingConvId]);
+  }, [open, onClose, editingConvId, confirmDeleteConvId]);
 
   if (!open) return null;
 
@@ -104,6 +110,7 @@ export function ProjectNavigation({
   const startRename = (conv: ConversationItem) => {
     if (readOnly || convBusy) return;
     setNavError("");
+    setConfirmDeleteConvId(null);
     setEditingConvId(conv.id);
     setEditingTitle(conv.title);
   };
@@ -146,6 +153,7 @@ export function ProjectNavigation({
         setEditingTitle("");
       }
       await onDeleteConversation(convId);
+      setConfirmDeleteConvId((prev) => (prev === convId ? null : prev));
     } catch (reason) {
       setNavError(reason instanceof Error ? reason.message : "删除对话失败");
     } finally {
@@ -316,23 +324,46 @@ export function ProjectNavigation({
                           </span>
                         </button>
                         {!readOnly && (
-                          <div className="nav-conv-actions">
-                            <button
-                              type="button"
-                              className="nav-conv-action-btn"
-                              disabled={convBusy}
-                              onClick={() => startRename(conv)}
-                            >
-                              重命名
-                            </button>
-                            <button
-                              type="button"
-                              className="nav-conv-action-btn danger"
-                              disabled={busy || convBusy}
-                              onClick={() => void handleDeleteConversation(conv.id)}
-                            >
-                              删除
-                            </button>
+                          <div className={`nav-conv-actions ${confirmDeleteConvId === conv.id ? "confirming" : ""}`}>
+                            {confirmDeleteConvId === conv.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="nav-conv-action-btn danger confirm"
+                                  disabled={busy || convBusy}
+                                  onClick={() => void handleDeleteConversation(conv.id)}
+                                >
+                                  {convBusy ? "删除中…" : "确认删除"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="nav-conv-action-btn"
+                                  disabled={convBusy}
+                                  onClick={() => setConfirmDeleteConvId(null)}
+                                >
+                                  取消
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  className="nav-conv-action-btn"
+                                  disabled={convBusy}
+                                  onClick={() => startRename(conv)}
+                                >
+                                  重命名
+                                </button>
+                                <button
+                                  type="button"
+                                  className="nav-conv-action-btn danger"
+                                  disabled={busy || convBusy}
+                                  onClick={() => setConfirmDeleteConvId(conv.id)}
+                                >
+                                  删除
+                                </button>
+                              </>
+                            )}
                           </div>
                         )}
                       </>
@@ -358,15 +389,18 @@ export function ProjectNavigation({
               </button>
             )}
           </div>
-          {recentProjects.length > 0 && (
-            <div className="nav-recent-list" aria-label="最近项目列表">
-              {recentProjects
-                .filter(
-                  (item) =>
-                    Boolean(item && typeof item.path === "string" && item.path.trim()) &&
-                    (!bound || !currentRoot || item.path.toLowerCase() !== currentRoot.toLowerCase()),
-                )
-                .map((item) => (
+          {(() => {
+            const filteredRecent = recentProjects.filter(
+              (item) =>
+                Boolean(item && typeof item.path === "string" && item.path.trim()) &&
+                (!bound || !currentRoot || item.path.toLowerCase() !== currentRoot.toLowerCase()),
+            );
+            if (filteredRecent.length === 0) {
+              return <p className="meta nav-recent-empty">暂无最近项目</p>;
+            }
+            return (
+              <div className="nav-recent-list" aria-label="最近项目列表">
+                {filteredRecent.map((item) => (
                   <button
                     key={item.path}
                     type="button"
@@ -378,8 +412,9 @@ export function ProjectNavigation({
                     <span className="nav-item-sub mono" title={item.path}>{item.path}</span>
                   </button>
                 ))}
-            </div>
-          )}
+              </div>
+            );
+          })()}
           <details className="sub-fold" open={!desktop}><summary>通过路径打开</summary><div className="nav-manual-open">
             <input
               type="text"

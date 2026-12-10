@@ -173,14 +173,6 @@ export function App() {
   const pairInFlightRef = useRef<Promise<{ ok: true; token: string } | { ok: false; error: string }> | null>(null);
   const projectPathInputRef = useRef<HTMLInputElement | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("members");
-  const [inspectorOverlay, setInspectorOverlay] = useState(false);
-  const [isWideViewport, setIsWideViewport] = useState(() => {
-    if (typeof window === "undefined") return false;
-    if (typeof window.matchMedia === "function") {
-      return window.matchMedia("(min-width: 1120px)").matches;
-    }
-    return window.innerWidth >= 1120;
-  });
   const [recentProjects, setRecentProjects] = useState<RecentProjectItem[]>([]);
   const [desktopCorruptWarning, setDesktopCorruptWarning] = useState<string | null>(null);
   const [state, setState] = useState<State | null>(null);
@@ -481,19 +473,6 @@ export function App() {
   }, []);
 
   const isBoundWorkspace = Boolean(token && state?.bound && state?.workspaceBinding);
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(min-width: 1120px)");
-    const sync = (event?: MediaQueryListEvent) => {
-      setIsWideViewport(event ? event.matches : mq.matches);
-    };
-    sync();
-    mq.addEventListener("change", sync);
-    return () => {
-      mq.removeEventListener("change", sync);
-    };
-  }, []);
-
   const hasActiveSession = Boolean(token && state);
   useEffect(() => {
     if (!hasActiveSession) return;
@@ -2191,7 +2170,7 @@ export function App() {
         <h1>Personal AI Organization 工作区</h1>
         <p>首次使用：输入本机会话令牌。令牌只保存在浏览器本地，不写入 URL、日志或数据库。</p>
         {error && <p role="alert" className="error">{error}</p>}
-        <input aria-label="session-token" value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} />
+        <input aria-label="session-token" placeholder="输入本机会话令牌" value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} />
         <button onClick={() => void connect()}>连接</button>
       </main>
     );
@@ -2202,7 +2181,7 @@ export function App() {
         <h1>Personal AI Organization 工作区</h1>
         {error && <p role="alert" className="error">{error}</p>}
         <p>令牌可能无效，可直接更正后重试。</p>
-        <input aria-label="session-token" value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} />
+        <input aria-label="session-token" placeholder="输入本机会话令牌" value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} />
         <button onClick={() => void connect()}>使用新令牌连接</button>
       </main>
     );
@@ -2371,9 +2350,6 @@ export function App() {
       hasActiveCollaboration ||
       (state.runs ?? []).some((r) => r.state === "created" || r.state === "running"),
   );
-  const isDockableTab = settingsTab === "tasks" || settingsTab === "members";
-  const canDockInspector = isBound && isWideViewport && isDockableTab;
-  const isInspectorDocked = Boolean(settings && canDockInspector && !inspectorOverlay);
 
   const buildActionStrip =
     effectiveWorkMode === "build" && !isRestoredReadOnly && (approvedPlanReady || activeBuildRound) ? (
@@ -2449,7 +2425,7 @@ export function App() {
     ) : null;
 
   return (
-    <main className={`workbench ${settings ? "settings-open" : ""} ${isInspectorDocked ? "inspector-docked" : ""}`}>
+    <main className={`workbench ${settings ? "settings-open" : ""}`}>
       <ProjectNavigation
         open={navOpen}
         bound={isBound}
@@ -2684,6 +2660,8 @@ export function App() {
         <ChatComposer
           workspaceRoot={isBound ? (state.workspaceBinding?.root ?? "") : ""}
           projectId={isBound ? (state.workspace?.projectId ?? "") : ""}
+          conversationId={isBound ? currentConversationId : null}
+          overlayOpen={navOpen || settings || Boolean(draftMessage) || Boolean(handoffDraft)}
           viewer={isBound ? viewer : "owner"}
           roles={isBound ? (state.roles ?? []) : []}
           sending={sending}
@@ -2712,9 +2690,6 @@ export function App() {
         <GroupSettings
           token={token}
           initialTab={settingsTab}
-          dockable={canDockInspector}
-          docked={isInspectorDocked}
-          onToggleDocked={() => setInspectorOverlay((prev) => !prev)}
           hasModalAbove={navOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
           showTechnicalDetails={showTechnicalDetails}
           onShowTechnicalDetails={setShowTechnicalDetails}

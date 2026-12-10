@@ -49,6 +49,8 @@ function hex(bytes: ArrayBuffer): string {
 export function ChatComposer({
   workspaceRoot = "",
   projectId = "",
+  conversationId = null,
+  overlayOpen = false,
   viewer = "owner",
   roles,
   sending,
@@ -63,6 +65,8 @@ export function ChatComposer({
 }: {
   workspaceRoot?: string;
   projectId?: string;
+  conversationId?: string | null;
+  overlayOpen?: boolean;
   viewer?: string;
   roles: ComposerRole[];
   sending: boolean;
@@ -113,6 +117,7 @@ export function ChatComposer({
   const dirtyRef = useRef(false);
   const area = useRef<HTMLTextAreaElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
+  const pillRef = useRef<HTMLDivElement | null>(null);
 
   const isSameScope = (targetRoot: string, targetProjectId: string, targetViewer: string) =>
     scopeRef.current.workspaceRoot === targetRoot &&
@@ -314,6 +319,40 @@ export function ChatComposer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    setMenu(false);
+    setShowAll(false);
+    setActive(0);
+  }, [conversationId, projectId]);
+
+  useEffect(() => {
+    if (overlayOpen) {
+      setMenu(false);
+      setShowAll(false);
+    }
+  }, [overlayOpen]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (pillRef.current && !pillRef.current.contains(event.target as Node)) {
+        setMenu(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMenu(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menu]);
+
   const candidates = useMemo(() => {
     if (showAll) return roles;
     return roles.filter((role) => {
@@ -488,34 +527,38 @@ export function ChatComposer({
   return (
     <section className="composer float-bottom-wrap" aria-label="composer">
       {buildActionStrip}
-      <div className="composer-pill">
+      <div className="composer-pill" ref={pillRef}>
         {menu && (
           <ul className="mention-menu float-popover" role="listbox" aria-label="mention-candidates">
             {candidates.length === 0 && <li className="popover-head">没有可选角色</li>}
-            {candidates.map((role, index) => (
-              <li
-                key={role.id}
-                role="option"
-                aria-selected={index === active}
-                className={`popover-item ${index === active ? "active" : ""}`}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  addMention(role);
-                }}
-              >
-                <div className="popover-item-top">
-                  <span>@{labelFor(role, roles)}</span>
-                  <span className="role-kind-pill">
-                    {role.kind === "implementation" ? "实施" : role.kind === "review" ? "审核" : role.kind === "discussion" ? "讨论" : role.kind}
-                  </span>
-                </div>
-                {(role.model || role.backend) && (
-                  <div className="popover-item-sub">
-                    {role.model ?? role.backend}{role.effort ? ` / ${role.effort}` : ""}
+            {candidates.map((role, index) => {
+              const rawBackend =
+                role.model ||
+                (role.backend && role.backend !== "none" ? role.backend : "") ||
+                (role.agentConfig && role.agentConfig !== "none" ? role.agentConfig : "");
+              return (
+                <li
+                  key={role.id}
+                  role="option"
+                  aria-selected={index === active}
+                  className={`popover-item ${index === active ? "active" : ""}`}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    addMention(role);
+                  }}
+                >
+                  <div className="popover-item-top">
+                    <span>@{labelFor(role, roles)}</span>
+                    <span className="role-kind-pill">
+                      {role.kind === "implementation" ? "实施" : role.kind === "review" ? "审核" : role.kind === "discussion" ? "讨论" : role.kind}
+                    </span>
                   </div>
-                )}
-              </li>
-            ))}
+                  <div className="popover-item-sub">
+                    {rawBackend ? `${rawBackend}${role.effort ? ` / ${role.effort}` : ""}` : "未配置模型"}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
 
