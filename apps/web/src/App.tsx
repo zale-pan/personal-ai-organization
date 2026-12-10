@@ -484,12 +484,64 @@ export function App() {
 
   const isBoundWorkspace = Boolean(token && state?.bound && state?.workspaceBinding);
   const hasActiveSession = Boolean(token && state);
+  const shortcutHandlersRef = useRef<{
+    hasDialogModal: boolean;
+    navOpen: boolean;
+    settingsOpen: boolean;
+    canEditWorkspace: boolean;
+    canCreateConversation: boolean;
+    toggleNav: () => void;
+    toggleSettings: () => void;
+    toggleWorkMode: () => void;
+    createConversation: () => void;
+  } | null>(null);
   useEffect(() => {
     if (!hasActiveSession) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
+      if (event.isComposing || event.defaultPrevented) return;
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const handlers = shortcutHandlersRef.current;
+      if (!handlers) return;
+      if (handlers.hasDialogModal || document.querySelector("dialog[open]")) return;
+
+      const target = event.target as HTMLElement | null;
+      const isEditable = Boolean(
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable),
+      );
+      const isComposerInput = Boolean(target?.classList.contains("composer-input"));
+      const key = event.key.toLowerCase();
+
+      if (!event.shiftKey && key === "k") {
         event.preventDefault();
-        setNavOpen((prev) => !prev);
+        handlers.toggleNav();
+        return;
+      }
+
+      if (isEditable && !isComposerInput) return;
+
+      if (!event.shiftKey && event.key === ",") {
+        event.preventDefault();
+        handlers.toggleSettings();
+        return;
+      }
+
+      if (handlers.navOpen || handlers.settingsOpen) return;
+
+      if (!event.shiftKey && event.key === ".") {
+        if (!handlers.canEditWorkspace) return;
+        event.preventDefault();
+        handlers.toggleWorkMode();
+        return;
+      }
+
+      if (key === "n") {
+        if (!handlers.canCreateConversation) return;
+        event.preventDefault();
+        handlers.createConversation();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -2664,6 +2716,29 @@ export function App() {
               ? `开发轮次进行中 · ${runningDevRoundStatus.label}`
               : "成员正在协作处理中…";
 
+  shortcutHandlersRef.current = {
+    hasDialogModal: Boolean(draftMessage || handoffDraft),
+    navOpen,
+    settingsOpen: settings,
+    canEditWorkspace: Boolean(isBound && !isRestoredReadOnly),
+    canCreateConversation: Boolean(isBound && !isRestoredReadOnly && !isHostBusy),
+    toggleNav: () => setNavOpen((prev) => !prev),
+    toggleSettings: () => {
+      if (settings) {
+        closeSettings();
+      } else {
+        setNavOpen(false);
+        openSettingsFrom(null, { taskId: "", tab: isBound ? settingsTab : "members" });
+      }
+    },
+    toggleWorkMode: () => {
+      changeWorkMode(effectiveWorkMode === "plan" ? "build" : "plan");
+    },
+    createConversation: () => {
+      void createConversationAction().catch(() => undefined);
+    },
+  };
+
   return (
     <main className={`workbench ${settings ? "settings-open" : ""}`}>
       <ProjectNavigation
@@ -2760,7 +2835,7 @@ export function App() {
               type="button"
               className="pill-btn icon-btn"
               aria-label="应用设置"
-              title="设置"
+              title="设置 (Ctrl+,)"
               onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: isBound ? "storage" : "members" })}
             >
               <SettingsIcon size={17} />

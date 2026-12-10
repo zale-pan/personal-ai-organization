@@ -257,10 +257,11 @@ export function ProjectNavigation({
               {conversations.map((conv) => {
                 const isActive = conv.id === activeConversationId;
                 const isEditing = editingConvId === conv.id;
+                const isConfirmingDelete = confirmDeleteConvId === conv.id;
                 return (
                   <div
                     key={conv.id}
-                    className={`nav-conv-row ${isActive ? "active" : ""}`}
+                    className={`nav-conv-row ${isActive ? "active" : ""} ${isEditing ? "editing" : ""} ${isConfirmingDelete ? "confirming" : ""}`}
                   >
                     {isEditing ? (
                       <div className="nav-conv-edit">
@@ -313,19 +314,19 @@ export function ProjectNavigation({
                             onClose();
                           }}
                         >
+                          <span className={`conv-mode-pill ${conv.mode === "build" ? "build" : "plan"}`}>
+                            {conv.mode === "build" ? "Build" : "Plan"}
+                          </span>
                           <span className="nav-conv-title" title={conv.title}>
                             {conv.title}
                           </span>
-                          <span className="nav-conv-meta">
-                            <span className={`conv-mode-pill ${conv.mode === "build" ? "build" : "plan"}`}>
-                              {conv.mode === "build" ? "Build" : "Plan"}
-                            </span>
-                            <span className="nav-conv-count">{conv.messageCount} 条</span>
+                          <span className="nav-conv-count" aria-label={`${conv.messageCount} 条消息`}>
+                            {conv.messageCount}
                           </span>
                         </button>
                         {!readOnly && (
-                          <div className={`nav-conv-actions ${confirmDeleteConvId === conv.id ? "confirming" : ""}`}>
-                            {confirmDeleteConvId === conv.id ? (
+                          <div className={`nav-conv-actions ${isConfirmingDelete ? "confirming" : ""}`}>
+                            {isConfirmingDelete ? (
                               <>
                                 <button
                                   type="button"

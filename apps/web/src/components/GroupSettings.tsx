@@ -3,10 +3,11 @@ import type { ContextDeliveryProjectionItem } from "../App.tsx";
 import type { ThemePreference } from "../theme.ts";
 import type { PlanSummary } from "./PlanCard.tsx";
 import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
-import { BuildIcon, FolderIcon, RadioIcon, RefreshIcon, SettingsIcon } from "./Icons.tsx";
+import { BuildIcon, FolderIcon, RadioIcon, SettingsIcon, TasksIcon, UsersIcon } from "./Icons.tsx";
 import { TaskFlow, type LoadedRoundSummary, type TaskFlowGraph } from "./TaskFlow.tsx";
 import { CredentialsProbePanel } from "./settings/CredentialsProbePanel.tsx";
 import { ExecutionPanel } from "./settings/ExecutionPanel.tsx";
+import { PendingApprovalsCard } from "./settings/PendingApprovalsCard.tsx";
 import { RemoteSupervisorPanel } from "./settings/RemoteSupervisorPanel.tsx";
 import { StorageBackupPanel } from "./settings/StorageBackupPanel.tsx";
 
@@ -848,7 +849,7 @@ export function GroupSettings({
       } catch {
         // ignore storage errors
       }
-      if (!next && activeTab === "advanced") {
+      if (!next && (activeTab === "advanced" || activeTab === "queue")) {
         setActiveTab("storage");
       }
       return next;
@@ -938,9 +939,20 @@ export function GroupSettings({
     };
   }, [onClose, hasModalAbove]);
 
-  const showSettingsTabs = !isBound || (activeTab !== "members" && activeTab !== "tasks");
+  const isDiagnosticTab = activeTab === "queue" || activeTab === "advanced";
+  const settingsHeading = !isBound
+    ? "设置"
+    : activeTab === "members"
+      ? "成员与模型"
+      : activeTab === "tasks"
+        ? "任务图"
+        : activeTab === "remote"
+          ? "远程与值守"
+          : activeTab === "storage"
+            ? "数据与备份"
+            : "执行与诊断";
 
-  const renderAppearanceAndDevCard = () => (
+  const renderAppearanceCard = () => (
     <section className="soft-card" aria-label="appearance-settings">
       <div className="row-between">
         <h3>外观</h3>
@@ -964,19 +976,6 @@ export function GroupSettings({
           ))}
         </div>
       </div>
-      <label className="dev-mode-row" style={{ cursor: "pointer" }}>
-        <span>开发者模式</span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={devMode}
-          aria-label="开发者模式"
-          className={`dev-switch ${devMode ? "on" : ""}`}
-          onClick={toggleDevMode}
-        >
-          <span className="dev-switch-thumb" />
-        </button>
-      </label>
     </section>
   );
 
@@ -987,10 +986,9 @@ export function GroupSettings({
       aria-modal={true}
       aria-label="group-settings"
     >
-      <header className={`settings-head ${showSettingsTabs ? "has-divider" : ""}`}>
+      <header className="settings-head has-divider">
         <div>
-          <h2>{!isBound ? "设置" : activeTab === "members" ? "成员" : activeTab === "tasks" ? "任务" : "设置"}</h2>
-
+          <h2>{settingsHeading}</h2>
         </div>
         <div className="btn-row">
           {isBound && viewer !== "owner" && <span className="tag info" aria-label="settings-viewer-badge">
@@ -1002,61 +1000,62 @@ export function GroupSettings({
         </div>
       </header>
 
-      <div className={`settings-layout ${showSettingsTabs ? "has-rail" : ""}`}>
-        {showSettingsTabs && (
-          <nav
-            className="settings-rail settings-tabs"
-            role="tablist"
-            aria-label="应用设置分区"
-          >
-            {(isBound
-              ? ([
-                  ["storage", "数据管理", FolderIcon],
-                  ["queue", "执行与恢复", RefreshIcon],
-                  ["remote", "远程与值守", RadioIcon],
-                  ...(devMode ? ([["advanced", "开发者工具", BuildIcon]] as const) : []),
-                ] as const)
-              : ([
-                  ["members", "模型与凭证", SettingsIcon],
-                  ["remote", "远程与值守", RadioIcon],
-                ] as const)
-            ).map(([id, label, Icon]) => {
-              const isSelected = !isBound
-                ? id === "remote"
-                  ? activeTab === "remote"
-                  : activeTab !== "remote"
+      <div className="settings-layout has-rail">
+        <nav
+          className="settings-rail settings-tabs"
+          role="tablist"
+          aria-label="应用设置分区"
+        >
+          {(isBound
+            ? ([
+                ["members", "成员与模型", UsersIcon],
+                ["tasks", "任务图", TasksIcon],
+                ["remote", "远程与值守", RadioIcon],
+                ["storage", "数据与备份", FolderIcon],
+                ...(devMode || isDiagnosticTab ? ([["queue", "执行与诊断", BuildIcon]] as const) : []),
+              ] as const)
+            : ([
+                ["members", "模型与凭证", SettingsIcon],
+                ["remote", "远程与值守", RadioIcon],
+              ] as const)
+          ).map(([id, label, Icon]) => {
+            const isSelected = !isBound
+              ? id === "remote"
+                ? activeTab === "remote"
+                : activeTab !== "remote"
+              : id === "queue"
+                ? isDiagnosticTab
                 : activeTab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  className={`stab ${isSelected ? "active" : ""}`}
-                  onClick={() => setActiveTab(id)}
-                >
-                  <Icon size={15} />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-            <div className="settings-rail-footer">
-              <label className="dev-mode-row compact" style={{ cursor: "pointer" }}>
-                <span>开发者模式</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={devMode}
-                  aria-label="开发者模式"
-                  className={`dev-switch ${devMode ? "on" : ""}`}
-                  onClick={toggleDevMode}
-                >
-                  <span className="dev-switch-thumb" />
-                </button>
-              </label>
-            </div>
-          </nav>
-        )}
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                className={`stab ${isSelected ? "active" : ""}`}
+                onClick={() => setActiveTab(id)}
+              >
+                <Icon size={15} />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+          <div className="settings-rail-footer">
+            <label className="dev-mode-row compact" style={{ cursor: "pointer" }}>
+              <span>开发者模式</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={devMode}
+                aria-label="开发者模式"
+                className={`dev-switch ${devMode ? "on" : ""}`}
+                onClick={toggleDevMode}
+              >
+                <span className="dev-switch-thumb" />
+              </button>
+            </label>
+          </div>
+        </nav>
 
         <div className="settings-body">
           {!isBound && activeTab !== "remote" && (
@@ -1073,7 +1072,7 @@ export function GroupSettings({
                 onClearCredential={onClearCredential}
                 onProbeBackends={onProbeBackends}
               />
-              {renderAppearanceAndDevCard()}
+              {renderAppearanceCard()}
             </>
           )}
 
@@ -1085,6 +1084,16 @@ export function GroupSettings({
 
               {state.restoreInfo?.sourceRoot && <div>原工作区: {state.restoreInfo.sourceRoot}</div>}
             </div>
+          )}
+
+          {isBound && (
+            <PendingApprovalsCard
+              approvals={state.agentApprovals}
+              roles={state.roles}
+              isRestoredReadOnly={isRestoredReadOnly}
+              busy={codexBusy}
+              onDecideApproval={onDecideApproval}
+            />
           )}
 
           {isBound && activeTab === "members" && (
@@ -1101,73 +1110,6 @@ export function GroupSettings({
                 onClearCredential={onClearCredential}
                 onProbeBackends={onProbeBackends}
               />
-
-              {(state.agentApprovals ?? []).some((a) => a.state === "pending") && (
-                <section className="soft-card approval-alert-card" aria-label="待审批操作">
-                  <div className="row-between">
-                    <h3>待你审批的操作</h3>
-                    <span className="tag warn">
-                      {(state.agentApprovals ?? []).filter((a) => a.state === "pending").length} 项待处理
-                    </span>
-                  </div>
-                  <ul className="space-resource-list">
-                    {(state.agentApprovals ?? [])
-                      .filter((a) => a.state === "pending")
-                      .map((approval) => {
-                        const approvalRoleName = resolveRoleName(state.roles, approval.roleId);
-                        const actionLabel =
-                          approval.kind === "command"
-                            ? "执行命令"
-                            : approval.kind === "file"
-                              ? "写入文件"
-                              : "扩展权限";
-                        return (
-                          <li key={approval.id} className="space-resource-item">
-                            <div className="row-between">
-                              <strong>{approvalRoleName} 请求：{actionLabel}</strong>
-                              <span className="tag warn">待审批</span>
-                            </div>
-                            <details className="sub-fold">
-                              <summary>查看技术参数与原始请求</summary>
-                              <div className="meta mono" style={{ marginTop: "4px" }}>
-                                thread {approval.threadId} · turn {approval.turnId} · attempt {approval.attempt}
-                              </div>
-                              <div className="meta mono">{JSON.stringify(approval.payload)}</div>
-                            </details>
-                            <div className="button-row btn-row" style={{ marginTop: "6px" }}>
-                              {approval.kind !== "permissions" && (
-                                <button
-                                  type="button"
-                                  className="btn btn-primary"
-                                  disabled={isRestoredReadOnly || codexBusy}
-                                  onClick={() => void onDecideApproval(approval, "accept")}
-                                >
-                                  允许一次
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className="btn btn-soft"
-                                disabled={isRestoredReadOnly || codexBusy}
-                                onClick={() => void onDecideApproval(approval, "decline")}
-                              >
-                                {approval.kind === "permissions" ? "拒绝扩权" : "拒绝继续"}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-danger-soft"
-                                disabled={isRestoredReadOnly || codexBusy}
-                                onClick={() => void onDecideApproval(approval, "cancel")}
-                              >
-                                拒绝并中止
-                              </button>
-                            </div>
-                          </li>
-                        );
-                      })}
-                  </ul>
-                </section>
-              )}
 
               <section className="soft-card">
                 <div className="row-between">
@@ -1564,7 +1506,7 @@ export function GroupSettings({
                 </section>
               )}
 
-              {renderAppearanceAndDevCard()}
+              {renderAppearanceCard()}
 
               {devMode && (
               <details className="soft-card soft-fold">
@@ -1657,8 +1599,48 @@ export function GroupSettings({
             </>
           )}
 
-          {isBound && activeTab === "advanced" && (
+          {isBound && isDiagnosticTab && (
             <>
+              <ExecutionPanel
+                isRestoredReadOnly={isRestoredReadOnly}
+                devMode={devMode}
+                tasks={tasks}
+                rounds={rounds}
+                runs={state.runs}
+                roles={state.roles}
+                candidates={candidates}
+                agentSessions={state.agentSessions}
+                codexStatus={state.codexStatus}
+                queue={state.queue}
+                queueAcknowledgedIds={state.queueAcknowledgedIds}
+                graph={state.graph}
+                runTask={runTask}
+                onRunTask={onRunTask}
+                runRound={runRound}
+                onRunRound={onRunRound}
+                ack={ack}
+                onAck={onAck}
+                onStartRun={onStartRun}
+                onCancelRun={onCancelRun}
+                onSelectRun={onSelectRun}
+                queueTask={queueTask}
+                onQueueTask={onQueueTask}
+                queueRound={queueRound}
+                onQueueRound={onQueueRound}
+                queueBusy={queueBusy}
+                queueStatus={queueStatus}
+                onEnqueueJob={onEnqueueJob}
+                onStartNextQueue={onStartNextQueue}
+                onCancelQueueJob={onCancelQueueJob}
+                onRecoverQueueJob={onRecoverQueueJob}
+                onAcknowledgeQueueJob={onAcknowledgeQueueJob}
+                codexBusy={codexBusy}
+                codexStatusMessage={codexStatusMessage}
+                onCheckCodex={onCheckCodex}
+                onSubmitCodexTask={onSubmitCodexTask}
+                contextDeliveries={contextDeliveries}
+              />
+
               <section className="soft-card">
                 <h3>显示与诊断</h3>
                 <label><input type="checkbox" checked={showTechnicalDetails} onChange={e => onShowTechnicalDetails?.(e.target.checked)} /> 显示消息技术详情</label>
@@ -1766,50 +1748,6 @@ export function GroupSettings({
                 </div>
               </details>
             </>
-          )}
-
-          {isBound && activeTab === "queue" && (
-            <ExecutionPanel
-              isRestoredReadOnly={isRestoredReadOnly}
-              devMode={devMode}
-              tasks={tasks}
-              rounds={rounds}
-              runs={state.runs}
-              roles={state.roles}
-              candidates={candidates}
-              agentSessions={state.agentSessions}
-              agentApprovals={state.agentApprovals}
-              onDecideApproval={onDecideApproval}
-              codexStatus={state.codexStatus}
-              queue={state.queue}
-              queueAcknowledgedIds={state.queueAcknowledgedIds}
-              graph={state.graph}
-              runTask={runTask}
-              onRunTask={onRunTask}
-              runRound={runRound}
-              onRunRound={onRunRound}
-              ack={ack}
-              onAck={onAck}
-              onStartRun={onStartRun}
-              onCancelRun={onCancelRun}
-              onSelectRun={onSelectRun}
-              queueTask={queueTask}
-              onQueueTask={onQueueTask}
-              queueRound={queueRound}
-              onQueueRound={onQueueRound}
-              queueBusy={queueBusy}
-              queueStatus={queueStatus}
-              onEnqueueJob={onEnqueueJob}
-              onStartNextQueue={onStartNextQueue}
-              onCancelQueueJob={onCancelQueueJob}
-              onRecoverQueueJob={onRecoverQueueJob}
-              onAcknowledgeQueueJob={onAcknowledgeQueueJob}
-              codexBusy={codexBusy}
-              codexStatusMessage={codexStatusMessage}
-              onCheckCodex={onCheckCodex}
-              onSubmitCodexTask={onSubmitCodexTask}
-              contextDeliveries={contextDeliveries}
-            />
           )}
 
           {isBound && activeTab === "storage" && (
