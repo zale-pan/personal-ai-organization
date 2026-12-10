@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { CloseIcon } from "./Icons.tsx";
+import { CloseIcon, PlusIcon } from "./Icons.tsx";
 import { isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
+import type { ConversationItem } from "../types.ts";
 
 interface RoleSummary {
   id: string;
@@ -19,10 +20,16 @@ export function ProjectNavigation({
   viewer,
   roles,
   busy,
+  conversations = [],
+  activeConversationId = null,
   onClose,
   onSwitchProject,
   onViewerChange,
   onOpenSettingsTab,
+  onSelectConversation,
+  onCreateConversation,
+  onRenameConversation,
+  onDeleteConversation,
 }: {
   open: boolean;
   bound?: boolean;
@@ -34,32 +41,117 @@ export function ProjectNavigation({
   viewer: string;
   roles: RoleSummary[];
   busy: boolean;
+  conversations?: ConversationItem[];
+  activeConversationId?: string | null;
   onClose: () => void;
   onSwitchProject: (projectPath: string, name?: string) => Promise<void>;
   onViewerChange: (viewer: string) => void;
   onOpenSettingsTab: (tab: "members" | "tasks" | "queue" | "storage") => void;
+  onSelectConversation?: (conversationId: string) => void;
+  onCreateConversation?: () => Promise<void>;
+  onRenameConversation?: (id: string, title: string) => Promise<void>;
+  onDeleteConversation?: (id: string) => Promise<void>;
 }) {
   const [manualPath, setManualPath] = useState("");
   const [manualName, setManualName] = useState("");
   const [navError, setNavError] = useState("");
   const [switching, setSwitching] = useState(false);
+  const [convBusy, setConvBusy] = useState(false);
+  const [editingConvId, setEditingConvId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const desktop = isDesktopPlatform();
+  const readOnly = currentMode === "restored-read-only";
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setEditingConvId(null);
+      setEditingTitle("");
+      return;
+    }
     closeRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        if (editingConvId) {
+          setEditingConvId(null);
+          setEditingTitle("");
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, editingConvId]);
 
   if (!open) return null;
+
+  const handleCreateConversation = async () => {
+    if (readOnly || busy || convBusy || !onCreateConversation) return;
+    setNavError("");
+    setConvBusy(true);
+    try {
+      await onCreateConversation();
+      onClose();
+    } catch (reason) {
+      setNavError(reason instanceof Error ? reason.message : "新建对话失败");
+    } finally {
+      setConvBusy(false);
+    }
+  };
+
+  const startRename = (conv: ConversationItem) => {
+    if (readOnly || convBusy) return;
+    setNavError("");
+    setEditingConvId(conv.id);
+    setEditingTitle(conv.title);
+  };
+
+  const cancelRename = () => {
+    setEditingConvId(null);
+    setEditingTitle("");
+  };
+
+  const commitRename = async (convId: string) => {
+    const trimmed = editingTitle.trim();
+    if (!trimmed) {
+      setNavError("对话标题不能为空");
+      return;
+    }
+    if (!onRenameConversation || convBusy) {
+      cancelRename();
+      return;
+    }
+    setNavError("");
+    setConvBusy(true);
+    try {
+      await onRenameConversation(convId, trimmed);
+      setEditingConvId(null);
+      setEditingTitle("");
+    } catch (reason) {
+      setNavError(reason instanceof Error ? reason.message : "重命名对话失败");
+    } finally {
+      setConvBusy(false);
+    }
+  };
+
+  const handleDeleteConversation = async (convId: string) => {
+    if (readOnly || busy || convBusy || !onDeleteConversation) return;
+    setNavError("");
+    setConvBusy(true);
+    try {
+      if (editingConvId === convId) {
+        setEditingConvId(null);
+        setEditingTitle("");
+      }
+      await onDeleteConversation(convId);
+    } catch (reason) {
+      setNavError(reason instanceof Error ? reason.message : "删除对话失败");
+    } finally {
+      setConvBusy(false);
+    }
+  };
 
   const handleOpenPath = async (targetPath: string, name?: string) => {
     const trimmed = targetPath.trim();
@@ -138,6 +230,119 @@ export function ProjectNavigation({
             </div>
           )}
         </div>
+
+        {bound && (
+          <div className="nav-section nav-conv-section" aria-label="对话列表区域">
+            <div className="nav-section-head">
+              <span>对话</span>
+              <button
+                type="button"
+                className="btn btn-soft btn-xs"
+                disabled={readOnly || busy || convBusy || !onCreateConversation}
+                onClick={() => void handleCreateConversation()}
+              >
+                <PlusIcon size={12} />
+                <span>新建</span>
+              </button>
+            </div>
+            <div className="nav-conv-list" aria-label="对话列表">
+              {conversations.map((conv) => {
+                const isActive = conv.id === activeConversationId;
+                const isEditing = editingConvId === conv.id;
+                return (
+                  <div
+                    key={conv.id}
+                    className={`nav-conv-row ${isActive ? "active" : ""}`}
+                  >
+                    {isEditing ? (
+                      <div className="nav-conv-edit">
+                        <input
+                          type="text"
+                          className="ctrl nav-conv-edit-input"
+                          aria-label="重命名对话标题"
+                          autoFocus
+                          disabled={convBusy}
+                          value={editingTitle}
+                          onChange={(e) => setEditingTitle(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void commitRename(conv.id);
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              cancelRename();
+                            }
+                          }}
+                        />
+                        <div className="nav-conv-edit-actions">
+                          <button
+                            type="button"
+                            className="nav-conv-action-btn"
+                            disabled={convBusy || !editingTitle.trim()}
+                            onClick={() => void commitRename(conv.id)}
+                          >
+                            保存
+                          </button>
+                          <button
+                            type="button"
+                            className="nav-conv-action-btn"
+                            disabled={convBusy}
+                            onClick={cancelRename}
+                          >
+                            取消
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="nav-conv-main"
+                          aria-current={isActive ? "true" : undefined}
+                          onClick={() => {
+                            onSelectConversation?.(conv.id);
+                            onClose();
+                          }}
+                        >
+                          <span className="nav-conv-title" title={conv.title}>
+                            {conv.title}
+                          </span>
+                          <span className="nav-conv-meta">
+                            <span className={`conv-mode-pill ${conv.mode === "build" ? "build" : "plan"}`}>
+                              {conv.mode === "build" ? "Build" : "Plan"}
+                            </span>
+                            <span className="nav-conv-count">{conv.messageCount} 条</span>
+                          </span>
+                        </button>
+                        {!readOnly && (
+                          <div className="nav-conv-actions">
+                            <button
+                              type="button"
+                              className="nav-conv-action-btn"
+                              disabled={convBusy}
+                              onClick={() => startRename(conv)}
+                            >
+                              重命名
+                            </button>
+                            <button
+                              type="button"
+                              className="nav-conv-action-btn danger"
+                              disabled={busy || convBusy}
+                              onClick={() => void handleDeleteConversation(conv.id)}
+                            >
+                              删除
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="nav-section">
           <div className="nav-section-head">

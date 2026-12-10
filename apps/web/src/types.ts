@@ -121,6 +121,30 @@ export interface RestoreInfoSummary {
   completedAt: string;
 }
 
+export interface ConversationItem {
+  id: string;
+  projectId: string;
+  title: string;
+  mode: "plan" | "build";
+  sourceConversationId: string | null;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt?: string | null;
+}
+
+export interface ConversationHandoffItem {
+  id: string;
+  projectId: string;
+  fromConversationId: string;
+  toConversationId: string;
+  title: string;
+  content: string;
+  mode: "plan" | "build";
+  sourceMessageIds: string[];
+  createdAt: string;
+}
+
 export interface State {
   bound: boolean;
   workspace?: { projectId: string; name: string; dataPath: string };
@@ -130,6 +154,9 @@ export interface State {
   workspaceBinding?: WorkspaceBinding | null;
   roles?: Role[];
   messages?: Message[];
+  conversations?: ConversationItem[];
+  activeConversationId?: string | null;
+  handoffs?: ConversationHandoffItem[];
   tasks?: Task[];
   graph?: Graph;
   runs?: Run[];

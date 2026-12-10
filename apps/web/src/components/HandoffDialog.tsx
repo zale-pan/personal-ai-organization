@@ -1,0 +1,245 @@
+import { useEffect, useRef, useState } from "react";
+import type { ConversationItem } from "../types.ts";
+import { CloseIcon } from "./Icons.tsx";
+
+export interface HandoffSubmitPayload {
+  toConversationId?: string | null;
+  targetTitle?: string;
+  mode?: "plan" | "build";
+  content: string;
+  sourceMessageIds?: string[];
+}
+
+export function HandoffDialog({
+  fromConversation,
+  otherConversations,
+  initialContent,
+  sourceMessageIds,
+  onClose,
+  onSubmit,
+}: {
+  fromConversation: ConversationItem;
+  otherConversations: ConversationItem[];
+  initialContent: string;
+  sourceMessageIds?: string[];
+  onClose: () => void;
+  onSubmit: (payload: HandoffSubmitPayload) => Promise<void>;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [targetKind, setTargetKind] = useState<"new" | "existing">("new");
+  const [targetTitle, setTargetTitle] = useState(() => `开发：${fromConversation.title}`);
+  const [targetMode, setTargetMode] = useState<"plan" | "build">("build");
+  const [selectedExistingId, setSelectedExistingId] = useState(
+    () => otherConversations[0]?.id ?? "",
+  );
+  const [content, setContent] = useState(initialContent);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const hasOtherConversations = otherConversations.length > 0;
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    dialogRef.current?.showModal();
+    return () => {
+      previous?.focus();
+    };
+  }, []);
+
+  const handleSubmit = async () => {
+    if (busy) return;
+    const trimmedContent = content.trim();
+    if (!trimmedContent) {
+      setError("请输入要流转的内容");
+      return;
+    }
+    if (targetKind === "existing" && !selectedExistingId) {
+      setError("请选择目标对话");
+      return;
+    }
+
+    setBusy(true);
+    setError("");
+    try {
+      const payload: HandoffSubmitPayload =
+        targetKind === "existing"
+          ? {
+              toConversationId: selectedExistingId,
+              content: trimmedContent,
+              ...(sourceMessageIds?.length ? { sourceMessageIds } : {}),
+            }
+          : {
+              toConversationId: null,
+              targetTitle: targetTitle.trim() || `开发：${fromConversation.title}`,
+              mode: targetMode,
+              content: trimmedContent,
+              ...(sourceMessageIds?.length ? { sourceMessageIds } : {}),
+            };
+      await onSubmit(payload);
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "会话流转失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="plan-draft-dialog handoff-dialog"
+      aria-labelledby="handoff-dialog-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) onClose();
+      }}
+    >
+      <form
+        className="plan-dialog-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void handleSubmit();
+        }}
+      >
+        <header className="plan-dialog-header">
+          <div className="plan-dialog-head-text">
+            <h2 id="handoff-dialog-title">会话流转</h2>
+            <p className="plan-dialog-subtitle">将当前定稿内容交接到目标对话，开启干净上下文</p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost plan-dialog-close"
+            disabled={busy}
+            onClick={onClose}
+            aria-label="关闭"
+            title="关闭"
+          >
+            <CloseIcon size={16} />
+          </button>
+        </header>
+
+        <div className="plan-dialog-body">
+          <fieldset className="plan-dialog-fieldset" disabled={busy}>
+            <section className="plan-dialog-section">
+              <h3 className="plan-section-title">流转目标</h3>
+              <div className="handoff-radio-group" role="radiogroup" aria-label="流转目标方式">
+                <label className={`handoff-radio-pill ${targetKind === "new" ? "active" : ""}`}>
+                  <input
+                    type="radio"
+                    name="handoff-target-kind"
+                    value="new"
+                    checked={targetKind === "new"}
+                    onChange={() => setTargetKind("new")}
+                  />
+                  <span>新建开发对话</span>
+                </label>
+                <label
+                  className={`handoff-radio-pill ${targetKind === "existing" ? "active" : ""} ${!hasOtherConversations ? "disabled" : ""}`}
+                >
+                  <input
+                    type="radio"
+                    name="handoff-target-kind"
+                    value="existing"
+                    disabled={!hasOtherConversations}
+                    checked={targetKind === "existing"}
+                    onChange={() => setTargetKind("existing")}
+                  />
+                  <span>发送到已有对话</span>
+                </label>
+              </div>
+
+              {targetKind === "new" ? (
+                <div className="handoff-new-fields">
+                  <label className="plan-field-label">
+                    <span>新对话标题</span>
+                    <input
+                      type="text"
+                      className="ctrl"
+                      value={targetTitle}
+                      onChange={(e) => setTargetTitle(e.target.value)}
+                      placeholder={`开发：${fromConversation.title}`}
+                    />
+                  </label>
+                  <div className="plan-field-label">
+                    <span>目标模式</span>
+                    <div className="handoff-mode-pills" role="radiogroup" aria-label="目标对话模式">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={targetMode === "build"}
+                        className={`handoff-mode-pill ${targetMode === "build" ? "active" : ""}`}
+                        onClick={() => setTargetMode("build")}
+                      >
+                        Build
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={targetMode === "plan"}
+                        className={`handoff-mode-pill ${targetMode === "plan" ? "active" : ""}`}
+                        onClick={() => setTargetMode("plan")}
+                      >
+                        Plan
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <label className="plan-field-label">
+                  <span>选择已有对话</span>
+                  <select
+                    className="ctrl"
+                    value={selectedExistingId}
+                    onChange={(e) => setSelectedExistingId(e.target.value)}
+                    disabled={!hasOtherConversations}
+                  >
+                    {otherConversations.map((conv) => (
+                      <option key={conv.id} value={conv.id}>
+                        {conv.title}（{conv.mode === "build" ? "Build" : "Plan"} · {conv.messageCount} 条）
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </section>
+
+            <section className="plan-dialog-section">
+              <h3 className="plan-section-title">交接内容</h3>
+              <label className="plan-field-label">
+                <span>流转正文（可编辑）</span>
+                <textarea
+                  required
+                  className="ctrl handoff-content-input"
+                  rows={8}
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  placeholder="整理需要交给目标对话的定稿结论、约束与下一步任务…"
+                />
+              </label>
+            </section>
+          </fieldset>
+
+          {error && (
+            <div role="alert" className="error plan-dialog-error">
+              {error}
+            </div>
+          )}
+        </div>
+
+        <footer className="plan-dialog-footer">
+          <span className="muted handoff-source-hint" title={fromConversation.title}>
+            来源：{fromConversation.title}
+          </span>
+          <div className="btn-row">
+            <button type="button" className="btn btn-soft" disabled={busy} onClick={onClose}>
+              取消
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={busy || !content.trim()}>
+              {busy ? "流转中…" : "确认流转并切换"}
+            </button>
+          </div>
+        </footer>
+      </form>
+    </dialog>
+  );
+}

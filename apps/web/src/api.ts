@@ -12,6 +12,9 @@ import type {
 import type {
   BackendProbeTarget,
   ContextDeliveryProjectionItem,
+  ConversationHandoffItem,
+  ConversationItem,
+  Message,
   ModelApiBackendId,
   Run,
   RunLogChunk,
@@ -52,14 +55,102 @@ export async function postJson<T = unknown>(
   return parsed as unknown as T;
 }
 
-export async function fetchState(token: string, role = "owner"): Promise<State> {
-  const query = role === "owner" ? "" : `?roleId=${encodeURIComponent(role)}`;
+export async function fetchState(
+  token: string,
+  role = "owner",
+  conversationId?: string,
+): Promise<State> {
+  const params = new URLSearchParams();
+  if (role !== "owner") params.set("roleId", role);
+  if (conversationId) params.set("conversationId", conversationId);
+  const query = params.toString() ? `?${params.toString()}` : "";
   const response = await fetch(`/api/state${query}`, { headers: authHeaders(token) });
   const payload = (await response.json()) as State & { error?: string };
   if (!response.ok) {
     throw new Error(payload.error ?? "加载失败");
   }
   return payload;
+}
+
+export async function createConversation(
+  token: string,
+  input?: { title?: string; mode?: "plan" | "build" },
+): Promise<{ conversation: ConversationItem }> {
+  return postJson<{ conversation: ConversationItem }>(token, "/api/conversations", input ?? {});
+}
+
+export async function renameConversation(
+  token: string,
+  id: string,
+  title: string,
+): Promise<{ conversation: ConversationItem }> {
+  const response = await fetch(`/api/conversations/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: authHeaders(token, true),
+    body: JSON.stringify({ title }),
+  });
+  const parsed = (await response.json().catch(() => ({}))) as {
+    conversation?: ConversationItem;
+    error?: string;
+    code?: string;
+  };
+  if (!response.ok || !parsed.conversation) {
+    const err = new Error(parsed.error ?? "重命名对话失败") as ApiError;
+    err.code = parsed.code;
+    err.status = response.status;
+    throw err;
+  }
+  return { conversation: parsed.conversation };
+}
+
+export async function deleteConversation(
+  token: string,
+  id: string,
+): Promise<{ deleted: boolean; conversationId: string; fallbackConversationId: string }> {
+  const response = await fetch(`/api/conversations/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    headers: authHeaders(token),
+  });
+  const parsed = (await response.json().catch(() => ({}))) as {
+    deleted?: boolean;
+    conversationId?: string;
+    fallbackConversationId?: string;
+    error?: string;
+    code?: string;
+  };
+  if (!response.ok) {
+    const err = new Error(parsed.error ?? "删除对话失败") as ApiError;
+    err.code = parsed.code;
+    err.status = response.status;
+    throw err;
+  }
+  return {
+    deleted: Boolean(parsed.deleted),
+    conversationId: parsed.conversationId ?? id,
+    fallbackConversationId: parsed.fallbackConversationId ?? "default",
+  };
+}
+
+export async function handoffConversation(
+  token: string,
+  fromId: string,
+  payload: {
+    toConversationId?: string | null;
+    targetTitle?: string;
+    mode?: "plan" | "build";
+    content: string;
+    sourceMessageIds?: string[];
+  },
+): Promise<{
+  handoff: ConversationHandoffItem;
+  targetConversation: ConversationItem;
+  message: Message;
+}> {
+  return postJson<{
+    handoff: ConversationHandoffItem;
+    targetConversation: ConversationItem;
+    message: Message;
+  }>(token, `/api/conversations/${encodeURIComponent(fromId)}/handoff`, payload);
 }
 
 export async function fetchContextDeliveries(
@@ -469,7 +560,22 @@ export async function sendSupervisorTestNotify(
 export function createApiClient(getToken: () => string) {
   return {
     postJson: <T = unknown>(path: string, payload: unknown) => postJson<T>(getToken(), path, payload),
-    fetchState: (role = "owner", activeToken = getToken()) => fetchState(activeToken, role),
+    fetchState: (role = "owner", activeToken = getToken(), conversationId?: string) =>
+      fetchState(activeToken, role, conversationId),
+    createConversation: (input?: { title?: string; mode?: "plan" | "build" }) =>
+      createConversation(getToken(), input),
+    renameConversation: (id: string, title: string) => renameConversation(getToken(), id, title),
+    deleteConversation: (id: string) => deleteConversation(getToken(), id),
+    handoffConversation: (
+      fromId: string,
+      payload: {
+        toConversationId?: string | null;
+        targetTitle?: string;
+        mode?: "plan" | "build";
+        content: string;
+        sourceMessageIds?: string[];
+      },
+    ) => handoffConversation(getToken(), fromId, payload),
     fetchContextDeliveries: (
       role: string,
       workspaceBinding?: WorkspaceBinding | null,
