@@ -863,6 +863,8 @@ export function createCodexBackend(
           author: roleAuthor,
           body: text,
           audience: request.visibility,
+          conversationId: request.conversationId ?? undefined,
+          agentRequestId: request.id,
           sessionId: activeSession.id,
           turnId: boundTurnId,
           itemId,

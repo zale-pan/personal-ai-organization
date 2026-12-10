@@ -865,6 +865,14 @@ export async function createCandidate(
   return createCandidateInternal(workspace, request, options, false);
 }
 
+export async function createSnapshotCandidate(
+  workspace: WorkspaceStore,
+  request: CandidateRequest,
+  options?: CreateCandidateOptions,
+): Promise<CandidateRecord> {
+  return createCandidateInternal(workspace, request, options, true);
+}
+
 export async function createProjectDiscussionCandidate(
   workspace: WorkspaceStore,
   input: { projectId: string; taskId: string; roundId: string; operationId: string },

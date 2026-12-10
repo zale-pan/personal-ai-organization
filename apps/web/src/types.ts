@@ -1,4 +1,5 @@
 import type { PlanSummary } from "./components/PlanCard.tsx";
+import type { DirectBuildItem } from "./components/DirectBuildCard.tsx";
 import type { DevelopmentRoundSummary } from "./components/DevelopmentRound.tsx";
 import type { TaskFlowGraph } from "./components/TaskFlow.tsx";
 import type {
@@ -158,6 +159,7 @@ export interface State {
   conversations?: ConversationItem[];
   activeConversationId?: string | null;
   handoffs?: ConversationHandoffItem[];
+  directBuilds?: DirectBuildItem[];
   tasks?: Task[];
   graph?: Graph;
   runs?: Run[];

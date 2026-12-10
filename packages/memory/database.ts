@@ -72,6 +72,7 @@ export function applySchema(db: DatabaseSync): void {
     ensureColumn(db, "model_api_calls", "authorization_id", "TEXT");
     ensureColumn(db, "model_api_tool_calls", "result_json", "TEXT");
     ensureColumn(db, "agent_requests", "context_delivery_id", "TEXT");
+    ensureColumn(db, "agent_requests", "conversation_id", "TEXT");
     ensureColumn(db, "collaboration_steps", "context_delivery_id", "TEXT");
     ensureColumn(db, "tasks", "origin", "TEXT NOT NULL DEFAULT 'user'");
     ensureColumn(db, "tasks", "container_kind", "TEXT NOT NULL DEFAULT 'standard'");

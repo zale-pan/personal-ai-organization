@@ -1,0 +1,263 @@
+import { useState } from "react";
+import { formatDiscussionError } from "../discussion-status.ts";
+import { CodeBlock } from "./MessageBody.tsx";
+import type { CandidateDiffPreviewData } from "./DevelopmentRound.tsx";
+
+export interface DirectBuildFileStat {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  additions: number;
+  deletions: number;
+}
+
+export interface DirectBuildItem {
+  id: string;
+  projectId: string;
+  conversationId: string;
+  messageId: string;
+  roleId: string;
+  roleName: string;
+  candidateId: string;
+  taskId: string;
+  roundId: string;
+  jobId: string | null;
+  state: "running" | "ready" | "applied" | "discarded" | "failed";
+  summaryMessageId: string | null;
+  errorMessage: string | null;
+  changedFilesCount: number;
+  files: DirectBuildFileStat[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+function statusBadgeLabel(status: DirectBuildFileStat["status"]): string {
+  if (status === "added") return "新增";
+  if (status === "deleted") return "删除";
+  return "修改";
+}
+
+export function DirectBuildCard({
+  build,
+  readOnly,
+  busy,
+  onApply,
+  onDiscard,
+  onFetchCandidateDiff,
+}: {
+  build: DirectBuildItem;
+  readOnly: boolean;
+  busy: boolean;
+  onApply?: (build: DirectBuildItem) => Promise<void>;
+  onDiscard?: (build: DirectBuildItem) => Promise<void>;
+  onFetchCandidateDiff?: (candidateId: string) => Promise<CandidateDiffPreviewData>;
+}) {
+  const [diffOpen, setDiffOpen] = useState(false);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  const [diffData, setDiffData] = useState<CandidateDiffPreviewData | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+
+  if (build.state === "discarded") {
+    return null;
+  }
+
+  if (build.state === "running") {
+    return (
+      <div
+        className="direct-build-strip direct-build-running"
+        data-testid="direct-build-card"
+        role="status"
+        aria-live="polite"
+      >
+        <span className="pulse-dot" aria-hidden="true" />
+        <span className="direct-build-strip-text">Build · {build.roleName} 正在编写代码…</span>
+      </div>
+    );
+  }
+
+  if (build.state === "applied") {
+    return (
+      <div
+        className="direct-build-strip direct-build-applied"
+        data-testid="direct-build-card"
+        role="status"
+      >
+        <span className="direct-build-applied-text">
+          ✓ 已应用改动到项目（{build.changedFilesCount} 个文件）
+        </span>
+      </div>
+    );
+  }
+
+  if (build.state === "failed") {
+    const friendlyError = formatDiscussionError(build.errorMessage);
+    const handleDismiss = async () => {
+      if (!onDiscard || actionBusy) return;
+      setActionBusy(true);
+      try {
+        await onDiscard(build);
+      } finally {
+        setActionBusy(false);
+      }
+    };
+    return (
+      <div
+        className="disc-inline-strip tone-err direct-build-failed"
+        data-testid="direct-build-card"
+        role="status"
+      >
+        <div className="disc-inline-main">
+          <span className="disc-inline-badge err">Build 失败</span>
+          <span className="disc-inline-who">{build.roleName}</span>
+          <span className="disc-inline-sep" aria-hidden="true">·</span>
+          <span className="disc-inline-msg">{friendlyError}</span>
+        </div>
+        {onDiscard && !readOnly && (
+          <div className="disc-inline-actions">
+            <button
+              type="button"
+              className="disc-inline-btn"
+              disabled={busy || actionBusy}
+              onClick={() => void handleDismiss()}
+            >
+              关闭
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const toggleDiff = async () => {
+    const nextOpen = !diffOpen;
+    setDiffOpen(nextOpen);
+    if (nextOpen && !diffData && !diffLoading && onFetchCandidateDiff) {
+      setDiffLoading(true);
+      setDiffError(null);
+      try {
+        const preview = await onFetchCandidateDiff(build.candidateId);
+        setDiffData(preview);
+      } catch (err) {
+        setDiffError(err instanceof Error ? err.message : "加载 Diff 失败");
+      } finally {
+        setDiffLoading(false);
+      }
+    }
+  };
+
+  const handleApply = async () => {
+    if (!onApply || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await onApply(build);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleDiscard = async () => {
+    if (!onDiscard || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await onDiscard(build);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  return (
+    <section
+      className="direct-build-card"
+      data-testid="direct-build-card"
+      aria-label={`${build.roleName} Build 完成`}
+    >
+      <header className="direct-build-head">
+        <div className="direct-build-title-row">
+          <span className="direct-build-title">{build.roleName} · Build 完成</span>
+          <span className="direct-build-badge">
+            {build.changedFilesCount > 0 ? `${build.changedFilesCount} 个文件` : "无文件改动"}
+          </span>
+        </div>
+        <div className="direct-build-actions">
+          {onFetchCandidateDiff && build.changedFilesCount > 0 && (
+            <button
+              type="button"
+              className="btn btn-soft direct-build-btn"
+              disabled={diffLoading}
+              onClick={() => void toggleDiff()}
+            >
+              {diffOpen ? "收起 Diff" : "查看 Diff"}
+            </button>
+          )}
+          {onDiscard && !readOnly && (
+            <button
+              type="button"
+              className="btn btn-ghost direct-build-btn"
+              disabled={busy || actionBusy}
+              onClick={() => void handleDiscard()}
+            >
+              放弃
+            </button>
+          )}
+          {onApply && !readOnly && (
+            <button
+              type="button"
+              className="btn btn-primary direct-build-btn"
+              disabled={busy || actionBusy}
+              onClick={() => void handleApply()}
+            >
+              {actionBusy ? "应用中…" : "应用到项目"}
+            </button>
+          )}
+        </div>
+      </header>
+
+      {build.files.length > 0 && (
+        <ul className="direct-build-files">
+          {build.files.map((file) => (
+            <li key={file.path} className="direct-build-file-row">
+              <span className={`direct-build-file-status status-${file.status}`}>
+                {statusBadgeLabel(file.status)}
+              </span>
+              <span className="direct-build-file-path mono">{file.path}</span>
+              <span className="direct-build-file-stats mono">
+                <span className="diff-stat-add">+{file.additions}</span>{" "}
+                <span className="diff-stat-del">-{file.deletions}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {diffOpen && (
+        <div className="direct-build-diff-panel">
+          {diffLoading && <div className="meta">正在加载改动 Diff…</div>}
+          {diffError && <div className="meta err">{diffError}</div>}
+          {!diffLoading && !diffError && diffData && (
+            diffData.files.length === 0 ? (
+              <div className="meta">候选区与当前工作区无差异</div>
+            ) : (
+              <div className="direct-build-diff-list">
+                {diffData.files.map((file) => (
+                  <div key={file.path} className="direct-build-diff-file">
+                    <div className="direct-build-diff-file-head mono">
+                      <span>{file.path}</span>
+                      <span className="meta">
+                        {statusBadgeLabel(file.status)}
+                        {file.binary ? " · 二进制文件" : ""}
+                        {file.truncated ? " · 已截断" : ""}
+                      </span>
+                    </div>
+                    {!file.binary && file.diff && (
+                      <CodeBlock language="diff" code={file.diff} />
+                    )}
+                  </div>
+                ))}
+              </div>
+            )
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

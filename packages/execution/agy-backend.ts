@@ -1349,6 +1349,8 @@ export class AgyBackend implements Backend, InternalCommandPreparableBackend {
           author: roleRow?.name ?? request.roleId,
           body: finalText,
           audience: request.visibility,
+          conversationId: request.conversationId ?? undefined,
+          agentRequestId: request.id,
           sessionId: activeSession.id,
           turnId: `agy-turn-${context.runId}`,
           itemId: `agy-msg-${randomUUID()}`,

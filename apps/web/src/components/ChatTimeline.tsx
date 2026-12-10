@@ -2,6 +2,7 @@ import { MessageBody } from "./MessageBody.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckIcon, CopyIcon, UsersIcon } from "./Icons.tsx";
 import { PlanCard, type PlanSummary } from "./PlanCard.tsx";
+import { DirectBuildCard, type DirectBuildItem } from "./DirectBuildCard.tsx";
 import {
   DevelopmentRound,
   type CandidateDiffPreviewData,
@@ -48,7 +49,8 @@ type TimelineEntry =
   | { kind: "message"; id: string; sortKey: string; order: number; data: TimelineMessage }
   | { kind: "discussion"; id: string; sortKey: string; order: number; data: DiscussionSummary }
   | { kind: "plan"; id: string; sortKey: string; order: number; data: PlanSummary }
-  | { kind: "round"; id: string; sortKey: string; order: number; data: DevelopmentRoundSummary };
+  | { kind: "round"; id: string; sortKey: string; order: number; data: DevelopmentRoundSummary }
+  | { kind: "direct_build"; id: string; sortKey: string; order: number; data: DirectBuildItem };
 
 const ROLE_TONE_COUNT = 6;
 const HANDOFF_HEADER_RE = /^【来自「([^」]+)」的会话流转】\s*(?:\r?\n)*([\s\S]*)$/;
@@ -139,6 +141,7 @@ export function ChatTimeline({
   discussions,
   plans,
   developmentRounds,
+  directBuilds = [],
   queueJobs,
   roles,
   messageBindings,
@@ -167,6 +170,8 @@ export function ChatTimeline({
   onApplyRound,
   onCloseRound,
   onRecoverRoundClosure,
+  onApplyDirectBuild,
+  onDiscardDirectBuild,
   onFetchCandidateDiff,
 }: {
   workspaceName?: string;
@@ -174,6 +179,7 @@ export function ChatTimeline({
   discussions: DiscussionSummary[];
   plans: PlanSummary[];
   developmentRounds: DevelopmentRoundSummary[];
+  directBuilds?: DirectBuildItem[];
   queueJobs?: Array<{ id: string; state: string }>;
   roles: TimelineRole[];
   messageBindings?: Record<string, { taskId: string; roundId: string; source: string }>;
@@ -202,6 +208,8 @@ export function ChatTimeline({
   onApplyRound: (round: DevelopmentRoundSummary) => Promise<void>;
   onCloseRound: (round: DevelopmentRoundSummary) => Promise<void>;
   onRecoverRoundClosure: (round: DevelopmentRoundSummary) => Promise<void>;
+  onApplyDirectBuild?: (build: DirectBuildItem) => Promise<void>;
+  onDiscardDirectBuild?: (build: DirectBuildItem) => Promise<void>;
   onFetchCandidateDiff?: (candidateId: string) => Promise<CandidateDiffPreviewData>;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -287,13 +295,23 @@ export function ChatTimeline({
         data: dr,
       });
     });
+    directBuilds.forEach((db) => {
+      if (db.state === "discarded") return;
+      list.push({
+        kind: "direct_build",
+        id: `direct-build:${db.id}`,
+        sortKey: db.createdAt ?? "9999-01-03T00:00:00.000Z",
+        order: 5,
+        data: db,
+      });
+    });
     list.sort((a, b) => {
       if (a.sortKey !== b.sortKey) return a.sortKey.localeCompare(b.sortKey);
       if (a.order !== b.order) return a.order - b.order;
       return a.id.localeCompare(b.id);
     });
     return list;
-  }, [messages, discussions, plans, developmentRounds]);
+  }, [messages, discussions, plans, developmentRounds, directBuilds]);
 
   useEffect(() => {
     const count = entries.length;
@@ -821,6 +839,20 @@ export function ChatTimeline({
                 onReview={onReviewPlan}
                 onDecide={onDecidePlan}
                 onFreezeAndDispatch={onFreezeAndDispatchPlan}
+              />
+            );
+          }
+
+          if (entry.kind === "direct_build") {
+            return (
+              <DirectBuildCard
+                key={entry.id}
+                build={entry.data}
+                readOnly={readOnly}
+                busy={busy}
+                onApply={onApplyDirectBuild}
+                onDiscard={onDiscardDirectBuild}
+                onFetchCandidateDiff={onFetchCandidateDiff}
               />
             );
           }

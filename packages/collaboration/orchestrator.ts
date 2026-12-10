@@ -960,6 +960,7 @@ export class CollaborationOrchestrator {
             roleId: role.id,
             candidateId: disc.candidateId,
             sessionId: effectiveSession?.id ?? null,
+            conversationId: triggerMsg.conversationId,
             prompt: fullPrompt,
             backend: resolvedBackend,
             provider: resolvedProvider,

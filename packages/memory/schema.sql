@@ -183,6 +183,7 @@ CREATE TABLE IF NOT EXISTS agent_requests (
   role_id TEXT NOT NULL REFERENCES roles(id),
   candidate_id TEXT NOT NULL,
   session_id TEXT,
+  conversation_id TEXT,
   purpose TEXT NOT NULL DEFAULT 'execute',
   context_snapshot_id TEXT,
   visibility_json TEXT NOT NULL DEFAULT '[]',
@@ -677,3 +678,23 @@ CREATE TABLE IF NOT EXISTS conversation_handoffs (
   source_message_ids_json TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS direct_builds (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  role_id TEXT NOT NULL,
+  candidate_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  round_id TEXT NOT NULL,
+  job_id TEXT,
+  state TEXT NOT NULL CHECK (state IN ('running','ready','applied','discarded','failed')),
+  summary_message_id TEXT,
+  error_message TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS direct_builds_project_conv_idx
+  ON direct_builds(project_id, conversation_id, created_at);

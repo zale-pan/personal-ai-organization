@@ -1,0 +1,420 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts";
+import { CollaborationStore } from "../../packages/collaboration/collaboration-store.ts";
+import {
+  applyDirectBuild,
+  discardDirectBuild,
+  recoverInterruptedDirectBuilds,
+  selectDirectBuildRole,
+  waitForActiveDirectBuilds,
+  type DirectBuildRecord,
+} from "../../packages/collaboration/direct-build.ts";
+import { CODEX_BACKEND_ID } from "../../packages/execution/codex-protocol.ts";
+import { ProviderStore } from "../../packages/execution/provider-store.ts";
+import { OPENAI_API_BACKEND_ID } from "../../packages/execution/role-backends.ts";
+import { getCandidate } from "../../packages/workspace/candidates.ts";
+import { DEFAULT_CONVERSATION_ID, WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createTempTestDir } from "./test-root.ts";
+
+const FIXTURE = resolve("tests/product/fixtures/codex-app-server.ts");
+
+function codexCfg(scenario = "ready") {
+  return {
+    executable: process.execPath,
+    expectedVersion: "0.169.0-alpha.11.1",
+    model: "gpt-5.3-codex",
+    appServerArgs: [FIXTURE, scenario],
+    versionArgs: [FIXTURE, "--version", scenario],
+    requestTimeoutMs: 5_000,
+    turnTimeoutMs: 15_000,
+  };
+}
+
+function cleanup(path: string): void {
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch {
+    /* disposable scratch */
+  }
+}
+
+async function waitFor<T>(fn: () => Promise<T>, predicate: (v: T) => boolean, timeoutMs = 10_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const val = await fn();
+    if (predicate(val)) return val;
+    if (Date.now() > deadline) throw new Error(`waitFor timeout: ${JSON.stringify(val)}`);
+    await new Promise((r) => setTimeout(r, 40));
+  }
+}
+
+test("POST /api/messages with mode: 'build' (without @mentions) creates a direct_builds record instead of a Plan discussion", async () => {
+  const dir = createTempTestDir("direct-build-mode-");
+  writeFileSync(join(dir, "index.ts"), "export const v = 1;\n", "utf8");
+  const store = WorkspaceStore.initialize(dir, "DirectBuildMode", [
+    { id: "disc", name: "产品讨论", kind: "discussion", backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex" },
+    { id: "impl", name: "代码实施", kind: "implementation", backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex" },
+  ]);
+  const token = "tok-direct-build-1";
+  const host: WorkspaceHost = { store, codexConfig: codexCfg("ready"), autoDiscoverEnabled: false };
+  const server = await startServer(host, { token });
+  const headers = {
+    "content-type": "application/json",
+    "x-pa-token": token,
+    origin: server.url,
+  };
+
+  try {
+    // Verify role selection prefers implementation role with codex when no mentions
+    const selected = selectDirectBuildRole(store.listRoles(), []);
+    assert.equal(selected?.id, "impl");
+
+    const res = await fetch(`${server.url}/api/messages`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        author: "user",
+        body: "帮我把 index.ts 改成 v = 2",
+        mode: "build",
+        autoDispatch: true,
+      }),
+    });
+    assert.equal(res.status, 201);
+    const body = (await res.json()) as {
+      id: string;
+      dispatch?: {
+        status: string;
+        mode: string;
+        directBuildId: string;
+        roleId: string;
+        candidateId: string;
+      };
+    };
+    assert.equal(body.dispatch?.status, "dispatched");
+    assert.equal(body.dispatch?.mode, "direct_build");
+    assert.equal(body.dispatch?.roleId, "impl");
+    assert.ok(body.dispatch?.directBuildId);
+    assert.ok(body.dispatch?.candidateId);
+
+    // No Plan discussion should have been created
+    const collabStore = new CollaborationStore(store);
+    assert.equal(collabStore.listDiscussions().length, 0);
+
+    // Wait for background build to finish
+    await waitForActiveDirectBuilds();
+    const state = await waitFor(
+      async () => {
+        const sRes = await fetch(`${server.url}/api/state`, {
+          headers: { "x-pa-token": token },
+        });
+        assert.equal(sRes.status, 200);
+        return (await sRes.json()) as { directBuilds: DirectBuildRecord[]; messages: Array<{ id: string; conversationId?: string }> };
+      },
+      (s) => s.directBuilds.some((b) => b.id === body.dispatch!.directBuildId && b.state === "ready"),
+    );
+
+    const build = state.directBuilds.find((b) => b.id === body.dispatch!.directBuildId)!;
+    assert.equal(build.state, "ready");
+    assert.equal(build.roleId, "impl");
+    assert.equal(build.roleName, "代码实施");
+    assert.ok(build.summaryMessageId);
+  } finally {
+    await waitForActiveDirectBuilds();
+    await server.close();
+    store.close();
+    cleanup(dir);
+  }
+});
+
+test("applyDirectBuild copies added/modified files into project root, discardDirectBuild marks discarded, and HTTP endpoints enforce auth/origin guards", async () => {
+  const dir = createTempTestDir("direct-build-apply-");
+  writeFileSync(join(dir, "existing.txt"), "old content\n", "utf8");
+  const store = WorkspaceStore.initialize(dir, "DirectBuildApply", [
+    { id: "impl", name: "代码实施", kind: "implementation", backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex" },
+  ]);
+  const token = "tok-direct-build-2";
+  const host: WorkspaceHost = { store, codexConfig: codexCfg("ready"), autoDiscoverEnabled: false };
+  const server = await startServer(host, { token });
+  const headers = {
+    "content-type": "application/json",
+    "x-pa-token": token,
+    origin: server.url,
+  };
+
+  try {
+    // 1. Trigger a direct build and let it reach 'ready'
+    const res1 = await fetch(`${server.url}/api/messages`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ author: "user", body: "修改文件", mode: "build" }),
+    });
+    assert.equal(res1.status, 201);
+    const b1 = (await res1.json()) as { dispatch: { directBuildId: string; candidateId: string } };
+    await waitForActiveDirectBuilds();
+
+    // Simulate agent edits inside candidate workspace
+    const cand1 = await getCandidate(store, b1.dispatch.candidateId);
+    writeFileSync(join(cand1.sourcePath, "existing.txt"), "new content\n", "utf8");
+    mkdirSync(join(cand1.sourcePath, "src"), { recursive: true });
+    writeFileSync(join(cand1.sourcePath, "src", "added.ts"), "export const added = true;\n", "utf8");
+
+    // Auth & origin guard checks on /apply
+    const noAuthRes = await fetch(`${server.url}/api/direct-builds/${b1.dispatch.directBuildId}/apply`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: server.url },
+      body: "{}",
+    });
+    assert.equal(noAuthRes.status, 401);
+
+    const badOriginRes = await fetch(`${server.url}/api/direct-builds/${b1.dispatch.directBuildId}/apply`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-pa-token": token, origin: "http://evil.example" },
+      body: "{}",
+    });
+    assert.equal(badOriginRes.status, 403);
+
+    // Candidate diff preview should include newly added unscoped file
+    const diffRes = await fetch(`${server.url}/api/candidates/${b1.dispatch.candidateId}/diff`, {
+      headers: { "x-pa-token": token, origin: server.url },
+    });
+    assert.equal(diffRes.status, 200);
+    const diffBody = (await diffRes.json()) as { files: Array<{ path: string; status: string }> };
+    assert.ok(diffBody.files.some((f) => f.path === "existing.txt" && f.status === "modified"));
+    assert.ok(diffBody.files.some((f) => f.path === "src/added.ts" && f.status === "added"));
+
+    // Valid apply via HTTP
+    const applyRes = await fetch(`${server.url}/api/direct-builds/${b1.dispatch.directBuildId}/apply`, {
+      method: "POST",
+      headers,
+      body: "{}",
+    });
+    assert.equal(applyRes.status, 200);
+    const applied = (await applyRes.json()) as DirectBuildRecord;
+    assert.equal(applied.state, "applied");
+
+    // Verify files were written to project root
+    assert.equal(readFileSync(join(dir, "existing.txt"), "utf8"), "new content\n");
+    assert.equal(existsSync(join(dir, "src", "added.ts")), true);
+    assert.equal(readFileSync(join(dir, "src", "added.ts"), "utf8"), "export const added = true;\n");
+
+    // 2. Trigger a second build and discard it via HTTP (after checking origin guard)
+    const res2 = await fetch(`${server.url}/api/messages`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ author: "user", body: "再改一次", mode: "build" }),
+    });
+    assert.equal(res2.status, 201);
+    const b2 = (await res2.json()) as { dispatch: { directBuildId: string } };
+    await waitForActiveDirectBuilds();
+
+    const badDiscardOrigin = await fetch(`${server.url}/api/direct-builds/${b2.dispatch.directBuildId}/discard`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-pa-token": token, origin: "http://evil.example" },
+      body: "{}",
+    });
+    assert.equal(badDiscardOrigin.status, 403);
+
+    const discardRes = await fetch(`${server.url}/api/direct-builds/${b2.dispatch.directBuildId}/discard`, {
+      method: "POST",
+      headers,
+      body: "{}",
+    });
+    assert.equal(discardRes.status, 200);
+    const discarded = (await discardRes.json()) as DirectBuildRecord;
+    assert.equal(discarded.state, "discarded");
+
+    // Applying a discarded build fails with conflict
+    await assert.rejects(() => applyDirectBuild(store, b2.dispatch.directBuildId));
+    await assert.rejects(() => discardDirectBuild(store, b2.dispatch.directBuildId));
+
+    // 3. Stale running row recovery on open
+    store.db
+      .prepare(
+        "INSERT INTO direct_builds (id, project_id, conversation_id, message_id, role_id, candidate_id, task_id, round_id, state, created_at, updated_at) " +
+          "VALUES ('stale-build-1', ?, ?, 'm1', 'impl', 'c1', 't1', 'r1', 'running', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+      )
+      .run(store.projectId, DEFAULT_CONVERSATION_ID);
+    recoverInterruptedDirectBuilds(store);
+    const staleRow = store.db
+      .prepare("SELECT state, error_message FROM direct_builds WHERE id = 'stale-build-1'")
+      .get() as { state: string; error_message: string | null };
+    assert.equal(staleRow.state, "failed");
+    assert.ok(staleRow.error_message);
+  } finally {
+    await waitForActiveDirectBuilds();
+    await server.close();
+    store.close();
+    cleanup(dir);
+  }
+});
+
+test("persistTurnAssistantMessage preserves non-default conversationId (explicit and auto-resolved)", async () => {
+  const dir = createTempTestDir("direct-build-conv-");
+  const store = WorkspaceStore.initialize(dir, "ConvPreserve", [
+    { id: "disc", name: "讨论成员", kind: "discussion", backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex" },
+  ]);
+
+  try {
+    const conv2 = store.createConversation({ title: "第二个对话", mode: "plan" });
+    const providerStore = new ProviderStore(store);
+
+    // 1. Explicit conversationId
+    const explicitMsg = providerStore.persistTurnAssistantMessage({
+      roleId: "disc",
+      author: "讨论成员",
+      body: "显式指定会话的回复",
+      conversationId: conv2.id,
+      sessionId: "sess-explicit",
+      turnId: "turn-1",
+      itemId: "item-1",
+      attempt: 1,
+    });
+    assert.equal(explicitMsg.conversationId, conv2.id);
+
+    // 2. Auto-resolved from agent_requests.conversation_id via agent_attempts (when conversationId is omitted!)
+    const scope = await import("../../packages/collaboration/member-sessions.ts").then((m) =>
+      m.ensureProjectDiscussionScope(store),
+    );
+    const { request: agentReq } = await providerStore.createAgentRequest({
+      requestId: "req-auto-conv",
+      taskId: scope.taskId,
+      roundId: scope.roundId,
+      roleId: "disc",
+      candidateId: scope.candidateId,
+      sessionId: null,
+      conversationId: conv2.id,
+      prompt: "hello from conv2",
+      backend: CODEX_BACKEND_ID,
+      model: "gpt-5.3-codex",
+      purpose: "planning",
+      visibility: ["disc"],
+    });
+    const session = providerStore.createSession({
+      roleId: "disc",
+      taskId: scope.taskId,
+      roundId: scope.roundId,
+      candidateId: scope.candidateId,
+      backend: CODEX_BACKEND_ID,
+      backendVersion: "1",
+      threadId: "thread-conv2",
+      model: "gpt-5.3-codex",
+      purpose: "planning",
+      visibility: ["disc"],
+      effectivePolicy: agentReq.effectivePolicy,
+    });
+    providerStore.recordAttemptStart({
+      jobId: "job-conv2",
+      runId: "run-conv2",
+      attempt: 1,
+      agentRequestId: agentReq.id,
+      sessionId: session.id,
+      threadId: session.threadId,
+      mode: "start",
+    });
+
+    const autoMsg = providerStore.persistTurnAssistantMessage({
+      roleId: "disc",
+      author: "讨论成员",
+      body: "自动解析会话的回复",
+      sessionId: session.id,
+      turnId: "turn-2",
+      itemId: "item-2",
+      attempt: 1,
+    });
+    assert.equal(autoMsg.conversationId, conv2.id);
+
+    // Confirm neither reply leaked into DEFAULT_CONVERSATION_ID
+    const defaultMsgs = store.listMessages(undefined, DEFAULT_CONVERSATION_ID);
+    assert.equal(defaultMsgs.some((m) => m.id === explicitMsg.id || m.id === autoMsg.id), false);
+    const conv2Msgs = store.listMessages(undefined, conv2.id);
+    assert.equal(conv2Msgs.some((m) => m.id === explicitMsg.id), true);
+    assert.equal(conv2Msgs.some((m) => m.id === autoMsg.id), true);
+  } finally {
+    store.close();
+    cleanup(dir);
+  }
+});
+
+test("POST /api/messages with autoDispatch: true auto-targets a configured role in Plan mode, while omitting autoDispatch preserves legacy behavior; Model API does not fail with MISSING_CANDIDATE", async () => {
+  const dir = createTempTestDir("direct-build-autodispatch-");
+  const store = WorkspaceStore.initialize(dir, "AutoDispatchPlan", [
+    { id: "impl", name: "代码实施", kind: "implementation", backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex" },
+    { id: "rev", name: "代码评审", kind: "review", backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex" },
+    { id: "disc", name: "产品讨论", kind: "discussion", backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex" },
+    { id: "z-api-role", name: "OpenAI 助手", kind: "discussion", backend: OPENAI_API_BACKEND_ID, model: "gpt-5-mini-2025-08-07" },
+  ]);
+  new CollaborationStore(store).setConfig({
+    requestId: "cfg-autodispatch",
+    expectedRevision: 0,
+    implementationRoleId: "impl",
+    reviewRoleId: "rev",
+    discussionRoleId: "disc",
+  });
+  const token = "tok-autodispatch";
+  const host: WorkspaceHost = {
+    store,
+    codexConfig: codexCfg("ready"),
+    autoDiscoverEnabled: false,
+  };
+  const server = await startServer(host, { token });
+  const headers = {
+    "content-type": "application/json",
+    "x-pa-token": token,
+    origin: server.url,
+  };
+
+  try {
+    // 1. Legacy API call (no autoDispatch, no @mentions) -> no dispatch object
+    const legacyRes = await fetch(`${server.url}/api/messages`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ author: "user", body: "普通留存消息" }),
+    });
+    assert.equal(legacyRes.status, 201);
+    const legacyBody = (await legacyRes.json()) as { id: string; dispatch?: unknown };
+    assert.equal(legacyBody.dispatch, undefined);
+
+    // 2. Plan mode with autoDispatch: true and no @mentions -> auto-targets first configured discussion role ('disc')
+    const autoRes = await fetch(`${server.url}/api/messages`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        author: "user",
+        body: "帮我聊聊设计方案",
+        mode: "plan",
+        autoDispatch: true,
+      }),
+    });
+    assert.equal(autoRes.status, 201);
+    const autoBody = (await autoRes.json()) as {
+      id: string;
+      dispatch?: { status: string; targets?: Array<{ roleId: string }>; discussionId?: string };
+    };
+    assert.equal(autoBody.dispatch?.status, "dispatched", `unexpected dispatch: ${JSON.stringify(autoBody.dispatch)}`);
+    assert.equal(autoBody.dispatch?.targets?.[0]?.roleId, "disc");
+    assert.ok(autoBody.dispatch?.discussionId);
+
+    // 3. Blocker B: @mentioning an OpenAI API role without any pre-existing development candidate
+    //    must NOT fail with MISSING_CANDIDATE (it falls back to discussion scope; without API key it reports BACKEND_UNAVAILABLE instead)
+    const apiRes = await fetch(`${server.url}/api/messages`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        author: "user",
+        body: "@z-api-role 你好",
+        mentions: ["z-api-role"],
+      }),
+    });
+    assert.equal(apiRes.status, 201);
+    const apiBody = (await apiRes.json()) as { dispatch?: { status: string; code?: string } };
+    assert.notEqual(apiBody.dispatch?.code, "MISSING_CANDIDATE");
+    assert.equal(apiBody.dispatch?.code, "BACKEND_UNAVAILABLE");
+  } finally {
+    await server.close();
+    store.close();
+    cleanup(dir);
+  }
+});

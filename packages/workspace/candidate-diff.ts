@@ -5,8 +5,10 @@ import {
   compareCandidate,
   getCandidate,
   WorkspaceError,
+  type CandidateBaseline,
   type CandidateChange,
 } from "./candidates.ts";
+import { scanCandidateDirectoryFiles } from "./apply-verified.ts";
 
 export type CandidateDiffStatus = "added" | "modified" | "deleted";
 
@@ -37,6 +39,7 @@ export interface CandidateDiffPreviewOptions {
   maxFileLines?: number;
   maxInputFileBytes?: number;
   contextLines?: number;
+  includeUnscopedCandidateFiles?: boolean;
 }
 
 const DEFAULT_MAX_TOTAL_BYTES = 128 * 1024;
@@ -409,13 +412,33 @@ export async function buildCandidateDiffPreview(
 
   const record = await getCandidate(store, candidateId);
   const comparison = await compareCandidate(store, candidateId);
+  let effectiveCandidateChanges = comparison.candidateChanges;
+  if (options.includeUnscopedCandidateFiles && !record.materialsCleaned && fs.existsSync(record.baselinePath)) {
+    const baseline = JSON.parse(fs.readFileSync(record.baselinePath, "utf8")) as CandidateBaseline;
+    const baselineMap = new Map(baseline.entries.map((entry) => [entry.path, entry]));
+    const scanned = scanCandidateDirectoryFiles(record.sourcePath);
+    const allPaths = Array.from(new Set([...baselineMap.keys(), ...scanned.files.keys()])).sort();
+    const merged: CandidateChange[] = [];
+    for (const relPath of allPaths) {
+      const base = baselineMap.get(relPath);
+      const cur = scanned.files.get(relPath);
+      if (base && !cur) {
+        merged.push({ path: relPath, operation: "delete" });
+      } else if (!base && cur) {
+        merged.push({ path: relPath, operation: "add" });
+      } else if (base && cur && (base.sha256 !== cur.sha256 || base.bytes !== cur.bytes)) {
+        merged.push({ path: relPath, operation: "modify" });
+      }
+    }
+    effectiveCandidateChanges = merged;
+  }
 
   const summary = { added: 0, modified: 0, deleted: 0 };
   const files: CandidateDiffFile[] = [];
   let totalDiffBytes = 0;
   let anyTruncated = false;
 
-  for (const change of comparison.candidateChanges) {
+  for (const change of effectiveCandidateChanges) {
     const status = mapOperationToStatus(change.operation);
     summary[status] += 1;
 
@@ -477,6 +500,6 @@ export async function buildCandidateDiffPreview(
     truncated: anyTruncated,
     files,
     sourceChanges: comparison.sourceChanges,
-    candidateChanges: comparison.candidateChanges,
+    candidateChanges: effectiveCandidateChanges,
   };
 }

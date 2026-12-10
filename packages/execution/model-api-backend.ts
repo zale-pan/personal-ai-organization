@@ -1144,6 +1144,8 @@ export class ModelApiBackend implements Backend {
           author: roleRow?.name ?? request.roleId,
           body: finalAssistantText.trim(),
           audience: request.visibility,
+          conversationId: request.conversationId ?? undefined,
+          agentRequestId: request.id,
           sessionId: activeSession.id,
           turnId,
           itemId: `${this.id}-msg-${randomUUID()}`,
