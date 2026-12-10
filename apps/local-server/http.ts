@@ -99,6 +99,8 @@ import {
   detectTailscaleStatus,
   isTailscaleIpv4,
   OneTimePairingStore,
+  RemoteAccessStore,
+  type TailscaleStatus,
 } from "./tailscale.ts";
 import { handleStorageGet, handleStoragePost } from "./routes/storage.ts";
 import { handleSupervisorGet, handleSupervisorPost } from "./routes/supervisor.ts";
@@ -1532,14 +1534,27 @@ async function handleQueuePost(
   return true;
 }
 
+interface TailscaleEnableResult {
+  ok: boolean;
+  enabled: boolean;
+  remoteUrl: string | null;
+  magicDnsUrl: string | null;
+  port: number;
+  pairedDeviceCount: number;
+  tailscale: TailscaleStatus;
+}
+
 interface RemoteAccessRuntime {
   trustedOrigins: Set<string>;
   tailscaleOrigins: Set<string>;
   pairingStore: OneTimePairingStore;
+  remoteStore: RemoteAccessStore;
   tailscaleServer: Server | null;
   remoteUrl: string | null;
   magicDnsUrl: string | null;
   primaryOrigin: string | null;
+  enableTailscale: (options?: { port?: number }) => Promise<TailscaleEnableResult>;
+  closeTailscaleListener: () => Promise<void>;
   disableTailscale: () => Promise<void>;
 }
 
@@ -1641,30 +1656,128 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
     extraAllowedOrigins: trustedOrigins,
   };
   const pairingStore = new OneTimePairingStore();
+  const remoteStore =
+    host.remoteAccessStore ??
+    new RemoteAccessStore({ dataRoot: process.env.PA_DESKTOP_DATA_ROOT?.trim() || null });
+  const isExtraTokenValid = (candidate: string) => remoteStore.isValidDeviceToken(candidate);
   const tailscaleOrigins = new Set<string>();
+  const listenTailscale = (tsServer: Server, port: number, bindIp: string): Promise<number> =>
+    new Promise<number>((resolvePort, rejectPort) => {
+      const onError = (err: NodeJS.ErrnoException) => {
+        if (err.code === "EADDRINUSE" && port !== 0) {
+          tsServer.once("error", rejectPort);
+          tsServer.listen(0, bindIp, () => {
+            tsServer.off("error", rejectPort);
+            const addr = tsServer.address();
+            if (!addr || typeof addr === "string") {
+              rejectPort(new Error("failed to resolve Tailscale listener address"));
+              return;
+            }
+            resolvePort(addr.port);
+          });
+          return;
+        }
+        rejectPort(err);
+      };
+      tsServer.once("error", onError);
+      tsServer.listen(port, bindIp, () => {
+        tsServer.off("error", onError);
+        const addr = tsServer.address();
+        if (!addr || typeof addr === "string") {
+          rejectPort(new Error("failed to resolve Tailscale listener address"));
+          return;
+        }
+        resolvePort(addr.port);
+      });
+    });
+  const closeTailscaleListener = async () => {
+    const activeTsServer = remoteRuntime.tailscaleServer;
+    remoteRuntime.tailscaleServer = null;
+    remoteRuntime.remoteUrl = null;
+    remoteRuntime.magicDnsUrl = null;
+    for (const orig of tailscaleOrigins) {
+      trustedOrigins.delete(orig);
+    }
+    tailscaleOrigins.clear();
+    if (activeTsServer) {
+      await new Promise<void>((done) => {
+        activeTsServer.close(() => done());
+        activeTsServer.closeIdleConnections?.();
+      });
+    }
+  };
   const remoteRuntime: RemoteAccessRuntime = {
     trustedOrigins,
     tailscaleOrigins,
     pairingStore,
+    remoteStore,
     tailscaleServer: null,
     remoteUrl: null,
     magicDnsUrl: null,
     primaryOrigin: options.origin ?? null,
+    enableTailscale: async (enableOptions?: { port?: number }) => {
+      const detector = host.tailscaleDetector ?? detectTailscaleStatus;
+      const tailscale = await detector();
+      const currentConfig = remoteStore.getConfig();
+      if (!tailscale.running || !tailscale.selfIp || !isTailscaleIpv4(tailscale.selfIp)) {
+        return {
+          ok: false,
+          enabled: false,
+          remoteUrl: null,
+          magicDnsUrl: null,
+          port: currentConfig.port,
+          pairedDeviceCount: currentConfig.pairedDeviceCount,
+          tailscale,
+        };
+      }
+      if (remoteRuntime.tailscaleServer !== null) {
+        return {
+          ok: true,
+          enabled: true,
+          remoteUrl: remoteRuntime.remoteUrl,
+          magicDnsUrl: remoteRuntime.magicDnsUrl,
+          port: currentConfig.port,
+          pairedDeviceCount: currentConfig.pairedDeviceCount,
+          tailscale,
+        };
+      }
+      const requestedPort =
+        typeof enableOptions?.port === "number" &&
+        Number.isInteger(enableOptions.port) &&
+        enableOptions.port >= 0 &&
+        enableOptions.port <= 65535
+          ? enableOptions.port
+          : currentConfig.port;
+      const bindIp = tailscale.selfIp;
+      const tsServer = createHttpServer(requestListener);
+      const actualPort = await listenTailscale(tsServer, requestedPort, bindIp);
+      remoteStore.setEnabled(true, actualPort);
+      const remoteUrl = `http://${bindIp}:${actualPort}`;
+      const magicDnsUrl = tailscale.dnsName ? `https://${tailscale.dnsName}` : null;
+      trustedOrigins.add(remoteUrl);
+      tailscaleOrigins.add(remoteUrl);
+      if (magicDnsUrl) {
+        trustedOrigins.add(magicDnsUrl);
+        tailscaleOrigins.add(magicDnsUrl);
+      }
+      remoteRuntime.tailscaleServer = tsServer;
+      remoteRuntime.remoteUrl = remoteUrl;
+      remoteRuntime.magicDnsUrl = magicDnsUrl;
+      const updatedConfig = remoteStore.getConfig();
+      return {
+        ok: true,
+        enabled: true,
+        remoteUrl,
+        magicDnsUrl,
+        port: actualPort,
+        pairedDeviceCount: updatedConfig.pairedDeviceCount,
+        tailscale,
+      };
+    },
+    closeTailscaleListener,
     disableTailscale: async () => {
-      const activeTsServer = remoteRuntime.tailscaleServer;
-      remoteRuntime.tailscaleServer = null;
-      remoteRuntime.remoteUrl = null;
-      remoteRuntime.magicDnsUrl = null;
-      for (const orig of tailscaleOrigins) {
-        trustedOrigins.delete(orig);
-      }
-      tailscaleOrigins.clear();
-      if (activeTsServer) {
-        await new Promise<void>((done) => {
-          activeTsServer.close(() => done());
-          activeTsServer.closeIdleConnections?.();
-        });
-      }
+      await closeTailscaleListener();
+      remoteStore.setEnabled(false);
     },
   };
   const requestListener = async (request: IncomingMessage, response: ServerResponse) => {
@@ -1691,7 +1804,12 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           json(response, 401, { error: "配对码无效或已过期" });
           return;
         }
-        json(response, 200, { token: options.token });
+        const label =
+          typeof data.label === "string" && data.label.trim()
+            ? data.label.trim()
+            : "Android / Mobile";
+        const issued = remoteStore.issueDeviceToken(label);
+        json(response, 200, { token: issued.token, persistent: true, deviceId: issued.id });
         return;
       }
       if (
@@ -1704,7 +1822,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           json(response, 403, { error: "missing local session token", code: "FORBIDDEN" });
           return;
         }
-        if (providedToken !== options.token) {
+        if (!authorized(request, effectiveOptions, isExtraTokenValid)) {
           json(response, 401, { error: "invalid local session token", code: "UNAUTHORIZED" });
           return;
         }
@@ -1712,7 +1830,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           json(response, 403, { error: "origin rejected", code: "FORBIDDEN" });
           return;
         }
-      } else if (!authorized(request, effectiveOptions)) {
+      } else if (!authorized(request, effectiveOptions, isExtraTokenValid)) {
         const authStatus = isBackupOrRestoreRoute(url.pathname) ? 403 : 401;
         json(response, authStatus, { error: "missing or invalid local session token" });
         return;
@@ -1762,11 +1880,14 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       if (request.method === "GET" && url.pathname === "/api/remote/tailscale") {
         const detector = host.tailscaleDetector ?? detectTailscaleStatus;
         const tailscale = await detector();
+        const remoteConfig = remoteStore.getConfig();
         json(response, 200, {
           tailscale,
           enabled: remoteRuntime.tailscaleServer !== null,
           remoteUrl: remoteRuntime.remoteUrl,
           magicDnsUrl: remoteRuntime.magicDnsUrl,
+          port: remoteConfig.port,
+          pairedDeviceCount: remoteConfig.pairedDeviceCount,
         });
         return;
       }
@@ -2009,61 +2130,23 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       }
       const data = await readJson(request);
       if (url.pathname === "/api/remote/tailscale/enable") {
-        const detector = host.tailscaleDetector ?? detectTailscaleStatus;
-        const tailscale = await detector();
-        if (!tailscale.running || !tailscale.selfIp || !isTailscaleIpv4(tailscale.selfIp)) {
+        const result = await remoteRuntime.enableTailscale({
+          port: typeof data.port === "number" ? data.port : undefined,
+        });
+        if (!result.ok) {
           json(response, 400, {
             error: "未检测到运行中的 Tailscale，请先安装并登录 Tailscale",
-            tailscale,
+            tailscale: result.tailscale,
           });
           return;
         }
-        if (remoteRuntime.tailscaleServer !== null) {
-          json(response, 200, {
-            enabled: true,
-            remoteUrl: remoteRuntime.remoteUrl,
-            magicDnsUrl: remoteRuntime.magicDnsUrl,
-            tailscale,
-          });
-          return;
-        }
-        const requestedPort =
-          typeof data.port === "number" &&
-          Number.isInteger(data.port) &&
-          data.port >= 0 &&
-          data.port <= 65535
-            ? data.port
-            : 0;
-        const bindIp = tailscale.selfIp;
-        const tsServer = createHttpServer(requestListener);
-        const actualPort = await new Promise<number>((resolvePort, rejectPort) => {
-          tsServer.once("error", rejectPort);
-          tsServer.listen(requestedPort, bindIp, () => {
-            tsServer.off("error", rejectPort);
-            const addr = tsServer.address();
-            if (!addr || typeof addr === "string") {
-              rejectPort(new Error("failed to resolve Tailscale listener address"));
-              return;
-            }
-            resolvePort(addr.port);
-          });
-        });
-        const remoteUrl = `http://${bindIp}:${actualPort}`;
-        const magicDnsUrl = tailscale.dnsName ? `https://${tailscale.dnsName}` : null;
-        trustedOrigins.add(remoteUrl);
-        tailscaleOrigins.add(remoteUrl);
-        if (magicDnsUrl) {
-          trustedOrigins.add(magicDnsUrl);
-          tailscaleOrigins.add(magicDnsUrl);
-        }
-        remoteRuntime.tailscaleServer = tsServer;
-        remoteRuntime.remoteUrl = remoteUrl;
-        remoteRuntime.magicDnsUrl = magicDnsUrl;
         json(response, 200, {
-          enabled: true,
-          remoteUrl,
-          magicDnsUrl,
-          tailscale,
+          enabled: result.enabled,
+          remoteUrl: result.remoteUrl,
+          magicDnsUrl: result.magicDnsUrl,
+          port: result.port,
+          pairedDeviceCount: result.pairedDeviceCount,
+          tailscale: result.tailscale,
         });
         return;
       }
@@ -2072,6 +2155,14 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, 200, {
           enabled: false,
           remoteUrl: null,
+        });
+        return;
+      }
+      if (url.pathname === "/api/remote/devices/revoke") {
+        const { revokedCount } = remoteStore.revokeAllDevices();
+        json(response, 200, {
+          revokedCount,
+          pairedDeviceCount: 0,
         });
         return;
       }
@@ -2338,7 +2429,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
   server.on("close", () => {
     sseHub.close();
     host.supervisor?.close();
-    void remoteRuntime.disableTailscale().catch(() => undefined);
+    void remoteRuntime.closeTailscaleListener().catch(() => undefined);
   });
   return server;
 }
@@ -2346,7 +2437,12 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
 export function startServer(host: WorkspaceHost | WorkspaceStore, options: ServerOptions) {
   const effective: WorkspaceHost = host instanceof WorkspaceStore ? { store: host } : host;
   const server = createApp(effective, options);
-  return new Promise<{ url: string; close: () => Promise<void>; emitStateChanged: (reason: string) => void }>((resolveServer) => {
+  return new Promise<{
+    url: string;
+    close: () => Promise<void>;
+    emitStateChanged: (reason: string) => void;
+    autoEnableTailscaleIfPersisted: () => Promise<void>;
+  }>((resolveServer) => {
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("no address");
@@ -2361,10 +2457,19 @@ export function startServer(host: WorkspaceHost | WorkspaceStore, options: Serve
         emitStateChanged: (reason: string) => {
           serverSseHubMap.get(server)?.emitStateChanged(reason);
         },
+        autoEnableTailscaleIfPersisted: async () => {
+          const runtime = serverRemoteRuntimeMap.get(server);
+          if (!runtime || !runtime.remoteStore.getConfig().enabled) return;
+          try {
+            await runtime.enableTailscale();
+          } catch {
+            // Silently skip when Tailscale is not running or cannot bind
+          }
+        },
         close: async () => {
           serverSseHubMap.get(server)?.close();
           effective.supervisor?.close();
-          await serverRemoteRuntimeMap.get(server)?.disableTailscale();
+          await serverRemoteRuntimeMap.get(server)?.closeTailscaleListener();
           await effective.developmentLoop?.close();
           effective.developmentLoop = undefined;
           await effective.orchestrator?.close();

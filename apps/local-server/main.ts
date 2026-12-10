@@ -19,6 +19,13 @@ const running = await startServer(host, { token, staticDir });
 const hostLifecycle = new HostLifecycle(host, () => running.close());
 host.hostLifecycle = hostLifecycle;
 
+const autoEnableTailscale =
+  process.env.PA_AUTO_ENABLE_TAILSCALE !== "0" &&
+  (process.env.PA_AUTO_ENABLE_TAILSCALE === "1" || typeof process.send === "function");
+if (autoEnableTailscale) {
+  void running.autoEnableTailscaleIfPersisted?.();
+}
+
 const autoDiscoverEnabled =
   process.env.PA_AUTO_DISCOVER_BACKENDS !== "0" &&
   (process.env.PA_AUTO_DISCOVER_BACKENDS === "1" || typeof process.send === "function");
