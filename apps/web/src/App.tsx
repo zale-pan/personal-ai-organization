@@ -2765,29 +2765,40 @@ export function App() {
       />
 
       <section className="chat">
-        <header className="float-top">
-          <div className="float-top-left">
+        <header className="workbench-header float-top">
+          <div className="workbench-header-left">
             <button
               type="button"
-              className="pill-btn"
+              className="project-nav-trigger"
               aria-label="项目导航"
               title="项目导航 (Ctrl+K)"
               onClick={() => setNavOpen((prev) => !prev)}
             >
-              <MenuIcon size={17} />
-              {isBound ? (
-                <h1 className="pill-title">{state.workspace?.name}</h1>
-              ) : (
-                <span className="pill-title">选择项目</span>
-              )}
+              <MenuIcon size={15} />
               <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
+              {isBound ? (
+                <>
+                  <h1 className="nav-crumb-workspace">{state.workspace?.name}</h1>
+                  {currentConversation?.title && (
+                    <>
+                      <span className="nav-crumb-sep hide-xs" aria-hidden="true">/</span>
+                      <span className="nav-crumb-conv hide-xs" title={currentConversation.title}>
+                        {currentConversation.title}
+                      </span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <span className="nav-crumb-workspace">选择项目</span>
+              )}
+              <kbd className="nav-kbd hide-xs" aria-hidden="true">⌘K</kbd>
             </button>
           </div>
-          <div className="float-top-right">
+          <div className="workbench-header-right">
             {isBound && !isRestoredReadOnly && (state.messages?.length ?? 0) > 0 && (
               <button
                 type="button"
-                className="pill-btn"
+                className="header-action-btn"
                 title="会话流转：将当前定稿内容交接到目标对话"
                 onClick={() => {
                   const digest = buildHandoffDigest(state.messages ?? [], state.roles ?? []);
@@ -2800,11 +2811,11 @@ export function App() {
             <button
               ref={settingsBtnRef}
               type="button"
-              className="pill-btn"
+              className="header-action-btn"
               aria-label={isBound && pendingApprovalsCount > 0 ? `成员（${pendingApprovalsCount} 项待审批）` : "成员"}
               onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: "members" })}
             >
-              <UsersIcon size={15} className="hide-xs" />
+              <UsersIcon size={14} className="hide-xs" />
               <span>成员</span>
               {isBound && pendingApprovalsCount > 0 && (
                 <span className="pill-badge warn">待审批 {pendingApprovalsCount}</span>
@@ -2812,11 +2823,11 @@ export function App() {
             </button>
             <button
               type="button"
-              className="pill-btn"
+              className="header-action-btn"
               title={isBound && activeTasksCount > 0 ? `任务（${activeTasksCount} 项进行中）` : "任务"}
               onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: isBound ? "tasks" : "members" })}
             >
-              <TasksIcon size={15} className="hide-xs" />
+              <TasksIcon size={14} className="hide-xs" />
               <span>任务</span>
               {isBound && activeTasksCount > 0 && (
                 <span className="pill-badge info" aria-hidden="true">{activeTasksCount}</span>
@@ -2824,21 +2835,21 @@ export function App() {
             </button>
             <button
               type="button"
-              className="pill-btn icon-btn"
+              className="header-action-btn icon-only"
               aria-label="切换深浅主题"
               title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
               onClick={toggleTheme}
             >
-              {theme === "dark" ? <SunIcon size={17} /> : <MoonIcon size={17} />}
+              {theme === "dark" ? <SunIcon size={15} /> : <MoonIcon size={15} />}
             </button>
             <button
               type="button"
-              className="pill-btn icon-btn"
+              className="header-action-btn icon-only"
               aria-label="应用设置"
               title="设置 (Ctrl+,)"
               onClick={(e) => openSettingsFrom(e.currentTarget, { taskId: "", tab: isBound ? "storage" : "members" })}
             >
-              <SettingsIcon size={17} />
+              <SettingsIcon size={15} />
             </button>
           </div>
         </header>
@@ -2878,9 +2889,13 @@ export function App() {
           <div className={`messages stream-scroll ${hasBanner ? "has-banner" : ""}`} aria-label="messages">
             <div className="stream-inner">
               <div className="empty center-blank unbound-canvas">
+                <div className="unbound-head">
+                  <h2 className="unbound-title">Personal AI Organization</h2>
+                  <p className="unbound-tagline">打开本地项目目录，与你的 AI 工程团队协作规划方案并推进实施</p>
+                </div>
                 <button
                   type="button"
-                  className="btn btn-soft unbound-open-pill"
+                  className="btn btn-primary unbound-open-pill"
                   disabled={bindingBusy}
                   onClick={handleOpenProjectFolder}
                 >

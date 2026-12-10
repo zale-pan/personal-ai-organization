@@ -15,6 +15,7 @@ const STARTER_PROMPTS = [
   "帮我梳理这个项目的目录结构和核心模块",
   "针对新需求先一起讨论设计方案",
   "检查当前代码里的潜在问题并给出改进清单",
+  "梳理最近改动的影响范围并补充验证方案",
 ] as const;
 
 export interface TimelineRole {
