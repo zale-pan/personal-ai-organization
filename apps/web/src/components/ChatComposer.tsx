@@ -515,7 +515,7 @@ export function ChatComposer({
   const composerPlaceholder = readOnly
     ? "恢复副本（只读模式）：禁止发送或写入"
     : workMode === "build"
-      ? "Build 模式：描述要实施的代码改动，或 @成员 推进开发…"
+      ? "Build 模式：描述开发任务或 @成员（允许修改代码）…"
       : "Plan 模式：描述需求或 @成员 讨论方案…";
 
   return (
@@ -692,7 +692,7 @@ export function ChatComposer({
                 aria-checked={workMode === "build"}
                 className={`mode-seg-btn ${workMode === "build" ? "active" : ""}`}
                 disabled={readOnly || sending}
-                title={readOnly ? "只读恢复副本仅支持 Plan 模式" : "Build 模式：代码修改与执行推进"}
+                title={readOnly ? "只读恢复副本仅支持 Plan 模式" : "Build 模式：允许成员修改代码与推进实施"}
                 onClick={() => {
                   if (!readOnly) onWorkModeChange?.("build");
                 }}

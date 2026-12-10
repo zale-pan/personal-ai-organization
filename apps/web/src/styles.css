@@ -1181,7 +1181,56 @@ pre {
 .task-flow { background: var(--bg-surface-subtle); border: 1px solid var(--line-hair); border-radius: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
 .task-flow-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .task-flow-header h3 { margin: 0; font-size: 14px; }
-.task-flow svg { max-width: 100%; height: auto; display: block; }
+.task-graph-canvas {
+  width: 100%;
+  max-height: 360px;
+  overflow: auto;
+  border-radius: 12px;
+  border: 1px solid var(--line-hair);
+  background-color: var(--bg-canvas);
+  background-image: radial-gradient(var(--line-soft) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+.task-graph-canvas svg { display: block; max-width: none; }
+.task-graph-edge { transition: stroke 0.15s ease, stroke-width 0.15s ease; }
+.task-graph-node { cursor: pointer; outline: none; }
+.task-graph-card {
+  fill: var(--bg-surface);
+  stroke: var(--line-soft);
+  stroke-width: 1;
+  transition: fill 0.15s ease, stroke 0.15s ease, stroke-width 0.15s ease;
+}
+.task-graph-node:hover .task-graph-card { stroke: var(--line-strong); }
+.task-graph-node.selected .task-graph-card {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+.task-graph-node:focus-visible .task-graph-card {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.task-graph-label {
+  font-size: 12px;
+  font-weight: 500;
+  fill: var(--ink-primary);
+  pointer-events: none;
+  user-select: none;
+}
+.task-graph-badge-bg {
+  fill: var(--bg-surface-subtle);
+  pointer-events: none;
+}
+.task-graph-node.selected .task-graph-badge-bg {
+  fill: var(--bg-surface);
+}
+.task-graph-badge-text {
+  font-size: 10px;
+  font-weight: 500;
+  fill: var(--ink-secondary);
+  pointer-events: none;
+  user-select: none;
+}
 .task-spine { display: flex; flex-wrap: wrap; gap: 6px; }
 .task-node-btn { background: var(--bg-surface); color: var(--ink-primary); border: 1px solid var(--line-soft); border-radius: 999px; padding: 5px 11px; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
 .task-node-btn.selected, .task-node-btn[aria-pressed="true"] { background: var(--ink-primary); color: var(--ink-on-accent); border-color: var(--ink-primary); }

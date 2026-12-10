@@ -892,7 +892,7 @@ export function App() {
       }) as { dispatch?: { status?: string; mode?: string; reason?: string } };
       await load();
       return { saved: true, notice: result.dispatch?.status === "dispatched"
-        ? (result.dispatch.mode === "direct_build" ? "已启动 Build 执行，正在编写代码" : "已发送，等待成员回复")
+        ? (result.dispatch.mode === "direct_build" ? "已发送，等待回复" : "已发送，等待成员回复")
         : result.dispatch?.status === "blocked"
           ? `消息已保存，暂未投递：${result.dispatch.reason ?? "请检查成员连接与协作配置"}`
           : message.mentions.length ? "消息已保存，投递状态尚未确认" : "已保存" };
@@ -2333,7 +2333,10 @@ export function App() {
   }
   const latestPlans = [...latestPlanById.values()];
   const developmentRounds = state.developmentRounds ?? state.collaboration?.developmentRounds ?? [];
-  const discussions = state.collaboration?.discussions ?? [];
+  const currentMessageIds = new Set((state.messages ?? []).map((m) => m.id));
+  const discussions = (state.collaboration?.discussions ?? []).filter(
+    (d) => !d.triggerMessageId || currentMessageIds.has(d.triggerMessageId),
+  );
   const pendingApprovalsCount = (state.agentApprovals ?? []).filter((a) => a.state === "pending").length;
   const activeQueueCount = (state.queue ?? []).filter(
     (job) => job.state === "queued" || job.state === "starting" || job.state === "running",
@@ -2521,21 +2524,33 @@ export function App() {
       runningDevRound &&
       activeBuildRound.id === runningDevRound.id,
   );
-  const hasOtherActiveQueueJob = Boolean(
+  const runningDirectBuildJobIds = new Set(
+    directBuilds
+      .filter((b) => b.state === "running" && Boolean(b.jobId))
+      .map((b) => b.jobId as string),
+  );
+  const hasConversationActiveQueueJob = Boolean(
     state?.bound &&
       (state.queue ?? []).some(
         (job) =>
           (job.state === "starting" || job.state === "running") &&
-          (!runningDevRound?.jobId || job.id !== runningDevRound.jobId),
+          (runningDirectBuildJobIds.has(job.id) ||
+            (Boolean(runningDevRound?.jobId) && job.id === runningDevRound?.jobId)),
       ),
   );
-  const suppressDuplicateActivityPill = Boolean(
-    isBuildStripShowingRunningRound &&
-      !activeDiscussion &&
-      !reviewingPlan &&
-      !hasOtherActiveQueueJob,
+  const hasConversationActiveWork = Boolean(
+    hasConversationActiveQueueJob ||
+      activeDiscussion ||
+      reviewingPlan ||
+      runningDevRound ||
+      hasActiveDirectBuild,
   );
-  const showTimelineActivity = hasActiveWork && !suppressDuplicateActivityPill;
+  const suppressDuplicateActivityPill = Boolean(
+    hasActiveDirectBuild ||
+      activeDiscussion ||
+      (isBuildStripShowingRunningRound && !reviewingPlan),
+  );
+  const showTimelineActivity = hasConversationActiveWork && !suppressDuplicateActivityPill;
   const activityStatusText =
     runningDevRound && runningDevRoundStatus && !isBuildStripShowingRunningRound
       ? `开发轮次进行中 · ${runningDevRoundStatus.label}`
@@ -2543,7 +2558,7 @@ export function App() {
         ? `成员讨论进行中（${activeDiscussion.completedTurns}/${activeDiscussion.maxTurns} 轮）`
         : reviewingPlan
           ? `方案「${reviewingPlan.title}」正在独立审核`
-          : hasActiveQueueJob
+          : hasConversationActiveQueueJob
             ? "执行队列任务正在运行…"
             : runningDevRound && runningDevRoundStatus
               ? `开发轮次进行中 · ${runningDevRoundStatus.label}`

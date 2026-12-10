@@ -296,7 +296,7 @@ export function ChatTimeline({
       });
     });
     directBuilds.forEach((db) => {
-      if (db.state === "discarded") return;
+      if (db.state === "discarded" || (db.state === "ready" && db.changedFilesCount === 0)) return;
       list.push({
         kind: "direct_build",
         id: `direct-build:${db.id}`,
