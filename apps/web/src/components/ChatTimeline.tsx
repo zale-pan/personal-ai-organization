@@ -399,15 +399,22 @@ export function ChatTimeline({
 
               <div className="onboarding-members" aria-label="已配置成员预览">
                 {roles.length > 0 ? (
-                  roles.map((role) => (
-                    <span key={role.id} className="onboarding-member-pill">
-                      <span className={`role-dot ${roleDotClass(role.kind)}`} aria-hidden="true" />
-                      <span className="onboarding-member-name">{role.name}</span>
-                      <span className="onboarding-member-status">
-                        {providerStatusLabel(role.providerStatus)}
+                  roles.map((role) => {
+                    const toneIndex = roleToneIndex(role.id || role.name);
+                    return (
+                      <span
+                        key={role.id}
+                        className={`onboarding-member-pill role-tone-${toneIndex}`}
+                        data-role-tone={toneIndex}
+                      >
+                        <span className="onboarding-member-dot" aria-hidden="true" />
+                        <span className="onboarding-member-name">{role.name}</span>
+                        <span className="onboarding-member-status">
+                          {providerStatusLabel(role.providerStatus)}
+                        </span>
                       </span>
-                    </span>
-                  ))
+                    );
+                  })
                 ) : (
                   <span className="onboarding-empty-members">暂未配置成员，可先添加角色与模型凭据</span>
                 )}
@@ -928,13 +935,17 @@ export function ChatTimeline({
 
           if (entry.kind === "plan") {
             const plan = entry.data;
+            const viewerRole = viewer === "owner" ? null : roles.find((r) => r.id === viewer);
+            const viewerName = viewer === "owner" ? "群主" : (viewerRole?.name ?? viewer);
             return (
               <PlanCard
                 key={entry.id}
                 plan={plan}
                 viewer={viewer}
+                viewerDisplayName={viewerName}
                 readOnly={readOnly}
                 busy={busy}
+                showTechnicalDetails={showTechnicalDetails}
                 hasDevelopmentRound={developmentRounds.some(
                   (dr) => dr.planId === plan.planId && dr.planVersion === plan.version,
                 )}
@@ -968,6 +979,7 @@ export function ChatTimeline({
               viewer={viewer}
               readOnly={readOnly}
               busy={busy}
+              showTechnicalDetails={showTechnicalDetails}
               hasChildRetry={parentIdsWithRetry.has(round.id)}
               onDispatch={onDispatchRound}
               onVerify={onVerifyRound}

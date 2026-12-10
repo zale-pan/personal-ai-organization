@@ -71,8 +71,10 @@ export function planStateLabel(state: PlanSummary["state"]): string {
 export function PlanCard({
   plan,
   viewer,
+  viewerDisplayName,
   readOnly,
   busy,
+  showTechnicalDetails = false,
   hasDevelopmentRound = false,
   onReview,
   onDecide,
@@ -80,8 +82,10 @@ export function PlanCard({
 }: {
   plan: PlanSummary;
   viewer: string;
+  viewerDisplayName?: string;
   readOnly: boolean;
   busy: boolean;
+  showTechnicalDetails?: boolean;
   hasDevelopmentRound?: boolean;
   onReview: (plan: PlanSummary) => Promise<void>;
   onDecide: (plan: PlanSummary, decision: "approve" | "reject", reason?: string) => Promise<void>;
@@ -130,15 +134,17 @@ export function PlanCard({
 
       <MessageBody body={plan.body} />
 
-      <details className="sub-fold">
-        <summary>技术详情（范围、验收条款与指纹）</summary>
-        <div className="meta" style={{ marginTop: "6px" }}>
-          版本 v{plan.version} · 修订 rev {plan.revision} · 任务 {plan.taskId} · 轮次 {plan.roundId} · 指纹 {plan.fingerprint}
-        </div>
-        <div className="meta">
-          路径范围：{formattedPaths || "无"} · 验收：{formattedAcceptance || "无"}
-        </div>
-      </details>
+      {showTechnicalDetails && (
+        <details className="sub-fold">
+          <summary>技术详情（范围、验收条款与指纹）</summary>
+          <div className="meta" style={{ marginTop: "6px" }}>
+            版本 v{plan.version} · 修订 rev {plan.revision} · 任务 {plan.taskId} · 轮次 {plan.roundId} · 指纹 {plan.fingerprint}
+          </div>
+          <div className="meta">
+            路径范围：{formattedPaths || "无"} · 验收：{formattedAcceptance || "无"}
+          </div>
+        </details>
+      )}
 
       {plan.state === "draft" && (
         <div className="button-row btn-row">
@@ -186,7 +192,7 @@ export function PlanCard({
               驳回方案
             </button>
           </div>
-          {!isOwner && <div className="meta">当前为角色视角（{viewer}），仅群主 owner 可批准或驳回方案。</div>}
+          {!isOwner && <div className="meta">当前为角色视角（{viewerDisplayName || viewer}），仅群主可批准或驳回方案。</div>}
         </>
       )}
       {plan.state === "approved" && (

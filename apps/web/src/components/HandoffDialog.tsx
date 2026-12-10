@@ -117,7 +117,7 @@ export function HandoffDialog({
             disabled={busy}
             onClick={onClose}
             aria-label="关闭"
-            title="关闭"
+            title="关闭 (Esc)"
           >
             <CloseIcon size={16} />
           </button>

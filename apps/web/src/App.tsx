@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
-import { BuildIcon, FolderIcon, MenuIcon, MoonIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
+import { BuildIcon, FolderIcon, MenuIcon, MoonIcon, PlusIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
+import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.tsx";
 import { ChatTimeline, type PendingTimelineMessage, type TimelineMessage } from "./components/ChatTimeline.tsx";
 import { ProjectNavigation } from "./components/ProjectNavigation.tsx";
 import { type PlanSummary } from "./components/PlanCard.tsx";
@@ -15,6 +16,7 @@ import type { LoadedRoundSummary } from "./components/TaskFlow.tsx";
 import {
   bootstrapDesktop,
   clearDesktopCredential,
+  formatShortcut,
   getDesktopCredentialsStatus,
   installDesktopDraftFlushBridge,
   isDesktopPlatform,
@@ -256,6 +258,7 @@ export function App() {
   const [starterPrompt, setStarterPrompt] = useState<{ text: string; seq: number } | null>(null);
   const chatPlanTaskRef = useRef<{ requestId: string; title: string } | null>(null);
   const [draftMessage, setDraftMessage] = useState<TimelineMessage | null>(null);
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsOpenerRef = useRef<HTMLElement | null>(null);
   const prevSettingsRef = useRef(false);
@@ -493,16 +496,15 @@ export function App() {
     toggleNav: () => void;
     toggleSettings: () => void;
     toggleWorkMode: () => void;
+    toggleShortcutHelp: () => void;
     createConversation: () => void;
   } | null>(null);
   useEffect(() => {
     if (!hasActiveSession) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.defaultPrevented) return;
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       const handlers = shortcutHandlersRef.current;
       if (!handlers) return;
-      if (handlers.hasDialogModal || document.querySelector("dialog[open]")) return;
 
       const target = event.target as HTMLElement | null;
       const isEditable = Boolean(
@@ -513,7 +515,25 @@ export function App() {
             target.isContentEditable),
       );
       const isComposerInput = Boolean(target?.classList.contains("composer-input"));
+
+      // Bare `?` outside inputs opens shortcut help
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key === "?") {
+        if (isEditable || handlers.hasDialogModal || document.querySelector("dialog[open]")) return;
+        event.preventDefault();
+        handlers.toggleShortcutHelp();
+        return;
+      }
+
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      if (handlers.hasDialogModal || document.querySelector("dialog[open]")) return;
+
       const key = event.key.toLowerCase();
+
+      if (!event.shiftKey && event.key === "/") {
+        event.preventDefault();
+        handlers.toggleShortcutHelp();
+        return;
+      }
 
       if (!event.shiftKey && key === "k") {
         event.preventDefault();
@@ -2331,8 +2351,17 @@ export function App() {
         <h1>Personal AI Organization 工作区</h1>
         <p>首次使用：输入本机会话令牌。令牌只保存在浏览器本地，不写入 URL、日志或数据库。</p>
         {error && <p role="alert" className="error">{error}</p>}
-        <input aria-label="session-token" placeholder="输入本机会话令牌" value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} />
-        <button onClick={() => void connect()}>连接</button>
+        <form
+          className="login-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void connect();
+          }}
+        >
+          <input aria-label="session-token" placeholder="输入本机会话令牌" value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} />
+          <p className="login-hint">可在启动本地服务的终端输出中获取令牌，按 Enter 即可连接。</p>
+          <button type="submit">连接</button>
+        </form>
       </main>
     );
   }
@@ -2342,8 +2371,17 @@ export function App() {
         <h1>Personal AI Organization 工作区</h1>
         {error && <p role="alert" className="error">{error}</p>}
         <p>令牌可能无效，可直接更正后重试。</p>
-        <input aria-label="session-token" placeholder="输入本机会话令牌" value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} />
-        <button onClick={() => void connect()}>使用新令牌连接</button>
+        <form
+          className="login-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void connect();
+          }}
+        >
+          <input aria-label="session-token" placeholder="输入本机会话令牌" value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} />
+          <p className="login-hint">输入有效会话令牌后按 Enter 重新连接。</p>
+          <button type="submit">使用新令牌连接</button>
+        </form>
       </main>
     );
   }
@@ -2713,7 +2751,7 @@ export function App() {
               : "成员正在协作处理中…";
 
   shortcutHandlersRef.current = {
-    hasDialogModal: Boolean(draftMessage || handoffDraft),
+    hasDialogModal: Boolean(draftMessage || handoffDraft || shortcutHelpOpen),
     navOpen,
     settingsOpen: settings,
     canEditWorkspace: Boolean(isBound && !isRestoredReadOnly),
@@ -2729,6 +2767,10 @@ export function App() {
     },
     toggleWorkMode: () => {
       changeWorkMode(effectiveWorkMode === "plan" ? "build" : "plan");
+    },
+    toggleShortcutHelp: () => {
+      setNavOpen(false);
+      setShortcutHelpOpen((prev) => !prev);
     },
     createConversation: () => {
       void createConversationAction().catch(() => undefined);
@@ -2758,6 +2800,10 @@ export function App() {
         onCreateConversation={createConversationAction}
         onRenameConversation={renameConversationAction}
         onDeleteConversation={deleteConversationAction}
+        onOpenShortcutHelp={() => {
+          setNavOpen(false);
+          setShortcutHelpOpen(true);
+        }}
       />
 
       <section className="chat">
@@ -2767,7 +2813,7 @@ export function App() {
               type="button"
               className="project-nav-trigger"
               aria-label="项目导航"
-              title="项目导航 (Ctrl+K)"
+              title={`项目导航 (${formatShortcut("K")})`}
               onClick={() => setNavOpen((prev) => !prev)}
             >
               <MenuIcon size={15} />
@@ -2787,8 +2833,25 @@ export function App() {
               ) : (
                 <span className="nav-crumb-workspace">选择项目</span>
               )}
-              <kbd className="nav-kbd hide-xs" aria-hidden="true">⌘K</kbd>
+              <kbd className="nav-kbd hide-xs" aria-hidden="true">{formatShortcut("K")}</kbd>
             </button>
+            {isBound && !isRestoredReadOnly && (
+              <button
+                type="button"
+                className="header-action-btn icon-only"
+                aria-label="新建对话"
+                title={`新建对话 (${formatShortcut("N")})`}
+                disabled={isHostBusy}
+                onClick={() => void createConversationAction().catch(() => undefined)}
+              >
+                <PlusIcon size={15} />
+              </button>
+            )}
+            {!sseConnected && (
+              <span className="header-offline-pill" role="status">
+                离线重连中
+              </span>
+            )}
           </div>
           <div className="workbench-header-right">
             {isBound && !isRestoredReadOnly && (state.messages?.length ?? 0) > 0 && (
@@ -2817,8 +2880,12 @@ export function App() {
               ref={settingsBtnRef}
               type="button"
               className="header-action-btn icon-only"
-              aria-label="应用设置"
-              title="工作台设置（成员 · 任务 · 远程） (Ctrl+,)"
+              aria-label={
+                isBound && pendingApprovalsCount > 0
+                  ? `应用设置（${pendingApprovalsCount} 项待审批）`
+                  : "应用设置"
+              }
+              title={`工作台设置（成员 · 任务 · 远程） (${formatShortcut(",")})`}
               onClick={(e) =>
                 openSettingsFrom(e.currentTarget, {
                   taskId: "",
@@ -2828,7 +2895,9 @@ export function App() {
             >
               <SettingsIcon size={15} />
               {isBound && pendingApprovalsCount > 0 && (
-                <span className="header-indicator-dot" aria-hidden="true" />
+                <span className="header-count-badge" aria-hidden="true">
+                  {pendingApprovalsCount > 99 ? "99+" : pendingApprovalsCount}
+                </span>
               )}
             </button>
           </div>
@@ -3015,7 +3084,7 @@ export function App() {
           workspaceRoot={isBound ? (state.workspaceBinding?.root ?? "") : ""}
           projectId={isBound ? (state.workspace?.projectId ?? "") : ""}
           conversationId={isBound ? currentConversationId : null}
-          overlayOpen={navOpen || settings || Boolean(draftMessage) || Boolean(handoffDraft)}
+          overlayOpen={navOpen || settings || shortcutHelpOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
           viewer={isBound ? viewer : "owner"}
           roles={isBound ? (state.roles ?? []) : []}
           readOnly={isRestoredReadOnly}
@@ -3039,11 +3108,12 @@ export function App() {
           onSubmit={submitHandoffAction}
         />
       )}
+      {shortcutHelpOpen && <ShortcutHelpDialog onClose={() => setShortcutHelpOpen(false)} />}
       {settings && (
         <GroupSettings
           token={token}
           initialTab={settingsTab}
-          hasModalAbove={navOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
+          hasModalAbove={navOpen || shortcutHelpOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
           showTechnicalDetails={showTechnicalDetails}
           onShowTechnicalDetails={setShowTechnicalDetails}
           themePreference={themePreference}

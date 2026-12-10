@@ -169,6 +169,7 @@ export function CredentialsProbePanel({
   const [expandedUrlFor, setExpandedUrlFor] = useState<Record<string, boolean>>({});
   const [expandedHintFor, setExpandedHintFor] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmClearFor, setConfirmClearFor] = useState<string | null>(null);
 
   useEffect(() => {
     setOpenAiBaseUrlInput(modelCredentials?.["openai-api"]?.baseUrl ?? "");
@@ -384,15 +385,42 @@ export function CredentialsProbePanel({
                       </button>
                     )}
                     {onClearCredential && cred.configured && (
-                      <button
-                        type="button"
-                        className="btn btn-soft btn-xs"
-                        aria-label={`clear-credential-${apiId}`}
-                        disabled={credentialsBusy}
-                        onClick={() => void onClearCredential(apiId)}
-                      >
-                        清除
-                      </button>
+                      confirmClearFor === apiId ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-danger-soft btn-xs"
+                            aria-label={`confirm-clear-credential-${apiId}`}
+                            disabled={credentialsBusy}
+                            onClick={() => {
+                              void onClearCredential(apiId).finally(() => {
+                                setConfirmClearFor((prev) => (prev === apiId ? null : prev));
+                              });
+                            }}
+                          >
+                            {credentialsBusy ? "清除中…" : "确认清除"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-soft btn-xs"
+                            aria-label={`cancel-clear-credential-${apiId}`}
+                            disabled={credentialsBusy}
+                            onClick={() => setConfirmClearFor(null)}
+                          >
+                            取消
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-soft btn-xs"
+                          aria-label={`clear-credential-${apiId}`}
+                          disabled={credentialsBusy}
+                          onClick={() => setConfirmClearFor(apiId)}
+                        >
+                          清除
+                        </button>
+                      )
                     )}
                   </div>
 

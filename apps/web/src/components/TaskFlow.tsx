@@ -454,7 +454,12 @@ export function TaskFlow({
 
       <div className="task-spine" role="group" aria-label="任务主干">
         {tasks.length === 0 ? (
-          <p className="meta">暂无任务。在对话中讨论方案后，点击消息下方的「整理为方案」即可生成任务。</p>
+          <div className="task-flow-empty" role="status">
+            <p className="task-flow-empty-title">暂无任务流程</p>
+            <p className="task-flow-empty-desc">
+              在 Plan 模式中与成员完成需求讨论后，点击消息下方的「整理为方案」，系统会自动创建任务节点并在此追踪每轮开发与验收进度。
+            </p>
+          </div>
         ) : (
           tasks.map((task) => {
             const isSelected = task.id === effectiveTaskId;

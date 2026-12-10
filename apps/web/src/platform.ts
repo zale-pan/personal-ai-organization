@@ -167,6 +167,17 @@ export function isDesktopPlatform(): boolean {
   return typeof window !== "undefined" && Boolean(window.desktopAPI && typeof window.desktopAPI.bootstrap === "function");
 }
 
+export function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const platform = nav.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "";
+  return /mac|iphone|ipad|ipod/i.test(platform);
+}
+
+export function formatShortcut(key: string): string {
+  return isMacPlatform() ? `⌘${key}` : `Ctrl+${key}`;
+}
+
 export async function bootstrapDesktop(): Promise<DesktopBootstrapInfo | null> {
   if (!isDesktopPlatform() || !window.desktopAPI) return null;
   const result = await window.desktopAPI.bootstrap();

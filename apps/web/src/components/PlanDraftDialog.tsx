@@ -67,7 +67,7 @@ export function PlanDraftDialog({ message, onClose, onSave }: {
             disabled={busy}
             onClick={onClose}
             aria-label="关闭"
-            title="关闭"
+            title="关闭 (Esc)"
           >
             <CloseIcon size={16} />
           </button>
