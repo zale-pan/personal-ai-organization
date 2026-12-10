@@ -1034,27 +1034,58 @@ export class WorkspaceStore {
     return this.getConversation(id)!;
   }
 
-  renameConversation(id: string, title: string): ConversationRecord {
-    this.assertWritable("renameConversation");
-    if (typeof title !== "string") {
-      throw new CollaborationError("invalid_input", "conversation title must be a string");
+  updateConversation(
+    id: string,
+    input: { title?: string; mode?: ConversationMode },
+  ): ConversationRecord {
+    this.assertWritable("updateConversation");
+    const hasTitle = input.title !== undefined;
+    const hasMode = input.mode !== undefined;
+    if (!hasTitle && !hasMode) {
+      throw new CollaborationError("invalid_input", "at least one of title or mode must be provided");
     }
-    const trimmed = title.trim();
-    if (trimmed.length === 0) {
-      throw new CollaborationError("invalid_input", "conversation title must not be empty");
+    let trimmedTitle: string | undefined;
+    if (hasTitle) {
+      if (typeof input.title !== "string") {
+        throw new CollaborationError("invalid_input", "conversation title must be a string");
+      }
+      trimmedTitle = input.title.trim();
+      if (trimmedTitle.length === 0) {
+        throw new CollaborationError("invalid_input", "conversation title must not be empty");
+      }
+      if (trimmedTitle.length > 120) {
+        throw new CollaborationError("invalid_input", "conversation title must be at most 120 characters");
+      }
     }
-    if (trimmed.length > 120) {
-      throw new CollaborationError("invalid_input", "conversation title must be at most 120 characters");
+    if (hasMode && input.mode !== "plan" && input.mode !== "build") {
+      throw new CollaborationError("invalid_input", "conversation mode must be 'plan' or 'build'");
     }
     const existing = this.getConversation(id);
     if (!existing) {
       throw new CollaborationError("not_found", `conversation '${id}' not found`);
     }
     const ts = now();
+    const sets: string[] = [];
+    const params: Array<string> = [];
+    if (trimmedTitle !== undefined) {
+      sets.push("title = ?");
+      params.push(trimmedTitle);
+    }
+    if (hasMode && input.mode) {
+      sets.push("mode = ?");
+      params.push(input.mode);
+    }
+    sets.push("updated_at = ?");
+    params.push(ts, id, this.projectId);
     this.db
-      .prepare("UPDATE conversations SET title = ?, updated_at = ? WHERE id = ? AND project_id = ? AND archived_at IS NULL")
-      .run(trimmed, ts, id, this.projectId);
+      .prepare(`UPDATE conversations SET ${sets.join(", ")} WHERE id = ? AND project_id = ? AND archived_at IS NULL`)
+      .run(...params);
     return this.getConversation(id)!;
+  }
+
+  renameConversation(id: string, title: string): ConversationRecord {
+    this.assertWritable("renameConversation");
+    return this.updateConversation(id, { title });
   }
 
   deleteConversation(id: string): { deleted: boolean; conversationId: string; fallbackConversationId: string } {
@@ -1113,8 +1144,7 @@ export class WorkspaceStore {
       throw new CollaborationError("invalid_input", "handoff content must not be empty");
     }
     const trimmedContent = input.content.trim();
-    const mode: ConversationMode = input.mode ?? "build";
-    if (mode !== "plan" && mode !== "build") {
+    if (input.mode !== undefined && input.mode !== "plan" && input.mode !== "build") {
       throw new CollaborationError("invalid_input", "handoff mode must be 'plan' or 'build'");
     }
     const sourceMessageIds = normalizeStringArray(input.sourceMessageIds, "sourceMessageIds", {
@@ -1128,6 +1158,7 @@ export class WorkspaceStore {
     }
 
     let targetConv: ConversationRecord;
+    let mode: ConversationMode;
     const explicitTargetId =
       typeof input.toConversationId === "string" && input.toConversationId.trim().length > 0
         ? input.toConversationId.trim()
@@ -1137,8 +1168,14 @@ export class WorkspaceStore {
       if (!existingTarget) {
         throw new CollaborationError("not_found", `target conversation '${explicitTargetId}' not found`);
       }
-      targetConv = existingTarget;
+      if (input.mode !== undefined && input.mode !== existingTarget.mode) {
+        targetConv = this.updateConversation(existingTarget.id, { mode: input.mode });
+      } else {
+        targetConv = existingTarget;
+      }
+      mode = input.mode ?? targetConv.mode;
     } else {
+      mode = input.mode ?? "build";
       const rawTitle = input.targetTitle?.trim() || `开发：${fromConv.title}`;
       const targetTitle = rawTitle.length > 120 ? rawTitle.slice(0, 120) : rawTitle;
       targetConv = this.createConversation({

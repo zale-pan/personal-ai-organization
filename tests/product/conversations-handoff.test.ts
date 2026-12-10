@@ -518,3 +518,116 @@ test("HTTP auth/origin/unbound enforcement and legacy read-only restored DB comp
     cleanup(path);
   }
 });
+
+test("PATCH /api/conversations/:id updates mode (plan -> build -> plan), persists across GET /api/state, and handoff respects existing mode choice", async () => {
+  const path = root();
+  const store = WorkspaceStore.initialize(path, "ConvModeSync", [
+    { id: "impl", name: "Implementation", kind: "implementation" },
+  ]);
+  const server = await startServer({ store }, { token: "mode-token" });
+  const headers = {
+    "content-type": "application/json",
+    "x-pa-token": "mode-token",
+    origin: server.url,
+  };
+
+  try {
+    // Reject empty PATCH body and invalid mode
+    const emptyPatch = await fetch(`${server.url}/api/conversations/${DEFAULT_CONVERSATION_ID}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(emptyPatch.status, 400);
+
+    const badModePatch = await fetch(`${server.url}/api/conversations/${DEFAULT_CONVERSATION_ID}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ mode: "invalid" }),
+    });
+    assert.equal(badModePatch.status, 400);
+
+    // Default conversation starts in plan mode
+    const state0 = (await (
+      await fetch(`${server.url}/api/state?conversationId=${DEFAULT_CONVERSATION_ID}`, {
+        headers: { "x-pa-token": "mode-token" },
+      })
+    ).json()) as { conversations: ConversationRecord[] };
+    assert.equal(state0.conversations[0].mode, "plan");
+
+    // Toggle plan -> build
+    const toBuildRes = await fetch(`${server.url}/api/conversations/${DEFAULT_CONVERSATION_ID}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ mode: "build" }),
+    });
+    assert.equal(toBuildRes.status, 200);
+    const toBuild = ((await toBuildRes.json()) as { conversation: ConversationRecord }).conversation;
+    assert.equal(toBuild.mode, "build");
+    assert.equal(toBuild.title, "默认对话");
+
+    const state1 = (await (
+      await fetch(`${server.url}/api/state?conversationId=${DEFAULT_CONVERSATION_ID}`, {
+        headers: { "x-pa-token": "mode-token" },
+      })
+    ).json()) as { conversations: ConversationRecord[] };
+    assert.equal(state1.conversations.find((c) => c.id === DEFAULT_CONVERSATION_ID)?.mode, "build");
+
+    // Toggle build -> plan
+    const toPlanRes = await fetch(`${server.url}/api/conversations/${DEFAULT_CONVERSATION_ID}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ mode: "plan" }),
+    });
+    assert.equal(toPlanRes.status, 200);
+    const toPlan = ((await toPlanRes.json()) as { conversation: ConversationRecord }).conversation;
+    assert.equal(toPlan.mode, "plan");
+
+    const state2 = (await (
+      await fetch(`${server.url}/api/state?conversationId=${DEFAULT_CONVERSATION_ID}`, {
+        headers: { "x-pa-token": "mode-token" },
+      })
+    ).json()) as { conversations: ConversationRecord[] };
+    assert.equal(state2.conversations.find((c) => c.id === DEFAULT_CONVERSATION_ID)?.mode, "plan");
+
+    // Handoff to an existing conversation: omitting mode preserves target's mode, explicit mode switches it
+    const existingPlan = store.createConversation({ title: "已有讨论", mode: "plan" });
+    const hoKeepRes = await fetch(`${server.url}/api/conversations/${DEFAULT_CONVERSATION_ID}/handoff`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        toConversationId: existingPlan.id,
+        content: "保留目标原模式（plan）",
+      }),
+    });
+    assert.equal(hoKeepRes.status, 201);
+    const hoKeep = (await hoKeepRes.json()) as {
+      handoff: ConversationHandoffRecord;
+      targetConversation: ConversationRecord;
+    };
+    assert.equal(hoKeep.targetConversation.mode, "plan");
+    assert.equal(hoKeep.handoff.mode, "plan");
+
+    const hoSwitchRes = await fetch(`${server.url}/api/conversations/${DEFAULT_CONVERSATION_ID}/handoff`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        toConversationId: existingPlan.id,
+        mode: "build",
+        content: "切换到 build 模式继续实施",
+      }),
+    });
+    assert.equal(hoSwitchRes.status, 201);
+    const hoSwitch = (await hoSwitchRes.json()) as {
+      handoff: ConversationHandoffRecord;
+      targetConversation: ConversationRecord;
+    };
+    assert.equal(hoSwitch.targetConversation.mode, "build");
+    assert.equal(hoSwitch.handoff.mode, "build");
+    assert.equal(store.getConversation(existingPlan.id)?.mode, "build");
+  } finally {
+    await server.close();
+    store.close();
+    cleanup(path);
+  }
+});

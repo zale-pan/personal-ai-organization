@@ -52,8 +52,14 @@ export async function handleConversationsPatch(
   }
   const conversationId = decodePathParam(match[1], "conversationId");
   const data = await readJson(request);
-  const title = typeof data.title === "string" ? data.title : "";
-  const conversation = host.store.renameConversation(conversationId, title);
+  const patch: { title?: string; mode?: ConversationMode } = {};
+  if ("title" in data && data.title !== undefined) {
+    patch.title = data.title as string;
+  }
+  if ("mode" in data && data.mode !== undefined) {
+    patch.mode = data.mode as ConversationMode;
+  }
+  const conversation = host.store.updateConversation(conversationId, patch);
   json(response, 200, { conversation });
   return true;
 }
@@ -131,7 +137,7 @@ export async function handleConversationsPost(
         ? data.toConversationId
         : undefined,
     targetTitle: typeof data.targetTitle === "string" ? data.targetTitle : undefined,
-    mode: data.mode as ConversationMode | undefined,
+    mode: data.mode === undefined || data.mode === null ? undefined : (data.mode as ConversationMode),
     content: typeof data.content === "string" ? data.content : "",
     sourceMessageIds: Array.isArray(data.sourceMessageIds)
       ? (data.sourceMessageIds as string[])

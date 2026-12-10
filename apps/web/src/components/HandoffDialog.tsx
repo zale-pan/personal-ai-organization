@@ -26,9 +26,13 @@ export function HandoffDialog({
   onSubmit: (payload: HandoffSubmitPayload) => Promise<void>;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const defaultNewTitle = `${fromConversation.title}（续）`;
   const [targetKind, setTargetKind] = useState<"new" | "existing">("new");
-  const [targetTitle, setTargetTitle] = useState(() => `开发：${fromConversation.title}`);
-  const [targetMode, setTargetMode] = useState<"plan" | "build">("build");
+  const [targetTitle, setTargetTitle] = useState(() => defaultNewTitle);
+  const [targetMode, setTargetMode] = useState<"plan" | "build">(
+    () => (fromConversation.mode === "plan" ? "build" : "plan"),
+  );
+  const [existingModeChoice, setExistingModeChoice] = useState<"keep" | "plan" | "build">("keep");
   const [selectedExistingId, setSelectedExistingId] = useState(
     () => otherConversations[0]?.id ?? "",
   );
@@ -65,12 +69,13 @@ export function HandoffDialog({
         targetKind === "existing"
           ? {
               toConversationId: selectedExistingId,
+              ...(existingModeChoice !== "keep" ? { mode: existingModeChoice } : {}),
               content: trimmedContent,
               ...(sourceMessageIds?.length ? { sourceMessageIds } : {}),
             }
           : {
               toConversationId: null,
-              targetTitle: targetTitle.trim() || `开发：${fromConversation.title}`,
+              targetTitle: targetTitle.trim() || defaultNewTitle,
               mode: targetMode,
               content: trimmedContent,
               ...(sourceMessageIds?.length ? { sourceMessageIds } : {}),
@@ -131,7 +136,7 @@ export function HandoffDialog({
                     checked={targetKind === "new"}
                     onChange={() => setTargetKind("new")}
                   />
-                  <span>新建开发对话</span>
+                  <span>新建对话</span>
                 </label>
                 <label
                   className={`handoff-radio-pill ${targetKind === "existing" ? "active" : ""} ${!hasOtherConversations ? "disabled" : ""}`}
@@ -157,21 +162,12 @@ export function HandoffDialog({
                       className="ctrl"
                       value={targetTitle}
                       onChange={(e) => setTargetTitle(e.target.value)}
-                      placeholder={`开发：${fromConversation.title}`}
+                      placeholder={defaultNewTitle}
                     />
                   </label>
                   <div className="plan-field-label">
                     <span>目标模式</span>
                     <div className="handoff-mode-pills" role="radiogroup" aria-label="目标对话模式">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={targetMode === "build"}
-                        className={`handoff-mode-pill ${targetMode === "build" ? "active" : ""}`}
-                        onClick={() => setTargetMode("build")}
-                      >
-                        Build
-                      </button>
                       <button
                         type="button"
                         role="radio"
@@ -181,25 +177,68 @@ export function HandoffDialog({
                       >
                         Plan
                       </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={targetMode === "build"}
+                        className={`handoff-mode-pill ${targetMode === "build" ? "active" : ""}`}
+                        onClick={() => setTargetMode("build")}
+                      >
+                        Build
+                      </button>
                     </div>
                   </div>
                 </div>
               ) : (
-                <label className="plan-field-label">
-                  <span>选择已有对话</span>
-                  <select
-                    className="ctrl"
-                    value={selectedExistingId}
-                    onChange={(e) => setSelectedExistingId(e.target.value)}
-                    disabled={!hasOtherConversations}
-                  >
-                    {otherConversations.map((conv) => (
-                      <option key={conv.id} value={conv.id}>
-                        {conv.title}（{conv.mode === "build" ? "Build" : "Plan"} · {conv.messageCount} 条）
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div className="handoff-new-fields">
+                  <label className="plan-field-label">
+                    <span>选择已有对话</span>
+                    <select
+                      className="ctrl"
+                      value={selectedExistingId}
+                      onChange={(e) => setSelectedExistingId(e.target.value)}
+                      disabled={!hasOtherConversations}
+                    >
+                      {otherConversations.map((conv) => (
+                        <option key={conv.id} value={conv.id}>
+                          {conv.title} [{conv.mode === "build" ? "Build" : "Plan"}] · {conv.messageCount} 条
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="plan-field-label">
+                    <span>目标模式</span>
+                    <div className="handoff-mode-pills" role="radiogroup" aria-label="已有对话目标模式">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={existingModeChoice === "keep"}
+                        className={`handoff-mode-pill ${existingModeChoice === "keep" ? "active" : ""}`}
+                        onClick={() => setExistingModeChoice("keep")}
+                      >
+                        保持目标原模式
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={existingModeChoice === "plan"}
+                        className={`handoff-mode-pill ${existingModeChoice === "plan" ? "active" : ""}`}
+                        onClick={() => setExistingModeChoice("plan")}
+                      >
+                        切换为 Plan
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={existingModeChoice === "build"}
+                        className={`handoff-mode-pill ${existingModeChoice === "build" ? "active" : ""}`}
+                        onClick={() => setExistingModeChoice("build")}
+                      >
+                        切换为 Build
+                      </button>
+                    </div>
+                  </div>
+                </div>
               )}
             </section>
 
