@@ -1,6 +1,6 @@
 import { MessageBody } from "./MessageBody.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CheckIcon, CopyIcon, UsersIcon } from "./Icons.tsx";
+import { CheckIcon, CopyIcon, PaperclipIcon, UsersIcon } from "./Icons.tsx";
 import { PlanCard, type PlanSummary } from "./PlanCard.tsx";
 import { DirectBuildCard, type DirectBuildItem } from "./DirectBuildCard.tsx";
 import {
@@ -421,7 +421,8 @@ export function ChatTimeline({
                     disabled={readOnly}
                     onClick={() => onPickStarterPrompt?.(prompt)}
                   >
-                    {prompt}
+                    <span>{prompt}</span>
+                    <span className="onboarding-prompt-arrow" aria-hidden="true">→</span>
                   </button>
                 ))}
               </div>
@@ -458,7 +459,8 @@ export function ChatTimeline({
                     <div className="attach-row">
                       {pm.attachments.map((attachment, idx) => (
                         <span key={`${attachment.name}-${idx}`} className="attach-pill">
-                          📎 {attachment.name}
+                          <PaperclipIcon size={13} />
+                          <span>{attachment.name}</span>
                         </span>
                       ))}
                     </div>
@@ -537,14 +539,15 @@ export function ChatTimeline({
                             className="attachment attach-pill"
                             onClick={() => void onDownloadAttachment(attachment)}
                           >
-                            📎 {attachment.name}
+                            <PaperclipIcon size={13} />
+                            <span>{attachment.name}</span>
                           </button>
                         ))}
                       </div>
                     )}
                   </div>
                   <div className="msg-user-footer">
-                    <div className="msg-action-bar right">
+                    <div className={`msg-action-bar right${copiedId === message.id || Boolean(binding) ? " is-visible" : ""}`}>
                       <button
                         type="button"
                         className="msg-action-btn"
@@ -637,13 +640,14 @@ export function ChatTimeline({
                             className="attachment attach-pill"
                             onClick={() => void onDownloadAttachment(attachment)}
                           >
-                            📎 {attachment.name}
+                            <PaperclipIcon size={13} />
+                            <span>{attachment.name}</span>
                           </button>
                         ))}
                       </div>
                     )}
                   </div>
-                  <div className="msg-action-bar left">
+                  <div className={`msg-action-bar left${copiedId === message.id || Boolean(binding) ? " is-visible" : ""}`}>
                     <button
                       type="button"
                       className="msg-action-btn"
@@ -702,13 +706,14 @@ export function ChatTimeline({
                             className="attachment attach-pill"
                             onClick={() => void onDownloadAttachment(attachment)}
                           >
-                            📎 {attachment.name}
+                            <PaperclipIcon size={13} />
+                            <span>{attachment.name}</span>
                           </button>
                         ))}
                       </div>
                     )}
                   </div>
-                  <div className="msg-action-bar left">
+                  <div className={`msg-action-bar left${copiedId === message.id || Boolean(binding) ? " is-visible" : ""}`}>
                     <button
                       type="button"
                       className="msg-action-btn"

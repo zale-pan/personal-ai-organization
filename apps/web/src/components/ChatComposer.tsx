@@ -385,6 +385,25 @@ export function ChatComposer({
     scheduleDraftSave();
   };
 
+  const removeFile = (targetIndex: number) => {
+    version.current += 1;
+    const nextFiles = filesRef.current.filter((_, idx) => idx !== targetIndex);
+    filesRef.current = nextFiles;
+    savedAttachmentDescsRef.current = nextFiles.map((f) => ({
+      name: f.name,
+      size: f.size,
+      mime: f.type || "application/octet-stream",
+    }));
+    if (nextFiles.length === 0) {
+      attachmentNoticeRef.current = false;
+      setAttachmentNotice(false);
+      if (fileInput.current) fileInput.current.value = "";
+    }
+    setFiles(nextFiles);
+    setSavedAttachmentNames(nextFiles.map((f) => f.name));
+    scheduleDraftSave();
+  };
+
   const change = (value: string) => {
     version.current += 1;
     bodyRef.current = value;
@@ -519,7 +538,7 @@ export function ChatComposer({
   return (
     <section className="composer float-bottom-wrap" aria-label="composer">
       {buildActionStrip}
-      <div className="composer-pill" ref={pillRef}>
+      <div className={`composer-pill${workMode === "build" ? " mode-build" : ""}`} ref={pillRef}>
         {menu && (
           <ul className="mention-menu float-popover" role="listbox" aria-label="mention-candidates">
             {candidates.length === 0 && <li className="popover-head">没有可选角色</li>}
@@ -571,7 +590,15 @@ export function ChatComposer({
             })}
             {files.map((file, idx) => (
               <span key={`${file.name}-${idx}`} className="attach-pill">
-                附件：{file.name}
+                <span>附件：{file.name}</span>
+                <button
+                  type="button"
+                  className="attach-pill-remove"
+                  aria-label={`移除附件 ${file.name}`}
+                  onClick={() => removeFile(idx)}
+                >
+                  ×
+                </button>
               </span>
             ))}
           </div>
@@ -687,7 +714,7 @@ export function ChatComposer({
                 type="button"
                 role="radio"
                 aria-checked={workMode === "build"}
-                className={`mode-seg-btn ${workMode === "build" ? "active" : ""}`}
+                className={`mode-seg-btn mode-build ${workMode === "build" ? "active" : ""}`}
                 disabled={readOnly}
                 title={readOnly ? "只读恢复副本仅支持 Plan 模式" : "Build 模式：允许成员修改代码与推进实施"}
                 onClick={() => {
@@ -704,7 +731,7 @@ export function ChatComposer({
             <span className="composer-enter-hint hide-xs">Enter 发送</span>
             <button
               type="button"
-              className="send-circle"
+              className={`send-circle${!body.trim() && files.length === 0 ? " is-empty" : ""}`}
               disabled={readOnly}
               aria-label="发送"
               title="发送"

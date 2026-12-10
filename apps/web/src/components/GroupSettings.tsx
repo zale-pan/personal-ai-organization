@@ -1117,7 +1117,7 @@ export function GroupSettings({
                   {onPrepareMembers && !isRestoredReadOnly && (
                     <button
                       type="button"
-                      className="btn btn-soft"
+                      className="btn btn-soft btn-xs"
                       aria-label="prepare-project-members"
                       disabled={collabBusy}
                       onClick={() => void onPrepareMembers()}
@@ -1155,7 +1155,7 @@ export function GroupSettings({
                             {!isRestoredReadOnly && rt?.availableActions.includes("rebuild") && onRebuildMember && (
                               <button
                                 type="button"
-                                className="btn btn-soft"
+                                className="btn btn-soft btn-xs"
                                 aria-label={`rebuild-member-${role.id}`}
                                 disabled={collabBusy || rt.inFlight || rt.hasUnknown}
                                 onClick={() =>
@@ -1172,7 +1172,7 @@ export function GroupSettings({
                             {!isRestoredReadOnly && rt?.availableActions.includes("prepare") && onPrepareMembers && (
                               <button
                                 type="button"
-                                className="btn btn-soft"
+                                className="btn btn-soft btn-xs"
                                 aria-label={`prepare-member-${role.id}`}
                                 disabled={collabBusy || rt.inFlight || rt.hasUnknown}
                                 onClick={() => void onPrepareMembers()}
@@ -1183,7 +1183,7 @@ export function GroupSettings({
                             {onUpdateRoleConfig && !isRestoredReadOnly && !isEditing && (
                               <button
                                 type="button"
-                                className="btn btn-soft"
+                                className="btn btn-soft btn-xs"
                                 aria-label={`edit-role-${role.id}`}
                                 onClick={() => {
                                   const curBackend = role.backend ?? role.agentConfig ?? "none";
@@ -1205,7 +1205,7 @@ export function GroupSettings({
                                 <>
                                   <button
                                     type="button"
-                                    className="btn btn-danger-soft"
+                                    className="btn btn-danger-soft btn-xs"
                                     aria-label={`confirm-delete-role-${role.id}`}
                                     disabled={isRestoredReadOnly || deletingRoleId === role.id}
                                     onClick={() => {
@@ -1220,7 +1220,7 @@ export function GroupSettings({
                                   </button>
                                   <button
                                     type="button"
-                                    className="btn btn-soft"
+                                    className="btn btn-soft btn-xs"
                                     aria-label={`cancel-delete-role-${role.id}`}
                                     disabled={deletingRoleId === role.id}
                                     onClick={() => setConfirmDeleteRoleId(null)}
@@ -1231,7 +1231,7 @@ export function GroupSettings({
                               ) : (
                                 <button
                                   type="button"
-                                  className="btn btn-ghost"
+                                  className="btn btn-ghost btn-xs"
                                   aria-label={`delete-role-${role.id}`}
                                   disabled={isRestoredReadOnly || Boolean(deletingRoleId)}
                                   onClick={() => setConfirmDeleteRoleId(role.id)}
@@ -1327,7 +1327,7 @@ export function GroupSettings({
                             )}
                             <button
                               type="button"
-                              className="btn btn-primary"
+                              className="btn btn-primary btn-xs"
                               aria-label={`save-role-${role.id}`}
                               onClick={() =>
                                 void onUpdateRoleConfig(role.id, {
@@ -1340,7 +1340,7 @@ export function GroupSettings({
                             >
                               保存配置
                             </button>
-                            <button type="button" className="btn btn-soft" onClick={() => setEditingRoleId(null)}>取消</button>
+                            <button type="button" className="btn btn-soft btn-xs" onClick={() => setEditingRoleId(null)}>取消</button>
                           </div>
                         )}
                       </li>
@@ -1643,7 +1643,10 @@ export function GroupSettings({
 
               <section className="soft-card">
                 <h3>显示与诊断</h3>
-                <label><input type="checkbox" checked={showTechnicalDetails} onChange={e => onShowTechnicalDetails?.(e.target.checked)} /> 显示消息技术详情</label>
+                <label className="dev-check-row">
+                  <input type="checkbox" checked={showTechnicalDetails} onChange={e => onShowTechnicalDetails?.(e.target.checked)} />
+                  <span>显示消息技术详情</span>
+                </label>
                 <label htmlFor="viewer-select">角色视角</label>
                 <select className="ctrl" id="viewer-select" aria-label="viewer-nav" value={viewer} onChange={(e) => onViewer(e.target.value)}>
                   <option value="owner">项目拥有者</option>

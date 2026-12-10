@@ -232,7 +232,7 @@ export function DirectBuildCard({
       {diffOpen && (
         <div className="direct-build-diff-panel">
           {diffLoading && <div className="meta">正在加载改动 Diff…</div>}
-          {diffError && <div className="meta err">{diffError}</div>}
+          {diffError && <div className="error" role="alert">{diffError}</div>}
           {!diffLoading && !diffError && diffData && (
             diffData.files.length === 0 ? (
               <div className="meta">候选区与当前工作区无差异</div>
