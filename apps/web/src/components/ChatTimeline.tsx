@@ -37,7 +37,7 @@ export interface TimelineMessage {
   author: string;
   audience?: string[];
   body: string;
-  roleId: string;
+  roleId: string | null;
   attachments: TimelineAttachment[];
   createdAt?: string;
   source?: { sessionId?: string; turnId?: string; itemId?: string; attempt?: number } | null;
@@ -48,6 +48,44 @@ type TimelineEntry =
   | { kind: "discussion"; id: string; sortKey: string; order: number; data: DiscussionSummary }
   | { kind: "plan"; id: string; sortKey: string; order: number; data: PlanSummary }
   | { kind: "round"; id: string; sortKey: string; order: number; data: DevelopmentRoundSummary };
+
+const ROLE_TONE_COUNT = 6;
+const HANDOFF_HEADER_RE = /^【来自「([^」]+)」的会话流转】\s*(?:\r?\n)*([\s\S]*)$/;
+
+function roleToneIndex(seed: string): number {
+  if (!seed) return 0;
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % ROLE_TONE_COUNT;
+}
+
+function avatarInitial(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "A";
+  const first = Array.from(trimmed)[0] ?? "A";
+  return /^[a-z]$/.test(first) ? first.toUpperCase() : first;
+}
+
+function formatMessageTime(iso?: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function parseHandoffMessage(body: string): { sourceTitle: string; content: string } | null {
+  const match = body.match(HANDOFF_HEADER_RE);
+  if (!match) return null;
+  return {
+    sourceTitle: match[1],
+    content: match[2] ?? "",
+  };
+}
 
 function roleDotClass(kind?: string): string {
   if (kind === "implementation") return "impl";
@@ -335,14 +373,122 @@ export function ChatTimeline({
         {entries.map((entry) => {
           if (entry.kind === "message") {
             const message = entry.data;
-            const mine = message.author === "user";
-            const role = roles.find((item) => item.id === message.roleId);
+            const mine = message.author === "user" || message.author === "owner";
+            const role = message.roleId ? roles.find((item) => item.id === message.roleId) : undefined;
             const binding = messageBindings?.[message.id];
+            const timeLabel = formatMessageTime(message.createdAt);
 
             if (mine) {
+              const handoff = parseHandoffMessage(message.body);
               return (
                 <article key={entry.id} className="message right msg-user-wrap">
                   <div className="bubble msg-user-bubble">
+                    {handoff && (
+                      <div className="msg-handoff-tag">
+                        <span className="msg-handoff-dot" aria-hidden="true" />
+                        <span>会话流转 · 来自「{handoff.sourceTitle}」</span>
+                      </div>
+                    )}
+                    <MessageBody body={handoff ? handoff.content : message.body} />
+                    {message.attachments.length > 0 && (
+                      <div className="attach-row">
+                        {message.attachments.map((attachment) => (
+                          <button
+                            key={attachment.sha256}
+                            type="button"
+                            className="attachment attach-pill"
+                            onClick={() => void onDownloadAttachment(attachment)}
+                          >
+                            📎 {attachment.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="msg-user-footer">
+                    <div className="msg-action-bar right">
+                      <button
+                        type="button"
+                        className="msg-action-btn"
+                        onClick={() => void handleCopy(message.id, message.body)}
+                      >
+                        {copiedId === message.id ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                        <span>{copiedId === message.id ? "已复制" : "复制"}</span>
+                      </button>
+                      {viewer === "owner" && !readOnly && onDraftPlan && (
+                        <button
+                          type="button"
+                          className="msg-action-btn message-plan-action"
+                          disabled={busy}
+                          onClick={() => onDraftPlan(message)}
+                        >
+                          整理为方案
+                        </button>
+                      )}
+                      {!readOnly && onHandoffMessage && (
+                        <button
+                          type="button"
+                          className="msg-action-btn"
+                          disabled={busy}
+                          onClick={() => onHandoffMessage(message)}
+                        >
+                          流转
+                        </button>
+                      )}
+                      {binding && (
+                        <button
+                          type="button"
+                          className="task-flow-shortcut"
+                          onClick={(e) => onOpenTaskFlow(e.currentTarget, binding)}
+                        >
+                          查看任务
+                        </button>
+                      )}
+                    </div>
+                    {timeLabel && (
+                      <time className="msg-time" dateTime={message.createdAt}>
+                        {timeLabel}
+                      </time>
+                    )}
+                  </div>
+                </article>
+              );
+            }
+
+            const isSystem = message.author === "system";
+            const kindLabel = role ? roleKindLabel(role.kind) : "";
+            const displayAuthor = isSystem
+              ? "系统"
+              : role
+                ? role.name
+                : message.author && message.author !== message.roleId
+                  ? message.author
+                  : message.roleId
+                    ? `未知成员#${message.roleId.slice(0, 6)}`
+                    : "未知成员";
+            const hasTechDetails = Boolean(
+              role ||
+                message.roleId ||
+                message.source?.sessionId ||
+                message.source?.turnId ||
+                message.source?.itemId ||
+                typeof message.source?.attempt === "number",
+            );
+
+            if (isSystem) {
+              return (
+                <article key={entry.id} className="message left msg-system-wrap">
+                  <div className="msg-agent-meta">
+                    <span className="role-dot sys" aria-hidden="true" />
+                    <strong className="msg-agent-name">系统</strong>
+                    <span className="role-kind-pill muted">系统消息</span>
+                    {timeLabel && (
+                      <time className="msg-time" dateTime={message.createdAt}>
+                        {timeLabel}
+                      </time>
+                    )}
+                  </div>
+                  <div className="bubble msg-system-card">
                     <MessageBody body={message.body} />
                     {message.attachments.length > 0 && (
                       <div className="attach-row">
@@ -359,7 +505,72 @@ export function ChatTimeline({
                       </div>
                     )}
                   </div>
-                  <div className="msg-action-bar right">
+                  <div className="msg-action-bar left">
+                    <button
+                      type="button"
+                      className="msg-action-btn"
+                      onClick={() => void handleCopy(message.id, message.body)}
+                    >
+                      {copiedId === message.id ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                      <span>{copiedId === message.id ? "已复制" : "复制"}</span>
+                    </button>
+                    {binding && (
+                      <button
+                        type="button"
+                        className="task-flow-shortcut"
+                        onClick={(e) => onOpenTaskFlow(e.currentTarget, binding)}
+                      >
+                        查看任务
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            }
+
+            const toneIndex = roleToneIndex(role?.id || role?.name || message.roleId || displayAuthor);
+
+            return (
+              <article
+                key={entry.id}
+                className={`message left msg-agent-row role-tone-${toneIndex}`}
+                data-role-tone={toneIndex}
+              >
+                <div className="msg-agent-avatar" aria-hidden="true">
+                  {avatarInitial(displayAuthor)}
+                </div>
+                <div className="msg-agent-col">
+                  <div className="msg-agent-meta">
+                    <strong className="msg-agent-name">{displayAuthor}</strong>
+                    {kindLabel && displayAuthor !== kindLabel && (
+                      <span className="role-kind-pill tinted">{kindLabel}</span>
+                    )}
+                    {role?.model && <span className="role-model-pill">{role.model}</span>}
+                    {!role && message.roleId && <span className="role-kind-pill muted">成员已移除</span>}
+                    {timeLabel && (
+                      <time className="msg-time" dateTime={message.createdAt}>
+                        {timeLabel}
+                      </time>
+                    )}
+                  </div>
+                  <div className="bubble msg-agent-card msg-agent-body">
+                    <MessageBody body={message.body} />
+                    {message.attachments.length > 0 && (
+                      <div className="attach-row">
+                        {message.attachments.map((attachment) => (
+                          <button
+                            key={attachment.sha256}
+                            type="button"
+                            className="attachment attach-pill"
+                            onClick={() => void onDownloadAttachment(attachment)}
+                          >
+                            📎 {attachment.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="msg-action-bar left">
                     <button
                       type="button"
                       className="msg-action-btn"
@@ -397,130 +608,30 @@ export function ChatTimeline({
                         查看任务
                       </button>
                     )}
+                    {showTechnicalDetails && hasTechDetails && (
+                      <details className="sub-fold msg-tech-fold">
+                        <summary>技术详情</summary>
+                        <div className="meta tech-detail-box">
+                          {role ? (
+                            <span>
+                              角色：{role.name}（{roleKindLabel(role.kind)}） · ID {role.id}
+                              {role.backend ? ` · ${role.backend}` : ""}
+                              {role.model ? ` · ${role.model}${role.effort ? `/${role.effort}` : ""}` : ""}
+                            </span>
+                          ) : (
+                            message.roleId && <span>原角色 ID：{message.roleId}</span>
+                          )}
+                          {message.source?.turnId && (
+                            <span>
+                              session {message.source.sessionId ?? "-"} · turn {message.source.turnId}
+                              {message.source.itemId ? ` · item ${message.source.itemId}` : ""}
+                              {typeof message.source.attempt === "number" ? ` · attempt ${message.source.attempt}` : ""}
+                            </span>
+                          )}
+                        </div>
+                      </details>
+                    )}
                   </div>
-                </article>
-              );
-            }
-
-            const isSystem = message.author === "system";
-            const kindLabel = role ? roleKindLabel(role.kind) : "";
-            const hasDistinctAuthor = Boolean(
-              !isSystem &&
-                message.author &&
-                role &&
-                message.author !== role.name &&
-                message.author !== role.id,
-            );
-            const displayAuthor = isSystem
-              ? "系统"
-              : hasDistinctAuthor
-                ? message.author
-                : role
-                  ? role.name
-                  : message.author && message.author !== message.roleId
-                    ? message.author
-                    : message.roleId
-                      ? `未知成员#${message.roleId.slice(0, 6)}`
-                      : "未知成员";
-            const hasTechDetails = Boolean(
-              role ||
-                message.roleId ||
-                message.source?.sessionId ||
-                message.source?.turnId ||
-                message.source?.itemId ||
-                typeof message.source?.attempt === "number",
-            );
-
-            return (
-              <article key={entry.id} className="message left msg-agent-wrap">
-                <div className="msg-agent-meta">
-                  <span className={`role-dot ${isSystem ? "sys" : roleDotClass(role?.kind)}`} aria-hidden="true" />
-                  <strong className="msg-agent-name">{displayAuthor}</strong>
-                  {hasDistinctAuthor && role && <span className="role-kind-pill">{role.name}</span>}
-                  {!isSystem && kindLabel && role?.name !== kindLabel && <span className="role-kind-pill">{kindLabel}</span>}
-                  {!isSystem && !role && message.roleId && (
-                    <span className="role-kind-pill muted">成员已移除</span>
-                  )}
-                  {isSystem && <span className="role-kind-pill muted">系统消息</span>}
-                </div>
-                <div className="bubble msg-agent-body">
-                  <MessageBody body={message.body} />
-                  {message.attachments.length > 0 && (
-                    <div className="attach-row">
-                      {message.attachments.map((attachment) => (
-                        <button
-                          key={attachment.sha256}
-                          type="button"
-                          className="attachment attach-pill"
-                          onClick={() => void onDownloadAttachment(attachment)}
-                        >
-                          📎 {attachment.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <div className="msg-action-bar left">
-                  <button
-                    type="button"
-                    className="msg-action-btn"
-                    onClick={() => void handleCopy(message.id, message.body)}
-                  >
-                    {copiedId === message.id ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                    <span>{copiedId === message.id ? "已复制" : "复制"}</span>
-                  </button>
-                  {viewer === "owner" && !readOnly && onDraftPlan && (
-                    <button
-                      type="button"
-                      className="msg-action-btn message-plan-action"
-                      disabled={busy}
-                      onClick={() => onDraftPlan(message)}
-                    >
-                      整理为方案
-                    </button>
-                  )}
-                  {!readOnly && onHandoffMessage && (
-                    <button
-                      type="button"
-                      className="msg-action-btn"
-                      disabled={busy}
-                      onClick={() => onHandoffMessage(message)}
-                    >
-                      流转
-                    </button>
-                  )}
-                  {binding && (
-                    <button
-                      type="button"
-                      className="task-flow-shortcut"
-                      onClick={(e) => onOpenTaskFlow(e.currentTarget, binding)}
-                    >
-                      查看任务
-                    </button>
-                  )}
-                  {showTechnicalDetails && hasTechDetails && (
-                    <details className="sub-fold msg-tech-fold">
-                      <summary>技术详情</summary>
-                      <div className="meta tech-detail-box">
-                        {role ? (
-                          <span>
-                            角色：{role.name}（{roleKindLabel(role.kind)}） · ID {role.id}
-                            {role.backend ? ` · ${role.backend}` : ""}
-                            {role.model ? ` · ${role.model}${role.effort ? `/${role.effort}` : ""}` : ""}
-                          </span>
-                        ) : (
-                          message.roleId && <span>原角色 ID：{message.roleId}</span>
-                        )}
-                        {message.source?.turnId && (
-                          <span>
-                            session {message.source.sessionId ?? "-"} · turn {message.source.turnId}
-                            {message.source.itemId ? ` · item ${message.source.itemId}` : ""}
-                            {typeof message.source.attempt === "number" ? ` · attempt ${message.source.attempt}` : ""}
-                          </span>
-                        )}
-                      </div>
-                    </details>
-                  )}
                 </div>
               </article>
             );

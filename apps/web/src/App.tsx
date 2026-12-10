@@ -148,7 +148,7 @@ function buildHandoffDigest(
   }
   const content = recent
     .map((msg) => {
-      const role = roles.find((r) => r.id === msg.roleId);
+      const role = msg.roleId ? roles.find((r) => r.id === msg.roleId) : undefined;
       const speaker =
         msg.author === "user" || msg.author === "owner"
           ? "用户"
@@ -883,7 +883,7 @@ export function App() {
     setSending(true);
     try {
       const result = await post("/api/messages", {
-        roleId: message.roleId,
+        roleId: message.roleId ?? null,
         author: "user",
         body: message.body,
         mentions: message.mentions,
@@ -1100,7 +1100,7 @@ export function App() {
   }) =>
     runCollabAction("创建只读讨论", async () => {
       const msg = await post("/api/messages", {
-        roleId: input.participantRoleIds[0],
+        roleId: null,
         author: "user",
         body: input.body,
         mentions: input.participantRoleIds,

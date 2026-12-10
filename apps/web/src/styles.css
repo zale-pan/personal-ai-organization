@@ -335,7 +335,7 @@ button:disabled, input:disabled, textarea:disabled, select:disabled { opacity: 0
 .onboarding-footer { display: flex; align-items: center; justify-content: flex-start; padding-top: 2px; }
 .onboarding-config-btn { font-size: 12.5px; }
 
-.msg-user-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.msg-user-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
 .msg-user-bubble {
   max-width: 78%;
   background: var(--bg-user-bubble);
@@ -344,18 +344,152 @@ button:disabled, input:disabled, textarea:disabled, select:disabled { opacity: 0
   border-radius: 18px 18px 5px 18px;
   overflow-wrap: anywhere;
 }
-.msg-user-bubble p, .msg-agent-body p { margin: 0; white-space: pre-wrap; }
+.msg-user-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.msg-handoff-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  margin-bottom: 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--line-hair);
+}
+.msg-handoff-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.msg-user-bubble p, .msg-agent-body p, .msg-system-card p { margin: 0; white-space: pre-wrap; }
+
+.role-tone-0 { --agent-tone: var(--role-tone-0); --agent-tone-bg: var(--role-tone-0-bg); --agent-tone-border: var(--role-tone-0-border); }
+.role-tone-1 { --agent-tone: var(--role-tone-1); --agent-tone-bg: var(--role-tone-1-bg); --agent-tone-border: var(--role-tone-1-border); }
+.role-tone-2 { --agent-tone: var(--role-tone-2); --agent-tone-bg: var(--role-tone-2-bg); --agent-tone-border: var(--role-tone-2-border); }
+.role-tone-3 { --agent-tone: var(--role-tone-3); --agent-tone-bg: var(--role-tone-3-bg); --agent-tone-border: var(--role-tone-3-border); }
+.role-tone-4 { --agent-tone: var(--role-tone-4); --agent-tone-bg: var(--role-tone-4-bg); --agent-tone-border: var(--role-tone-4-border); }
+.role-tone-5 { --agent-tone: var(--role-tone-5); --agent-tone-bg: var(--role-tone-5-bg); --agent-tone-border: var(--role-tone-5-border); }
+
+.msg-agent-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  max-width: 100%;
+}
+.msg-agent-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--agent-tone, var(--accent));
+  background: var(--agent-tone-bg, var(--accent-soft));
+  border: 1px solid var(--agent-tone-border, var(--line-soft));
+  user-select: none;
+}
+.msg-agent-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 .msg-agent-wrap { display: flex; flex-direction: column; gap: 5px; }
-.msg-agent-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 12px; color: var(--ink-muted); margin-bottom: 7px; }
-.msg-agent-name { font-weight: 600; color: var(--ink-primary); }
-.msg-agent-body { font-size: 15px; line-height: 1.85; overflow-wrap: anywhere; }
+.msg-agent-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-muted);
+  line-height: 1.3;
+}
+.msg-agent-name { font-size: 13px; font-weight: 700; color: var(--ink-primary); }
+.msg-agent-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--line-hair);
+  border-left: 3px solid var(--agent-tone, var(--accent));
+  border-radius: 12px;
+  padding: 12px 16px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+.msg-agent-body { font-size: 14.5px; line-height: 1.75; overflow-wrap: anywhere; }
+.msg-time {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.msg-system-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-width: 92%;
+}
+.msg-system-card {
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--line-hair);
+  border-left: 3px solid var(--role-sys);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
 .role-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .role-dot.impl { background: var(--role-impl); }
 .role-dot.rev { background: var(--role-rev); }
 .role-dot.disc { background: var(--role-disc); }
 .role-dot.sys { background: var(--role-sys); }
-.role-kind-pill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--bg-surface-hover); color: var(--ink-secondary); }
+.role-kind-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bg-surface-hover);
+  color: var(--ink-secondary);
+}
+.role-kind-pill.tinted {
+  background: var(--agent-tone-bg, var(--accent-soft));
+  color: var(--agent-tone, var(--accent));
+  border: 1px solid var(--agent-tone-border, transparent);
+}
 .role-kind-pill.muted { opacity: 0.8; }
+.role-model-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--line-hair);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .msg-footer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px; }
 .msg-action-bar {
   display: flex;
@@ -1569,6 +1703,11 @@ pre {
   .plan-dialog-header,
   .plan-dialog-body,
   .plan-dialog-footer { padding-left: 16px; padding-right: 16px; }
+  .msg-agent-row { gap: 8px; }
+  .msg-agent-avatar { width: 24px; height: 24px; border-radius: 7px; font-size: 11.5px; }
+  .msg-agent-card { padding: 10px 13px; }
+  .msg-system-wrap { max-width: 100%; }
+  .role-model-pill { max-width: 150px; }
 }
 
 @media (max-width: 480px) {

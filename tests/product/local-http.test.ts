@@ -1158,3 +1158,79 @@ test("DELETE /api/roles/:roleId enforces auth/origin, soft-deletes role while pr
     }
   }
 });
+
+test("new workspace bind creates zero default roles and supports user & handoff messages with roleId: null", async () => {
+  const path = root();
+  const host: { store: WorkspaceStore | null } = { store: null };
+  const server = await startServer(host, {
+    token: "tok-zero-roles",
+    staticDir: resolve("apps/web/dist"),
+  });
+  try {
+    const bindRes = await fetch(`${server.url}/api/workspace`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-pa-token": "tok-zero-roles", origin: server.url },
+      body: JSON.stringify({ path, name: "CleanWorkspace" }),
+    });
+    assert.equal(bindRes.status, 201);
+    const bindBody = (await bindRes.json()) as {
+      bound: boolean;
+      workspace: { roles: Array<{ id: string; name: string }> };
+    };
+    assert.equal(bindBody.bound, true);
+    assert.deepEqual(bindBody.workspace.roles, []);
+
+    const msgRes = await fetch(`${server.url}/api/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-pa-token": "tok-zero-roles", origin: server.url },
+      body: JSON.stringify({ roleId: null, author: "user", body: "hello without any roles" }),
+    });
+    assert.equal(msgRes.status, 201);
+    const createdMsg = (await msgRes.json()) as { id: string; roleId: string | null; author: string; body: string };
+    assert.equal(createdMsg.roleId, null);
+    assert.equal(createdMsg.author, "user");
+    assert.equal(createdMsg.body, "hello without any roles");
+
+    const handoffRes = await fetch(`${server.url}/api/conversations/default/handoff`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-pa-token": "tok-zero-roles", origin: server.url },
+      body: JSON.stringify({
+        content: "handoff summary without roles",
+        targetTitle: "Build Handoff",
+        mode: "build",
+        sourceMessageIds: [createdMsg.id],
+      }),
+    });
+    assert.equal(handoffRes.status, 201);
+    const handoffBody = (await handoffRes.json()) as {
+      targetConversation: { id: string; title: string; mode: string };
+      message: { id: string; roleId: string | null; author: string; body: string };
+    };
+    assert.equal(handoffBody.targetConversation.mode, "build");
+    assert.equal(handoffBody.message.roleId, null);
+    assert.equal(handoffBody.message.author, "owner");
+    assert.match(handoffBody.message.body, /^【来自「hello without any roles」的会话流转】/);
+
+    const stateRes = await fetch(
+      `${server.url}/api/state?conversationId=${encodeURIComponent(handoffBody.targetConversation.id)}`,
+      { headers: { "x-pa-token": "tok-zero-roles" } },
+    );
+    assert.equal(stateRes.status, 200);
+    const state = (await stateRes.json()) as {
+      roles: Array<{ id: string }>;
+      messages: Array<{ id: string; roleId: string | null; author: string }>;
+    };
+    assert.deepEqual(state.roles, []);
+    assert.equal(state.messages.length, 1);
+    assert.equal(state.messages[0].roleId, null);
+    assert.equal(state.messages[0].author, "owner");
+  } finally {
+    await server.close();
+    host.store?.close();
+    try {
+      rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      /* scratch */
+    }
+  }
+});
