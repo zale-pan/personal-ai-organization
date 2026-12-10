@@ -134,7 +134,7 @@ html[data-desktop="1"] .workbench-header.float-top {
   min-width: 0;
 }
 @media (min-width: 900px) {
-  .mobile-nav-trigger {
+  .project-nav-trigger.mobile-nav-trigger {
     display: none;
   }
 }
