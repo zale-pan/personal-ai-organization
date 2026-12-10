@@ -467,13 +467,13 @@ export function DevelopmentRound({
       </div>
 
       {round.failureReason && (
-        <div className="status-box" role="status">
+        <div className="error" role="alert">
           失败原因：{round.failureReason}
         </div>
       )}
 
       {(round.state === "apply_conflict" || conflicts.length > 0) && (
-        <div className="status-box" role="alert">
+        <div className="error" role="alert">
           <div>回写冲突：{conflictText || "检测到目标工作区冲突"}</div>
           <div className="meta">
             已写范围：{appliedPaths.length > 0 ? appliedPaths.join(", ") : "无（未覆盖冲突文件）"}
@@ -489,13 +489,13 @@ export function DevelopmentRound({
       )}
 
       {round.state === "unknown" && (
-        <div className="status-box" role="alert">
+        <div className="status-box warn" role="alert">
           异常恢复提示：{round.failureReason ?? "运行中断状态未知，需显式开启修正轮或处理，不会自动重放。"}
         </div>
       )}
 
       {round.closure?.lastError && (
-        <div className="status-box" role="alert">
+        <div className="error" role="alert">
           收尾错误（{round.closure.lastError.code}）：{round.closure.lastError.message}
         </div>
       )}

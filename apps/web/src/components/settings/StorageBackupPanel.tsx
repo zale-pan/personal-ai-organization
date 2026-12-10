@@ -203,7 +203,7 @@ export function StorageBackupPanel({
       <details className="soft-card soft-fold">
         <summary>存储空间与清理</summary>
         <div className="fold-body">
-          <section className="soft-card">
+          <section className="soft-subcard">
             <h3>空间管理</h3>
             {developmentRounds.length > 0 && (
               <div className="dev-closure-overview" aria-label="轮次收尾与清理状态">

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { MessageBody } from "./MessageBody.tsx";
 
 export interface PlanPathItem {
   path: string;
@@ -127,7 +128,7 @@ export function PlanCard({
         <span className={`tag ${tagTone}`}>{planStateLabel(plan.state)}</span>
       </div>
 
-      <p style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: "14px" }}>{plan.body}</p>
+      <MessageBody body={plan.body} />
 
       <details className="sub-fold">
         <summary>技术详情（范围、验收条款与指纹）</summary>
@@ -178,7 +179,7 @@ export function PlanCard({
             />
             <button
               type="button"
-              className="btn btn-danger-soft secondary-btn"
+              className="btn btn-danger-soft"
               disabled={readOnly || busy || !isOwner}
               onClick={() => void onDecide(plan, "reject", rejectReason)}
             >

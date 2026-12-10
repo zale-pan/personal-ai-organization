@@ -209,7 +209,7 @@ export function ProjectNavigation({
         <div className="nav-section">
           <div className="nav-section-head">
             <span>Personal AI Organization</span>
-            <button ref={closeRef} type="button" className="btn btn-ghost" onClick={onClose} aria-label="关闭项目导航">
+            <button ref={closeRef} type="button" className="btn btn-ghost plan-dialog-close" onClick={onClose} aria-label="关闭项目导航">
               <CloseIcon size={16} />
             </button>
           </div>
@@ -382,7 +382,7 @@ export function ProjectNavigation({
             {desktop && (
               <button
                 type="button"
-                className="btn btn-soft"
+                className="btn btn-soft btn-xs"
                 disabled={switching || busy}
                 onClick={() => void handleNativePick()}
               >

@@ -1,17 +1,40 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckIcon, CopyIcon } from "./Icons.tsx";
 
-// Render text only: model HTML and URLs never become executable markup.
+// Render text only: model HTML never becomes executable markup; only safe http(s) links are allowed.
+const INLINE_TOKEN_RE =
+  /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;
+
 function inline(text: string): ReactNode[] {
-  return text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*(?!\s)[^*\n]+?(?<!\s)\*)/g).map((part, index) => {
+  return text.split(INLINE_TOKEN_RE).map((part, index) => {
     if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
       return <code key={index}>{part.slice(1, -1)}</code>;
     }
     if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
       return <strong key={index}>{part.slice(2, -2)}</strong>;
     }
+    if (part.startsWith("~~") && part.endsWith("~~") && part.length >= 4) {
+      return <del key={index}>{part.slice(2, -2)}</del>;
+    }
     if (part.startsWith("*") && part.endsWith("*") && part.length >= 3) {
       return <em key={index}>{part.slice(1, -1)}</em>;
+    }
+    const linkMatch = part.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (linkMatch) {
+      const [, label, url] = linkMatch;
+      if (/^https?:\/\//.test(url)) {
+        return (
+          <a
+            key={index}
+            className="msg-inline-link"
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {label}
+          </a>
+        );
+      }
     }
     return <Fragment key={index}>{part}</Fragment>;
   });
@@ -138,6 +161,15 @@ export function CodeBlock({
             : visibleLines.join("\n")}
         </code>
       </pre>
+      {isLong && !expanded && (
+        <button
+          type="button"
+          className="code-expand-bar"
+          onClick={() => setExpanded(true)}
+        >
+          展开剩余 {lines.length - visibleLines.length} 行
+        </button>
+      )}
     </figure>
   );
 }
@@ -190,7 +222,28 @@ export function MessageBody({ body }: { body: string }) {
       const pattern = ordered ? /^\s*\d+[.)]\s+/ : /^\s*[-*+]\s+/;
       const items: ReactNode[] = [];
       while (index < lines.length && pattern.test(lines[index])) {
-        items.push(<li key={index}>{inline(lines[index++].replace(pattern, ""))}</li>);
+        const lineKey = index;
+        const content = lines[index++].replace(pattern, "");
+        if (!ordered) {
+          const taskMatch = content.match(/^\[([ xX])\]\s+(.*)$/);
+          if (taskMatch) {
+            const checked = taskMatch[1].toLowerCase() === "x";
+            items.push(
+              <li key={lineKey} className="md-task-item">
+                <span
+                  className={`md-task-box${checked ? " checked" : ""}`}
+                  role="img"
+                  aria-label={checked ? "已完成" : "未完成"}
+                >
+                  {checked ? "✓" : ""}
+                </span>
+                <span>{inline(taskMatch[2])}</span>
+              </li>,
+            );
+            continue;
+          }
+        }
+        items.push(<li key={lineKey}>{inline(content)}</li>);
       }
       blocks.push(ordered ? <ol key={start}>{items}</ol> : <ul key={start}>{items}</ul>);
     } else {

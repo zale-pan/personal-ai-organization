@@ -45,6 +45,9 @@
   --btn-soft-hover: rgba(15, 23, 42, 0.105);
   --danger-bg: #dc2626;
   --danger-ink: #ffffff;
+  --switch-thumb-on: #ffffff;
+  --scrollbar-thumb: rgba(15, 23, 42, 0.16);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.30);
 
   /* Semantic Status */
   --ok-bg: #ecfdf5;
@@ -106,6 +109,7 @@
   --role-tone-5-border: rgba(3, 105, 161, 0.26);
 
   /* Elevation */
+  --shadow-seg: 0 1px 4px rgba(15, 23, 42, 0.08);
   --shadow-pill: 0 2px 10px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
   --shadow-float: 0 10px 30px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.04);
   --shadow-drawer: 0 20px 56px rgba(15, 23, 42, 0.14), 0 4px 12px rgba(15, 23, 42, 0.06);
@@ -151,6 +155,9 @@
   --btn-soft-hover: rgba(255, 255, 255, 0.13);
   --danger-bg: #dc2626;
   --danger-ink: #ffffff;
+  --switch-thumb-on: #ffffff;
+  --scrollbar-thumb: rgba(255, 255, 255, 0.16);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.30);
 
   /* Semantic Status */
   --ok-bg: rgba(16, 185, 129, 0.16);
@@ -212,6 +219,7 @@
   --role-tone-5-border: rgba(56, 189, 248, 0.32);
 
   /* Elevation */
+  --shadow-seg: 0 1px 4px rgba(0, 0, 0, 0.36);
   --shadow-pill: 0 4px 16px rgba(0, 0, 0, 0.32);
   --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.46);
   --shadow-drawer: 0 24px 64px rgba(0, 0, 0, 0.62);
