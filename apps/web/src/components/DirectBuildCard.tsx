@@ -56,6 +56,7 @@ export function DirectBuildCard({
   const [diffError, setDiffError] = useState<string | null>(null);
   const [diffData, setDiffData] = useState<CandidateDiffPreviewData | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   if (build.state === "discarded" || (build.state === "ready" && build.changedFilesCount === 0)) {
     return null;
@@ -160,6 +161,7 @@ export function DirectBuildCard({
     setActionBusy(true);
     try {
       await onDiscard(build);
+      setConfirmDiscard(false);
     } finally {
       setActionBusy(false);
     }
@@ -190,14 +192,35 @@ export function DirectBuildCard({
             </button>
           )}
           {onDiscard && !readOnly && (
-            <button
-              type="button"
-              className="btn btn-ghost direct-build-btn"
-              disabled={busy || actionBusy}
-              onClick={() => void handleDiscard()}
-            >
-              放弃
-            </button>
+            confirmDiscard ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-danger-soft direct-build-btn"
+                  disabled={busy || actionBusy}
+                  onClick={() => void handleDiscard()}
+                >
+                  {actionBusy ? "放弃中…" : "确认放弃"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-soft direct-build-btn"
+                  disabled={busy || actionBusy}
+                  onClick={() => setConfirmDiscard(false)}
+                >
+                  取消
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-ghost direct-build-btn"
+                disabled={busy || actionBusy}
+                onClick={() => setConfirmDiscard(true)}
+              >
+                放弃
+              </button>
+            )
           )}
           {onApply && !readOnly && (
             <button

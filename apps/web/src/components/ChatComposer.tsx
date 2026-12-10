@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AtIcon, BuildIcon, PlanIcon, PlusIcon, SendIcon } from "./Icons.tsx";
 import {
+  formatShortcut,
   readPlatformDraft,
   registerDraftFlushHandler,
   writePlatformDraft,
@@ -704,7 +705,7 @@ export function ChatComposer({
                 role="radio"
                 aria-checked={workMode === "plan"}
                 className={`mode-seg-btn ${workMode === "plan" ? "active" : ""}`}
-                title="Plan 模式：只读讨论与方案整理"
+                title={`Plan 模式：只读讨论与方案整理 (${formatShortcut(".")})`}
                 onClick={() => onWorkModeChange?.("plan")}
               >
                 <PlanIcon size={13} />
@@ -716,7 +717,7 @@ export function ChatComposer({
                 aria-checked={workMode === "build"}
                 className={`mode-seg-btn mode-build ${workMode === "build" ? "active" : ""}`}
                 disabled={readOnly}
-                title={readOnly ? "只读恢复副本仅支持 Plan 模式" : "Build 模式：允许成员修改代码与推进实施"}
+                title={readOnly ? "只读恢复副本仅支持 Plan 模式" : `Build 模式：允许成员修改代码与推进实施 (${formatShortcut(".")})`}
                 onClick={() => {
                   if (!readOnly) onWorkModeChange?.("build");
                 }}

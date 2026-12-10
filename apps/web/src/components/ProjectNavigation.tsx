@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { CloseIcon, PlusIcon } from "./Icons.tsx";
-import { isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
+import { useFocusTrap } from "../hooks/useFocusTrap.ts";
+import { formatShortcut, isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
 import type { ConversationItem } from "../types.ts";
 
 interface RoleSummary {
@@ -30,6 +31,7 @@ export function ProjectNavigation({
   onCreateConversation,
   onRenameConversation,
   onDeleteConversation,
+  onOpenShortcutHelp,
 }: {
   open: boolean;
   bound?: boolean;
@@ -51,7 +53,10 @@ export function ProjectNavigation({
   onCreateConversation?: () => Promise<void>;
   onRenameConversation?: (id: string, title: string) => Promise<void>;
   onDeleteConversation?: (id: string) => Promise<void>;
+  onOpenShortcutHelp?: () => void;
 }) {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [kbdIndex, setKbdIndex] = useState(-1);
   const [manualPath, setManualPath] = useState("");
   const [manualName, setManualName] = useState("");
   const [navError, setNavError] = useState("");
@@ -60,18 +65,47 @@ export function ProjectNavigation({
   const [editingConvId, setEditingConvId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
   const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<string | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const desktop = isDesktopPlatform();
   const readOnly = currentMode === "restored-read-only";
 
+  useFocusTrap(drawerRef, open);
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredConversations = useMemo(() => {
+    if (!bound) return [];
+    if (!normalizedQuery) return conversations;
+    return conversations.filter((conv) => conv.title.toLowerCase().includes(normalizedQuery));
+  }, [bound, conversations, normalizedQuery]);
+
+  const filteredRecent = useMemo(() => {
+    return recentProjects.filter((item) => {
+      if (!item || typeof item.path !== "string" || !item.path.trim()) return false;
+      if (bound && currentRoot && item.path.toLowerCase() === currentRoot.toLowerCase()) return false;
+      if (!normalizedQuery) return true;
+      const name = item.name?.toLowerCase() ?? "";
+      return name.includes(normalizedQuery) || item.path.toLowerCase().includes(normalizedQuery);
+    });
+  }, [recentProjects, bound, currentRoot, normalizedQuery]);
+
+  const totalSelectable = filteredConversations.length + filteredRecent.length;
+
+  useEffect(() => {
+    setKbdIndex(normalizedQuery && totalSelectable > 0 ? 0 : -1);
+  }, [normalizedQuery, totalSelectable]);
+
   useEffect(() => {
     if (!open) {
+      setSearchQuery("");
+      setKbdIndex(-1);
       setEditingConvId(null);
       setEditingTitle("");
       setConfirmDeleteConvId(null);
       return;
     }
-    closeRef.current?.focus();
+    searchInputRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -202,16 +236,53 @@ export function ProjectNavigation({
     await handleOpenPath(picked.path);
   };
 
+  const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (totalSelectable === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setKbdIndex((prev) => (prev + 1) % totalSelectable);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setKbdIndex((prev) => (prev <= 0 ? totalSelectable - 1 : prev - 1));
+    } else if (event.key === "Enter" && kbdIndex >= 0 && kbdIndex < totalSelectable) {
+      event.preventDefault();
+      if (kbdIndex < filteredConversations.length) {
+        const conv = filteredConversations[kbdIndex];
+        if (conv) {
+          onSelectConversation?.(conv.id);
+          onClose();
+        }
+      } else {
+        const proj = filteredRecent[kbdIndex - filteredConversations.length];
+        if (proj) {
+          void handleOpenPath(proj.path, proj.name);
+        }
+      }
+    }
+  };
+
   return (
     <>
       <div className="nav-backdrop" onClick={onClose} aria-hidden="true" />
-      <aside className="float-nav-drawer" role="dialog" aria-modal="true" aria-label="项目与工作区导航">
+      <aside ref={drawerRef} className="float-nav-drawer" role="dialog" aria-modal="true" aria-label="项目与工作区导航">
         <div className="nav-section">
           <div className="nav-section-head">
             <span>Personal AI Organization</span>
-            <button ref={closeRef} type="button" className="btn btn-ghost plan-dialog-close" onClick={onClose} aria-label="关闭项目导航">
+            <button ref={closeRef} type="button" className="btn btn-ghost plan-dialog-close" onClick={onClose} aria-label="关闭项目导航" title="关闭 (Esc)">
               <CloseIcon size={16} />
             </button>
+          </div>
+          <div className="nav-search-wrap">
+            <input
+              ref={searchInputRef}
+              type="search"
+              className="nav-search-input"
+              aria-label="搜索对话或最近项目"
+              placeholder="搜索对话或最近项目…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={handleSearchKeyDown}
+            />
           </div>
           {bound ? (
             <div className="nav-item active">
@@ -246,6 +317,7 @@ export function ProjectNavigation({
               <button
                 type="button"
                 className="btn btn-soft btn-xs"
+                title={`新建对话 (${formatShortcut("N")})`}
                 disabled={readOnly || busy || convBusy || !onCreateConversation}
                 onClick={() => void handleCreateConversation()}
               >
@@ -254,14 +326,17 @@ export function ProjectNavigation({
               </button>
             </div>
             <div className="nav-conv-list" aria-label="对话列表">
-              {conversations.map((conv) => {
+              {filteredConversations.length === 0 ? (
+                <p className="meta nav-recent-empty">无匹配对话</p>
+              ) : filteredConversations.map((conv, idx) => {
                 const isActive = conv.id === activeConversationId;
                 const isEditing = editingConvId === conv.id;
                 const isConfirmingDelete = confirmDeleteConvId === conv.id;
+                const isKbdActive = idx === kbdIndex;
                 return (
                   <div
                     key={conv.id}
-                    className={`nav-conv-row ${isActive ? "active" : ""} ${isEditing ? "editing" : ""} ${isConfirmingDelete ? "confirming" : ""}`}
+                    className={`nav-conv-row ${isActive ? "active" : ""} ${isEditing ? "editing" : ""} ${isConfirmingDelete ? "confirming" : ""} ${isKbdActive ? "kbd-active" : ""}`}
                   >
                     {isEditing ? (
                       <div className="nav-conv-edit">
@@ -390,32 +465,27 @@ export function ProjectNavigation({
               </button>
             )}
           </div>
-          {(() => {
-            const filteredRecent = recentProjects.filter(
-              (item) =>
-                Boolean(item && typeof item.path === "string" && item.path.trim()) &&
-                (!bound || !currentRoot || item.path.toLowerCase() !== currentRoot.toLowerCase()),
-            );
-            if (filteredRecent.length === 0) {
-              return <p className="meta nav-recent-empty">暂无最近项目</p>;
-            }
-            return (
-              <div className="nav-recent-list" aria-label="最近项目列表">
-                {filteredRecent.map((item) => (
+          {filteredRecent.length === 0 ? (
+            <p className="meta nav-recent-empty">{normalizedQuery ? "无匹配项目" : "暂无最近项目"}</p>
+          ) : (
+            <div className="nav-recent-list" aria-label="最近项目列表">
+              {filteredRecent.map((item, idx) => {
+                const isKbdActive = filteredConversations.length + idx === kbdIndex;
+                return (
                   <button
                     key={item.path}
                     type="button"
-                    className="nav-item"
+                    className={`nav-item ${isKbdActive ? "kbd-active" : ""}`}
                     disabled={switching}
                     onClick={() => void handleOpenPath(item.path, item.name)}
                   >
                     <span>{item.name?.trim() || item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path}</span>
                     <span className="nav-item-sub mono" title={item.path}>{item.path}</span>
                   </button>
-                ))}
-              </div>
-            );
-          })()}
+                );
+              })}
+            </div>
+          )}
           <details className="sub-fold" open={!desktop}><summary>通过路径打开</summary><div className="nav-manual-open">
             <input
               type="text"
@@ -445,6 +515,18 @@ export function ProjectNavigation({
             </button>
           </div></details>
         </div>
+
+        {onOpenShortcutHelp && (
+          <div className="nav-footer">
+            <button
+              type="button"
+              className="nav-shortcut-btn"
+              onClick={onOpenShortcutHelp}
+            >
+              <span>快捷键 (?)</span>
+            </button>
+          </div>
+        )}
 
       </aside>
     </>

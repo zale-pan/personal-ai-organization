@@ -8,6 +8,16 @@
   --radius-lg: 15px;
   --radius-pill: 999px;
 
+  /* Modular Font & Typographic Scale (6-step) */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 24px;
+
   /* 60% Neutral Frame & Secondary — Swiss Industrial Precision (Silver / Mist / Pure White) */
   --bg-frame: #dbe1e4;
   --bg-header: #f2f7f8;
@@ -33,11 +43,12 @@
 
   --ink-primary: #111318;
   --ink-secondary: #475467;
-  --ink-muted: #7a8699;
+  --ink-muted: #596577;
   --ink-on-accent: #ffffff;
 
   /* 10% Functional Accent & Focus */
   --accent: #5b63f6;
+  --accent-ink: #4f46e5;
   --accent-soft: rgba(91, 99, 246, 0.12);
   --focus-ring: rgba(91, 99, 246, 0.24);
 
@@ -89,7 +100,7 @@
   --role-sys: #7a8699;
 
   /* Multi-Role 6-Color Functional Palette (Light) */
-  --role-tone-0: #0284c7;
+  --role-tone-0: #0369a1;
   --role-tone-0-bg: #e0f2fe;
   --role-tone-0-border: #bae6fd;
 
@@ -97,7 +108,7 @@
   --role-tone-1-bg: #e0e7ff;
   --role-tone-1-border: #c7d2fe;
 
-  --role-tone-2: #d97706;
+  --role-tone-2: #9a4e00;
   --role-tone-2-bg: #fef3c7;
   --role-tone-2-border: #fde68a;
 
@@ -114,6 +125,7 @@
   --role-tone-5-border: #ddd6fe;
 
   /* Elevation */
+  --shadow-sheet: 0 2px 12px rgba(17, 24, 39, 0.05);
   --shadow-seg: 0 1px 3px rgba(17, 24, 39, 0.08);
   --shadow-pill: 0 1px 3px rgba(17, 24, 39, 0.05), 0 1px 2px rgba(17, 24, 39, 0.03);
   --shadow-composer: 0 6px 24px rgba(17, 24, 39, 0.06), 0 1px 3px rgba(17, 24, 39, 0.04);
@@ -150,11 +162,12 @@
   /* Typography & Ink */
   --ink-primary: #f1f4f8;
   --ink-secondary: #a7b0bc;
-  --ink-muted: #76808e;
-  --ink-on-accent: #16181a;
+  --ink-muted: #94a0b0;
+  --ink-on-accent: #ffffff;
 
   /* Accent & Focus */
   --accent: #306afe;
+  --accent-ink: #6ea8fe;
   --accent-soft: rgba(48, 106, 254, 0.18);
   --focus-ring: rgba(48, 106, 254, 0.34);
 
@@ -231,6 +244,7 @@
   --role-tone-5-border: rgba(192, 132, 252, 0.32);
 
   /* Elevation */
+  --shadow-sheet: 0 2px 14px rgba(0, 0, 0, 0.32);
   --shadow-seg: 0 1px 3px rgba(0, 0, 0, 0.42);
   --shadow-pill: 0 2px 8px rgba(0, 0, 0, 0.28);
   --shadow-composer: 0 10px 34px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.32);

@@ -3,7 +3,8 @@ import type { ContextDeliveryProjectionItem } from "../App.tsx";
 import type { ThemePreference } from "../theme.ts";
 import type { PlanSummary } from "./PlanCard.tsx";
 import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
-import { BuildIcon, FolderIcon, RadioIcon, SettingsIcon, TasksIcon, UsersIcon } from "./Icons.tsx";
+import { BuildIcon, CloseIcon, FolderIcon, RadioIcon, SettingsIcon, TasksIcon, UsersIcon } from "./Icons.tsx";
+import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { TaskFlow, type LoadedRoundSummary, type TaskFlowGraph } from "./TaskFlow.tsx";
 import { CredentialsProbePanel } from "./settings/CredentialsProbePanel.tsx";
 import { ExecutionPanel } from "./settings/ExecutionPanel.tsx";
@@ -835,7 +836,10 @@ export function GroupSettings({
   const [planBody, setPlanBody] = useState("");
   const [planPaths, setPlanPaths] = useState("");
   const [planAcceptance, setPlanAcceptance] = useState("");
+  const panelRef = useRef<HTMLElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useFocusTrap(panelRef, !hasModalAbove);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -981,6 +985,7 @@ export function GroupSettings({
 
   const panel = (
     <aside
+      ref={panelRef}
       className="settings settings-panel"
       role="dialog"
       aria-modal={true}
@@ -994,8 +999,15 @@ export function GroupSettings({
           {isBound && viewer !== "owner" && <span className="tag info" aria-label="settings-viewer-badge">
             {`角色视角：${resolveRoleName(state.roles, viewer)}`}
           </span>}
-          <button ref={closeBtnRef} type="button" className="btn btn-soft" onClick={onClose}>
-            关闭 (Esc)
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="btn btn-ghost plan-dialog-close"
+            onClick={onClose}
+            aria-label="关闭 (Esc)"
+            title="关闭 (Esc)"
+          >
+            <CloseIcon size={16} />
           </button>
         </div>
       </header>
@@ -1131,6 +1143,10 @@ export function GroupSettings({
                     const isEditing = editingRoleId === role.id;
                     const editOpts = resolveBackendOptions(editAgent, editModel);
                     const backendId = role.backend ?? role.agentConfig;
+                    const backendLabel =
+                      backendId === "none"
+                        ? "未连接 Agent"
+                        : (effectiveCapabilities.find((cap) => cap.id === backendId)?.label ?? backendId);
                     const rt = memberRuntime?.members.find((m) => m.roleId === role.id) ?? null;
                     const rtLabel = memberRuntimeStatusLabel(rt);
                     const statusTone =
@@ -1245,7 +1261,7 @@ export function GroupSettings({
 
                         <div className="member-card-sub">
                           <span>
-                            {backendId === "none" ? "未连接 Agent" : backendId}
+                            {backendLabel}
                             {role.model ? ` · ${role.model}${role.effort ? ` / ${role.effort}` : ""}` : ""}
                           </span>
                           {role.configValid === false && (
@@ -1348,101 +1364,119 @@ export function GroupSettings({
                   })}
                 </ul>
 
-                <div className="field-grid">
-                  <input className="ctrl" aria-label="role-name" disabled={isRestoredReadOnly} value={roleName} onChange={(event) => setRoleName(event.target.value)} placeholder="角色名称" />
-                  <select className="ctrl" aria-label="role-kind" disabled={isRestoredReadOnly} value={roleKind} onChange={(event) => setRoleKind(event.target.value)}>
-                    <option value="implementation">实施</option>
-                    <option value="review">审核</option>
-                    <option value="discussion">讨论</option>
-                  </select>
-                  <select
-                    className="ctrl"
-                    aria-label="role-agent"
-                    disabled={isRestoredReadOnly}
-                    value={roleAgent}
-                    onChange={(event) => {
-                      const next = event.target.value;
-                      const opts = resolveBackendOptions(next);
-                      setRoleAgent(next);
-                      setRoleModel(opts.selectedModel?.id ?? "");
-                      setRoleEffort(opts.defaultEffort || "");
-                    }}
-                  >
-                    <option value="none">未连接 Agent</option>
-                    {selectableCapabilities.map((cap) => (
-                      <option key={cap.id} value={cap.id} disabled={!cap.available}>
-                        {cap.available
-                          ? cap.credentialConfigured === false
-                            ? `${cap.label}（未配置 API Key）`
-                            : cap.label
-                          : `${cap.label}（不可用）`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {(() => {
-                  const addOpts = resolveBackendOptions(roleAgent, roleModel);
-                  if (roleAgent === "none" || addOpts.models.length === 0) return null;
-                  const activeEffort = addOpts.efforts.includes(roleEffort) ? roleEffort : addOpts.defaultEffort;
-                  return (
-                    <div className="field-grid">
+                <div className="member-add-section">
+                  <h4 className="member-add-heading">新增成员</h4>
+                  <div className="field-grid">
+                    <label className="field-label">
+                      <span>名称</span>
+                      <input className="ctrl" aria-label="role-name" disabled={isRestoredReadOnly} value={roleName} onChange={(event) => setRoleName(event.target.value)} placeholder="角色名称" />
+                    </label>
+                    <label className="field-label">
+                      <span>职责</span>
+                      <select className="ctrl" aria-label="role-kind" disabled={isRestoredReadOnly} value={roleKind} onChange={(event) => setRoleKind(event.target.value)}>
+                        <option value="implementation">实施</option>
+                        <option value="review">审核</option>
+                        <option value="discussion">讨论</option>
+                      </select>
+                    </label>
+                    <label className="field-label">
+                      <span>后端</span>
                       <select
                         className="ctrl"
-                        aria-label="role-model"
+                        aria-label="role-agent"
                         disabled={isRestoredReadOnly}
-                        value={roleModel || addOpts.selectedModel?.id || ""}
+                        value={roleAgent}
                         onChange={(event) => {
-                          const nextModel = event.target.value;
-                          const nextOpts = resolveBackendOptions(roleAgent, nextModel);
-                          setRoleModel(nextModel);
-                          setRoleEffort(nextOpts.defaultEffort);
+                          const next = event.target.value;
+                          const opts = resolveBackendOptions(next);
+                          setRoleAgent(next);
+                          setRoleModel(opts.selectedModel?.id ?? "");
+                          setRoleEffort(opts.defaultEffort || "");
                         }}
                       >
-                        {addOpts.models.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.id === "deepseek-v4-flash" ? `${m.id}（已验证默认）` : m.id}
+                        <option value="none">未连接 Agent</option>
+                        {selectableCapabilities.map((cap) => (
+                          <option key={cap.id} value={cap.id} disabled={!cap.available}>
+                            {cap.available
+                              ? cap.credentialConfigured === false
+                                ? `${cap.label}（未配置 API Key）`
+                                : cap.label
+                              : `${cap.label}（不可用）`}
                           </option>
                         ))}
                       </select>
-                      <select
-                        className="ctrl"
-                        aria-label="role-effort"
-                        disabled={isRestoredReadOnly}
-                        value={activeEffort}
-                        onChange={(event) => setRoleEffort(event.target.value)}
-                      >
-                        {addOpts.efforts.length === 0 ? (
-                          <option value="">默认（未指定）</option>
-                        ) : (
-                          addOpts.efforts.map((eff) => (
-                            <option key={eff} value={eff}>{eff}</option>
-                          ))
-                        )}
-                      </select>
-                    </div>
-                  );
-                })()}
+                    </label>
+                  </div>
 
-                <div className="btn-row">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={isRestoredReadOnly}
-                    onClick={() => {
-                      const addOpts = resolveBackendOptions(roleAgent, roleModel);
-                      const activeEffort = addOpts.efforts.includes(roleEffort) ? roleEffort : addOpts.defaultEffort;
-                      void onAddRole(
-                        roleName,
-                        roleKind,
-                        roleAgent,
-                        roleAgent === "none" ? undefined : (roleModel || addOpts.selectedModel?.id || undefined),
-                        roleAgent === "none" ? undefined : (activeEffort || undefined),
-                      ).then(() => setRoleName(""));
-                    }}
-                  >
-                    添加角色
-                  </button>
+                  {(() => {
+                    const addOpts = resolveBackendOptions(roleAgent, roleModel);
+                    if (roleAgent === "none" || addOpts.models.length === 0) return null;
+                    const activeEffort = addOpts.efforts.includes(roleEffort) ? roleEffort : addOpts.defaultEffort;
+                    return (
+                      <div className="field-grid">
+                        <label className="field-label">
+                          <span>模型</span>
+                          <select
+                            className="ctrl"
+                            aria-label="role-model"
+                            disabled={isRestoredReadOnly}
+                            value={roleModel || addOpts.selectedModel?.id || ""}
+                            onChange={(event) => {
+                              const nextModel = event.target.value;
+                              const nextOpts = resolveBackendOptions(roleAgent, nextModel);
+                              setRoleModel(nextModel);
+                              setRoleEffort(nextOpts.defaultEffort);
+                            }}
+                          >
+                            {addOpts.models.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.id === "deepseek-v4-flash" ? `${m.id}（已验证默认）` : m.id}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="field-label">
+                          <span>推理强度</span>
+                          <select
+                            className="ctrl"
+                            aria-label="role-effort"
+                            disabled={isRestoredReadOnly}
+                            value={activeEffort}
+                            onChange={(event) => setRoleEffort(event.target.value)}
+                          >
+                            {addOpts.efforts.length === 0 ? (
+                              <option value="">默认（未指定）</option>
+                            ) : (
+                              addOpts.efforts.map((eff) => (
+                                <option key={eff} value={eff}>{eff}</option>
+                              ))
+                            )}
+                          </select>
+                        </label>
+                      </div>
+                    );
+                  })()}
+
+                  <div className="btn-row">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={isRestoredReadOnly || !roleName.trim()}
+                      onClick={() => {
+                        const addOpts = resolveBackendOptions(roleAgent, roleModel);
+                        const activeEffort = addOpts.efforts.includes(roleEffort) ? roleEffort : addOpts.defaultEffort;
+                        void onAddRole(
+                          roleName,
+                          roleKind,
+                          roleAgent,
+                          roleAgent === "none" ? undefined : (roleModel || addOpts.selectedModel?.id || undefined),
+                          roleAgent === "none" ? undefined : (activeEffort || undefined),
+                        ).then(() => setRoleName(""));
+                      }}
+                    >
+                      添加角色
+                    </button>
+                  </div>
                 </div>
               </section>
 

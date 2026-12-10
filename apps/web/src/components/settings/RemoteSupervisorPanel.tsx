@@ -81,6 +81,8 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
   const [channelUrl, setChannelUrl] = useState("");
   const [supBusy, setSupBusy] = useState(false);
   const [supFeedback, setSupFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const [confirmClearAiKey, setConfirmClearAiKey] = useState(false);
 
   const syncSupervisorForm = useCallback((snap: SupervisorSnapshotView) => {
     setSupervisor(snap);
@@ -188,6 +190,7 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
     setRemoteFeedback(null);
     try {
       await revokeRemoteDevices(token);
+      setConfirmRevoke(false);
       setPairTicket(null);
       const next = await fetchTailscaleRemote(token);
       setRemote(next);
@@ -251,6 +254,7 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
         aiTriage: { apiKey: "" },
       });
       setSupervisor(snap);
+      setConfirmClearAiKey(false);
       setAiApiKeyInput("");
       setSupFeedback({ ok: true, text: "已清除专用 Key，将复用全局 Key" });
     } catch (err) {
@@ -395,14 +399,37 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
         {(remote?.pairedDeviceCount ?? 0) > 0 && (
           <div className="row-between">
             <span className="muted">已配对设备：{remote?.pairedDeviceCount} 台</span>
-            <button
-              type="button"
-              className="btn btn-soft btn-xs"
-              disabled={remoteBusy}
-              onClick={() => void handleRevokeDevices()}
-            >
-              撤销全部
-            </button>
+            <div className="btn-row">
+              {confirmRevoke ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-danger-soft btn-xs"
+                    disabled={remoteBusy}
+                    onClick={() => void handleRevokeDevices()}
+                  >
+                    {remoteBusy ? "撤销中…" : "确认撤销全部"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-soft btn-xs"
+                    disabled={remoteBusy}
+                    onClick={() => setConfirmRevoke(false)}
+                  >
+                    取消
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-soft btn-xs"
+                  disabled={remoteBusy}
+                  onClick={() => setConfirmRevoke(true)}
+                >
+                  撤销全部
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -515,14 +542,35 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
                     <span className="tag ok supervisor-apikey-badge">
                       专用 Key: {aiMaskedApiKey ?? "***"}
                     </span>
-                    <button
-                      type="button"
-                      className="btn btn-soft btn-xs"
-                      disabled={supBusy}
-                      onClick={() => void handleClearAiApiKey()}
-                    >
-                      清除
-                    </button>
+                    {confirmClearAiKey ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-danger-soft btn-xs"
+                          disabled={supBusy}
+                          onClick={() => void handleClearAiApiKey()}
+                        >
+                          {supBusy ? "清除中…" : "确认清除"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-soft btn-xs"
+                          disabled={supBusy}
+                          onClick={() => setConfirmClearAiKey(false)}
+                        >
+                          取消
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-xs"
+                        disabled={supBusy}
+                        onClick={() => setConfirmClearAiKey(true)}
+                      >
+                        清除
+                      </button>
+                    )}
                   </>
                 )}
               </div>

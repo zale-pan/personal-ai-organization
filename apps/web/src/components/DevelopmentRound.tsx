@@ -327,6 +327,7 @@ export function DevelopmentRound({
   viewer,
   readOnly,
   busy,
+  showTechnicalDetails = false,
   hasChildRetry,
   onDispatch,
   onVerify,
@@ -341,6 +342,7 @@ export function DevelopmentRound({
   viewer: string;
   readOnly: boolean;
   busy: boolean;
+  showTechnicalDetails?: boolean;
   hasChildRetry: boolean;
   onDispatch: (round: DevelopmentRoundSummary) => Promise<void>;
   onVerify: (round: DevelopmentRoundSummary) => Promise<void>;
@@ -509,34 +511,36 @@ export function DevelopmentRound({
         </div>
       )}
 
-      <details className="sub-fold">
-        <summary>
-          技术详情（提交文件、检查 {checks.length} 项与指纹）
-        </summary>
-        <div className="meta" style={{ marginTop: "6px" }}>
-          轮次 {round.id} · 方案 v{round.planVersion ?? round.version} · rev {round.revision}
-          {round.parentRoundId ? ` · 父轮次 ${round.parentRoundId}` : ""}
-          {round.jobId ? ` · 队列 ${round.jobId}` : ""}
-          {round.closure?.stage ? ` · 收尾阶段 ${round.closure.stage}` : ""}
-          {round.closure?.summaryVersion ? ` · 摘要 v${round.closure.summaryVersion}` : ""}
-        </div>
-        <div className="meta">
-          任务 {round.taskId} · 候选 {round.candidateId} · Manifest {round.manifestHash}
-        </div>
-        {round.submission && (
-          <div className="meta">
-            候选提交：{round.submission.files.map((p) => `${p.path} (${p.operation})`).join(", ") || "无变更"}
+      {showTechnicalDetails && (
+        <details className="sub-fold">
+          <summary>
+            技术详情（提交文件、检查 {checks.length} 项与指纹）
+          </summary>
+          <div className="meta" style={{ marginTop: "6px" }}>
+            轮次 {round.id} · 方案 v{round.planVersion ?? round.version} · rev {round.revision}
+            {round.parentRoundId ? ` · 父轮次 ${round.parentRoundId}` : ""}
+            {round.jobId ? ` · 队列 ${round.jobId}` : ""}
+            {round.closure?.stage ? ` · 收尾阶段 ${round.closure.stage}` : ""}
+            {round.closure?.summaryVersion ? ` · 摘要 v${round.closure.summaryVersion}` : ""}
           </div>
-        )}
-        {checks.length > 0 && (
           <div className="meta">
-            独立检查：
-            {checks
-              .map((chk) => `${chk.id} exit=${chk.exitCode} (${chk.exitCode === 0 ? "通过" : "失败"})`)
-              .join("；")}
+            任务 {round.taskId} · 候选 {round.candidateId} · Manifest {round.manifestHash}
           </div>
-        )}
-      </details>
+          {round.submission && (
+            <div className="meta">
+              候选提交：{round.submission.files.map((p) => `${p.path} (${p.operation})`).join(", ") || "无变更"}
+            </div>
+          )}
+          {checks.length > 0 && (
+            <div className="meta">
+              独立检查：
+              {checks
+                .map((chk) => `${chk.id} exit=${chk.exitCode} (${chk.exitCode === 0 ? "通过" : "失败"})`)
+                .join("；")}
+            </div>
+          )}
+        </details>
+      )}
 
       {diffOpen && (
         <section
