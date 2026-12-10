@@ -51,6 +51,9 @@ type TimelineEntry =
 
 const ROLE_TONE_COUNT = 6;
 const HANDOFF_HEADER_RE = /^【来自「([^」]+)」的会话流转】\s*(?:\r?\n)*([\s\S]*)$/;
+const LEGACY_PLAN_REVIEW_RE = /^\[Plan Review Request\]\r?\n([\s\S]*)$/;
+const PLAN_REVIEW_PREFIX_RE = /^\[方案评审\]\s*([\s\S]*)$/;
+const LEGACY_PLAN_META_LINE_RE = /^(?:Plan ID|Version|Fingerprint|Inputs):/;
 
 function roleToneIndex(seed: string): number {
   if (!seed) return 0;
@@ -85,6 +88,35 @@ function parseHandoffMessage(body: string): { sourceTitle: string; content: stri
     sourceTitle: match[1],
     content: match[2] ?? "",
   };
+}
+
+function parsePlanReviewMessage(body: string): { content: string } | null {
+  const legacyMatch = body.match(LEGACY_PLAN_REVIEW_RE);
+  if (legacyMatch) {
+    const rest = legacyMatch[1] ?? "";
+    const lines = rest.split(/\r?\n/);
+    const kept: string[] = [];
+    let inHeader = true;
+    for (const line of lines) {
+      if (inHeader) {
+        if (line.trim() === "") {
+          inHeader = false;
+          kept.push(line);
+          continue;
+        }
+        if (LEGACY_PLAN_META_LINE_RE.test(line)) {
+          continue;
+        }
+      }
+      kept.push(line);
+    }
+    return { content: kept.join("\n").trimStart() };
+  }
+  const newMatch = body.match(PLAN_REVIEW_PREFIX_RE);
+  if (newMatch) {
+    return { content: (newMatch[1] ?? "").trimStart() };
+  }
+  return null;
 }
 
 function roleDotClass(kind?: string): string {
@@ -373,13 +405,16 @@ export function ChatTimeline({
         {entries.map((entry) => {
           if (entry.kind === "message") {
             const message = entry.data;
-            const mine = message.author === "user" || message.author === "owner";
+            const authorLower = message.author.toLowerCase();
+            const mine = authorLower === "user" || authorLower === "owner";
             const role = message.roleId ? roles.find((item) => item.id === message.roleId) : undefined;
             const binding = messageBindings?.[message.id];
             const timeLabel = formatMessageTime(message.createdAt);
 
             if (mine) {
               const handoff = parseHandoffMessage(message.body);
+              const planReview = handoff ? null : parsePlanReviewMessage(message.body);
+              const displayBody = handoff ? handoff.content : planReview ? planReview.content : message.body;
               return (
                 <article key={entry.id} className="message right msg-user-wrap">
                   <div className="bubble msg-user-bubble">
@@ -389,7 +424,13 @@ export function ChatTimeline({
                         <span>会话流转 · 来自「{handoff.sourceTitle}」</span>
                       </div>
                     )}
-                    <MessageBody body={handoff ? handoff.content : message.body} />
+                    {planReview && (
+                      <div className="msg-handoff-tag">
+                        <span className="msg-handoff-dot" aria-hidden="true" />
+                        <span>方案评审</span>
+                      </div>
+                    )}
+                    <MessageBody body={displayBody} />
                     {message.attachments.length > 0 && (
                       <div className="attach-row">
                         {message.attachments.map((attachment) => (

@@ -932,7 +932,7 @@ test("P3-T03: context delivery incremental delta, UTF-8 safe chunking, authorita
       requestId: "k-p3t03-long",
     });
     const kLong = confirmKnowledge(store, kLongDraft.id, { expectedVersion: kLongDraft.version, requestId: "kc-p3t03-long" });
-    const fullExpectedSection = `[knowledge ${kLong.id} v${kLong.version}]\n${kLong.text}`;
+    const fullExpectedSection = `[知识 v${kLong.version}]\n${kLong.text}`;
 
     const sessionChunk = providerStore.createSession({
       roleId: rev.id,

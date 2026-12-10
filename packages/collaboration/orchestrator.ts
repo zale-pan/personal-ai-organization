@@ -465,16 +465,21 @@ export class CollaborationOrchestrator {
     }
 
     const pathsSummary = plan.paths.map((p) => `${p.path} (${p.operation})`).join(", ");
-    const inputsSummary = plan.inputs.map((i) => `${i.path}#${i.hash.slice(0, 12)}`).join(", ");
     const acceptanceSummary = plan.acceptance.map((a) => `${a.id}: ${a.assertion}`).join("\n- ");
+    const headerLines = [`[方案评审] ${plan.title} (v${plan.version})`];
+    if (pathsSummary) {
+      headerLines.push(`涉及文件：${pathsSummary}`);
+    }
+    if (acceptanceSummary) {
+      headerLines.push(`验收标准：\n- ${acceptanceSummary}`);
+    }
     const triggerBody = truncateUtf8Safe(
-      `[Plan Review Request]\nPlan ID: ${plan.planId}\nVersion: ${plan.version}\nFingerprint: ${plan.fingerprint}\n` +
-      `Title: ${plan.title}\nPaths: ${pathsSummary}\nInputs: ${inputsSummary}\nAcceptance:\n- ${acceptanceSummary}\n\n${plan.body}`,
+      `${headerLines.join("\n")}\n\n${plan.body}`,
       32_768,
     );
     const triggerMsg = this.store.sendMessage({
-      roleId: config.reviewRoleId,
-      author: "User",
+      roleId: null,
+      author: "user",
       body: triggerBody,
       audience: plan.visibility,
       mentions: [config.reviewRoleId],
@@ -861,13 +866,12 @@ export class CollaborationOrchestrator {
           }
 
           const triggerMsg = this.store.getMessage(disc.triggerMessageId);
-          const promptHeader =
+          const basePromptHeader =
             `[Collaboration Planning Turn ${stepIndex + 1}/${disc.maxTurns}]\n` +
-            `Role: ${role.name} (${role.id}, kind=${role.kind})\n` +
-            `Mode: read-only planning (no workspace edits allowed)\n` +
-            `Trigger Message (${triggerMsg.author}): ${triggerMsg.body}\n\n`;
-          const headerBytes = Buffer.byteLength(promptHeader, "utf8");
-          const availableContextBytes = Math.min(40_000, MAX_AGENT_PROMPT_UTF8_BYTES - headerBytes - 64);
+            `Role: ${role.name} (${role.kind})\n` +
+            `Mode: read-only planning (no workspace edits allowed)\n`;
+          const baseHeaderBytes = Buffer.byteLength(`${basePromptHeader}\n`, "utf8");
+          const availableContextBytes = Math.min(40_000, MAX_AGENT_PROMPT_UTF8_BYTES - baseHeaderBytes - 64);
           if (availableContextBytes < 256) {
             const blockReason = "prompt header exceeded byte budget; insufficient space for required context delivery";
             const ts = nowIso();
@@ -926,6 +930,14 @@ export class CollaborationOrchestrator {
             });
           }
 
+          const triggerDeliveredInContext =
+            delivery.sources.some((s) => s.kind === "message" && s.id === disc.triggerMessageId && s.complete) ||
+            (delivery.mode === "delta" &&
+              snapshot.sources.some((s) => s.kind === "message" && s.id === disc.triggerMessageId) &&
+              !delivery.omissions.some((o) => o.kind === "message" && o.id === disc.triggerMessageId));
+          const promptHeader = triggerDeliveredInContext
+            ? `${basePromptHeader}\n`
+            : `${basePromptHeader}Trigger (${triggerMsg.author}): ${triggerMsg.body}\n\n`;
           const fullPrompt = promptHeader + delivery.contextText;
           if (Buffer.byteLength(fullPrompt, "utf8") > MAX_AGENT_PROMPT_UTF8_BYTES) {
             const blockReason = "assembled prompt exceeded MAX_AGENT_PROMPT_UTF8_BYTES without truncation";

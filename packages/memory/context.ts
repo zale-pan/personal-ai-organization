@@ -446,7 +446,7 @@ function resolveExplicitSource(
       sortCreatedAt: createdAt,
       sortId: id,
       sourceRef: { kind: "message", id, version: 1, hash: sha256Hex(body) },
-      sectionText: `[message ${id} author=${author}]\n${body}`,
+      sectionText: `[${author}]\n${body}`,
     };
   }
 
@@ -472,7 +472,7 @@ function resolveExplicitSource(
       sortCreatedAt: createdAt,
       sortId: `${planId}:v${version}`,
       sourceRef: { kind: "plan", id: planId, version, hash: fingerprint },
-      sectionText: `[plan ${planId} v${version} state=${state}] ${title}\n${body}`,
+      sectionText: `[方案 v${version}] ${title}\n${body}`,
     };
   }
 
@@ -491,7 +491,7 @@ function resolveExplicitSource(
       sortCreatedAt: item.createdAt,
       sortId: item.id,
       sourceRef: { kind: "knowledge", id: item.id, version: item.version, hash: sha256Hex(item.text) },
-      sectionText: `[knowledge ${item.id} v${item.version}]\n${item.text}`,
+      sectionText: `[知识 v${item.version}]\n${item.text}`,
     };
   }
 
@@ -554,7 +554,7 @@ export function buildOrReuseContextSnapshot(
         sortCreatedAt: item.createdAt,
         sortId: item.id,
         sourceRef: { kind: "knowledge", id: item.id, version: item.version, hash: sha256Hex(item.text) },
-        sectionText: `[knowledge ${item.id} v${item.version}]\n${item.text}`,
+        sectionText: `[知识 v${item.version}]\n${item.text}`,
       });
     }
 
@@ -579,7 +579,7 @@ export function buildOrReuseContextSnapshot(
         sortCreatedAt: createdAt,
         sortId: `${planId}:v${version}`,
         sourceRef: { kind: "plan", id: planId, version, hash: fingerprint },
-        sectionText: `[plan ${planId} v${version} state=${state}] ${title}\n${body}`,
+        sectionText: `[方案 v${version}] ${title}\n${body}`,
       });
     }
 
@@ -604,7 +604,7 @@ export function buildOrReuseContextSnapshot(
           sortCreatedAt: createdAt,
           sortId: id,
           sourceRef: { kind: "message", id, version: 1, hash: sha256Hex(body) },
-          sectionText: `[message ${id} author=${author}]\n${body}`,
+          sectionText: `[${author}]\n${body}`,
         });
       }
     }
@@ -955,7 +955,7 @@ function collectDeliveryCandidates(
           sortCreatedAt: String(msgRow.created_at),
           sortId: id,
           visibility: audience,
-          sectionText: `[message ${id} author=${author}]\n${body}`,
+          sectionText: `[${author}]\n${body}`,
         });
         continue;
       }
@@ -986,7 +986,7 @@ function collectDeliveryCandidates(
           sortCreatedAt: String(planRow.created_at),
           sortId: `${planId}:v${version}`,
           visibility,
-          sectionText: `[plan ${planId} v${version} state=${state}] ${title}\n${body}`,
+          sectionText: `[方案 v${version}] ${title}\n${body}`,
         });
         continue;
       }
@@ -1011,7 +1011,7 @@ function collectDeliveryCandidates(
           sortCreatedAt: item.createdAt,
           sortId: item.id,
           visibility: item.visibility,
-          sectionText: `[knowledge ${item.id} v${item.version}]\n${item.text}`,
+          sectionText: `[知识 v${item.version}]\n${item.text}`,
         });
         continue;
       }
@@ -1045,7 +1045,7 @@ function collectDeliveryCandidates(
         sortCreatedAt: item.createdAt,
         sortId: item.id,
         visibility: item.visibility,
-        sectionText: `[knowledge ${item.id} v${item.version}]\n${item.text}`,
+        sectionText: `[知识 v${item.version}]\n${item.text}`,
       });
     }
 
@@ -1077,7 +1077,7 @@ function collectDeliveryCandidates(
         sortCreatedAt: String(row.created_at),
         sortId: `${planId}:v${version}`,
         visibility,
-        sectionText: `[plan ${planId} v${version} state=${state}] ${title}\n${body}`,
+        sectionText: `[方案 v${version}] ${title}\n${body}`,
       });
     }
 
@@ -1107,7 +1107,7 @@ function collectDeliveryCandidates(
           sortCreatedAt: String(row.created_at),
           sortId: id,
           visibility: audience,
-          sectionText: `[message ${id} author=${author}]\n${body}`,
+          sectionText: `[${author}]\n${body}`,
         });
       }
     }

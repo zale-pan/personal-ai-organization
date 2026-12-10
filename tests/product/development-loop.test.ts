@@ -1088,11 +1088,11 @@ test("T02-NATIVE-REVIEW: verifyRound binds frozen criteria, candidate contents, 
 
     const prompts1 = readReviewPromptsFromTrace(h.tracePath);
     assert.equal(prompts1.length, 1);
-    assert.ok(prompts1[0].includes(String(frz.id)));
-    assert.ok(prompts1[0].includes(String(frz.manifestHash)));
+    assert.ok(!prompts1[0].includes("Development Round:"));
+    assert.ok(!prompts1[0].includes("Manifest Hash:"));
     assert.ok(prompts1[0].includes("AC1"));
     assert.ok(prompts1[0].includes(JSON.stringify(h.defaultCommands[0])));
-    assert.ok(prompts1[0].includes(sha256Text(wrongContent)));
+    assert.ok(prompts1[0].includes("- input.txt (modify)"));
     assert.ok(prompts1[0].includes("wrong-candidate-value"));
     assert.match(prompts1[0], /exitCode=1\b/);
     assert.equal(readFileSync(join(h.root, "input.txt"), "utf8"), "alpha\n");
@@ -1143,11 +1143,11 @@ test("T02-NATIVE-REVIEW: verifyRound binds frozen criteria, candidate contents, 
 
     const prompts2 = readReviewPromptsFromTrace(h.tracePath);
     assert.equal(prompts2.length, 2);
-    assert.ok(prompts2[1].includes(String(child.id)));
-    assert.ok(prompts2[1].includes(String(child.manifestHash)));
+    assert.ok(!prompts2[1].includes("Development Round:"));
+    assert.ok(!prompts2[1].includes("Manifest Hash:"));
     assert.ok(prompts2[1].includes("AC1"));
     assert.ok(prompts2[1].includes(JSON.stringify(h.defaultCommands[0])));
-    assert.ok(prompts2[1].includes(sha256Text(fixedContent)));
+    assert.ok(prompts2[1].includes("- input.txt (modify)"));
     assert.ok(prompts2[1].includes("alpha-verified"));
     assert.match(prompts2[1], /exitCode=0\b/);
     assert.equal(readFileSync(join(h.root, "input.txt"), "utf8"), "alpha\n");
@@ -1284,7 +1284,8 @@ test("T02-NATIVE-REVIEW: buildIndependentReviewPrompt verifies read bytes agains
     if (matchedRes.ok) {
       assert.equal(matchedRes.driftReason, null);
       assert.ok(matchedRes.prompt.includes("hello-digest-match"));
-      assert.ok(matchedRes.prompt.includes(matchedDigest));
+      assert.ok(matchedRes.prompt.includes("- input.txt (modify)"));
+      assert.ok(!matchedRes.prompt.includes(`sha256=${matchedDigest}`));
       assert.ok(matchedRes.prompt.includes("REVIEW APPROVED"));
       assert.ok(matchedRes.prompt.includes("REVIEW REJECTED"));
     }
