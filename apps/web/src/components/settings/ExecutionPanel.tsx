@@ -2,7 +2,6 @@ import { useState } from "react";
 import type { ContextDeliveryProjectionItem } from "../../App.tsx";
 import {
   providerStatusLabel,
-  type AgentApprovalSummary,
   type AgentSessionSummary,
   type CandidateSummary,
   type CodexStatusSummary,
@@ -66,8 +65,6 @@ export interface ExecutionPanelProps {
   roles?: ExecutionRole[];
   candidates: CandidateSummary[];
   agentSessions?: AgentSessionSummary[];
-  agentApprovals?: AgentApprovalSummary[];
-  onDecideApproval?: (approval: AgentApprovalSummary, decision: "accept" | "decline" | "cancel") => Promise<void>;
   codexStatus?: CodexStatusSummary | null;
   queue?: QueueJob[];
   queueAcknowledgedIds?: string[];
@@ -116,8 +113,6 @@ export function ExecutionPanel({
   roles,
   candidates,
   agentSessions,
-  agentApprovals,
-  onDecideApproval,
   codexStatus,
   queue,
   queueAcknowledgedIds,
@@ -170,71 +165,9 @@ export function ExecutionPanel({
   const effectiveCodexModel = codexModel.trim() || codexStatus?.model || "";
   const unknown = runs?.find((run) => run.state === "interrupted_unknown");
   const hasQueuedJob = (queue ?? []).some((job) => job.state === "queued");
-  const pendingApprovals = (agentApprovals ?? []).filter((a) => a.state === "pending");
 
   return (
     <>
-      {pendingApprovals.length > 0 && onDecideApproval && (
-        <section className="soft-card approval-alert-card" aria-label="待审批操作">
-          <div className="row-between">
-            <h3>待审批操作</h3>
-            <span className="tag warn">{pendingApprovals.length} 项待处理</span>
-          </div>
-          <ul className="space-resource-list">
-            {pendingApprovals.map((approval) => {
-              const roleName = roles?.find((r) => r.id === approval.roleId)?.name ?? `成员#${approval.roleId.slice(0, 6)}`;
-              const actionLabel =
-                approval.kind === "command" ? "执行命令" : approval.kind === "file" ? "写入文件" : "扩展权限";
-              return (
-                <li key={approval.id} className="space-resource-item">
-                  <div className="row-between">
-                    <strong>{roleName} · {actionLabel}</strong>
-                    <span className="tag warn">待审批</span>
-                  </div>
-                  {devMode && (
-                    <details className="sub-fold">
-                      <summary>原始请求</summary>
-                      <div className="meta mono" style={{ marginTop: "4px" }}>
-                        thread {approval.threadId} · turn {approval.turnId} · attempt {approval.attempt}
-                      </div>
-                      <div className="meta mono">{JSON.stringify(approval.payload)}</div>
-                    </details>
-                  )}
-                  <div className="button-row btn-row" style={{ marginTop: "6px" }}>
-                    {approval.kind !== "permissions" && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-xs"
-                        disabled={isRestoredReadOnly || codexBusy}
-                        onClick={() => void onDecideApproval(approval, "accept")}
-                      >
-                        允许一次
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-soft btn-xs"
-                      disabled={isRestoredReadOnly || codexBusy}
-                      onClick={() => void onDecideApproval(approval, "decline")}
-                    >
-                      {approval.kind === "permissions" ? "拒绝扩权" : "拒绝继续"}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger-soft btn-xs"
-                      disabled={isRestoredReadOnly || codexBusy}
-                      onClick={() => void onDecideApproval(approval, "cancel")}
-                    >
-                      拒绝并中止
-                    </button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
-
       <section className="soft-card">
         <div className="row-between">
           <h3>执行队列</h3>
