@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS roles (
 
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
-  role_id TEXT NOT NULL REFERENCES roles(id),
+  role_id TEXT REFERENCES roles(id),
   conversation_id TEXT,
   author TEXT NOT NULL,
   body TEXT NOT NULL,

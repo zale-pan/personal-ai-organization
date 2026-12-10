@@ -405,3 +405,96 @@ test("persists member backend, provider, model, effort, configVersion across reo
   }
 });
 
+test("migrates existing messages.role_id NOT NULL schema to nullable while preserving rows and foreign keys", () => {
+  const root = testRoot();
+  try {
+    const store = WorkspaceStore.initialize(root, "LegacyNotNullMsgRole", [
+      { id: "role-a", name: "Architect", kind: "discussion" },
+    ]);
+    const original = store.sendMessage({
+      roleId: "role-a",
+      author: "Architect",
+      body: "existing message before migration",
+      attachments: [
+        {
+          name: "spec.txt",
+          mime: "text/plain",
+          bytes: new TextEncoder().encode("hello spec"),
+        },
+      ],
+    });
+    const dbPath = join(store.dataPath, "state.sqlite");
+    store.close();
+
+    // Simulate an existing pre-migration SQLite DB where messages.role_id has NOT NULL
+    const rawDb = new DatabaseSync(dbPath);
+    try {
+      rawDb.exec("PRAGMA foreign_keys = OFF");
+      rawDb.exec(`
+        BEGIN IMMEDIATE;
+        CREATE TABLE messages_old_notnull (
+          id TEXT PRIMARY KEY,
+          role_id TEXT NOT NULL REFERENCES roles(id),
+          conversation_id TEXT,
+          author TEXT NOT NULL,
+          body TEXT NOT NULL,
+          audience TEXT NOT NULL DEFAULT '',
+          mentions TEXT NOT NULL DEFAULT '[]',
+          request_id TEXT UNIQUE,
+          agent_session_id TEXT,
+          agent_turn_id TEXT,
+          agent_item_id TEXT,
+          agent_attempt INTEGER,
+          created_at TEXT NOT NULL
+        );
+        INSERT INTO messages_old_notnull
+          (id, role_id, conversation_id, author, body, audience, mentions, request_id, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at)
+        SELECT
+          id, role_id, conversation_id, author, body, audience, mentions, request_id, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at
+        FROM messages;
+        DROP TABLE messages;
+        ALTER TABLE messages_old_notnull RENAME TO messages;
+        COMMIT;
+      `);
+      const beforeCols = rawDb.prepare("PRAGMA table_info(messages)").all() as Array<{ name?: string; notnull?: number }>;
+      const beforeRoleCol = beforeCols.find((c) => c.name === "role_id");
+      assert.equal(beforeRoleCol?.notnull, 1);
+    } finally {
+      rawDb.close();
+    }
+
+    // Reopen through WorkspaceStore.open -> should migrate idempotently
+    const reopened = WorkspaceStore.open(root);
+    try {
+      const afterCols = reopened.db.prepare("PRAGMA table_info(messages)").all() as Array<{ name?: string; notnull?: number }>;
+      const afterRoleCol = afterCols.find((c) => c.name === "role_id");
+      assert.equal(afterRoleCol?.notnull, 0);
+
+      const fkViolations = reopened.db.prepare("PRAGMA foreign_key_check").all();
+      assert.deepEqual(fkViolations, []);
+
+      const preserved = reopened.getMessage(original.id);
+      assert.equal(preserved.roleId, "role-a");
+      assert.equal(preserved.body, "existing message before migration");
+      assert.equal(preserved.attachments.length, 1);
+      assert.equal(preserved.attachments[0].name, "spec.txt");
+
+      const userMsg = reopened.sendMessage({
+        roleId: null,
+        author: "user",
+        body: "user message with null role_id after migration",
+      });
+      assert.equal(userMsg.roleId, null);
+      assert.equal(reopened.listMessages().length, 2);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    } catch {
+      /* scratch */
+    }
+  }
+});
+

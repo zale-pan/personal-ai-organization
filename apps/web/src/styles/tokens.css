@@ -74,6 +74,31 @@
   --role-disc: #b99038;
   --role-sys: #6c7a86;
 
+  /* Multi-Role 6-Color Accent Palette (Light) */
+  --role-tone-0: #4f5bd5;
+  --role-tone-0-bg: rgba(79, 91, 213, 0.11);
+  --role-tone-0-border: rgba(79, 91, 213, 0.26);
+
+  --role-tone-1: #0f766e;
+  --role-tone-1-bg: rgba(15, 118, 110, 0.10);
+  --role-tone-1-border: rgba(15, 118, 110, 0.26);
+
+  --role-tone-2: #b45309;
+  --role-tone-2-bg: rgba(180, 83, 9, 0.10);
+  --role-tone-2-border: rgba(180, 83, 9, 0.26);
+
+  --role-tone-3: #be123c;
+  --role-tone-3-bg: rgba(190, 18, 60, 0.10);
+  --role-tone-3-border: rgba(190, 18, 60, 0.25);
+
+  --role-tone-4: #7c3aed;
+  --role-tone-4-bg: rgba(124, 58, 237, 0.10);
+  --role-tone-4-border: rgba(124, 58, 237, 0.26);
+
+  --role-tone-5: #0369a1;
+  --role-tone-5-bg: rgba(3, 105, 161, 0.10);
+  --role-tone-5-border: rgba(3, 105, 161, 0.26);
+
   /* Elevation */
   --shadow-pill: 0 4px 16px rgba(15, 23, 42, 0.06);
   --shadow-float: 0 10px 32px rgba(15, 23, 42, 0.09);
@@ -154,6 +179,31 @@
   --role-rev: #52b1b4;
   --role-disc: #d6ad52;
   --role-sys: #8a98a6;
+
+  /* Multi-Role 6-Color Accent Palette (Dark) */
+  --role-tone-0: #818cf8;
+  --role-tone-0-bg: rgba(129, 140, 248, 0.16);
+  --role-tone-0-border: rgba(129, 140, 248, 0.34);
+
+  --role-tone-1: #2dd4bf;
+  --role-tone-1-bg: rgba(45, 212, 191, 0.15);
+  --role-tone-1-border: rgba(45, 212, 191, 0.32);
+
+  --role-tone-2: #fbbf24;
+  --role-tone-2-bg: rgba(251, 191, 36, 0.15);
+  --role-tone-2-border: rgba(251, 191, 36, 0.32);
+
+  --role-tone-3: #fb7185;
+  --role-tone-3-bg: rgba(251, 113, 133, 0.15);
+  --role-tone-3-border: rgba(251, 113, 133, 0.32);
+
+  --role-tone-4: #a78bfa;
+  --role-tone-4-bg: rgba(167, 139, 250, 0.16);
+  --role-tone-4-border: rgba(167, 139, 250, 0.34);
+
+  --role-tone-5: #38bdf8;
+  --role-tone-5-bg: rgba(56, 189, 248, 0.15);
+  --role-tone-5-border: rgba(56, 189, 248, 0.32);
 
   /* Elevation */
   --shadow-pill: 0 4px 16px rgba(0, 0, 0, 0.28);

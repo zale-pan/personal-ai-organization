@@ -436,11 +436,6 @@ export function ChatComposer({
       onUnboundSend?.();
       return;
     }
-    if (roles.length === 0) {
-      setError("请先在群设置中添加角色");
-      setStatus("failed");
-      return;
-    }
     submitting.current = true;
     const submitScope = { ...scopeRef.current };
     const snapshot = {
@@ -450,8 +445,7 @@ export function ChatComposer({
       version: version.current,
     };
     try {
-      const fallback = roles.find((role) => role.kind === "implementation") ?? roles[0];
-      const roleId = snapshot.selected.find((id) => roles.some((role) => role.id === id)) ?? fallback.id;
+      const roleId: string | null = null;
       const attachments = await Promise.all(
         snapshot.files.map(async (file) => {
           const bytes = new Uint8Array(await file.arrayBuffer());

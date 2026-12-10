@@ -2245,7 +2245,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           ? prevStore
           : existsSync(join(resolve(root), ".personal-agent"))
             ? WorkspaceStore.open(root)
-            : WorkspaceStore.initialize(root, name, [{ name: "Implementation", kind: "implementation" }]);
+            : WorkspaceStore.initialize(root, name, []);
         if (prevStore && prevStore !== nextStore) {
           await host.developmentLoop?.close();
           await host.orchestrator?.close();
@@ -2401,8 +2401,12 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       if (url.pathname === "/api/messages") {
         const attachments = attachmentBytes(data.attachments);
         const author = String(data.author ?? "");
+        const rawRoleId =
+          typeof data.roleId === "string" && data.roleId.trim().length > 0
+            ? data.roleId.trim()
+            : null;
         const message = postMessage(host.store, {
-          roleId: String(data.roleId ?? ""),
+          roleId: rawRoleId,
           conversationId:
             typeof data.conversationId === "string" && data.conversationId.trim().length > 0
               ? data.conversationId.trim()

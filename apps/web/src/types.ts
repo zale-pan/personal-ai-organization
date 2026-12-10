@@ -44,7 +44,8 @@ export interface Message {
   id: string;
   author: string;
   body: string;
-  roleId: string;
+  roleId: string | null;
+  createdAt?: string;
   attachments: Attachment[];
   source?: MessageSourceRef | null;
 }

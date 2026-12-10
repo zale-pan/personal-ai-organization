@@ -95,6 +95,76 @@ export function applySchema(db: DatabaseSync): void {
     }
     throw error;
   }
+  if (!nested) {
+    migrateNullableMessageRoleId(db);
+  }
+}
+
+export function migrateNullableMessageRoleId(db: DatabaseSync): void {
+  if (!tableExists(db, "messages")) return;
+  const cols = db.prepare("PRAGMA table_info(messages)").all() as Array<{ name?: string; notnull?: number }>;
+  const roleCol = cols.find((item) => item.name === "role_id");
+  if (!roleCol || roleCol.notnull !== 1) return;
+
+  const fkRow = db.prepare("PRAGMA foreign_keys").get() as { foreign_keys?: number } | undefined;
+  const fkWasOn = Boolean(fkRow?.foreign_keys);
+  if (fkWasOn) {
+    db.exec("PRAGMA foreign_keys = OFF");
+  }
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const customIndexes = db
+        .prepare(
+          "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages' AND sql IS NOT NULL",
+        )
+        .all() as Array<{ sql?: string }>;
+      db.exec(`
+        CREATE TABLE messages__nullable_role_mig (
+          id TEXT PRIMARY KEY,
+          role_id TEXT REFERENCES roles(id),
+          conversation_id TEXT,
+          author TEXT NOT NULL,
+          body TEXT NOT NULL,
+          audience TEXT NOT NULL DEFAULT '',
+          mentions TEXT NOT NULL DEFAULT '[]',
+          request_id TEXT UNIQUE,
+          agent_session_id TEXT,
+          agent_turn_id TEXT,
+          agent_item_id TEXT,
+          agent_attempt INTEGER,
+          created_at TEXT NOT NULL
+        );
+        INSERT INTO messages__nullable_role_mig (
+          id, role_id, conversation_id, author, body, audience, mentions, request_id,
+          agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at
+        )
+        SELECT
+          id, role_id, conversation_id, author, body, audience, mentions, request_id,
+          agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at
+        FROM messages;
+        DROP TABLE messages;
+        ALTER TABLE messages__nullable_role_mig RENAME TO messages;
+      `);
+      for (const idx of customIndexes) {
+        if (typeof idx.sql === "string" && idx.sql.trim().length > 0) {
+          db.exec(idx.sql);
+        }
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        /* already rolled back */
+      }
+      throw error;
+    }
+  } finally {
+    if (fkWasOn) {
+      db.exec("PRAGMA foreign_keys = ON");
+    }
+  }
 }
 
 function tableExists(db: DatabaseSync, table: string): boolean {

@@ -13,7 +13,13 @@ import {
   normalizeLegacyRoleBackendConfig,
   type RoleBackendId,
 } from "../execution/role-backends.ts";
-import { applySchema, LEGACY_SCHEMA_VERSION, openDatabase, SCHEMA_VERSION } from "../memory/database.ts";
+import {
+  applySchema,
+  LEGACY_SCHEMA_VERSION,
+  migrateNullableMessageRoleId,
+  openDatabase,
+  SCHEMA_VERSION,
+} from "../memory/database.ts";
 
 export type RoleKind = "implementation" | "review" | "discussion";
 export type RoleProviderStatus = "disconnected" | "unconfigured" | "auth_required" | "ready" | "running" | "error";
@@ -127,7 +133,7 @@ export interface ConversationHandoffInput {
 }
 
 export interface MessageInput {
-  roleId: string;
+  roleId?: string | null;
   author: string;
   body: string;
   conversationId?: string;
@@ -141,7 +147,7 @@ export interface MessageInput {
 export interface Message {
   audience?: string[];
   id: string;
-  roleId: string;
+  roleId: string | null;
   conversationId: string;
   author: string;
   body: string;
@@ -431,6 +437,7 @@ export class WorkspaceStore {
         applySchema(db);
         db.exec("PRAGMA user_version = 2");
         db.exec("COMMIT");
+        migrateNullableMessageRoleId(db);
       } catch (error) {
         try { db.exec("ROLLBACK"); } catch { /* already rolled back */ }
         db.close();
@@ -713,8 +720,12 @@ export class WorkspaceStore {
       this.getConversation(DEFAULT_CONVERSATION_ID)?.id ??
       this.listConversations()[0]?.id ??
       DEFAULT_CONVERSATION_ID;
+    const normalizedRoleId =
+      typeof input.roleId === "string" && input.roleId.trim().length > 0
+        ? input.roleId.trim()
+        : null;
     const print = fingerprint({
-      roleId: input.roleId,
+      roleId: normalizedRoleId,
       author: input.author,
       body: input.body,
       audience,
@@ -728,7 +739,13 @@ export class WorkspaceStore {
     });
     const previous = this.requestResult(input.requestId, print);
     if (previous) return previous as Message;
-    if (!this.hasRole(input.roleId)) {
+    const authorNorm = input.author.trim().toLowerCase();
+    const isNonRoleAuthor = authorNorm === "user" || authorNorm === "owner" || authorNorm === "system";
+    if (normalizedRoleId !== null) {
+      if (!this.hasRole(normalizedRoleId)) {
+        throw new Error("message role is not configured");
+      }
+    } else if (!isNonRoleAuthor) {
       throw new Error("message role is not configured");
     }
     if (explicitConversationId && !this.getConversation(explicitConversationId)) {
@@ -758,7 +775,7 @@ export class WorkspaceStore {
           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         ).run(
           messageId,
-          input.roleId,
+          normalizedRoleId,
           resolvedConversationId,
           input.author,
           input.body,
@@ -777,7 +794,7 @@ export class WorkspaceStore {
           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         ).run(
           messageId,
-          input.roleId,
+          normalizedRoleId,
           input.author,
           input.body,
           audience.join(","),
@@ -1151,11 +1168,6 @@ export class WorkspaceStore {
       allowEmpty: true,
       unique: true,
     });
-    const activeRoles = this.listRoles();
-    const targetRole = activeRoles[0] ?? this.listRoles({ includeDeleted: true })[0];
-    if (!targetRole) {
-      throw new CollaborationError("invalid_input", "workspace has no role configured for handoff message");
-    }
 
     let targetConv: ConversationRecord;
     let mode: ConversationMode;
@@ -1206,7 +1218,7 @@ export class WorkspaceStore {
 
     const handoffBody = `【来自「${fromConv.title}」的会话流转】\n\n${trimmedContent}`;
     const message = this.sendMessage({
-      roleId: targetRole.id,
+      roleId: null,
       author: "owner",
       body: handoffBody,
       conversationId: targetConv.id,
@@ -1314,7 +1326,7 @@ export class WorkspaceStore {
     const msg: Message = {
       audience: this.getMessageAudience(id) ?? [],
       id: String(row.id),
-      roleId: String(row.role_id),
+      roleId: typeof row.role_id === "string" && row.role_id.length > 0 ? row.role_id : null,
       conversationId,
       author: String(row.author),
       body: String(row.body),
