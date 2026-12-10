@@ -85,9 +85,15 @@ export function ProjectNavigation({
   }, [bound, conversations, normalizedQuery]);
 
   const filteredRecent = useMemo(() => {
+    const normalizePathKey = (raw: string) =>
+      raw.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const currentKey = bound && currentRoot ? normalizePathKey(currentRoot) : "";
+    const seen = new Set<string>();
     return recentProjects.filter((item) => {
       if (!item || typeof item.path !== "string" || !item.path.trim()) return false;
-      if (bound && currentRoot && item.path.toLowerCase() === currentRoot.toLowerCase()) return false;
+      const key = normalizePathKey(item.path);
+      if (!key || (currentKey && key === currentKey) || seen.has(key)) return false;
+      seen.add(key);
       if (!normalizedQuery) return true;
       const name = item.name?.toLowerCase() ?? "";
       return name.includes(normalizedQuery) || item.path.toLowerCase().includes(normalizedQuery);
