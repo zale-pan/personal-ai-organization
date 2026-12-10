@@ -18,24 +18,28 @@
   --text-lg: 18px;
   --text-xl: 24px;
 
-  /* 60% Neutral Frame & Secondary — Swiss Industrial Precision (Silver / Mist / Pure White) */
-  --bg-frame: #dbe1e4;
-  --bg-header: #f2f7f8;
-  --bg-canvas: #ffffff;
+  /* 60% Neutral Frame & Secondary — True 3-Layer Swiss Industrial Precision (Silver / Mist / Pure White) */
+  --bg-sidebar: #dfe5e9;
+  --bg-frame: #dfe5e9;
+  --bg-header: #f4f7f9;
+  --bg-canvas: #f4f7f9;
   --bg-surface: #ffffff;
-  --bg-surface-subtle: #f2f7f8;
-  --bg-surface-hover: #e5ecef;
-  --bg-user-bubble: #edf2f4;
-  --bg-code: #f4f7f8;
-  --bg-code-header: #eaf0f2;
+  --bg-surface-subtle: #edf2f5;
+  --bg-surface-hover: #e3ebef;
+  --bg-user-bubble: #e4ecef;
+  --bg-code: #ffffff;
+  --bg-code-header: #edf2f5;
   --bg-glass: rgba(255, 255, 255, 0.88);
   --bg-glass-strong: rgba(255, 255, 255, 0.96);
   --bg-backdrop: rgba(17, 24, 39, 0.24);
   --bg-backdrop-soft: rgba(17, 24, 39, 0.14);
   --bg-terminal: #111318;
   --ink-terminal: #e6e9f2;
+  --atelier-mark-bg: #111318;
+  --atelier-mark-fg: #f2f7f8;
 
   /* 30% Structural Ink & Borders */
+  --line-sidebar: rgba(17, 24, 39, 0.09);
   --line-hair: rgba(17, 24, 39, 0.08);
   --line-soft: rgba(17, 24, 39, 0.14);
   --line-strong: rgba(17, 24, 39, 0.22);
@@ -136,24 +140,28 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Layered Surfaces — Industrial Dark (#282C2F + #306AFE + #E9D714) */
+  /* Layered Surfaces — Industrial Dark Scheme A (#16181A / #1D2023 / #262A2E) */
+  --bg-sidebar: #16181a;
   --bg-frame: #16181a;
   --bg-canvas: #1d2023;
-  --bg-header: #23272a;
-  --bg-surface: #282c2f;
-  --bg-surface-subtle: #2f3438;
-  --bg-surface-hover: #373d42;
-  --bg-user-bubble: #2e3338;
+  --bg-header: #1d2023;
+  --bg-surface: #262a2e;
+  --bg-surface-subtle: #2c3136;
+  --bg-surface-hover: #333940;
+  --bg-user-bubble: #2c3137;
   --bg-code: #181b1e;
   --bg-code-header: #22262a;
-  --bg-glass: rgba(40, 44, 47, 0.88);
-  --bg-glass-strong: rgba(40, 44, 47, 0.96);
+  --bg-glass: rgba(38, 42, 46, 0.88);
+  --bg-glass-strong: rgba(38, 42, 46, 0.96);
   --bg-backdrop: rgba(0, 0, 0, 0.62);
   --bg-backdrop-soft: rgba(0, 0, 0, 0.46);
   --bg-terminal: #121417;
   --ink-terminal: #e5e8f0;
+  --atelier-mark-bg: #f2f7f8;
+  --atelier-mark-fg: #111318;
 
   /* Borders & Hairlines */
+  --line-sidebar: rgba(255, 255, 255, 0.08);
   --line-hair: rgba(255, 255, 255, 0.08);
   --line-soft: rgba(255, 255, 255, 0.14);
   --line-strong: rgba(255, 255, 255, 0.24);

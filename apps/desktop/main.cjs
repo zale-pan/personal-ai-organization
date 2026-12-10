@@ -493,6 +493,20 @@ function startDesktopApp() {
       return stateStore.recordRecentProject(valid);
     });
 
+    handleGuarded("desktop:set-title-bar-theme", async (theme) => {
+      if (theme !== "light" && theme !== "dark") {
+        return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid title bar theme" };
+      }
+      if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setTitleBarOverlay === "function") {
+        mainWindow.setTitleBarOverlay({
+          color: theme === "dark" ? "#1d2023" : "#f4f7f9",
+          symbolColor: theme === "dark" ? "#f1f4f8" : "#111318",
+          height: 44,
+        });
+      }
+      return { ok: true };
+    });
+
     handleGuarded("desktop:quit:request", async (payload) => {
       const intent = payload && typeof payload.intent === "string" ? payload.intent : "";
       if (intent !== "cancelAndExit" && intent !== "forceExit") {
@@ -510,7 +524,7 @@ function startDesktopApp() {
     const started = await serviceHost.start();
     if (!started.ok) {
       dialog.showErrorBox(
-        "Personal AI Organization 启动失败",
+        "Atelier 启动失败",
         `${started.message || "本地服务启动失败"}\n（错误码：${started.code || "DESKTOP_SERVICE_UNAVAILABLE"}）`,
       );
       app.quit();
@@ -519,16 +533,28 @@ function startDesktopApp() {
 
     serviceOrigin = new URL(started.localUrl).origin;
     const savedBounds = stateStore.getWindowBounds();
+    const iconPath = path.join(__dirname, "icon.png");
 
     mainWindow = new BrowserWindow({
       width: Math.max(390, savedBounds.width || 1440),
       height: Math.max(600, savedBounds.height || 900),
       minWidth: 390,
       minHeight: 600,
-      title: "Personal AI Organization",
+      title: "Atelier",
+      icon: fs.existsSync(iconPath) ? iconPath : undefined,
       show: true,
       autoHideMenuBar: true,
-      backgroundColor: "#F2F7F8",
+      backgroundColor: "#f4f7f9",
+      titleBarStyle: "hidden",
+      ...(process.platform !== "darwin"
+        ? {
+            titleBarOverlay: {
+              color: "#f4f7f9",
+              symbolColor: "#111318",
+              height: 44,
+            },
+          }
+        : {}),
       webPreferences: {
         preload: path.join(__dirname, "preload.cjs"),
         nodeIntegration: false,

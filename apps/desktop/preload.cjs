@@ -76,6 +76,8 @@ const desktopAPI = Object.freeze({
     save: (params) => ipcRenderer.invoke("desktop:credentials:save", params),
     clear: (params) => ipcRenderer.invoke("desktop:credentials:clear", params),
   }),
+
+  setTitleBarTheme: (theme) => ipcRenderer.invoke("desktop:set-title-bar-theme", theme),
 });
 
 contextBridge.exposeInMainWorld("desktopAPI", desktopAPI);

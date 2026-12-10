@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
-import { BuildIcon, FolderIcon, MenuIcon, MoonIcon, PlusIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
+import { AtelierLogo, BuildIcon, FolderIcon, MenuIcon, MoonIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
 import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.tsx";
@@ -24,6 +24,7 @@ import {
   pickNativeDirectory,
   recordDesktopRecentProject,
   saveDesktopCredential,
+  syncDesktopTitleBarTheme,
   type RecentProjectItem,
 } from "./platform.ts";
 import { connectSse } from "./sse.ts";
@@ -175,6 +176,10 @@ export function App() {
   const [tokenInput, setTokenInput] = useState(token);
   const [desktopBootstrapping, setDesktopBootstrapping] = useState(desktopMode);
   const [navOpen, setNavOpen] = useState(false);
+  const [navSearchFocusSeq, setNavSearchFocusSeq] = useState(0);
+  const [isDesktopViewport, setIsDesktopViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 900 : true,
+  );
   const [bindingBusy, setBindingBusy] = useState(false);
   const autoOpenTriedRef = useRef(false);
   const pairInFlightRef = useRef<Promise<{ ok: true; token: string } | { ok: false; error: string }> | null>(null);
@@ -371,6 +376,25 @@ export function App() {
       setError(reason instanceof Error ? reason.message : "加载失败");
     }
   };
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (desktopMode) {
+      document.documentElement.dataset.desktop = "1";
+    } else {
+      delete document.documentElement.dataset.desktop;
+    }
+    syncDesktopTitleBarTheme(theme);
+  }, [desktopMode, theme]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 900px)");
+    const update = () => setIsDesktopViewport(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
 
   useEffect(() => {
     if (desktopMode) {
@@ -2340,7 +2364,10 @@ export function App() {
   if (desktopBootstrapping) {
     return (
       <main className="login">
-        <h1>Personal AI Organization</h1>
+        <div className="login-brand">
+          <AtelierLogo size={28} />
+          <h1>Atelier</h1>
+        </div>
         <p>正在连接本地受控服务…</p>
       </main>
     );
@@ -2348,7 +2375,10 @@ export function App() {
   if (!token) {
     return (
       <main className="login">
-        <h1>Personal AI Organization 工作区</h1>
+        <div className="login-brand">
+          <AtelierLogo size={28} />
+          <h1>Atelier</h1>
+        </div>
         <p>首次使用：输入本机会话令牌。令牌只保存在浏览器本地，不写入 URL、日志或数据库。</p>
         {error && <p role="alert" className="error">{error}</p>}
         <form
@@ -2368,7 +2398,10 @@ export function App() {
   if (!state) {
     return (
       <main className="login">
-        <h1>Personal AI Organization 工作区</h1>
+        <div className="login-brand">
+          <AtelierLogo size={28} />
+          <h1>Atelier</h1>
+        </div>
         {error && <p role="alert" className="error">{error}</p>}
         <p>令牌可能无效，可直接更正后重试。</p>
         <form
@@ -2523,12 +2556,52 @@ export function App() {
   }
   const latestPlans = [...latestPlanById.values()];
   const developmentRounds = state.developmentRounds ?? state.collaboration?.developmentRounds ?? [];
-  const currentMessageIds = new Set((state.messages ?? []).map((m) => m.id));
-  const discussions = (state.collaboration?.discussions ?? []).filter(
-    (d) => !d.triggerMessageId || currentMessageIds.has(d.triggerMessageId),
-  );
+  const hasConversationMessages = (state.messages?.length ?? 0) > 0;
+  const activeMessageIds = new Set((state.messages ?? []).map((m) => m.id));
+  const messageBindings = state.graph?.messageBindings ?? {};
+  const activeTaskIds = new Set<string>();
+  const otherConversationTaskIds = new Set<string>();
+  for (const [msgId, binding] of Object.entries(messageBindings)) {
+    if (!binding?.taskId) continue;
+    if (activeMessageIds.has(msgId)) {
+      activeTaskIds.add(binding.taskId);
+    } else {
+      otherConversationTaskIds.add(binding.taskId);
+    }
+  }
+  const conversationPlans = !hasConversationMessages
+    ? []
+    : latestPlans.filter((plan) => {
+        if (plan.sourceMessageId && activeMessageIds.has(plan.sourceMessageId)) {
+          return true;
+        }
+        if (plan.taskId && activeTaskIds.has(plan.taskId)) {
+          return true;
+        }
+        if (
+          currentConversationId === "default" &&
+          !plan.sourceMessageId &&
+          (!plan.taskId || !otherConversationTaskIds.has(plan.taskId))
+        ) {
+          return true;
+        }
+        return false;
+      });
+  const conversationPlanIds = new Set(conversationPlans.map((p) => p.planId));
+  const conversationDevRounds = !hasConversationMessages
+    ? []
+    : developmentRounds.filter(
+        (dr) =>
+          conversationPlanIds.has(dr.planId) ||
+          Boolean(dr.taskId && activeTaskIds.has(dr.taskId)),
+      );
+  const discussions = !hasConversationMessages
+    ? []
+    : (state.collaboration?.discussions ?? []).filter(
+        (d) => !d.triggerMessageId || activeMessageIds.has(d.triggerMessageId),
+      );
   const pendingApprovalsCount = (state.agentApprovals ?? []).filter((a) => a.state === "pending").length;
-  const activeDevelopmentRounds = developmentRounds.filter((dr) =>
+  const activeDevelopmentRounds = conversationDevRounds.filter((dr) =>
     dr.state === "frozen" ||
     dr.state === "dispatched" ||
     dr.state === "running" ||
@@ -2537,14 +2610,14 @@ export function App() {
     dr.state === "verified" ||
     dr.state === "applying",
   );
-  const approvedPlanReady = latestPlans.find(
+  const approvedPlanReady = conversationPlans.find(
     (p) =>
       p.state === "approved" &&
-      !developmentRounds.some((dr) => dr.planId === p.planId && dr.planVersion === p.version),
+      !conversationDevRounds.some((dr) => dr.planId === p.planId && dr.planVersion === p.version),
   );
   const activeBuildRound =
     activeDevelopmentRounds[activeDevelopmentRounds.length - 1] ??
-    developmentRounds.find((dr) => dr.state === "failed" || dr.state === "apply_conflict") ??
+    conversationDevRounds.find((dr) => dr.state === "failed" || dr.state === "apply_conflict") ??
     null;
   const viewerRole = viewer === "owner" ? null : state.roles?.find((r) => r.id === viewer);
   const viewerDisplayName =
@@ -2559,11 +2632,11 @@ export function App() {
     ? resolveDevRoundDisplayStatus(activeBuildRound, state.queue)
     : null;
   const activeBuildRoundHasChildRetry = Boolean(
-    activeBuildRound && developmentRounds.some((dr) => dr.parentRoundId === activeBuildRound.id),
+    activeBuildRound && conversationDevRounds.some((dr) => dr.parentRoundId === activeBuildRound.id),
   );
   const activeDiscussion = discussions.find((d) => d.state === "running");
-  const reviewingPlan = latestPlans.find((p) => p.state === "review_pending");
-  const runningDevRound = developmentRounds.find(
+  const reviewingPlan = conversationPlans.find((p) => p.state === "review_pending");
+  const runningDevRound = conversationDevRounds.find(
     (dr) => resolveDevRoundDisplayStatus(dr, state.queue).isActivelyRunning,
   );
   const runningDevRoundStatus = runningDevRound
@@ -2752,11 +2825,17 @@ export function App() {
 
   shortcutHandlersRef.current = {
     hasDialogModal: Boolean(draftMessage || handoffDraft || shortcutHelpOpen),
-    navOpen,
+    navOpen: !isDesktopViewport && navOpen,
     settingsOpen: settings,
     canEditWorkspace: Boolean(isBound && !isRestoredReadOnly),
     canCreateConversation: Boolean(isBound && !isRestoredReadOnly && !isHostBusy),
-    toggleNav: () => setNavOpen((prev) => !prev),
+    toggleNav: () => {
+      if (isDesktopViewport) {
+        setNavSearchFocusSeq((prev) => prev + 1);
+      } else {
+        setNavOpen((prev) => !prev);
+      }
+    },
     toggleSettings: () => {
       if (settings) {
         closeSettings();
@@ -2781,6 +2860,8 @@ export function App() {
     <main className={`workbench ${settings ? "settings-open" : ""}`}>
       <ProjectNavigation
         open={navOpen}
+        pinned={isDesktopViewport}
+        searchFocusSeq={navSearchFocusSeq}
         bound={isBound}
         currentName={isBound ? (state.workspace?.name ?? "当前工作区") : "未打开项目"}
         currentRoot={isBound ? (state.workspaceBinding?.root ?? state.workspace?.dataPath ?? "") : ""}
@@ -2811,7 +2892,7 @@ export function App() {
           <div className="workbench-header-left">
             <button
               type="button"
-              className="project-nav-trigger"
+              className="project-nav-trigger mobile-nav-trigger"
               aria-label="项目导航"
               title={`项目导航 (${formatShortcut("K")})`}
               onClick={() => setNavOpen((prev) => !prev)}
@@ -2820,7 +2901,7 @@ export function App() {
               <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
               {isBound ? (
                 <>
-                  <h1 className="nav-crumb-workspace">{state.workspace?.name}</h1>
+                  <span className="nav-crumb-workspace">{state.workspace?.name}</span>
                   {currentConversation?.title && (
                     <>
                       <span className="nav-crumb-sep hide-xs" aria-hidden="true">/</span>
@@ -2835,18 +2916,24 @@ export function App() {
               )}
               <kbd className="nav-kbd hide-xs" aria-hidden="true">{formatShortcut("K")}</kbd>
             </button>
-            {isBound && !isRestoredReadOnly && (
-              <button
-                type="button"
-                className="header-action-btn icon-only"
-                aria-label="新建对话"
-                title={`新建对话 (${formatShortcut("N")})`}
-                disabled={isHostBusy}
-                onClick={() => void createConversationAction().catch(() => undefined)}
-              >
-                <PlusIcon size={15} />
-              </button>
-            )}
+            <div className="desktop-header-crumb">
+              <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
+              {isBound ? (
+                <>
+                  <h1 className="nav-crumb-workspace">{state.workspace?.name}</h1>
+                  {currentConversation?.title && (
+                    <>
+                      <span className="nav-crumb-sep" aria-hidden="true">/</span>
+                      <span className="nav-crumb-conv" title={currentConversation.title}>
+                        {currentConversation.title}
+                      </span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <h1 className="nav-crumb-workspace">Atelier</h1>
+              )}
+            </div>
             {!sseConnected && (
               <span className="header-offline-pill" role="status">
                 离线重连中
@@ -2939,7 +3026,10 @@ export function App() {
             <div className="stream-inner">
               <div className="empty center-blank unbound-canvas">
                 <div className="unbound-head">
-                  <h2 className="unbound-title">Personal AI Organization</h2>
+                  <div className="unbound-brand">
+                    <AtelierLogo size={32} />
+                    <h2 className="unbound-title">Atelier</h2>
+                  </div>
                   <p className="unbound-tagline">打开本地项目目录，与你的 AI 工程团队协作规划方案并推进实施</p>
                 </div>
                 <button
@@ -3021,8 +3111,8 @@ export function App() {
                 (item) => item.conversationId === (currentConversationId ?? "default"),
               )}
               discussions={discussions}
-              plans={latestPlans}
-              developmentRounds={developmentRounds}
+              plans={conversationPlans}
+              developmentRounds={conversationDevRounds}
               directBuilds={directBuilds}
               queueJobs={state.queue}
               roles={state.roles ?? []}
@@ -3084,7 +3174,7 @@ export function App() {
           workspaceRoot={isBound ? (state.workspaceBinding?.root ?? "") : ""}
           projectId={isBound ? (state.workspace?.projectId ?? "") : ""}
           conversationId={isBound ? currentConversationId : null}
-          overlayOpen={navOpen || settings || shortcutHelpOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
+          overlayOpen={(!isDesktopViewport && navOpen) || settings || shortcutHelpOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
           viewer={isBound ? viewer : "owner"}
           roles={isBound ? (state.roles ?? []) : []}
           readOnly={isRestoredReadOnly}
@@ -3113,7 +3203,7 @@ export function App() {
         <GroupSettings
           token={token}
           initialTab={settingsTab}
-          hasModalAbove={navOpen || shortcutHelpOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
+          hasModalAbove={(!isDesktopViewport && navOpen) || shortcutHelpOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
           showTechnicalDetails={showTechnicalDetails}
           onShowTechnicalDetails={setShowTechnicalDetails}
           themePreference={themePreference}
