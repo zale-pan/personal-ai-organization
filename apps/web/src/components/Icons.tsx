@@ -146,6 +146,28 @@ export function FolderIcon({ size = 16, ...props }: IconProps) {
   );
 }
 
+export function SearchIcon({ size = 14, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <circle cx="11" cy="11" r="7" />
+      <line x1="20" y1="20" x2="16.2" y2="16.2" />
+    </svg>
+  );
+}
+
+export function KeyboardIcon({ size = 13, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <rect x="2" y="5" width="20" height="14" rx="2.5" />
+      <line x1="6" y1="10" x2="6.01" y2="10" />
+      <line x1="10" y1="10" x2="10.01" y2="10" />
+      <line x1="14" y1="10" x2="14.01" y2="10" />
+      <line x1="18" y1="10" x2="18.01" y2="10" />
+      <line x1="8" y1="14" x2="16" y2="14" />
+    </svg>
+  );
+}
+
 export function PlanIcon({ size = 16, ...props }: IconProps) {
   return (
     <svg {...baseProps(size, props)}>

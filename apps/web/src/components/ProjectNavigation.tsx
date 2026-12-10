@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { AtelierLogo, CloseIcon, PlusIcon } from "./Icons.tsx";
+import { AtelierLogo, CloseIcon, FolderIcon, KeyboardIcon, PlusIcon, SearchIcon } from "./Icons.tsx";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { formatShortcut, isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
 import type { ConversationItem } from "../types.ts";
@@ -63,6 +63,7 @@ export function ProjectNavigation({
   const [kbdIndex, setKbdIndex] = useState(-1);
   const [manualPath, setManualPath] = useState("");
   const [manualName, setManualName] = useState("");
+  const [manualOpen, setManualOpen] = useState(false);
   const [navError, setNavError] = useState("");
   const [switching, setSwitching] = useState(false);
   const [convBusy, setConvBusy] = useState(false);
@@ -121,6 +122,7 @@ export function ProjectNavigation({
       setEditingConvId(null);
       setEditingTitle("");
       setConfirmDeleteConvId(null);
+      setManualOpen(false);
       return;
     }
     searchInputRef.current?.focus();
@@ -136,12 +138,16 @@ export function ProjectNavigation({
           setConfirmDeleteConvId(null);
           return;
         }
+        if (manualOpen) {
+          setManualOpen(false);
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pinned, open, onClose, editingConvId, confirmDeleteConvId]);
+  }, [pinned, open, onClose, editingConvId, confirmDeleteConvId, manualOpen]);
 
   if (!pinned && !open) return null;
 
@@ -233,6 +239,7 @@ export function ProjectNavigation({
       await onSwitchProject(trimmed, name?.trim() || undefined);
       setManualPath("");
       setManualName("");
+      setManualOpen(false);
       closeIfOverlay();
     } catch (reason) {
       setNavError(reason instanceof Error ? reason.message : "切换项目失败");
@@ -285,31 +292,48 @@ export function ProjectNavigation({
 
   const navBody = (
     <div className={pinned ? "sidebar-scroll" : "nav-drawer-body"}>
-      <div className="nav-section">
+      <div className="nav-section nav-top-section">
         <div className="nav-search-wrap">
+          <SearchIcon size={14} className="nav-search-icon" />
           <input
             ref={searchInputRef}
             type="search"
             className="nav-search-input"
-            aria-label="搜索对话或最近项目"
-            placeholder="搜索对话或最近项目…"
+            aria-label="搜索对话或项目"
+            placeholder="搜索对话或项目…"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={handleSearchKeyDown}
           />
+          {!searchQuery && (
+            <kbd className="nav-search-kbd" aria-hidden="true">{formatShortcut("K")}</kbd>
+          )}
         </div>
         {bound ? (
-          <div className="nav-item active nav-current-project">
-            <span>
-              {currentName} {currentMode === "restored-read-only" ? "（恢复只读）" : ""}
+          <div className="sidebar-workspace-row">
+            <span className="sidebar-workspace-icon" aria-hidden="true">
+              <FolderIcon size={14} />
             </span>
-            {currentRoot && (
-              <details className="sub-fold"><summary>项目位置</summary><span className="nav-item-sub mono">{currentRoot}</span></details>
-            )}
+            <div className="sidebar-workspace-meta">
+              <span className="sidebar-workspace-name" title={currentName}>
+                {currentName}
+                {currentMode === "restored-read-only" ? "（恢复只读）" : ""}
+              </span>
+              {currentRoot && (
+                <span className="sidebar-workspace-path" title={currentRoot}>
+                  {currentRoot}
+                </span>
+              )}
+            </div>
           </div>
         ) : (
-          <div className="nav-item">
-            <span className="meta">尚未打开本地项目</span>
+          <div className="sidebar-workspace-row unbound">
+            <span className="sidebar-workspace-icon" aria-hidden="true">
+              <FolderIcon size={14} />
+            </span>
+            <div className="sidebar-workspace-meta">
+              <span className="sidebar-workspace-name muted">尚未打开本地项目</span>
+            </div>
           </div>
         )}
         {corruptWarning && (
@@ -330,7 +354,7 @@ export function ProjectNavigation({
             <span>对话</span>
             <button
               type="button"
-              className="btn btn-primary btn-xs"
+              className="nav-section-action"
               title={`新建对话 (${formatShortcut("N")})`}
               disabled={readOnly || busy || convBusy || !onCreateConversation}
               onClick={() => void handleCreateConversation()}
@@ -403,15 +427,19 @@ export function ProjectNavigation({
                           closeIfOverlay();
                         }}
                       >
-                        <span className={`conv-mode-pill ${conv.mode === "build" ? "build" : "plan"}`}>
-                          {conv.mode === "build" ? "Build" : "Plan"}
-                        </span>
+                        <span
+                          className={`conv-mode-dot ${conv.mode === "build" ? "build" : "plan"}`}
+                          title={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
+                          aria-label={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
+                        />
                         <span className="nav-conv-title" title={conv.title}>
                           {conv.title}
                         </span>
-                        <span className="nav-conv-count" aria-label={`${conv.messageCount} 条消息`}>
-                          {conv.messageCount}
-                        </span>
+                        {conv.messageCount > 0 && (
+                          <span className="nav-conv-count" aria-label={`${conv.messageCount} 条消息`}>
+                            {conv.messageCount}
+                          </span>
+                        )}
                       </button>
                       {!readOnly && (
                         <div className={`nav-conv-actions ${isConfirmingDelete ? "confirming" : ""}`}>
@@ -471,7 +499,7 @@ export function ProjectNavigation({
           {desktop && (
             <button
               type="button"
-              className="btn btn-soft btn-xs"
+              className="nav-section-action"
               disabled={switching || busy}
               onClick={() => void handleNativePick()}
             >
@@ -485,62 +513,113 @@ export function ProjectNavigation({
           <div className="nav-recent-list" aria-label="最近项目列表">
             {filteredRecent.map((item, idx) => {
               const isKbdActive = filteredConversations.length + idx === kbdIndex;
+              const displayName = item.name?.trim() || item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path;
               return (
                 <button
                   key={item.path}
                   type="button"
-                  className={`nav-item ${isKbdActive ? "kbd-active" : ""}`}
+                  className={`nav-recent-item ${isKbdActive ? "kbd-active" : ""}`}
                   disabled={switching}
                   onClick={() => void handleOpenPath(item.path, item.name)}
                 >
-                  <span>{item.name?.trim() || item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path}</span>
-                  <span className="nav-item-sub mono" title={item.path}>{item.path}</span>
+                  <FolderIcon size={14} className="nav-recent-icon" />
+                  <span className="nav-recent-text">
+                    <span className="nav-recent-name">{displayName}</span>
+                    <span className="nav-recent-path" title={item.path}>{item.path}</span>
+                  </span>
                 </button>
               );
             })}
           </div>
         )}
-        <details className="sub-fold" open={!desktop}><summary>通过路径打开</summary><div className="nav-manual-open">
+      </div>
+    </div>
+  );
+
+  const navFooter = (
+    <div className="sidebar-footer-wrap">
+      {manualOpen && (
+        <div className="sidebar-path-drawer" role="region" aria-label="通过路径打开项目">
           <input
             type="text"
-            className="ctrl"
+            className="ctrl sidebar-path-input"
             aria-label="switch-project-path"
-            placeholder="输入项目目录绝对路径"
+            placeholder="输入项目目录绝对路径，按 Enter 打开"
+            autoFocus
             disabled={switching}
             value={manualPath}
             onChange={(e) => setManualPath(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && manualPath.trim()) {
+                e.preventDefault();
+                void handleOpenPath(manualPath, manualName);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setManualOpen(false);
+              }
+            }}
           />
           <input
             type="text"
-            className="ctrl"
+            className="ctrl sidebar-path-input"
             aria-label="switch-project-name"
             placeholder="项目名称（可选）"
             disabled={switching}
             value={manualName}
             onChange={(e) => setManualName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && manualPath.trim()) {
+                e.preventDefault();
+                void handleOpenPath(manualPath, manualName);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setManualOpen(false);
+              }
+            }}
           />
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={switching || !manualPath.trim()}
-            onClick={() => void handleOpenPath(manualPath, manualName)}
-          >
-            {switching ? "切换中…" : "打开或初始化目录"}
-          </button>
-        </div></details>
-      </div>
-
-      {onOpenShortcutHelp && (
-        <div className="nav-footer">
-          <button
-            type="button"
-            className="nav-shortcut-btn"
-            onClick={onOpenShortcutHelp}
-          >
-            <span>快捷键 (?)</span>
-          </button>
+          <div className="sidebar-path-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={switching || !manualPath.trim()}
+              onClick={() => void handleOpenPath(manualPath, manualName)}
+            >
+              {switching ? "切换中…" : "打开目录"}
+            </button>
+            <button
+              type="button"
+              className="nav-section-action"
+              disabled={switching}
+              onClick={() => setManualOpen(false)}
+            >
+              取消
+            </button>
+          </div>
         </div>
       )}
+      <div className="sidebar-footer">
+        <button
+          type="button"
+          className={`sidebar-footer-btn ${manualOpen ? "active" : ""}`}
+          aria-expanded={manualOpen}
+          onClick={() => setManualOpen((prev) => !prev)}
+        >
+          <FolderIcon size={13} />
+          <span>输入路径</span>
+        </button>
+        {onOpenShortcutHelp && (
+          <button
+            type="button"
+            className="sidebar-footer-btn"
+            onClick={onOpenShortcutHelp}
+          >
+            <KeyboardIcon size={13} />
+            <span>快捷键 (?)</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 
@@ -552,9 +631,9 @@ export function ProjectNavigation({
             <AtelierLogo size={20} />
             <span className="sidebar-brand-name">Atelier</span>
           </div>
-          <kbd className="nav-kbd" aria-hidden="true">{formatShortcut("K")}</kbd>
         </div>
         {navBody}
+        {navFooter}
       </aside>
     );
   }
@@ -573,6 +652,7 @@ export function ProjectNavigation({
           </button>
         </div>
         {navBody}
+        {navFooter}
       </aside>
     </>
   );
