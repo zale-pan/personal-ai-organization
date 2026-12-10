@@ -467,7 +467,10 @@ export interface SupervisorSnapshotView {
     aiTriage: {
       enabled: boolean;
       backend: SupervisorAiBackend;
-      model?: string | null;
+      apiKeyConfigured: boolean;
+      maskedApiKey: string | null;
+      baseUrl: string | null;
+      model: string | null;
       maxDailyCalls: number;
     };
     cooldownSeconds: number;
@@ -495,6 +498,8 @@ export interface SupervisorConfigPatch {
   aiTriage?: {
     enabled?: boolean;
     backend?: SupervisorAiBackend;
+    apiKey?: string | null;
+    baseUrl?: string | null;
     model?: string | null;
     maxDailyCalls?: number;
   };
