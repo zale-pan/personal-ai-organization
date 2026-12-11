@@ -349,30 +349,32 @@ export function CredentialsProbePanel({
                           : "粘贴 API Key (sk-...)"
                       }
                     />
-                    {onSaveCredential && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-xs"
-                        aria-label={`save-credential-${apiId}`}
-                        disabled={
-                          credentialsBusy ||
-                          (!keyValue.trim() && baseUrlValue.trim() === (cred.baseUrl ?? ""))
-                        }
-                        onClick={() => {
-                          const trimmedKey = keyValue.trim();
-                          const trimmedUrl = baseUrlValue.trim();
-                          void onSaveCredential({
-                            backend: apiId,
-                            ...(trimmedKey ? { apiKey: trimmedKey } : {}),
-                            baseUrl: trimmedUrl || null,
-                          }).then((ok) => {
-                            if (ok) setKeyValue("");
-                          });
-                        }}
-                      >
-                        保存
-                      </button>
-                    )}
+                    {onSaveCredential && (() => {
+                      const isDirty = Boolean(
+                        keyValue.trim() || baseUrlValue.trim() !== (cred.baseUrl ?? ""),
+                      );
+                      return (
+                        <button
+                          type="button"
+                          className={`btn ${isDirty ? "btn-primary" : "btn-soft"} btn-xs`}
+                          aria-label={`save-credential-${apiId}`}
+                          disabled={credentialsBusy || !isDirty}
+                          onClick={() => {
+                            const trimmedKey = keyValue.trim();
+                            const trimmedUrl = baseUrlValue.trim();
+                            void onSaveCredential({
+                              backend: apiId,
+                              ...(trimmedKey ? { apiKey: trimmedKey } : {}),
+                              baseUrl: trimmedUrl || null,
+                            }).then((ok) => {
+                              if (ok) setKeyValue("");
+                            });
+                          }}
+                        >
+                          保存
+                        </button>
+                      );
+                    })()}
                     {onProbeBackends && (
                       <button
                         type="button"

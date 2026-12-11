@@ -456,7 +456,12 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
           </button>
         </div>
 
-        <div className={`supervisor-controls ${!enabled ? "is-dimmed" : ""}`}>
+        {!enabled ? (
+          <p className="supervisor-collapsed-summary">
+            开启后将在待审批、运行失败或待合并时自动推送通知
+          </p>
+        ) : (
+        <div className="supervisor-controls">
           <div className="supervisor-trigger-row" role="group" aria-label="触发事件">
             <button
               type="button"
@@ -636,6 +641,7 @@ export function RemoteSupervisorPanel({ token }: RemoteSupervisorPanelProps) {
             </button>
           </div>
         </div>
+        )}
 
         {supFeedback && (
           <div

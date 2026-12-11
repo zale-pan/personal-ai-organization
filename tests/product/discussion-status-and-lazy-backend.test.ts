@@ -31,11 +31,11 @@ test("formatDiscussionError produces human-readable Chinese messages and strips 
   );
   assert.equal(
     formatDiscussionError("codex backend is not configured"),
-    "Codex 尚未就绪，请在「设置 → 模型与接入」中点击探测",
+    "Codex 尚未就绪，请在「设置 → 成员与模型」中点击探测",
   );
   assert.equal(
     formatDiscussionError("agy backend is not configured"),
-    "Antigravity (AGY) 尚未就绪，请在「设置 → 模型与接入」中探测",
+    "Antigravity (AGY) 尚未就绪，请在「设置 → 成员与模型」中点击探测",
   );
   const stripped = formatDiscussionError("step 123e4567-e89b-12d3-a456-426614174000 failed unexpectedly");
   assert.equal(stripped.includes("123e4567-e89b-12d3-a456-426614174000"), false);

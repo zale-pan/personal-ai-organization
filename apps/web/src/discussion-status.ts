@@ -35,13 +35,13 @@ export function formatDiscussionError(raw: string | null | undefined): string {
     return "当前有其他任务正在执行，请稍候片刻后重试";
   }
   if (/codex(?:-app-server)?\s+(?:backend|executable)\s+is\s+not\s+configured/i.test(text)) {
-    return "Codex 尚未就绪，请在「设置 → 模型与接入」中点击探测";
+    return "Codex 尚未就绪，请在「设置 → 成员与模型」中点击探测";
   }
   if (/agy\s+(?:backend|executable)\s+is\s+not\s+configured/i.test(text) || /agy\s+is\s+unavailable/i.test(text)) {
-    return "Antigravity (AGY) 尚未就绪，请在「设置 → 模型与接入」中探测";
+    return "Antigravity (AGY) 尚未就绪，请在「设置 → 成员与模型」中点击探测";
   }
   if (/deepseek-harness\s+is\s+unavailable/i.test(text) || /dsh\s+backend\s+is\s+not\s+configured/i.test(text)) {
-    return "DeepSeek Harness 尚未就绪，请在「设置 → 模型与接入」中检查配置";
+    return "DeepSeek Harness 尚未就绪，请在「设置 → 成员与模型」中检查配置";
   }
   if (/timed?\s*out|timeout/i.test(text)) {
     return "响应超时，请稍后重试";
@@ -55,4 +55,11 @@ export function formatDiscussionError(raw: string | null | undefined): string {
     .trim();
 
   return cleaned || "执行未完成，请稍后重试";
+}
+
+export function isBackendConfigError(raw: string | null | undefined): boolean {
+  if (!raw || !raw.trim()) return false;
+  return /(?:not\s+configured|unavailable|auth_required|auth_error|invalid.?api.?key|api\s*key|backend_unavailable|尚未就绪|未配置|设置\s*→\s*成员与模型|需登录|请先完成本地登录|配置失效)/i.test(
+    raw,
+  );
 }

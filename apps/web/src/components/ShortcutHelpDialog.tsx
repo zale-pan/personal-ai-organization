@@ -8,6 +8,7 @@ export function ShortcutHelpDialog({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     dialogRef.current?.showModal();
+    dialogRef.current?.focus();
     return () => {
       previous?.focus();
     };
@@ -26,6 +27,7 @@ export function ShortcutHelpDialog({ onClose }: { onClose: () => void }) {
   return (
     <dialog
       ref={dialogRef}
+      tabIndex={-1}
       className="plan-draft-dialog shortcut-help-dialog"
       aria-labelledby="shortcut-help-title"
       onCancel={(event) => {

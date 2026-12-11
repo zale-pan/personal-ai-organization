@@ -25,6 +25,8 @@ export interface Role {
   model?: string | null;
   effort?: string | null;
   configVersion?: number;
+  configValid?: boolean;
+  configReason?: string | null;
   providerStatus: string;
 }
 

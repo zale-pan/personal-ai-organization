@@ -19,7 +19,7 @@ import {
   type DevelopmentRoundSummary,
 } from "./DevelopmentRound.tsx";
 import { providerStatusLabel, type DiscussionSummary } from "./GroupSettings.tsx";
-import { discussionStateLabel, formatDiscussionError } from "../discussion-status.ts";
+import { discussionStateLabel, formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
 import { avatarInitial, roleToneIndex } from "../role-tone.ts";
 
 const SCENARIO_STARTERS = [
@@ -57,6 +57,8 @@ export interface TimelineRole {
   backend?: string;
   model?: string | null;
   effort?: string | null;
+  configValid?: boolean;
+  configReason?: string | null;
   providerStatus: string;
 }
 
@@ -417,21 +419,38 @@ export function ChatTimeline({
                 {roles.length > 0 ? (
                   roles.map((role) => {
                     const toneIndex = roleToneIndex(role.id || role.name);
+                    const isReady =
+                      role.configValid !== false &&
+                      (role.providerStatus === "ready" || role.providerStatus === "running");
+                    const statusLabel =
+                      role.configValid === false ? "配置失效" : providerStatusLabel(role.providerStatus);
                     return (
                       <button
                         key={role.id}
                         type="button"
-                        className={`onboarding-member-pill role-tone-${toneIndex}`}
-                        data-role-tone={toneIndex}
-                        disabled={readOnly}
-                        title={`点击 @ 提及 ${role.name}`}
-                        onClick={() => onMentionRole?.(role)}
+                        className={
+                          isReady
+                            ? `onboarding-member-pill role-tone-${toneIndex} is-ready`
+                            : "onboarding-member-pill is-unready"
+                        }
+                        data-role-tone={isReady ? toneIndex : undefined}
+                        disabled={isReady && readOnly}
+                        title={
+                          isReady
+                            ? `点击 @ 提及 ${role.name}`
+                            : "配置未就绪，点击前往配置"
+                        }
+                        onClick={(e) => {
+                          if (isReady) {
+                            onMentionRole?.(role);
+                          } else {
+                            onOpenMembersSettings?.(e.currentTarget);
+                          }
+                        }}
                       >
                         <span className="onboarding-member-dot" aria-hidden="true" />
                         <span className="onboarding-member-name">@{role.name}</span>
-                        <span className="onboarding-member-status">
-                          {providerStatusLabel(role.providerStatus)}
-                        </span>
+                        <span className="onboarding-member-status">{statusLabel}</span>
                       </button>
                     );
                   })
@@ -967,6 +986,15 @@ export function ChatTimeline({
                   <span className="disc-inline-msg">{friendlyDetail}</span>
                 </div>
                 <div className="disc-inline-actions">
+                  {onOpenMembersSettings && isBackendConfigError(rawDetail || friendlyDetail) && (
+                    <button
+                      type="button"
+                      className="disc-inline-btn primary"
+                      onClick={(e) => onOpenMembersSettings(e.currentTarget)}
+                    >
+                      去配置
+                    </button>
+                  )}
                   {canResume && (
                     <button
                       type="button"
@@ -1032,6 +1060,7 @@ export function ChatTimeline({
                 onApply={onApplyDirectBuild}
                 onDiscard={onDiscardDirectBuild}
                 onFetchCandidateDiff={onFetchCandidateDiff}
+                onOpenMembersSettings={onOpenMembersSettings}
               />
             );
           }
