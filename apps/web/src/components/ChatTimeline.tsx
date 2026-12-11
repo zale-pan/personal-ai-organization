@@ -393,6 +393,7 @@ export function ChatTimeline({
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
+    if (proofingExpanded) setProofingExpanded(false);
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
     setAtBottom(nearBottom);
     if (nearBottom) setHasUnseenUpdates(false);
@@ -604,7 +605,7 @@ export function ChatTimeline({
 
   const compactToggleLabel = hasActiveWork
     ? (activityLabel || sheetTimeline.signalText)
-    : `${sheetTimeline.gutter} · ${sheetTimeline.signalText.replace(/^✓\s*/, "")}`;
+    : `${sheetTimeline.gutter} · ${mastheadStamp.label}`;
 
   return (
     <div className={`proofing-stage-col ${hasBanner ? "has-banner" : ""}`}>
@@ -625,10 +626,9 @@ export function ChatTimeline({
               </p>
             </div>
             <div className="masthead-right-col">
-              <span className={mastheadStamp.cls}>{mastheadStamp.label}</span>
               <button
                 type="button"
-                className={`proofing-toggle-chip${hasActiveWork ? " is-active-work" : ""}${proofingExpanded ? " is-expanded" : ""}`}
+                className={`proofing-toggle-chip ${mastheadStamp.cls}${hasActiveWork ? " is-active-work" : ""}${proofingExpanded ? " is-expanded" : ""}`}
                 aria-expanded={proofingExpanded}
                 aria-label={proofingExpanded ? "收起当前校次进度" : "展开当前校次进度"}
                 onClick={() => setProofingExpanded((prev) => !prev)}
@@ -918,22 +918,22 @@ export function ChatTimeline({
                   {folioText}
                 </div>
                 <article
-                  className={`message msg-annotation-wrap msg-pending ${pm.status === "failed" ? "msg-pending-failed" : "msg-pending-sending"}`}
+                  className={`message right msg-user-right msg-pending ${pm.status === "failed" ? "msg-pending-failed" : "msg-pending-sending"}`}
                   data-testid="pending-message"
                 >
-                  <div className="msg-annotation">
-                    <div className="msg-annotation-meta">
-                      <span className="msg-annotation-label">批注 · 我</span>
+                  <div className="msg-user-block">
+                    <div className="msg-user-meta">
+                      {pm.status === "sending" && (
+                        <span className="msg-pending-status" role="status">发送中…</span>
+                      )}
                       {timeLabel && (
                         <time className="msg-time" dateTime={pm.createdAt}>
                           {timeLabel}
                         </time>
                       )}
-                      {pm.status === "sending" && (
-                        <span className="msg-pending-status" role="status">发送中…</span>
-                      )}
+                      <span className="msg-user-mark">我</span>
                     </div>
-                    <div className="msg-annotation-body">
+                    <div className="msg-user-body">
                       <MessageBody body={pm.body} />
                     </div>
                     {pm.attachments && pm.attachments.length > 0 && (
@@ -992,10 +992,9 @@ export function ChatTimeline({
                   <div className="folio-num proof-folio" aria-hidden="true">
                     {folioText}
                   </div>
-                  <article className="message msg-annotation-wrap">
-                    <div className="msg-annotation">
-                      <div className="msg-annotation-meta">
-                        <span className="msg-annotation-label">批注 · 我</span>
+                  <article className="message right msg-user-right">
+                    <div className="msg-user-block">
+                      <div className="msg-user-meta">
                         {handoff && (
                           <span className="msg-handoff-tag">
                             <span className="msg-handoff-dot" aria-hidden="true" />
@@ -1013,12 +1012,13 @@ export function ChatTimeline({
                             {timeLabel}
                           </time>
                         )}
+                        <span className="msg-user-mark">我</span>
                       </div>
-                      <div className="msg-annotation-body">
+                      <div className="msg-user-body">
                         <MessageBody body={displayBody} />
                       </div>
                       {message.attachments.length > 0 && (
-                        <div className="attach-row">
+                        <div className="attach-row right">
                           {message.attachments.map((attachment) => (
                             <button
                               key={attachment.sha256}
@@ -1032,7 +1032,7 @@ export function ChatTimeline({
                           ))}
                         </div>
                       )}
-                      <div className={`msg-action-bar left${copiedId === message.id || Boolean(binding) ? " is-visible" : ""}`}>
+                      <div className={`msg-action-bar right${copiedId === message.id || Boolean(binding) ? " is-visible" : ""}`}>
                         <button
                           type="button"
                           className="msg-action-btn"
