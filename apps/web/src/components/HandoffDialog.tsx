@@ -98,6 +98,11 @@ export function HandoffDialog({
         event.preventDefault();
         if (!busy) onClose();
       }}
+      onClick={(event) => {
+        if (event.target === dialogRef.current && !busy) {
+          onClose();
+        }
+      }}
     >
       <form
         className="plan-dialog-form"
@@ -127,8 +132,8 @@ export function HandoffDialog({
           <fieldset className="plan-dialog-fieldset" disabled={busy}>
             <section className="plan-dialog-section">
               <h3 className="plan-section-title">流转目标</h3>
-              <div className="handoff-radio-group" role="radiogroup" aria-label="流转目标方式">
-                <label className={`handoff-radio-pill ${targetKind === "new" ? "active" : ""}`}>
+              <div className="mode-segmented handoff-segmented" role="radiogroup" aria-label="流转目标方式">
+                <label className={`mode-seg-btn handoff-seg-radio ${targetKind === "new" ? "active" : ""}`}>
                   <input
                     type="radio"
                     name="handoff-target-kind"
@@ -139,7 +144,7 @@ export function HandoffDialog({
                   <span>新建对话</span>
                 </label>
                 <label
-                  className={`handoff-radio-pill ${targetKind === "existing" ? "active" : ""} ${!hasOtherConversations ? "disabled" : ""}`}
+                  className={`mode-seg-btn handoff-seg-radio ${targetKind === "existing" ? "active" : ""} ${!hasOtherConversations ? "disabled" : ""}`}
                 >
                   <input
                     type="radio"
@@ -167,12 +172,12 @@ export function HandoffDialog({
                   </label>
                   <div className="plan-field-label">
                     <span>目标模式</span>
-                    <div className="handoff-mode-pills" role="radiogroup" aria-label="目标对话模式">
+                    <div className="mode-segmented handoff-segmented" role="radiogroup" aria-label="目标对话模式">
                       <button
                         type="button"
                         role="radio"
                         aria-checked={targetMode === "plan"}
-                        className={`handoff-mode-pill ${targetMode === "plan" ? "active" : ""}`}
+                        className={`mode-seg-btn ${targetMode === "plan" ? "active" : ""}`}
                         onClick={() => setTargetMode("plan")}
                       >
                         Plan
@@ -181,7 +186,7 @@ export function HandoffDialog({
                         type="button"
                         role="radio"
                         aria-checked={targetMode === "build"}
-                        className={`handoff-mode-pill ${targetMode === "build" ? "active" : ""}`}
+                        className={`mode-seg-btn mode-build ${targetMode === "build" ? "active" : ""}`}
                         onClick={() => setTargetMode("build")}
                       >
                         Build
@@ -208,12 +213,12 @@ export function HandoffDialog({
                   </label>
                   <div className="plan-field-label">
                     <span>目标模式</span>
-                    <div className="handoff-mode-pills" role="radiogroup" aria-label="已有对话目标模式">
+                    <div className="mode-segmented handoff-segmented" role="radiogroup" aria-label="已有对话目标模式">
                       <button
                         type="button"
                         role="radio"
                         aria-checked={existingModeChoice === "keep"}
-                        className={`handoff-mode-pill ${existingModeChoice === "keep" ? "active" : ""}`}
+                        className={`mode-seg-btn ${existingModeChoice === "keep" ? "active" : ""}`}
                         onClick={() => setExistingModeChoice("keep")}
                       >
                         保持目标原模式
@@ -222,7 +227,7 @@ export function HandoffDialog({
                         type="button"
                         role="radio"
                         aria-checked={existingModeChoice === "plan"}
-                        className={`handoff-mode-pill ${existingModeChoice === "plan" ? "active" : ""}`}
+                        className={`mode-seg-btn ${existingModeChoice === "plan" ? "active" : ""}`}
                         onClick={() => setExistingModeChoice("plan")}
                       >
                         切换为 Plan
@@ -231,7 +236,7 @@ export function HandoffDialog({
                         type="button"
                         role="radio"
                         aria-checked={existingModeChoice === "build"}
-                        className={`handoff-mode-pill ${existingModeChoice === "build" ? "active" : ""}`}
+                        className={`mode-seg-btn mode-build ${existingModeChoice === "build" ? "active" : ""}`}
                         onClick={() => setExistingModeChoice("build")}
                       >
                         切换为 Build
@@ -243,18 +248,21 @@ export function HandoffDialog({
             </section>
 
             <section className="plan-dialog-section">
-              <h3 className="plan-section-title">交接内容</h3>
-              <label className="plan-field-label">
-                <span>流转正文（可编辑）</span>
-                <textarea
-                  required
-                  className="ctrl handoff-content-input"
-                  rows={8}
-                  value={content}
-                  onChange={(e) => setContent(e.target.value)}
-                  placeholder="整理需要交给目标对话的定稿结论、约束与下一步任务…"
-                />
-              </label>
+              <div className="row-between">
+                <label className="plan-section-title" htmlFor="handoff-content-textarea">
+                  交接内容
+                </label>
+                <span className="muted handoff-editable-hint">可编辑</span>
+              </div>
+              <textarea
+                id="handoff-content-textarea"
+                required
+                className="ctrl handoff-content-input"
+                rows={8}
+                value={content}
+                onChange={(e) => setContent(e.target.value)}
+                placeholder="整理需要交给目标对话的定稿结论、约束与下一步任务…"
+              />
             </section>
           </fieldset>
 

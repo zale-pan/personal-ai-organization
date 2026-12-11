@@ -430,18 +430,20 @@ export function ProjectNavigation({
                         <span className="nav-conv-title" title={conv.title}>
                           {conv.title}
                         </span>
-                        <span
-                          className={`conv-mode-pill ${conv.mode === "build" ? "build" : "plan"}`}
-                          title={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
-                          aria-label={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
-                        >
-                          {conv.mode === "build" ? "BUILD" : "PLAN"}
-                        </span>
-                        {conv.messageCount > 0 && (
-                          <span className="nav-conv-count" aria-label={`${conv.messageCount} 条消息`}>
-                            {conv.messageCount}
+                        <span className="nav-conv-meta">
+                          <span
+                            className={`conv-mode-pill ${conv.mode === "build" ? "build" : "plan"}`}
+                            title={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
+                            aria-label={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
+                          >
+                            {conv.mode === "build" ? "BUILD" : "PLAN"}
                           </span>
-                        )}
+                          {conv.messageCount > 0 && (
+                            <span className="nav-conv-count" aria-label={`${conv.messageCount} 条消息`}>
+                              {conv.messageCount}
+                            </span>
+                          )}
+                        </span>
                       </button>
                       {!readOnly && (
                         <div className={`nav-conv-actions ${isConfirmingDelete ? "confirming" : ""}`}>

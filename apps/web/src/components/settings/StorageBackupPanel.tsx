@@ -167,13 +167,13 @@ export function StorageBackupPanel({
             <h3>存储空间</h3>
             <button
               type="button"
-              className="btn btn-ghost btn-xs"
+              className="btn btn-ghost icon-only"
               aria-label="刷新空间统计"
               title="刷新空间统计"
               disabled={spaceBusy}
               onClick={() => void onRefreshSpace()}
             >
-              <RefreshIcon size={13} />
+              <RefreshIcon size={14} />
             </button>
           </div>
           <div className="space-simple-row">
@@ -186,7 +186,7 @@ export function StorageBackupPanel({
             </span>
             <button
               type="button"
-              className="btn btn-primary btn-xs"
+              className="btn btn-soft btn-xs"
               disabled={isRestoredReadOnly || spaceBusy}
               onClick={() => void onOneClickSpaceCleanup?.()}
             >
@@ -541,7 +541,7 @@ export function StorageBackupPanel({
           <div className="button-row btn-row">
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-soft"
               disabled={isRestoredReadOnly || backupBusy}
               onClick={() => void onCreateRestore()}
             >

@@ -241,9 +241,9 @@
   --info-border: rgba(124, 134, 232, 0.28);
 
   /* Plan / Build Quiet Micro-Tag Tokens */
-  --mode-plan-bg: var(--bg-surface-subtle);
+  --mode-plan-bg: rgba(255, 255, 255, 0.04);
   --mode-plan-ink: var(--ink-secondary);
-  --mode-plan-border: var(--line-hair);
+  --mode-plan-border: rgba(255, 255, 255, 0.16);
   --mode-build-bg: rgba(16, 185, 129, 0.14);
   --mode-build-ink: var(--ok-ink);
   --mode-build-border: rgba(16, 185, 129, 0.26);

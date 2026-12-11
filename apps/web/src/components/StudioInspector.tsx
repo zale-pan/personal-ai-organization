@@ -32,14 +32,27 @@ function memberSubtitle(role: Role): string {
   return "未配置模型";
 }
 
-function memberStatusDotClass(status: string): "ready" | "warn" | "muted" {
-  if (status === "ready" || status === "running") return "ready";
-  if (status === "error" || status === "auth_required") return "warn";
-  return "muted";
+function isMemberReady(role: Role): boolean {
+  return role.configValid !== false && (role.providerStatus === "ready" || role.providerStatus === "running");
 }
 
-function memberStatusTooltip(status: string): string {
-  switch (status) {
+function memberStatusDotClass(role: Role): "ready" | "warn" | "muted" {
+  if (role.configValid === false) return "warn";
+  if (role.providerStatus === "ready" || role.providerStatus === "running") return "ready";
+  if (
+    role.providerStatus === "unconfigured" ||
+    role.providerStatus === "error" ||
+    role.providerStatus === "auth_required" ||
+    role.providerStatus === "disconnected"
+  ) {
+    return "warn";
+  }
+  return "warn";
+}
+
+function memberStatusTooltip(role: Role): string {
+  if (role.configValid === false) return "配置失效";
+  switch (role.providerStatus) {
     case "ready":
       return "已就绪";
     case "running":
@@ -48,6 +61,8 @@ function memberStatusTooltip(status: string): string {
       return "需登录";
     case "error":
       return "异常";
+    case "disconnected":
+      return "未连接";
     default:
       return "未配置";
   }
@@ -154,15 +169,27 @@ export function StudioInspector({
           <ul className="inspector-member-list">
             {roles.map((role) => {
               const toneIndex = roleToneIndex(role.id || role.name);
-              const dotClass = memberStatusDotClass(role.providerStatus);
+              const isReady = isMemberReady(role);
+              const dotClass = memberStatusDotClass(role);
+              const statusText = memberStatusTooltip(role);
               return (
                 <li key={role.id}>
                   <button
                     type="button"
-                    className={`inspector-member-row role-tone-${toneIndex}`}
-                    disabled={readOnly}
-                    title={`点击 @ 提及 ${role.name}（${memberStatusTooltip(role.providerStatus)}）`}
-                    onClick={() => onMentionRole(role)}
+                    className={`inspector-member-row role-tone-${toneIndex}${isReady ? "" : " is-unready"}`}
+                    disabled={isReady && readOnly}
+                    title={
+                      isReady
+                        ? `点击 @ 提及 ${role.name}（${statusText}）`
+                        : `配置未就绪（${statusText}），点击前往配置`
+                    }
+                    onClick={(e) => {
+                      if (isReady) {
+                        onMentionRole(role);
+                      } else {
+                        onOpenMembers(e.currentTarget);
+                      }
+                    }}
                   >
                     <span className="inspector-member-avatar" aria-hidden="true">
                       {avatarInitial(role.name)}
@@ -172,10 +199,12 @@ export function StudioInspector({
                       <span className="inspector-member-sub">{memberSubtitle(role)}</span>
                     </span>
                     <span className="inspector-member-right">
-                      <span className="inspector-at-cue" aria-hidden="true">@</span>
+                      <span className="inspector-at-cue" aria-hidden="true">
+                        {isReady ? "@" : "配置"}
+                      </span>
                       <span
                         className={`inspector-status-dot ${dotClass}`}
-                        title={memberStatusTooltip(role.providerStatus)}
+                        title={statusText}
                         aria-hidden="true"
                       />
                     </span>

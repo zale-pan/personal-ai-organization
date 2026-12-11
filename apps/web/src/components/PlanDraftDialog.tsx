@@ -54,6 +54,11 @@ export function PlanDraftDialog({ message, onClose, onSave }: {
       className="plan-draft-dialog"
       aria-labelledby="plan-draft-title"
       onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
+      onClick={event => {
+        if (event.target === dialog.current && !busy) {
+          onClose();
+        }
+      }}
     >
       <form className="plan-dialog-form" onSubmit={event => { event.preventDefault(); void save(); }}>
         <header className="plan-dialog-header">

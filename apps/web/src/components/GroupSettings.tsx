@@ -5,6 +5,7 @@ import type { PlanSummary } from "./PlanCard.tsx";
 import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
 import { BuildIcon, CloseIcon, FolderIcon, PlusIcon, RadioIcon, SettingsIcon, TasksIcon, UsersIcon } from "./Icons.tsx";
 import { avatarInitial, roleToneIndex } from "../role-tone.ts";
+import { formatDiscussionError } from "../discussion-status.ts";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { TaskFlow, type LoadedRoundSummary, type TaskFlowGraph } from "./TaskFlow.tsx";
 import { CredentialsProbePanel } from "./settings/CredentialsProbePanel.tsx";
@@ -292,7 +293,7 @@ export function memberRuntimeReasonLabel(reason?: string | null): string {
     case "session_closed":
       return "会话已关闭";
     default:
-      return reason;
+      return formatDiscussionError(reason);
   }
 }
 
@@ -1273,7 +1274,7 @@ export function GroupSettings({
                               ) : (
                                 <button
                                   type="button"
-                                  className="btn btn-ghost btn-xs"
+                                  className="btn btn-ghost btn-xs btn-ghost-danger"
                                   aria-label={`delete-role-${role.id}`}
                                   disabled={isRestoredReadOnly || Boolean(deletingRoleId)}
                                   onClick={() => setConfirmDeleteRoleId(role.id)}
@@ -1291,7 +1292,7 @@ export function GroupSettings({
                             {role.model ? ` · ${role.model}${role.effort ? ` / ${role.effort}` : ""}` : ""}
                           </span>
                           {role.configValid === false && (
-                            <span className="status-warn"> · 配置失效，待修正{role.configReason ? `（${role.configReason}）` : ""}</span>
+                            <span className="status-warn"> · 配置失效，待修正{role.configReason ? `（${formatDiscussionError(role.configReason)}）` : ""}</span>
                           )}
                           {rt?.reason && rt.status !== "connected" && rt.status !== "ready_without_session" && (
                             <span className="status-warn"> · 原因：{memberRuntimeReasonLabel(rt.reason)}</span>

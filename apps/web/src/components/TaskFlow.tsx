@@ -143,6 +143,11 @@ function nodeStatusColor(kind: "task" | "round", stateOrVerdict?: string): strin
   }
 }
 
+function formatTaskDisplayLabel(label: string): string {
+  const stripped = label.replace(/^Direct Build:\s*/i, "").trim();
+  return stripped || label;
+}
+
 function truncateGraphLabel(text: string, maxUnits: number): string {
   let units = 0;
   let out = "";
@@ -414,7 +419,7 @@ export function TaskFlow({
   };
 
   const PAD_X = 24;
-  const PAD_Y = 24;
+  const PAD_TOP = 24;
   const PAD_BOTTOM = 28;
   const NODE_H = 44;
   const ROW_GAP = 14;
@@ -425,10 +430,11 @@ export function TaskFlow({
   const DEP_GUTTER = depEdges.length > 0 ? 32 : 0;
   const taskX = PAD_X + DEP_GUTTER;
   const roundX = taskX + TASK_W + COL_GAP;
-  const rowCount = Math.max(tasks.length, rounds.length, 1);
+  const tasksHeight = tasks.length > 0 ? tasks.length * NODE_H + (tasks.length - 1) * ROW_GAP : NODE_H;
+  const roundsHeight = rounds.length > 0 ? rounds.length * NODE_H + (rounds.length - 1) * ROW_GAP : NODE_H;
   const svgHeight = Math.max(
     96,
-    PAD_Y + PAD_BOTTOM + rowCount * NODE_H + Math.max(0, rowCount - 1) * ROW_GAP,
+    Math.max(tasksHeight, roundsHeight) + PAD_TOP + PAD_BOTTOM,
   );
   const svgWidth = Math.max(
     320,
@@ -465,6 +471,7 @@ export function TaskFlow({
           tasks.map((task) => {
             const isSelected = task.id === effectiveTaskId;
             const taskPrereqs = depEdges.filter((e) => e.to === task.id).length;
+            const displayLabel = formatTaskDisplayLabel(task.label);
             return (
               <button
                 key={task.id}
@@ -472,9 +479,10 @@ export function TaskFlow({
                 className={`task-node-btn ${isSelected ? "selected" : ""}`}
                 aria-pressed={isSelected}
                 data-task-id={task.id}
+                title={task.label}
                 onClick={() => handleSelectTaskNode(task.id)}
               >
-                <span>{task.label}</span>
+                <span className="task-node-label">{displayLabel}</span>
                 {taskPrereqs > 0 && <small className="dep-tag">前置 {taskPrereqs}</small>}
               </button>
             );
@@ -508,8 +516,8 @@ export function TaskFlow({
             const fromIdx = tasks.findIndex((t) => t.id === edge.from);
             const toIdx = tasks.findIndex((t) => t.id === edge.to);
             if (fromIdx < 0 || toIdx < 0) return null;
-            const y1 = PAD_Y + fromIdx * ROW_STEP + NODE_H / 2;
-            const y2 = PAD_Y + toIdx * ROW_STEP + NODE_H / 2;
+            const y1 = PAD_TOP + fromIdx * ROW_STEP + NODE_H / 2;
+            const y2 = PAD_TOP + toIdx * ROW_STEP + NODE_H / 2;
             const curveX = Math.max(10, taskX - 20 - ((fromIdx + toIdx) % 3) * 6);
             return (
               <path
@@ -530,9 +538,9 @@ export function TaskFlow({
             const toIdx = rounds.findIndex((r) => r.id === edge.to);
             if (fromIdx < 0 || toIdx < 0) return null;
             const x1 = taskX + TASK_W;
-            const y1 = PAD_Y + fromIdx * ROW_STEP + NODE_H / 2;
+            const y1 = PAD_TOP + fromIdx * ROW_STEP + NODE_H / 2;
             const x2 = roundX;
-            const y2 = PAD_Y + toIdx * ROW_STEP + NODE_H / 2;
+            const y2 = PAD_TOP + toIdx * ROW_STEP + NODE_H / 2;
             const cx1 = x1 + COL_GAP * 0.5;
             const cx2 = x2 - COL_GAP * 0.5;
             const isHighlighted = edge.from === effectiveTaskId || edge.to === selectedRoundId;
@@ -550,9 +558,10 @@ export function TaskFlow({
           })}
 
           {tasks.map((task, index) => {
-            const y = PAD_Y + index * ROW_STEP;
+            const y = PAD_TOP + index * ROW_STEP;
             const isSelected = task.id === effectiveTaskId;
             const stateText = taskStateLabel(task.state);
+            const displayLabel = formatTaskDisplayLabel(task.label);
             const dotColor = nodeStatusColor("task", task.state);
             const badgeW = 48;
             const badgeH = 20;
@@ -591,7 +600,7 @@ export function TaskFlow({
                   dominantBaseline="central"
                   className="task-graph-label"
                 >
-                  {truncateGraphLabel(task.label, 18)}
+                  {truncateGraphLabel(displayLabel, 18)}
                 </text>
                 <rect
                   x={badgeX}
@@ -616,7 +625,7 @@ export function TaskFlow({
           })}
 
           {rounds.map((round, index) => {
-            const y = PAD_Y + index * ROW_STEP;
+            const y = PAD_TOP + index * ROW_STEP;
             const isSelected = round.id === selectedRoundId;
             const detail = graph?.roundDetails?.[round.id];
             const verdict = detail?.verdict ?? round.state ?? "draft";

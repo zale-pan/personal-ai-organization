@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { formatDiscussionError } from "../discussion-status.ts";
+import { formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
 import { CodeBlock } from "./MessageBody.tsx";
 import type { CandidateDiffPreviewData } from "./DevelopmentRound.tsx";
 
@@ -43,6 +43,7 @@ export function DirectBuildCard({
   onApply,
   onDiscard,
   onFetchCandidateDiff,
+  onOpenMembersSettings,
 }: {
   build: DirectBuildItem;
   readOnly: boolean;
@@ -50,6 +51,7 @@ export function DirectBuildCard({
   onApply?: (build: DirectBuildItem) => Promise<void>;
   onDiscard?: (build: DirectBuildItem) => Promise<void>;
   onFetchCandidateDiff?: (candidateId: string) => Promise<CandidateDiffPreviewData>;
+  onOpenMembersSettings?: (opener: HTMLElement | null) => void;
 }) {
   const [diffOpen, setDiffOpen] = useState(false);
   const [diffLoading, setDiffLoading] = useState(false);
@@ -113,18 +115,30 @@ export function DirectBuildCard({
           <span className="disc-inline-sep" aria-hidden="true">·</span>
           <span className="disc-inline-msg">{friendlyError}</span>
         </div>
-        {onDiscard && !readOnly && (
+        {(onOpenMembersSettings && isBackendConfigError(build.errorMessage || friendlyError)) ||
+        (onDiscard && !readOnly) ? (
           <div className="disc-inline-actions">
-            <button
-              type="button"
-              className="disc-inline-btn"
-              disabled={busy || actionBusy}
-              onClick={() => void handleDismiss()}
-            >
-              关闭
-            </button>
+            {onOpenMembersSettings && isBackendConfigError(build.errorMessage || friendlyError) && (
+              <button
+                type="button"
+                className="disc-inline-btn primary"
+                onClick={(e) => onOpenMembersSettings(e.currentTarget)}
+              >
+                去配置
+              </button>
+            )}
+            {onDiscard && !readOnly && (
+              <button
+                type="button"
+                className="disc-inline-btn"
+                disabled={busy || actionBusy}
+                onClick={() => void handleDismiss()}
+              >
+                关闭
+              </button>
+            )}
           </div>
-        )}
+        ) : null}
       </div>
     );
   }

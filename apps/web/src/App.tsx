@@ -2489,6 +2489,10 @@ export function App() {
     activeConversationId ?? state.activeConversationId ?? conversations[0]?.id ?? null;
   const currentConversation: ConversationItem | null =
     conversations.find((c) => c.id === currentConversationId) ?? conversations[0] ?? null;
+  const activeMessageCount = state.messages?.length ?? 0;
+  const syncedConversations: ConversationItem[] = conversations.map((c) =>
+    c.id === currentConversationId ? { ...c, messageCount: activeMessageCount } : c,
+  );
   const effectiveWorkMode: WorkMode = isRestoredReadOnly ? "plan" : workMode;
   const syncLocalWorkMode = (nextMode: WorkMode) => {
     if (isRestoredReadOnly) return;
@@ -3041,7 +3045,7 @@ export function App() {
           viewer={viewer}
           roles={state.roles ?? []}
           busy={isHostBusy}
-          conversations={conversations}
+          conversations={syncedConversations}
           activeConversationId={currentConversationId}
           onClose={() => setNavOpen(false)}
           onSwitchProject={(p, n) => bind(p, n)}
@@ -3263,7 +3267,7 @@ export function App() {
           <StudioInspector
             roles={state.roles ?? []}
             workMode={effectiveWorkMode}
-            messageCount={state.messages?.length ?? 0}
+            messageCount={activeMessageCount}
             readOnly={isRestoredReadOnly}
             plans={conversationPlans}
             developmentRounds={conversationDevRounds}
