@@ -562,6 +562,7 @@ export function ChatComposer({
 
   return (
     <section className="composer float-bottom-wrap" aria-label="composer">
+      <div className="float-bottom-inner">
       {buildActionStrip}
       <div className={`composer-pill${workMode === "build" ? " mode-build" : ""}`} ref={pillRef}>
         {menu && (
@@ -793,6 +794,7 @@ export function ChatComposer({
             )}
           </div>
         )}
+      </div>
       </div>
     </section>
   );
