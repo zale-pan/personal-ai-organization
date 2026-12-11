@@ -9,8 +9,8 @@
   --radius-pill: 999px;
 
   /* Modular Font & Typographic Scale (6-step) */
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --font-sans: "Segoe UI Variable", "Inter", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
   --text-xs: 12px;
   --text-sm: 13px;
   --text-base: 14px;
@@ -91,6 +91,12 @@
   --info-ink: #0369a1;
   --info-border: rgba(14, 165, 233, 0.28);
 
+  /* Plan / Build Vivid Swiss Mode Chips */
+  --mode-plan-bg: #8ce0f5;
+  --mode-plan-ink: #0b2230;
+  --mode-build-bg: #9bf02a;
+  --mode-build-ink: #0f1f00;
+
   /* Diff Highlighting */
   --diff-add-bg: rgba(22, 163, 74, 0.12);
   --diff-add-ink: #15803d;
@@ -134,7 +140,7 @@
   --shadow-sheet: 0 2px 12px rgba(17, 24, 39, 0.05);
   --shadow-seg: 0 1px 3px rgba(17, 24, 39, 0.08);
   --shadow-pill: 0 1px 3px rgba(17, 24, 39, 0.05), 0 1px 2px rgba(17, 24, 39, 0.03);
-  --shadow-composer: 0 6px 24px rgba(17, 24, 39, 0.06), 0 1px 3px rgba(17, 24, 39, 0.04);
+  --shadow-composer: 0 4px 16px rgba(17, 24, 39, 0.06), 0 1px 2px rgba(17, 24, 39, 0.04);
   --shadow-float: 0 10px 30px rgba(17, 24, 39, 0.08), 0 2px 6px rgba(17, 24, 39, 0.04);
   --shadow-drawer: 0 20px 56px rgba(17, 24, 39, 0.14), 0 4px 12px rgba(17, 24, 39, 0.06);
 }
@@ -216,6 +222,12 @@
   --info-ink: #7cc0ff;
   --info-border: rgba(96, 165, 250, 0.30);
 
+  /* Plan / Build Vivid Swiss Mode Chips */
+  --mode-plan-bg: #38bdf8;
+  --mode-plan-ink: #081b26;
+  --mode-build-bg: #9bf02a;
+  --mode-build-ink: #0d1b00;
+
   /* Diff Highlighting */
   --diff-add-bg: rgba(74, 222, 128, 0.14);
   --diff-add-ink: #86efac;
@@ -259,7 +271,7 @@
   --shadow-sheet: 0 2px 14px rgba(0, 0, 0, 0.32);
   --shadow-seg: 0 1px 3px rgba(0, 0, 0, 0.42);
   --shadow-pill: 0 2px 8px rgba(0, 0, 0, 0.28);
-  --shadow-composer: 0 10px 34px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.32);
+  --shadow-composer: 0 6px 20px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.50);
   --shadow-drawer: 0 24px 64px rgba(0, 0, 0, 0.68);
 }

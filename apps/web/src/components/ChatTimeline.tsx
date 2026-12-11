@@ -451,7 +451,7 @@ export function ChatTimeline({
           </div>
         )}
 
-        {entries.map((entry) => {
+        {entries.map((entry, entryIndex) => {
           if (entry.kind === "pending_message") {
             const pm = entry.data;
             const timeLabel = formatMessageTime(pm.createdAt);
@@ -680,29 +680,66 @@ export function ChatTimeline({
 
             const toneIndex = roleToneIndex(role?.id || role?.name || message.roleId || displayAuthor);
 
+            let isGroupedContinuation = false;
+            if (entryIndex > 0) {
+              const prevEntry = entries[entryIndex - 1];
+              if (prevEntry?.kind === "message") {
+                const prevMsg = prevEntry.data;
+                const prevAuthorLower = prevMsg.author.toLowerCase();
+                const prevIsMine = prevAuthorLower === "user" || prevAuthorLower === "owner";
+                const prevIsSystem = prevMsg.author === "system";
+                if (!prevIsMine && !prevIsSystem) {
+                  const prevRole = prevMsg.roleId ? roles.find((item) => item.id === prevMsg.roleId) : undefined;
+                  const prevDisplayAuthor = prevRole
+                    ? prevRole.name
+                    : prevMsg.author && prevMsg.author !== prevMsg.roleId
+                      ? prevMsg.author
+                      : prevMsg.roleId
+                        ? `未知成员#${prevMsg.roleId.slice(0, 6)}`
+                        : "未知成员";
+                  const sameSender = message.roleId
+                    ? prevMsg.roleId === message.roleId
+                    : !prevMsg.roleId && prevDisplayAuthor === displayAuthor;
+                  if (sameSender) {
+                    const tCurr = message.createdAt ? new Date(message.createdAt).getTime() : NaN;
+                    const tPrev = prevMsg.createdAt ? new Date(prevMsg.createdAt).getTime() : NaN;
+                    if (Number.isNaN(tCurr) || Number.isNaN(tPrev) || Math.abs(tCurr - tPrev) <= 5 * 60 * 1000) {
+                      isGroupedContinuation = true;
+                    }
+                  }
+                }
+              }
+            }
+
             return (
               <article
                 key={entry.id}
-                className={`message left msg-agent-row role-tone-${toneIndex}`}
+                className={`message left msg-agent-row role-tone-${toneIndex}${isGroupedContinuation ? " is-grouped" : ""}`}
                 data-role-tone={toneIndex}
               >
-                <div className="msg-agent-avatar" aria-hidden="true">
-                  {avatarInitial(displayAuthor)}
-                </div>
-                <div className="msg-agent-col">
-                  <div className="msg-agent-meta">
-                    <strong className="msg-agent-name">{displayAuthor}</strong>
-                    {kindLabel && displayAuthor !== kindLabel && (
-                      <span className="role-kind-pill tinted">{kindLabel}</span>
-                    )}
-                    {role?.model && <span className="role-model-pill">{role.model}</span>}
-                    {!role && message.roleId && <span className="role-kind-pill muted">成员已移除</span>}
-                    {timeLabel && (
-                      <time className="msg-time" dateTime={message.createdAt}>
-                        {timeLabel}
-                      </time>
-                    )}
+                {isGroupedContinuation ? (
+                  <div className="msg-agent-avatar-spacer" aria-hidden="true" />
+                ) : (
+                  <div className="msg-agent-avatar" aria-hidden="true">
+                    {avatarInitial(displayAuthor)}
                   </div>
+                )}
+                <div className="msg-agent-col">
+                  {!isGroupedContinuation && (
+                    <div className="msg-agent-meta">
+                      <strong className="msg-agent-name">{displayAuthor}</strong>
+                      {kindLabel && displayAuthor !== kindLabel && (
+                        <span className="role-kind-pill tinted">{kindLabel}</span>
+                      )}
+                      {role?.model && <span className="role-model-pill">{role.model}</span>}
+                      {!role && message.roleId && <span className="role-kind-pill muted">成员已移除</span>}
+                      {timeLabel && (
+                        <time className="msg-time" dateTime={message.createdAt}>
+                          {timeLabel}
+                        </time>
+                      )}
+                    </div>
+                  )}
                   <div className="bubble msg-agent-card msg-agent-body">
                     <MessageBody body={message.body} />
                     {message.attachments.length > 0 && (

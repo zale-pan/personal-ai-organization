@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { AtelierLogo, CloseIcon, FolderIcon, KeyboardIcon, PlusIcon, SearchIcon } from "./Icons.tsx";
+import { AtelierLogo, CloseIcon, FolderIcon, KeyboardIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./Icons.tsx";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { formatShortcut, isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
 import type { ConversationItem } from "../types.ts";
@@ -374,7 +374,7 @@ export function ProjectNavigation({
               return (
                 <div
                   key={conv.id}
-                  className={`nav-conv-row ${isActive ? "active" : ""} ${isEditing ? "editing" : ""} ${isConfirmingDelete ? "confirming" : ""} ${isKbdActive ? "kbd-active" : ""}`}
+                  className={`nav-conv-row ${isActive ? "active" : ""} ${isEditing ? "editing" : ""} ${isConfirmingDelete ? "confirming is-confirming" : ""} ${isKbdActive ? "kbd-active" : ""}`}
                 >
                   {isEditing ? (
                     <div className="nav-conv-edit">
@@ -468,19 +468,23 @@ export function ProjectNavigation({
                             <>
                               <button
                                 type="button"
-                                className="nav-conv-action-btn"
+                                className="nav-conv-action-btn icon-only"
+                                title="重命名"
+                                aria-label="重命名"
                                 disabled={convBusy}
                                 onClick={() => startRename(conv)}
                               >
-                                重命名
+                                <PencilIcon size={13} />
                               </button>
                               <button
                                 type="button"
-                                className="nav-conv-action-btn danger"
+                                className="nav-conv-action-btn icon-only danger"
+                                title="删除"
+                                aria-label="删除"
                                 disabled={busy || convBusy}
                                 onClick={() => setConfirmDeleteConvId(conv.id)}
                               >
-                                删除
+                                <TrashIcon size={13} />
                               </button>
                             </>
                           )}
