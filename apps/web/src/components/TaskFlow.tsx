@@ -415,6 +415,7 @@ export function TaskFlow({
 
   const PAD_X = 24;
   const PAD_Y = 24;
+  const PAD_BOTTOM = 28;
   const NODE_H = 44;
   const ROW_GAP = 14;
   const ROW_STEP = NODE_H + ROW_GAP;
@@ -427,7 +428,7 @@ export function TaskFlow({
   const rowCount = Math.max(tasks.length, rounds.length, 1);
   const svgHeight = Math.max(
     96,
-    PAD_Y * 2 + rowCount * NODE_H + Math.max(0, rowCount - 1) * ROW_GAP,
+    PAD_Y + PAD_BOTTOM + rowCount * NODE_H + Math.max(0, rowCount - 1) * ROW_GAP,
   );
   const svgWidth = Math.max(
     320,

@@ -1148,9 +1148,11 @@ export function GroupSettings({
                         ? "未连接 Agent"
                         : (effectiveCapabilities.find((cap) => cap.id === backendId)?.label ?? backendId);
                     const rt = memberRuntime?.members.find((m) => m.roleId === role.id) ?? null;
-                    const rtLabel = memberRuntimeStatusLabel(rt);
-                    const statusTone =
-                      rt?.status === "connected" || rt?.status === "ready_without_session"
+                    const hasConfigError = role.configValid === false;
+                    const rtLabel = hasConfigError ? "配置失效" : memberRuntimeStatusLabel(rt);
+                    const statusTone = hasConfigError
+                      ? "warn"
+                      : rt?.status === "connected" || rt?.status === "ready_without_session"
                         ? "ok"
                         : rt?.status === "blocked"
                           ? "err"
