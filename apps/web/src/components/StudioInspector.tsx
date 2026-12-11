@@ -67,8 +67,22 @@ function compactPlanStatus(state: PlanSummary["state"]): { label: string; tone: 
   }
 }
 
-function compactRoundStatus(state: DevelopmentRoundSummary["state"]): { label: string; tone: "ok" | "warn" | "info" | "muted" } {
-  switch (state) {
+function compactRoundStatus(round: DevelopmentRoundSummary): { label: string; tone: "ok" | "warn" | "info" | "muted" } {
+  if (round.state === "dispatched") {
+    if (round.jobState === "succeeded") {
+      return { label: "待验收", tone: "warn" };
+    }
+    if (
+      round.jobState === "failed" ||
+      round.jobState === "cancelled" ||
+      round.jobState === "timed_out" ||
+      round.jobState === "interrupted_unknown"
+    ) {
+      return { label: "未完成", tone: "warn" };
+    }
+    return { label: "进行中", tone: "info" };
+  }
+  switch (round.state) {
     case "applied":
       return { label: "已完成", tone: "ok" };
     case "submitted":
@@ -76,7 +90,6 @@ function compactRoundStatus(state: DevelopmentRoundSummary["state"]): { label: s
     case "verified":
       return { label: "待验收", tone: "warn" };
     case "running":
-    case "dispatched":
     case "applying":
       return { label: "进行中", tone: "info" };
     case "failed":
@@ -269,7 +282,7 @@ export function StudioInspector({
             })()}
 
             {latestRound && (() => {
-              const badge = compactRoundStatus(latestRound.state);
+              const badge = compactRoundStatus(latestRound);
               return (
                 <div className="inspector-artifact-item">
                   <div className="inspector-artifact-text">
