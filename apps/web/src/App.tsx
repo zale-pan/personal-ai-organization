@@ -77,17 +77,16 @@ interface PendingMessage extends PendingTimelineMessage {
 const tokenKey = "pa_token";
 const locatorKey = "pa_backup_restore_locator";
 const workModeKey = "pa_work_mode";
-const inspectorOpenKey = "atelier_inspector_open";
+const inspectorOpenKey = "pao-inspector-open-v2";
 
 function loadInitialInspectorOpen(): boolean {
   try {
     const saved = localStorage.getItem(inspectorOpenKey);
-    if (saved === "true") return true;
-    if (saved === "false") return false;
+    if (saved === "1" || saved === "true") return true;
   } catch {
     // ignore storage errors
   }
-  return typeof window !== "undefined" ? window.innerWidth >= 1200 : true;
+  return false;
 }
 
 function loadInitialWorkMode(): WorkMode {
@@ -194,7 +193,7 @@ export function App() {
     typeof window !== "undefined" ? window.innerWidth >= 960 : true,
   );
   const [isWideViewport, setIsWideViewport] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 1200 : true,
+    typeof window !== "undefined" ? window.innerWidth >= 1280 : true,
   );
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => loadInitialInspectorOpen());
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
@@ -203,7 +202,7 @@ export function App() {
       setInspectorOpen((prev) => {
         const next = !prev;
         try {
-          localStorage.setItem(inspectorOpenKey, String(next));
+          localStorage.setItem(inspectorOpenKey, next ? "1" : "0");
         } catch {
           // ignore storage errors
         }
@@ -439,7 +438,7 @@ export function App() {
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(min-width: 1200px)");
+    const mq = window.matchMedia("(min-width: 1280px)");
     const update = () => setIsWideViewport(mq.matches);
     update();
     mq.addEventListener("change", update);
@@ -2940,6 +2939,11 @@ export function App() {
             <span className="atelier-topbar-title">ATELIER</span>
           </div>
           <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
+          {!isDesktopViewport && isBound && state.workspace?.name && (
+            <span className="topbar-mobile-project" title={state.workspace.name}>
+              {state.workspace.name}
+            </span>
+          )}
         </div>
         <div className="atelier-topbar-right">
           {!sseConnected && (

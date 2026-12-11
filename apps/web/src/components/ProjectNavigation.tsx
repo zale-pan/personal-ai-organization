@@ -444,15 +444,17 @@ export function ProjectNavigation({
                         <span className="nav-conv-title" title={conv.title}>
                           {conv.title}
                         </span>
-                        <span className="nav-conv-meta">
-                          <span
-                            className={`conv-mode-pill stamp ${conv.mode === "build" ? "build stamp-build" : "plan stamp-plan"}`}
-                            title={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
-                            aria-label={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
-                          >
-                            {conv.mode === "build" ? "实施" : "方案"}
+                        {isActive && (
+                          <span className="nav-conv-meta">
+                            <span
+                              className={`conv-mode-pill stamp ${conv.mode === "build" ? "build stamp-build" : "plan stamp-plan"}`}
+                              title={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
+                              aria-label={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
+                            >
+                              {conv.mode === "build" ? "实施" : "方案"}
+                            </span>
                           </span>
-                        </span>
+                        )}
                       </button>
                       {!readOnly && (
                         <div className={`nav-conv-actions ${isConfirmingDelete ? "confirming" : ""}`}>
@@ -510,133 +512,138 @@ export function ProjectNavigation({
         </div>
       )}
 
-      <div className="nav-section">
-        <div className="nav-section-head">
-          <span>最近项目</span>
-          {desktop && (
+      <details
+        className="toc-switcher-fold"
+        open={Boolean(normalizedQuery && filteredRecent.length > 0) || manualOpen || undefined}
+      >
+        <summary className="toc-switcher-summary">
+          <span>切换项目 / 最近项目</span>
+          {filteredRecent.length > 0 && (
+            <span className="toc-switcher-count tabular-nums">{filteredRecent.length}</span>
+          )}
+        </summary>
+        <div className="toc-switcher-body">
+          <div className="toc-switcher-tools">
+            {desktop && (
+              <button
+                type="button"
+                className="nav-section-action"
+                disabled={switching || busy}
+                onClick={() => void handleNativePick()}
+              >
+                <FolderIcon size={12} />
+                <span>打开文件夹</span>
+              </button>
+            )}
             <button
               type="button"
-              className="nav-section-action"
-              disabled={switching || busy}
-              onClick={() => void handleNativePick()}
+              className={`nav-section-action${manualOpen ? " active" : ""}`}
+              aria-expanded={manualOpen}
+              onClick={() => setManualOpen((prev) => !prev)}
             >
-              打开文件夹
+              <span>输入路径</span>
             </button>
+            {onOpenShortcutHelp && (
+              <button
+                type="button"
+                className="nav-section-action toc-shortcut-link"
+                onClick={onOpenShortcutHelp}
+              >
+                <KeyboardIcon size={12} />
+                <span>快捷键</span>
+              </button>
+            )}
+          </div>
+
+          {manualOpen && (
+            <div className="sidebar-path-drawer toc-path-form" role="region" aria-label="通过路径打开项目">
+              <input
+                type="text"
+                className="ctrl sidebar-path-input"
+                aria-label="switch-project-path"
+                placeholder="输入项目目录绝对路径，按 Enter 打开"
+                autoFocus
+                disabled={switching}
+                value={manualPath}
+                onChange={(e) => setManualPath(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && manualPath.trim()) {
+                    e.preventDefault();
+                    void handleOpenPath(manualPath, manualName);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setManualOpen(false);
+                  }
+                }}
+              />
+              <input
+                type="text"
+                className="ctrl sidebar-path-input"
+                aria-label="switch-project-name"
+                placeholder="项目名称（可选）"
+                disabled={switching}
+                value={manualName}
+                onChange={(e) => setManualName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && manualPath.trim()) {
+                    e.preventDefault();
+                    void handleOpenPath(manualPath, manualName);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setManualOpen(false);
+                  }
+                }}
+              />
+              <div className="sidebar-path-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-xs"
+                  disabled={switching || !manualPath.trim()}
+                  onClick={() => void handleOpenPath(manualPath, manualName)}
+                >
+                  {switching ? "切换中…" : "打开目录"}
+                </button>
+                <button
+                  type="button"
+                  className="nav-section-action"
+                  disabled={switching}
+                  onClick={() => setManualOpen(false)}
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          )}
+
+          {filteredRecent.length === 0 ? (
+            <p className="meta nav-recent-empty">{normalizedQuery ? "无匹配项目" : "暂无最近项目"}</p>
+          ) : (
+            <div className="nav-recent-list" aria-label="最近项目列表">
+              {filteredRecent.map((item, idx) => {
+                const isKbdActive = filteredConversations.length + idx === kbdIndex;
+                const displayName = item.name?.trim() || item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path;
+                return (
+                  <button
+                    key={item.path}
+                    type="button"
+                    className={`nav-recent-item ${isKbdActive ? "kbd-active" : ""}`}
+                    disabled={switching}
+                    onClick={() => void handleOpenPath(item.path, item.name)}
+                  >
+                    <FolderIcon size={14} className="nav-recent-icon" />
+                    <span className="nav-recent-text">
+                      <span className="nav-recent-name">{displayName}</span>
+                      <span className="nav-recent-path" title={item.path}>{item.path}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           )}
         </div>
-        {filteredRecent.length === 0 ? (
-          <p className="meta nav-recent-empty">{normalizedQuery ? "无匹配项目" : "暂无最近项目"}</p>
-        ) : (
-          <div className="nav-recent-list" aria-label="最近项目列表">
-            {filteredRecent.map((item, idx) => {
-              const isKbdActive = filteredConversations.length + idx === kbdIndex;
-              const displayName = item.name?.trim() || item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path;
-              return (
-                <button
-                  key={item.path}
-                  type="button"
-                  className={`nav-recent-item ${isKbdActive ? "kbd-active" : ""}`}
-                  disabled={switching}
-                  onClick={() => void handleOpenPath(item.path, item.name)}
-                >
-                  <FolderIcon size={14} className="nav-recent-icon" />
-                  <span className="nav-recent-text">
-                    <span className="nav-recent-name">{displayName}</span>
-                    <span className="nav-recent-path" title={item.path}>{item.path}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-
-  const navFooter = (
-    <div className="sidebar-footer-wrap">
-      {manualOpen && (
-        <div className="sidebar-path-drawer" role="region" aria-label="通过路径打开项目">
-          <input
-            type="text"
-            className="ctrl sidebar-path-input"
-            aria-label="switch-project-path"
-            placeholder="输入项目目录绝对路径，按 Enter 打开"
-            autoFocus
-            disabled={switching}
-            value={manualPath}
-            onChange={(e) => setManualPath(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && manualPath.trim()) {
-                e.preventDefault();
-                void handleOpenPath(manualPath, manualName);
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                setManualOpen(false);
-              }
-            }}
-          />
-          <input
-            type="text"
-            className="ctrl sidebar-path-input"
-            aria-label="switch-project-name"
-            placeholder="项目名称（可选）"
-            disabled={switching}
-            value={manualName}
-            onChange={(e) => setManualName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && manualPath.trim()) {
-                e.preventDefault();
-                void handleOpenPath(manualPath, manualName);
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                setManualOpen(false);
-              }
-            }}
-          />
-          <div className="sidebar-path-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              disabled={switching || !manualPath.trim()}
-              onClick={() => void handleOpenPath(manualPath, manualName)}
-            >
-              {switching ? "切换中…" : "打开目录"}
-            </button>
-            <button
-              type="button"
-              className="nav-section-action"
-              disabled={switching}
-              onClick={() => setManualOpen(false)}
-            >
-              取消
-            </button>
-          </div>
-        </div>
-      )}
-      <div className="sidebar-footer">
-        <button
-          type="button"
-          className={`sidebar-footer-btn ${manualOpen ? "active" : ""}`}
-          aria-expanded={manualOpen}
-          onClick={() => setManualOpen((prev) => !prev)}
-        >
-          <FolderIcon size={13} />
-          <span>输入路径</span>
-        </button>
-        {onOpenShortcutHelp && (
-          <button
-            type="button"
-            className="sidebar-footer-btn"
-            onClick={onOpenShortcutHelp}
-          >
-            <KeyboardIcon size={13} />
-            <span>快捷键 (?)</span>
-          </button>
-        )}
-      </div>
+      </details>
     </div>
   );
 
@@ -644,7 +651,6 @@ export function ProjectNavigation({
     return (
       <aside ref={drawerRef} className="sidebar-fixed" aria-label="项目与工作区导航">
         {navBody}
-        {navFooter}
       </aside>
     );
   }
@@ -663,7 +669,6 @@ export function ProjectNavigation({
           </button>
         </div>
         {navBody}
-        {navFooter}
       </aside>
     </>
   );

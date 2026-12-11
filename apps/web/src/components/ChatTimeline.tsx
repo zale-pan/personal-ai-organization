@@ -260,6 +260,7 @@ export function ChatTimeline({
   onFetchCandidateDiff?: (candidateId: string) => Promise<CandidateDiffPreviewData>;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [proofingExpanded, setProofingExpanded] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [dismissedDiscussionIds, setDismissedDiscussionIds] = useState<Record<string, boolean>>({});
   const finishedDiscussions = discussions.filter(d => d.state === "completed" || d.state === "cancelled").length;
@@ -373,6 +374,7 @@ export function ChatTimeline({
     prevCountRef.current = 0;
     setHasUnseenUpdates(false);
     setAtBottom(true);
+    setProofingExpanded(false);
   }, [conversationId]);
 
   useEffect(() => {
@@ -600,161 +602,194 @@ export function ChatTimeline({
   const latestRoundHasChildRetry = Boolean(latestRound && parentIdsWithRetry.has(latestRound.id));
   const canActOnTimeline = !readOnly && viewer === "owner";
 
+  const compactToggleLabel = hasActiveWork
+    ? (activityLabel || sheetTimeline.signalText)
+    : `${sheetTimeline.gutter} · ${sheetTimeline.signalText.replace(/^✓\s*/, "")}`;
+
   return (
     <div className={`proofing-stage-col ${hasBanner ? "has-banner" : ""}`}>
       <div className="proofing-pinned-head">
         <div className="proofing-pinned-inner">
-          {/* P0: Editorial Proofing Masthead */}
-        <header className="proofing-masthead" aria-label="校样刊头">
-          <div className="folio-num masthead-folio" aria-hidden="true">
-            {folioNumber}
-          </div>
-          <div className="masthead-main">
-            <h1 className="masthead-title" title={mastheadTitle}>
-              {mastheadTitle}
-            </h1>
-            <p className="masthead-sub tabular-nums">
-              {workspaceName} · {messages.length} 条记录 · {roles.length} 位成员
-              {latestMessageTime ? ` · ${latestMessageTime}` : ""}
-            </p>
-          </div>
-          <div className="masthead-stamp-col">
-            <span className={mastheadStamp.cls}>{mastheadStamp.label}</span>
-          </div>
-        </header>
-
-        {/* P2: First-Screen Horizontal Proofing Timeline */}
-        <section className="sheet-proofing-strip" aria-label="当前校次进度">
-          <div className="folio-num sheet-proofing-gutter" aria-hidden="true">
-            {sheetTimeline.gutter}
-          </div>
-          <div className="sheet-proofing-body">
-            <span className="crop-mark" aria-hidden="true" />
-            <div className="sheet-proofing-head">
-              <span className="sheet-proofing-label">{sheetTimeline.heading}</span>
-              <span
-                className={`signal ${
-                  sheetTimeline.signalKind === "ok"
-                    ? "signal-ok"
-                    : sheetTimeline.signalKind === "fail"
-                      ? "signal-danger"
-                      : sheetTimeline.signalKind === "unknown"
-                        ? "signal-warn"
-                        : ""
-                }`}
+          {/* Compact Context Header (~54–60px) */}
+          <header className="proofing-masthead compact-context-header" aria-label="校样刊头">
+            <div className="folio-num masthead-folio" aria-hidden="true">
+              {folioNumber}
+            </div>
+            <div className="masthead-main">
+              <h1 className="masthead-title" title={mastheadTitle}>
+                {mastheadTitle}
+              </h1>
+              <p className="masthead-sub tabular-nums">
+                {workspaceName} · {messages.length} 条 · {roles.length} 人
+                {latestMessageTime ? ` · ${latestMessageTime}` : ""}
+              </p>
+            </div>
+            <div className="masthead-right-col">
+              <span className={mastheadStamp.cls}>{mastheadStamp.label}</span>
+              <button
+                type="button"
+                className={`proofing-toggle-chip${hasActiveWork ? " is-active-work" : ""}${proofingExpanded ? " is-expanded" : ""}`}
+                aria-expanded={proofingExpanded}
+                aria-label={proofingExpanded ? "收起当前校次进度" : "展开当前校次进度"}
+                onClick={() => setProofingExpanded((prev) => !prev)}
               >
+                {hasActiveWork ? (
+                  <span className="sig-running" aria-hidden="true" />
+                ) : sheetTimeline.signalKind === "ok" ? (
+                  <span className="sig-ok" aria-hidden="true" />
+                ) : sheetTimeline.signalKind === "fail" ? (
+                  <span className="sig-fail" aria-hidden="true" />
+                ) : sheetTimeline.signalKind === "unknown" ? (
+                  <span className="sig-unknown" aria-hidden="true" />
+                ) : null}
                 <span
-                  className={
-                    sheetTimeline.signalKind === "ok"
-                      ? "sig-ok"
-                      : sheetTimeline.signalKind === "running"
-                        ? "sig-running"
+                  className="proofing-toggle-text"
+                  role={hasActiveWork ? "status" : undefined}
+                  aria-live={hasActiveWork ? "polite" : undefined}
+                >
+                  {compactToggleLabel}
+                </span>
+                <span className="proofing-toggle-caret" aria-hidden="true">
+                  {proofingExpanded ? "▴" : "▾"}
+                </span>
+              </button>
+            </div>
+          </header>
+
+          {/* Collapsible Horizontal Proofing Timeline */}
+          {proofingExpanded && (
+            <section className="sheet-proofing-strip" aria-label="当前校次进度">
+              <div className="folio-num sheet-proofing-gutter" aria-hidden="true">
+                {sheetTimeline.gutter}
+              </div>
+              <div className="sheet-proofing-body">
+                <span className="crop-mark" aria-hidden="true" />
+                <div className="sheet-proofing-head">
+                  <span className="sheet-proofing-label">{sheetTimeline.heading}</span>
+                  <span
+                    className={`signal ${
+                      sheetTimeline.signalKind === "ok"
+                        ? "signal-ok"
                         : sheetTimeline.signalKind === "fail"
-                          ? "sig-fail"
+                          ? "signal-danger"
                           : sheetTimeline.signalKind === "unknown"
-                            ? "sig-unknown"
-                            : "sig-queued"
-                  }
-                  aria-hidden="true"
-                />
-                <span>{sheetTimeline.signalText}</span>
-              </span>
-            </div>
-
-            <div className="proof-timeline sheet-proof-timeline">
-              {sheetTimeline.nodes.map((node) => (
-                <div key={node.label} className="proof-node">
-                  <span className={node.stamp}>{node.label}</span>
-                  <span className="proof-cap">{node.cap}</span>
-                </div>
-              ))}
-            </div>
-
-            {canActOnTimeline &&
-              (latestRound || approvedPlanWithoutRound || readyDirectBuild) && (
-                <div className="sheet-proofing-actions">
-                  {approvedPlanWithoutRound && (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-xs"
-                      disabled={busy}
-                      onClick={() => void onFreezeAndDispatchPlan(approvedPlanWithoutRound)}
-                    >
-                      下发实施
-                    </button>
-                  )}
-                  {latestRound?.state === "frozen" && (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-xs"
-                      disabled={busy}
-                      onClick={() => void onDispatchRound(latestRound)}
-                    >
-                      下发实施
-                    </button>
-                  )}
-                  {latestRound &&
-                    (latestRoundStatus?.isDispatchedSucceeded || latestRound.state === "submitted") && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-xs"
-                        disabled={busy}
-                        onClick={() => void onVerifyRound(latestRound)}
-                      >
-                        {busy ? "验收中…" : "开始验收"}
-                      </button>
-                    )}
-                  {latestRound &&
-                    (latestRound.state === "verified" || latestRound.state === "apply_conflict") && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-xs"
-                        disabled={busy}
-                        onClick={() => void onApplyRound(latestRound)}
-                      >
-                        {latestRound.state === "apply_conflict" ? "重新采纳改动" : "采纳改动"}
-                      </button>
-                    )}
-                  {latestRound &&
-                    (latestRound.state === "failed" || latestRound.state === "unknown") &&
-                    !latestRoundHasChildRetry && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-xs"
-                        disabled={busy}
-                        onClick={() => void onRetryRound(latestRound)}
-                      >
-                        开启修正轮
-                      </button>
-                    )}
-                  {!latestRound && readyDirectBuild && onApplyDirectBuild && (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-xs"
-                      disabled={busyDirectBuildId === readyDirectBuild.id}
-                      onClick={() => void onApplyDirectBuild(readyDirectBuild)}
-                    >
-                      {busyDirectBuildId === readyDirectBuild.id ? "采纳中…" : "采纳改动"}
-                    </button>
-                  )}
-                  {(latestRound?.taskId || approvedPlanWithoutRound?.taskId) && (
-                    <button
-                      type="button"
-                      className="btn btn-soft btn-xs"
-                      onClick={(e) =>
-                        onOpenTaskFlow(e.currentTarget, {
-                          taskId: latestRound?.taskId ?? approvedPlanWithoutRound?.taskId ?? "",
-                          roundId: latestRound?.roundId ?? approvedPlanWithoutRound?.roundId,
-                        })
+                            ? "signal-warn"
+                            : ""
+                    }`}
+                  >
+                    <span
+                      className={
+                        sheetTimeline.signalKind === "ok"
+                          ? "sig-ok"
+                          : sheetTimeline.signalKind === "running"
+                            ? "sig-running"
+                            : sheetTimeline.signalKind === "fail"
+                              ? "sig-fail"
+                              : sheetTimeline.signalKind === "unknown"
+                                ? "sig-unknown"
+                                : "sig-queued"
                       }
-                    >
-                      查看任务图
-                    </button>
-                  )}
+                      aria-hidden="true"
+                    />
+                    <span>{sheetTimeline.signalText}</span>
+                  </span>
                 </div>
-              )}
-          </div>
-        </section>
+
+                <div className="proof-timeline sheet-proof-timeline">
+                  {sheetTimeline.nodes.map((node) => (
+                    <div key={node.label} className="proof-node">
+                      <span className={node.stamp}>{node.label}</span>
+                      <span className="proof-cap">{node.cap}</span>
+                    </div>
+                  ))}
+                </div>
+
+                {canActOnTimeline &&
+                  (latestRound || approvedPlanWithoutRound || readyDirectBuild) && (
+                    <div className="sheet-proofing-actions">
+                      {approvedPlanWithoutRound && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-xs"
+                          disabled={busy}
+                          onClick={() => void onFreezeAndDispatchPlan(approvedPlanWithoutRound)}
+                        >
+                          下发实施
+                        </button>
+                      )}
+                      {latestRound?.state === "frozen" && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-xs"
+                          disabled={busy}
+                          onClick={() => void onDispatchRound(latestRound)}
+                        >
+                          下发实施
+                        </button>
+                      )}
+                      {latestRound &&
+                        (latestRoundStatus?.isDispatchedSucceeded || latestRound.state === "submitted") && (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-xs"
+                            disabled={busy}
+                            onClick={() => void onVerifyRound(latestRound)}
+                          >
+                            {busy ? "验收中…" : "开始验收"}
+                          </button>
+                        )}
+                      {latestRound &&
+                        (latestRound.state === "verified" || latestRound.state === "apply_conflict") && (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-xs"
+                            disabled={busy}
+                            onClick={() => void onApplyRound(latestRound)}
+                          >
+                            {latestRound.state === "apply_conflict" ? "重新采纳改动" : "采纳改动"}
+                          </button>
+                        )}
+                      {latestRound &&
+                        (latestRound.state === "failed" || latestRound.state === "unknown") &&
+                        !latestRoundHasChildRetry && (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-xs"
+                            disabled={busy}
+                            onClick={() => void onRetryRound(latestRound)}
+                          >
+                            开启修正轮
+                          </button>
+                        )}
+                      {!latestRound && readyDirectBuild && onApplyDirectBuild && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-xs"
+                          disabled={busyDirectBuildId === readyDirectBuild.id}
+                          onClick={() => void onApplyDirectBuild(readyDirectBuild)}
+                        >
+                          {busyDirectBuildId === readyDirectBuild.id ? "采纳中…" : "采纳改动"}
+                        </button>
+                      )}
+                      {(latestRound?.taskId || approvedPlanWithoutRound?.taskId) && (
+                        <button
+                          type="button"
+                          className="btn btn-soft btn-xs"
+                          onClick={(e) =>
+                            onOpenTaskFlow(e.currentTarget, {
+                              taskId: latestRound?.taskId ?? approvedPlanWithoutRound?.taskId ?? "",
+                              roundId: latestRound?.roundId ?? approvedPlanWithoutRound?.roundId,
+                            })
+                          }
+                        >
+                          查看任务图
+                        </button>
+                      )}
+                    </div>
+                  )}
+              </div>
+            </section>
+          )}
         </div>
       </div>
 
@@ -1527,15 +1562,6 @@ export function ChatTimeline({
             >
               {showHistory ? "收起讨论记录" : `讨论记录 · ${finishedDiscussions}`}
             </button>
-          </div>
-        )}
-        {hasActiveWork && (
-          <div className="proof-entry proof-entry-meta">
-            <div className="folio-num proof-folio" aria-hidden="true" />
-            <div className="activity-pulse-card" role="status" aria-live="polite">
-              <span className="sig-running" aria-hidden="true" />
-              <span className="activity-pulse-text">{activityLabel || "成员正在协作处理中…"}</span>
-            </div>
           </div>
         )}
       </div>
