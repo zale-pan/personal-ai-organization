@@ -72,7 +72,7 @@ export function DirectBuildCard({
         role="status"
         aria-live="polite"
       >
-        <span className="pulse-dot" aria-hidden="true" />
+        <span className="sig-running" aria-hidden="true" />
         <span className="direct-build-strip-text">Build · {build.roleName} 正在处理…</span>
       </div>
     );
@@ -85,8 +85,11 @@ export function DirectBuildCard({
         data-testid="direct-build-card"
         role="status"
       >
-        <span className="direct-build-applied-text">
-          ✓ 已应用改动到项目（{build.changedFilesCount} 个文件）
+        <span className="signal signal-ok">
+          <span className="sig-ok" aria-hidden="true" />
+          <span className="direct-build-applied-text">
+            ✓ 已应用改动到项目（{build.changedFilesCount} 个文件）
+          </span>
         </span>
       </div>
     );
@@ -110,6 +113,7 @@ export function DirectBuildCard({
         role="status"
       >
         <div className="disc-inline-main">
+          <span className="sig-fail" aria-hidden="true" />
           <span className="disc-inline-badge err">Build 失败</span>
           <span className="disc-inline-who">{build.roleName}</span>
           <span className="disc-inline-sep" aria-hidden="true">·</span>
@@ -190,7 +194,7 @@ export function DirectBuildCard({
       <header className="direct-build-head">
         <div className="direct-build-title-row">
           <span className="direct-build-title">{build.roleName} · Build 完成</span>
-          <span className="direct-build-badge">
+          <span className="direct-build-badge stamp stamp-review">
             {build.changedFilesCount > 0 ? `${build.changedFilesCount} 个文件` : "无文件改动"}
           </span>
         </div>

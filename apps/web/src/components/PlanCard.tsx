@@ -110,16 +110,14 @@ export function PlanCard({
           ? "tone-err"
           : "";
 
-  const tagTone =
-    plan.state === "awaiting_user"
-      ? "warn"
+  const stampClass =
+    plan.state === "awaiting_user" || plan.state === "review_pending"
+      ? "stamp stamp-review"
       : plan.state === "approved"
-        ? "ok"
+        ? "stamp stamp-adopted"
         : plan.state === "rejected"
-          ? "err"
-          : plan.state === "review_pending"
-            ? "info"
-            : "muted";
+          ? "stamp stamp-rejected"
+          : "stamp stamp-plan";
 
   return (
     <article className={`plan-card flow-focus ${toneClass}`} data-testid="plan-card" aria-label={`方案 ${plan.title}`}>
@@ -130,7 +128,7 @@ export function PlanCard({
             涉及 {plan.paths.length} 个路径 · {plan.acceptance.length} 条验收条款
           </div>
         </div>
-        <span className={`tag ${tagTone}`}>{planStateLabel(plan.state)}</span>
+        <span className={stampClass}>{planStateLabel(plan.state)}</span>
       </div>
 
       <MessageBody body={plan.body} />

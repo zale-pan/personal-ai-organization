@@ -728,26 +728,26 @@ export function ChatComposer({
                 type="button"
                 role="radio"
                 aria-checked={workMode === "plan"}
-                className={`mode-seg-btn ${workMode === "plan" ? "active" : ""}`}
+                className={`mode-seg-btn stamp ${workMode === "plan" ? "active stamp-plan" : "stamp-disabled"}`}
                 title={`Plan 模式：只读讨论与方案整理 (${formatShortcut(".")})`}
                 onClick={() => onWorkModeChange?.("plan")}
               >
-                <PlanIcon size={13} />
-                <span>Plan</span>
+                <PlanIcon size={12} />
+                <span>方案</span>
               </button>
               <button
                 type="button"
                 role="radio"
                 aria-checked={workMode === "build"}
-                className={`mode-seg-btn mode-build ${workMode === "build" ? "active" : ""}`}
+                className={`mode-seg-btn mode-build stamp ${workMode === "build" ? "active stamp-build" : "stamp-disabled"}`}
                 disabled={readOnly}
                 title={readOnly ? "只读恢复副本仅支持 Plan 模式" : `Build 模式：允许成员修改代码与推进实施 (${formatShortcut(".")})`}
                 onClick={() => {
                   if (!readOnly) onWorkModeChange?.("build");
                 }}
               >
-                <BuildIcon size={13} />
-                <span>Build</span>
+                <BuildIcon size={12} />
+                <span>实施</span>
               </button>
             </div>
           </div>
@@ -756,13 +756,14 @@ export function ChatComposer({
             <span className="composer-enter-hint hide-xs">Enter 发送</span>
             <button
               type="button"
-              className={`send-circle${!body.trim() && files.length === 0 ? " is-empty" : ""}`}
+              className={`send-circle btn-ink${!body.trim() && files.length === 0 ? " is-empty" : ""}`}
               disabled={readOnly}
               aria-label="发送"
               title="发送"
               onClick={() => void submit()}
             >
-              <SendIcon size={16} />
+              <SendIcon size={14} />
+              <span>发送</span>
             </button>
           </div>
         </div>

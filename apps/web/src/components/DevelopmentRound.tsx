@@ -409,60 +409,123 @@ export function DevelopmentRound({
 
   const displayStatus = resolveDevRoundDisplayStatus(round, queueJobs);
 
-  const toneClass =
+  const isFailed =
     round.state === "failed" ||
     round.state === "apply_conflict" ||
-    displayStatus.isDispatchedTerminalFailure
-      ? "tone-err"
-      : round.state === "verified" || round.state === "applied"
-        ? "tone-ok"
-        : round.state === "unknown"
-          ? "tone-warn"
-          : "";
+    displayStatus.isDispatchedTerminalFailure;
 
-  const badgeTone =
-    round.state === "failed" ||
-    round.state === "apply_conflict" ||
-    displayStatus.isDispatchedTerminalFailure
-      ? "err"
-      : round.state === "verified" || round.state === "applied"
-        ? "ok"
-        : round.state === "unknown" ||
-            round.state === "submitted" ||
-            displayStatus.isDispatchedSucceeded
-          ? "warn"
-          : "info";
+  const isSuccess =
+    round.state === "verified" ||
+    round.state === "applied" ||
+    displayStatus.isDispatchedSucceeded;
+
+  const signalKind: "ok" | "running" | "fail" | "unknown" | "queued" =
+    isFailed
+      ? "fail"
+      : displayStatus.isActivelyRunning
+        ? "running"
+        : isSuccess
+          ? "ok"
+          : round.state === "unknown"
+            ? "unknown"
+            : "queued";
+
+  const implStampClass =
+    round.state === "frozen"
+      ? "stamp stamp-disabled"
+      : displayStatus.isDispatchedTerminalFailure || round.state === "unknown"
+        ? "stamp stamp-rejected"
+        : "stamp stamp-build";
+
+  const reviewStampClass =
+    round.state === "failed"
+      ? "stamp stamp-rejected"
+      : round.state === "submitted" || round.state === "verifying" || displayStatus.isDispatchedSucceeded
+        ? "stamp stamp-review"
+        : round.state === "verified" ||
+            round.state === "applying" ||
+            round.state === "apply_conflict" ||
+            round.state === "applied"
+          ? "stamp stamp-build"
+          : "stamp stamp-disabled";
+
+  const adoptStampClass =
+    round.state === "applied"
+      ? "stamp stamp-adopted"
+      : round.state === "apply_conflict"
+        ? "stamp stamp-rejected"
+        : round.state === "verified"
+          ? "stamp stamp-review"
+          : round.state === "applying"
+            ? "stamp stamp-build"
+            : "stamp stamp-disabled";
+
+  const toneClass = isFailed
+    ? "tone-err"
+    : round.state === "verified" || round.state === "applied"
+      ? "tone-ok"
+      : round.state === "unknown"
+        ? "tone-warn"
+        : "";
 
   return (
     <article
-      className={`plan-card flow-focus ${toneClass}`}
+      className={`plan-card flow-focus proof-track-wrap ${toneClass}`}
       data-testid="development-round-card"
       aria-label={`开发轮次 ${round.id}`}
     >
+      <span className="crop-mark" aria-hidden="true" />
       <div className="plan-card-header flow-head">
         <div>
           <strong className="flow-title">
             {round.parentRoundId ? "修正轮次" : "开发轮次"}
+            <span className="proof-version-num" aria-hidden="true">
+              {" "}· v{round.version}
+            </span>
           </strong>
           <div className="flow-sub">
             写权限：{round.writePermission ? "候选区允许路径可写" : "已关闭（仅只读）"}
           </div>
         </div>
-        <span className={`tag ${badgeTone}`}>{displayStatus.label}</span>
+        <span
+          className={`signal ${signalKind === "ok" ? "signal-ok" : signalKind === "fail" ? "signal-danger" : signalKind === "unknown" ? "signal-warn" : ""}`}
+        >
+          <span
+            className={
+              signalKind === "ok"
+                ? "sig-ok"
+                : signalKind === "running"
+                  ? "sig-running"
+                  : signalKind === "fail"
+                    ? "sig-fail"
+                    : signalKind === "unknown"
+                      ? "sig-unknown"
+                      : "sig-queued"
+            }
+            aria-hidden="true"
+          />
+          <span>
+            {signalKind === "ok" ? `✓ ${displayStatus.label}` : displayStatus.label}
+          </span>
+        </span>
       </div>
 
-      <div className="trio-row" data-testid="run-vs-verdict">
-        <div className="trio-cell">
-          <span className="trio-label">实施进度</span>
-          <span className="trio-val">{displayStatus.implementationLabel}</span>
+      <div className="proof-timeline" data-testid="run-vs-verdict">
+        <div className="proof-node">
+          <span className="stamp stamp-plan">起草</span>
+          <span className="proof-cap">方案 v{round.planVersion ?? round.version}</span>
         </div>
-        <div className="trio-cell">
-          <span className="trio-label">独立验收</span>
-          <span className="trio-val">{reviewVerdictText(round, displayStatus)}</span>
+        <div className="proof-node">
+          <span className={implStampClass}>实施</span>
+          <span className="proof-cap">{displayStatus.implementationLabel}</span>
         </div>
-        <div className="trio-cell" data-testid="closure-status">
-          <span className="trio-label">采纳与收尾</span>
-          <span className="trio-val">
+        <div className="proof-node">
+          <span className={reviewStampClass}>待验收</span>
+          <span className="proof-cap">{reviewVerdictText(round, displayStatus)}</span>
+        </div>
+        <div className="proof-node" data-testid="closure-status">
+          <span className={adoptStampClass}>{round.state === "applied" ? "已采纳" : "采纳"}</span>
+          <span className="proof-cap">
             {adoptionStatusText(round)} · {developmentClosureLabel(round.closure)}
           </span>
         </div>
@@ -606,15 +669,6 @@ export function DevelopmentRound({
       )}
 
       <div className="button-row btn-row">
-        {round.candidateId && onFetchCandidateDiff && (
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void toggleDiffPreview()}
-          >
-            {diffOpen ? "收起改动预览" : "查看改动预览"}
-          </button>
-        )}
         {round.state === "frozen" && (
           <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner} onClick={() => void onDispatch(round)}>
             下发实施
@@ -635,15 +689,24 @@ export function DevelopmentRound({
             {round.state === "apply_conflict" ? "重新确认回写" : "确认回写"}
           </button>
         )}
+        {round.candidateId && onFetchCandidateDiff && (
+          <button
+            type="button"
+            className="btn btn-soft"
+            onClick={() => void toggleDiffPreview()}
+          >
+            {diffOpen ? "收起改动预览" : "查看改动预览"}
+          </button>
+        )}
         {onClose &&
           ["applied", "failed", "unknown", "verified", "apply_conflict"].includes(round.state) &&
           round.closure?.status !== "complete" && (
-            <button type="button" className="btn btn-soft" disabled={readOnly || busy || !isOwner} onClick={() => void onClose(round)}>
+            <button type="button" className="btn btn-ghost" disabled={readOnly || busy || !isOwner} onClick={() => void onClose(round)}>
               收尾关轮
             </button>
           )}
         {onRecoverClosure && round.closure?.operationId && round.closure.status !== "complete" && (
-          <button type="button" className="btn btn-soft" disabled={readOnly || busy || !isOwner} onClick={() => void onRecoverClosure(round)}>
+          <button type="button" className="btn btn-ghost" disabled={readOnly || busy || !isOwner} onClick={() => void onRecoverClosure(round)}>
             恢复收尾
           </button>
         )}
