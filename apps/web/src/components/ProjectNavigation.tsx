@@ -290,9 +290,47 @@ export function ProjectNavigation({
     }
   };
 
+  const activeConvIndex = useMemo(() => {
+    if (!activeConversationId || conversations.length === 0) return 0;
+    const found = conversations.findIndex((c) => c.id === activeConversationId);
+    return found >= 0 ? found + 1 : 1;
+  }, [activeConversationId, conversations]);
+
+  const folioLabel = useMemo(() => {
+    const total = conversations.length;
+    if (total === 0) return "";
+    return `${String(activeConvIndex || 1).padStart(2, "0")} / ${String(total).padStart(2, "0")}`;
+  }, [activeConvIndex, conversations.length]);
+
   const navBody = (
     <div className={pinned ? "sidebar-scroll" : "nav-drawer-body"}>
       <div className="nav-section nav-top-section">
+        {bound ? (
+          <div className="sidebar-workspace-row toc-brand">
+            <div className="toc-brand-head">
+              <span className="sidebar-workspace-name toc-project-title" title={currentName}>
+                {currentName}
+                {currentMode === "restored-read-only" ? "（恢复只读）" : ""}
+              </span>
+              {folioLabel && (
+                <span className="toc-folio" aria-hidden="true">
+                  {folioLabel}
+                </span>
+              )}
+            </div>
+            {currentRoot && (
+              <span className="sidebar-workspace-path" title={currentRoot}>
+                {currentRoot}
+              </span>
+            )}
+          </div>
+        ) : (
+          <div className="sidebar-workspace-row unbound toc-brand">
+            <div className="toc-brand-head">
+              <span className="sidebar-workspace-name toc-project-title muted">尚未打开本地项目</span>
+            </div>
+          </div>
+        )}
         <div className="nav-search-wrap">
           <SearchIcon size={14} className="nav-search-icon" />
           <input
@@ -309,33 +347,6 @@ export function ProjectNavigation({
             <kbd className="nav-search-kbd" aria-hidden="true">{formatShortcut("K")}</kbd>
           )}
         </div>
-        {bound ? (
-          <div className="sidebar-workspace-row">
-            <span className="sidebar-workspace-icon" aria-hidden="true">
-              <FolderIcon size={14} />
-            </span>
-            <div className="sidebar-workspace-meta">
-              <span className="sidebar-workspace-name" title={currentName}>
-                {currentName}
-                {currentMode === "restored-read-only" ? "（恢复只读）" : ""}
-              </span>
-              {currentRoot && (
-                <span className="sidebar-workspace-path" title={currentRoot}>
-                  {currentRoot}
-                </span>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="sidebar-workspace-row unbound">
-            <span className="sidebar-workspace-icon" aria-hidden="true">
-              <FolderIcon size={14} />
-            </span>
-            <div className="sidebar-workspace-meta">
-              <span className="sidebar-workspace-name muted">尚未打开本地项目</span>
-            </div>
-          </div>
-        )}
         {corruptWarning && (
           <div className="error" role="alert">
             {corruptWarning}
@@ -351,7 +362,7 @@ export function ProjectNavigation({
       {bound && (
         <div className="nav-section nav-conv-section" aria-label="对话列表区域">
           <div className="nav-section-head">
-            <span>对话</span>
+            <span>目录 · 对话</span>
             <button
               type="button"
               className="nav-section-action nav-new-conv-btn"
@@ -427,22 +438,20 @@ export function ProjectNavigation({
                           closeIfOverlay();
                         }}
                       >
+                        <span className="toc-row-num" aria-hidden="true">
+                          {String(idx + 1).padStart(2, "0")}
+                        </span>
                         <span className="nav-conv-title" title={conv.title}>
                           {conv.title}
                         </span>
                         <span className="nav-conv-meta">
                           <span
-                            className={`conv-mode-pill ${conv.mode === "build" ? "build" : "plan"}`}
+                            className={`conv-mode-pill stamp ${conv.mode === "build" ? "build stamp-build" : "plan stamp-plan"}`}
                             title={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
                             aria-label={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
                           >
-                            {conv.mode === "build" ? "BUILD" : "PLAN"}
+                            {conv.mode === "build" ? "实施" : "方案"}
                           </span>
-                          {conv.messageCount > 0 && (
-                            <span className="nav-conv-count" aria-label={`${conv.messageCount} 条消息`}>
-                              {conv.messageCount}
-                            </span>
-                          )}
                         </span>
                       </button>
                       {!readOnly && (

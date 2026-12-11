@@ -191,10 +191,10 @@ export function App() {
   const [navOpen, setNavOpen] = useState(false);
   const [navSearchFocusSeq, setNavSearchFocusSeq] = useState(0);
   const [isDesktopViewport, setIsDesktopViewport] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 900 : true,
+    typeof window !== "undefined" ? window.innerWidth >= 960 : true,
   );
   const [isWideViewport, setIsWideViewport] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 1160 : true,
+    typeof window !== "undefined" ? window.innerWidth >= 1200 : true,
   );
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => loadInitialInspectorOpen());
   const toggleInspector = useCallback(() => {
@@ -425,7 +425,7 @@ export function App() {
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(min-width: 900px)");
+    const mq = window.matchMedia("(min-width: 960px)");
     const update = () => setIsDesktopViewport(mq.matches);
     update();
     mq.addEventListener("change", update);
@@ -434,7 +434,7 @@ export function App() {
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(min-width: 1160px)");
+    const mq = window.matchMedia("(min-width: 1200px)");
     const update = () => setIsWideViewport(mq.matches);
     update();
     mq.addEventListener("change", update);
@@ -2944,11 +2944,11 @@ export function App() {
                 </>
               )}
               <span
-                className={`conv-mode-pill topbar-mode-pill ${effectiveWorkMode === "build" ? "build" : "plan"}`}
+                className={`conv-mode-pill topbar-mode-pill stamp ${effectiveWorkMode === "build" ? "build stamp-build" : "plan stamp-plan"}`}
                 title={effectiveWorkMode === "build" ? "Build 模式" : "Plan 模式"}
                 aria-label={effectiveWorkMode === "build" ? "Build 模式" : "Plan 模式"}
               >
-                {effectiveWorkMode === "build" ? "BUILD" : "PLAN"}
+                {effectiveWorkMode === "build" ? "实施" : "方案"}
               </span>
               {!isRestoredReadOnly && (
                 <button

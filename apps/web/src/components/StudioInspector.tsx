@@ -51,10 +51,10 @@ function memberStatusDotClass(role: Role): "ready" | "warn" | "muted" {
 }
 
 function memberStatusTooltip(role: Role): string {
-  if (role.configValid === false) return "配置失效";
+  if (role.configValid === false) return "未就绪";
   switch (role.providerStatus) {
     case "ready":
-      return "已就绪";
+      return "在线";
     case "running":
       return "运行中";
     case "auth_required":
@@ -64,28 +64,28 @@ function memberStatusTooltip(role: Role): string {
     case "disconnected":
       return "未连接";
     default:
-      return "未配置";
+      return "未就绪";
   }
 }
 
-function compactPlanStatus(state: PlanSummary["state"]): { label: string; tone: "ok" | "warn" | "info" | "muted" } {
+function compactPlanStatus(state: PlanSummary["state"]): { label: string; stampClass: string } {
   switch (state) {
     case "approved":
-      return { label: "已批准", tone: "ok" };
+      return { label: "已采纳", stampClass: "stamp stamp-adopted" };
     case "review_pending":
     case "awaiting_user":
-      return { label: "待评审", tone: "warn" };
+      return { label: "待验收", stampClass: "stamp stamp-review" };
     case "rejected":
-      return { label: "已驳回", tone: "muted" };
+      return { label: "已驳回", stampClass: "stamp stamp-rejected" };
     default:
-      return { label: "草稿", tone: "muted" };
+      return { label: "方案", stampClass: "stamp stamp-plan" };
   }
 }
 
-function compactRoundStatus(round: DevelopmentRoundSummary): { label: string; tone: "ok" | "warn" | "info" | "muted" } {
+function compactRoundStatus(round: DevelopmentRoundSummary): { label: string; stampClass: string } {
   if (round.state === "dispatched") {
     if (round.jobState === "succeeded") {
-      return { label: "待验收", tone: "warn" };
+      return { label: "待验收", stampClass: "stamp stamp-review" };
     }
     if (
       round.jobState === "failed" ||
@@ -93,25 +93,25 @@ function compactRoundStatus(round: DevelopmentRoundSummary): { label: string; to
       round.jobState === "timed_out" ||
       round.jobState === "interrupted_unknown"
     ) {
-      return { label: "未完成", tone: "warn" };
+      return { label: "未完成", stampClass: "stamp stamp-rejected" };
     }
-    return { label: "进行中", tone: "info" };
+    return { label: "实施", stampClass: "stamp stamp-build" };
   }
   switch (round.state) {
     case "applied":
-      return { label: "已完成", tone: "ok" };
+      return { label: "已采纳", stampClass: "stamp stamp-adopted" };
     case "submitted":
     case "verifying":
     case "verified":
-      return { label: "待验收", tone: "warn" };
+      return { label: "待验收", stampClass: "stamp stamp-review" };
     case "running":
     case "applying":
-      return { label: "进行中", tone: "info" };
+      return { label: "实施", stampClass: "stamp stamp-build" };
     case "failed":
     case "apply_conflict":
-      return { label: "未完成", tone: "warn" };
+      return { label: "未完成", stampClass: "stamp stamp-rejected" };
     default:
-      return { label: "待下发", tone: "muted" };
+      return { label: "方案", stampClass: "stamp stamp-plan" };
   }
 }
 
@@ -203,10 +203,21 @@ export function StudioInspector({
                         {isReady ? "@" : "配置"}
                       </span>
                       <span
-                        className={`inspector-status-dot ${dotClass}`}
+                        className={`signal inspector-signal ${dotClass === "warn" ? "signal-warn" : ""}`}
                         title={statusText}
-                        aria-hidden="true"
-                      />
+                      >
+                        <span
+                          className={
+                            role.providerStatus === "running" && role.configValid !== false
+                              ? "sig-running"
+                              : dotClass === "ready"
+                                ? "sig-queued"
+                                : "sig-unknown"
+                          }
+                          aria-hidden="true"
+                        />
+                        <span>{statusText}</span>
+                      </span>
                     </span>
                   </button>
                 </li>
@@ -216,15 +227,15 @@ export function StudioInspector({
         )}
       </section>
 
-      {/* Card 2: Session & Handoff */}
+      {/* Section 2: Session & Handoff */}
       <section className="inspector-card" aria-label="当前会话">
         <header className="inspector-card-head">
           <h2 className="inspector-card-title">当前会话</h2>
           <span
-            className={`conv-mode-pill ${workMode === "build" ? "build" : "plan"}`}
+            className={`conv-mode-pill stamp ${workMode === "build" ? "build stamp-build" : "plan stamp-plan"}`}
             title={workMode === "build" ? "Build 模式" : "Plan 模式"}
           >
-            {workMode === "build" ? "BUILD" : "PLAN"}
+            {workMode === "build" ? "实施" : "方案"}
           </span>
         </header>
 
@@ -245,19 +256,19 @@ export function StudioInspector({
 
         <button
           type="button"
-          className="btn btn-soft inspector-full-btn"
+          className="inspector-handoff-link"
           disabled={readOnly || messageCount === 0}
           title="将当前定稿内容交接到目标对话"
           onClick={onHandoff}
         >
-          会话流转
+          会话流转 →
         </button>
       </section>
 
-      {/* Card 3: Artifacts & Tasks */}
+      {/* Section 3: Artifacts & Tasks */}
       <section className="inspector-card" aria-label="产物与进展">
         <header className="inspector-card-head">
-          <h2 className="inspector-card-title">产物与进展</h2>
+          <h2 className="inspector-card-title">证据与产物</h2>
           <button
             type="button"
             className="inspector-link-btn"
@@ -305,7 +316,7 @@ export function StudioInspector({
                     </span>
                     <span className="inspector-artifact-sub">方案 v{latestPlan.version}</span>
                   </div>
-                  <span className={`tag ${badge.tone}`}>{badge.label}</span>
+                  <span className={badge.stampClass}>{badge.label}</span>
                 </div>
               );
             })()}
@@ -320,7 +331,7 @@ export function StudioInspector({
                     </span>
                     <span className="inspector-artifact-sub">实施与验收</span>
                   </div>
-                  <span className={`tag ${badge.tone}`}>{badge.label}</span>
+                  <span className={badge.stampClass}>{badge.label}</span>
                 </div>
               );
             })()}

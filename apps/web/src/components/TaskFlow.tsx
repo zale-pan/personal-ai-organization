@@ -126,20 +126,20 @@ function nodeStatusColor(kind: "task" | "round", stateOrVerdict?: string): strin
     case "verified":
     case "completed":
     case "done":
-      return "var(--ok-ink)";
+      return "var(--ok)";
     case "active":
     case "running":
-      return "var(--info-ink)";
+      return "var(--seal-line)";
     case "failed":
     case "blocked":
-      return "var(--err-ink)";
+      return "var(--danger)";
     case "deferred":
-      return "var(--warn-ink)";
+      return "var(--warn)";
     case "draft":
     case "unknown":
       return "var(--ink-muted)";
     default:
-      return kind === "task" ? "var(--accent)" : "var(--ink-muted)";
+      return kind === "task" ? "var(--ink-primary)" : "var(--ink-muted)";
   }
 }
 
@@ -508,7 +508,7 @@ export function TaskFlow({
               refY="3.5"
               orient="auto"
             >
-              <path d="M0,0.5 L6.5,3.5 L0,6.5 Z" fill="var(--accent)" />
+              <path d="M0,0.5 L6.5,3.5 L0,6.5 Z" fill="var(--rule-strong)" />
             </marker>
           </defs>
 
@@ -525,8 +525,8 @@ export function TaskFlow({
                 className="task-graph-edge task-graph-edge-dep"
                 d={`M ${taskX} ${y1} C ${curveX} ${y1}, ${curveX} ${y2}, ${taskX - 3} ${y2}`}
                 fill="none"
-                stroke="var(--accent)"
-                strokeWidth="1.75"
+                stroke="var(--rule-strong)"
+                strokeWidth="1.5"
                 strokeDasharray="4 3"
                 markerEnd="url(#dep-arrow)"
               />
@@ -550,9 +550,9 @@ export function TaskFlow({
                 className={`task-graph-edge ${isHighlighted ? "highlighted" : ""}`}
                 d={`M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`}
                 fill="none"
-                stroke={isHighlighted ? "var(--accent)" : "var(--line-strong)"}
-                strokeWidth={isHighlighted ? 2 : 1.5}
-                strokeLinecap="round"
+                stroke={isHighlighted ? "var(--seal-line)" : "var(--rule-strong)"}
+                strokeWidth={isHighlighted ? 1.75 : 1.25}
+                strokeLinecap="square"
               />
             );
           })}
@@ -589,11 +589,18 @@ export function TaskFlow({
                   y={y}
                   width={TASK_W}
                   height={NODE_H}
-                  rx={12}
-                  ry={12}
+                  rx={4}
+                  ry={4}
                   className="task-graph-card"
                 />
-                <circle cx={taskX + 16} cy={y + NODE_H / 2} r={4} fill={dotColor} />
+                <circle
+                  cx={taskX + 16}
+                  cy={y + NODE_H / 2}
+                  r={4}
+                  fill={isSelected ? "var(--seal-fill)" : "var(--paper-surface)"}
+                  stroke={isSelected ? "var(--seal-line)" : dotColor}
+                  strokeWidth={1.5}
+                />
                 <text
                   x={taskX + 28}
                   y={y + NODE_H / 2}
@@ -607,8 +614,8 @@ export function TaskFlow({
                   y={badgeY}
                   width={badgeW}
                   height={badgeH}
-                  rx={10}
-                  ry={10}
+                  rx={2}
+                  ry={2}
                   className="task-graph-badge-bg"
                 />
                 <text
@@ -657,11 +664,18 @@ export function TaskFlow({
                   y={y}
                   width={ROUND_W}
                   height={NODE_H}
-                  rx={12}
-                  ry={12}
+                  rx={4}
+                  ry={4}
                   className="task-graph-card"
                 />
-                <circle cx={roundX + 16} cy={y + NODE_H / 2} r={4} fill={dotColor} />
+                <circle
+                  cx={roundX + 16}
+                  cy={y + NODE_H / 2}
+                  r={4}
+                  fill={isSelected ? "var(--seal-fill)" : "var(--paper-surface)"}
+                  stroke={isSelected ? "var(--seal-line)" : dotColor}
+                  strokeWidth={1.5}
+                />
                 <text
                   x={roundX + 28}
                   y={y + NODE_H / 2}
@@ -675,8 +689,8 @@ export function TaskFlow({
                   y={badgeY}
                   width={badgeW}
                   height={badgeH}
-                  rx={10}
-                  ry={10}
+                  rx={2}
+                  ry={2}
                   className="task-graph-badge-bg"
                 />
                 <text

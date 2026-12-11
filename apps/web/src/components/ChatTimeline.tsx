@@ -448,9 +448,12 @@ export function ChatTimeline({
                           }
                         }}
                       >
-                        <span className="onboarding-member-dot" aria-hidden="true" />
+                        <span
+                          className={isReady ? "sig-queued" : "sig-unknown"}
+                          aria-hidden="true"
+                        />
                         <span className="onboarding-member-name">@{role.name}</span>
-                        <span className="onboarding-member-status">{statusLabel}</span>
+                        <span className="onboarding-member-status">{isReady ? "在线" : statusLabel}</span>
                       </button>
                     );
                   })
@@ -915,7 +918,7 @@ export function ChatTimeline({
                   aria-label={`${participantNames} ${d.state === "running" ? "正在思考" : "等待启动"}`}
                 >
                   <div className="disc-inline-main">
-                    <span className="disc-inline-dot" aria-hidden="true" />
+                    <span className="sig-running" aria-hidden="true" />
                     <span className="disc-inline-who">{participantNames}</span>
                     <span className="disc-inline-msg">
                       {d.state === "running" ? "正在思考…" : "等待启动"}
@@ -978,6 +981,10 @@ export function ChatTimeline({
                 aria-label={`${participantNames} ${discussionStateLabel(d.state)}`}
               >
                 <div className="disc-inline-main">
+                  <span
+                    className={isErrorTone ? "sig-fail" : "sig-unknown"}
+                    aria-hidden="true"
+                  />
                   <span className={`disc-inline-badge ${isErrorTone ? "err" : "warn"}`}>
                     {discussionStateLabel(d.state)}
                   </span>
@@ -1097,7 +1104,7 @@ export function ChatTimeline({
         )}
         {hasActiveWork && (
           <div className="activity-pulse-card" role="status" aria-live="polite">
-            <span className="pulse-dot" aria-hidden="true" />
+            <span className="sig-running" aria-hidden="true" />
             <span className="activity-pulse-text">{activityLabel || "成员正在协作处理中…"}</span>
           </div>
         )}
