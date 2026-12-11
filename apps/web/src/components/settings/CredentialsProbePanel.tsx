@@ -210,7 +210,7 @@ export function CredentialsProbePanel({
         </div>
       )}
 
-      <div className="provider-list">
+      <div className="provider-grid">
         {PROVIDER_SPECS.map((spec) => {
           const cap = effectiveCapabilities.find((item) => item.id === spec.id);
           const probe = probeResults?.[spec.id];
@@ -252,7 +252,7 @@ export function CredentialsProbePanel({
           return (
             <div
               key={spec.id}
-              className="provider-card"
+              className={`provider-card${isApi ? " provider-card--api" : " provider-card--cli"}`}
               data-testid={isApi ? `credential-card-${spec.id}` : `provider-card-${spec.id}`}
             >
               <div className="provider-card-head">

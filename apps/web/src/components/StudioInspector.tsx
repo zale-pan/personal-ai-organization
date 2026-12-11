@@ -1,0 +1,303 @@
+import { avatarInitial, roleToneIndex } from "../role-tone.ts";
+import type { Role } from "../types.ts";
+import type { DirectBuildItem } from "./DirectBuildCard.tsx";
+import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
+import type { PlanSummary } from "./PlanCard.tsx";
+
+export interface StudioInspectorProps {
+  roles: Role[];
+  workMode: "plan" | "build";
+  messageCount: number;
+  readOnly: boolean;
+  plans: PlanSummary[];
+  developmentRounds: DevelopmentRoundSummary[];
+  directBuilds: DirectBuildItem[];
+  busyDirectBuildId?: string | null;
+  onMentionRole: (role: Role) => void;
+  onOpenMembers: (opener: HTMLElement | null) => void;
+  onOpenTasks: (opener: HTMLElement | null) => void;
+  onHandoff: () => void;
+  onApplyDirectBuild?: (build: DirectBuildItem) => Promise<void>;
+}
+
+function memberSubtitle(role: Role): string {
+  const model = role.model?.trim();
+  const backend = role.backend && role.backend !== "none"
+    ? role.backend
+    : role.agentConfig && role.agentConfig !== "none"
+      ? role.agentConfig
+      : "";
+  if (model) return model;
+  if (backend) return backend;
+  return "未配置模型";
+}
+
+function memberStatusDotClass(status: string): "ready" | "warn" | "muted" {
+  if (status === "ready" || status === "running") return "ready";
+  if (status === "error" || status === "auth_required") return "warn";
+  return "muted";
+}
+
+function memberStatusTooltip(status: string): string {
+  switch (status) {
+    case "ready":
+      return "已就绪";
+    case "running":
+      return "运行中";
+    case "auth_required":
+      return "需登录";
+    case "error":
+      return "异常";
+    default:
+      return "未配置";
+  }
+}
+
+function compactPlanStatus(state: PlanSummary["state"]): { label: string; tone: "ok" | "warn" | "info" | "muted" } {
+  switch (state) {
+    case "approved":
+      return { label: "已批准", tone: "ok" };
+    case "review_pending":
+    case "awaiting_user":
+      return { label: "待评审", tone: "warn" };
+    case "rejected":
+      return { label: "已驳回", tone: "muted" };
+    default:
+      return { label: "草稿", tone: "muted" };
+  }
+}
+
+function compactRoundStatus(round: DevelopmentRoundSummary): { label: string; tone: "ok" | "warn" | "info" | "muted" } {
+  if (round.state === "dispatched") {
+    if (round.jobState === "succeeded") {
+      return { label: "待验收", tone: "warn" };
+    }
+    if (
+      round.jobState === "failed" ||
+      round.jobState === "cancelled" ||
+      round.jobState === "timed_out" ||
+      round.jobState === "interrupted_unknown"
+    ) {
+      return { label: "未完成", tone: "warn" };
+    }
+    return { label: "进行中", tone: "info" };
+  }
+  switch (round.state) {
+    case "applied":
+      return { label: "已完成", tone: "ok" };
+    case "submitted":
+    case "verifying":
+    case "verified":
+      return { label: "待验收", tone: "warn" };
+    case "running":
+    case "applying":
+      return { label: "进行中", tone: "info" };
+    case "failed":
+    case "apply_conflict":
+      return { label: "未完成", tone: "warn" };
+    default:
+      return { label: "待下发", tone: "muted" };
+  }
+}
+
+export function StudioInspector({
+  roles,
+  workMode,
+  messageCount,
+  readOnly,
+  plans,
+  developmentRounds,
+  directBuilds,
+  busyDirectBuildId = null,
+  onMentionRole,
+  onOpenMembers,
+  onOpenTasks,
+  onHandoff,
+  onApplyDirectBuild,
+}: StudioInspectorProps) {
+  const readyDirectBuilds = directBuilds.filter(
+    (b) => b.state === "ready" && b.changedFilesCount > 0,
+  );
+  const latestPlan = plans.length > 0 ? plans[plans.length - 1] : null;
+  const latestRound = developmentRounds.length > 0 ? developmentRounds[developmentRounds.length - 1] : null;
+  const hasArtifacts = readyDirectBuilds.length > 0 || Boolean(latestPlan) || Boolean(latestRound);
+
+  return (
+    <aside className="studio-inspector" aria-label="工作区检查器">
+      {/* Card 1: Team Roster */}
+      <section className="inspector-card" aria-label="团队成员">
+        <header className="inspector-card-head">
+          <div className="inspector-card-title-row">
+            <h2 className="inspector-card-title">团队成员</h2>
+            <span className="inspector-count">{roles.length}</span>
+          </div>
+          <button
+            type="button"
+            className="inspector-link-btn"
+            onClick={(e) => onOpenMembers(e.currentTarget)}
+          >
+            管理
+          </button>
+        </header>
+
+        {roles.length === 0 ? (
+          <div className="inspector-empty-team">
+            <button
+              type="button"
+              className="btn btn-soft inspector-full-btn"
+              onClick={(e) => onOpenMembers(e.currentTarget)}
+            >
+              添加第一位 AI 成员
+            </button>
+          </div>
+        ) : (
+          <ul className="inspector-member-list">
+            {roles.map((role) => {
+              const toneIndex = roleToneIndex(role.id || role.name);
+              const dotClass = memberStatusDotClass(role.providerStatus);
+              return (
+                <li key={role.id}>
+                  <button
+                    type="button"
+                    className={`inspector-member-row role-tone-${toneIndex}`}
+                    disabled={readOnly}
+                    title={`点击 @ 提及 ${role.name}（${memberStatusTooltip(role.providerStatus)}）`}
+                    onClick={() => onMentionRole(role)}
+                  >
+                    <span className="inspector-member-avatar" aria-hidden="true">
+                      {avatarInitial(role.name)}
+                    </span>
+                    <span className="inspector-member-info">
+                      <span className="inspector-member-name">{role.name}</span>
+                      <span className="inspector-member-sub">{memberSubtitle(role)}</span>
+                    </span>
+                    <span className="inspector-member-right">
+                      <span className="inspector-at-cue" aria-hidden="true">@</span>
+                      <span
+                        className={`inspector-status-dot ${dotClass}`}
+                        title={memberStatusTooltip(role.providerStatus)}
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      {/* Card 2: Session & Handoff */}
+      <section className="inspector-card" aria-label="当前会话">
+        <header className="inspector-card-head">
+          <h2 className="inspector-card-title">当前会话</h2>
+          <span
+            className={`conv-mode-pill ${workMode === "build" ? "build" : "plan"}`}
+            title={workMode === "build" ? "Build 模式" : "Plan 模式"}
+          >
+            {workMode === "build" ? "BUILD" : "PLAN"}
+          </span>
+        </header>
+
+        <dl className="inspector-meta-list">
+          <div className="inspector-meta-row">
+            <dt>权限</dt>
+            <dd>
+              {workMode === "build"
+                ? "允许改代码 · 隔离工作区预览"
+                : "只读讨论 · 不修改项目文件"}
+            </dd>
+          </div>
+          <div className="inspector-meta-row">
+            <dt>消息数</dt>
+            <dd className="tabular-nums">{messageCount} 条</dd>
+          </div>
+        </dl>
+
+        <button
+          type="button"
+          className="btn btn-soft inspector-full-btn"
+          disabled={readOnly || messageCount === 0}
+          title="将当前定稿内容交接到目标对话"
+          onClick={onHandoff}
+        >
+          会话流转
+        </button>
+      </section>
+
+      {/* Card 3: Artifacts & Tasks */}
+      <section className="inspector-card" aria-label="产物与进展">
+        <header className="inspector-card-head">
+          <h2 className="inspector-card-title">产物与进展</h2>
+          <button
+            type="button"
+            className="inspector-link-btn"
+            onClick={(e) => onOpenTasks(e.currentTarget)}
+          >
+            任务图
+          </button>
+        </header>
+
+        {!hasArtifacts ? (
+          <p className="inspector-empty-note">暂无方案或代码改动</p>
+        ) : (
+          <div className="inspector-artifact-list">
+            {readyDirectBuilds.map((build) => {
+              const isBusy = busyDirectBuildId === build.id;
+              return (
+                <div key={build.id} className="inspector-artifact-item">
+                  <div className="inspector-artifact-text">
+                    <span className="inspector-artifact-title">
+                      Build 改动 · {build.changedFilesCount} 个文件
+                    </span>
+                    <span className="inspector-artifact-sub">{build.roleName}</span>
+                  </div>
+                  {onApplyDirectBuild && !readOnly && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-xs"
+                      disabled={isBusy}
+                      onClick={() => void onApplyDirectBuild(build)}
+                    >
+                      {isBusy ? "应用中…" : "应用"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+
+            {latestPlan && (() => {
+              const badge = compactPlanStatus(latestPlan.state);
+              return (
+                <div className="inspector-artifact-item">
+                  <div className="inspector-artifact-text">
+                    <span className="inspector-artifact-title" title={latestPlan.title}>
+                      {latestPlan.title}
+                    </span>
+                    <span className="inspector-artifact-sub">方案 v{latestPlan.version}</span>
+                  </div>
+                  <span className={`tag ${badge.tone}`}>{badge.label}</span>
+                </div>
+              );
+            })()}
+
+            {latestRound && (() => {
+              const badge = compactRoundStatus(latestRound);
+              return (
+                <div className="inspector-artifact-item">
+                  <div className="inspector-artifact-text">
+                    <span className="inspector-artifact-title">
+                      开发轮次 v{latestRound.version}
+                    </span>
+                    <span className="inspector-artifact-sub">实施与验收</span>
+                  </div>
+                  <span className={`tag ${badge.tone}`}>{badge.label}</span>
+                </div>
+              );
+            })()}
+          </div>
+        )}
+      </section>
+    </aside>
+  );
+}

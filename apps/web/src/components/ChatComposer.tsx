@@ -57,6 +57,7 @@ export function ChatComposer({
   workMode = "plan",
   onWorkModeChange,
   starterPrompt = null,
+  mentionInsert = null,
   buildActionStrip = null,
   onSend,
 }: {
@@ -73,6 +74,7 @@ export function ChatComposer({
   workMode?: "plan" | "build";
   onWorkModeChange?: (mode: "plan" | "build") => void;
   starterPrompt?: { text: string; seq: number } | null;
+  mentionInsert?: { roleId: string; roleName: string; seq: number } | null;
   buildActionStrip?: ReactNode;
   onSend: (message: ComposerMessage, requestId: string) => Promise<boolean | { saved: boolean; notice: string }>;
 }) {
@@ -448,6 +450,28 @@ export function ChatComposer({
     area.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [starterPrompt?.seq, starterPrompt?.text]);
+
+  const lastMentionSeqRef = useRef(0);
+  useEffect(() => {
+    if (!mentionInsert || mentionInsert.seq === lastMentionSeqRef.current) return;
+    lastMentionSeqRef.current = mentionInsert.seq;
+    if (readOnlyRef.current) return;
+    const role = roles.find((item) => item.id === mentionInsert.roleId);
+    if (role) {
+      if (selectedRef.current.includes(role.id)) {
+        area.current?.focus();
+        return;
+      }
+      addMention(role);
+      return;
+    }
+    version.current += 1;
+    bodyRef.current = `${bodyRef.current}${bodyRef.current && !bodyRef.current.endsWith(" ") ? " " : ""}@${mentionInsert.roleName} `;
+    setBody(bodyRef.current);
+    scheduleDraftSave();
+    area.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mentionInsert?.seq, mentionInsert?.roleId, mentionInsert?.roleName]);
 
   const submit = async () => {
     if (readOnly || submitting.current || composing) return;
