@@ -499,9 +499,9 @@ function startDesktopApp() {
       }
       if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setTitleBarOverlay === "function") {
         mainWindow.setTitleBarOverlay({
-          color: theme === "dark" ? "#23272a" : "#f2f7f8",
-          symbolColor: theme === "dark" ? "#f1f4f8" : "#111318",
-          height: 44,
+          color: theme === "dark" ? "#0b0c0e" : "#ffffff",
+          symbolColor: theme === "dark" ? "#ededef" : "#18181b",
+          height: 42,
         });
       }
       return { ok: true };
@@ -544,14 +544,14 @@ function startDesktopApp() {
       icon: fs.existsSync(iconPath) ? iconPath : undefined,
       show: true,
       autoHideMenuBar: true,
-      backgroundColor: "#dbe1e4",
+      backgroundColor: "#ffffff",
       titleBarStyle: "hidden",
       ...(process.platform !== "darwin"
         ? {
             titleBarOverlay: {
-              color: "#f2f7f8",
-              symbolColor: "#111318",
-              height: 44,
+              color: "#ffffff",
+              symbolColor: "#18181b",
+              height: 42,
             },
           }
         : {}),
