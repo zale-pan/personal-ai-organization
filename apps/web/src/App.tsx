@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
-import { AtelierLogo, BuildIcon, FolderIcon, MenuIcon, MoonIcon, PanelRightIcon, PlusIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
+import { AtelierLogo, BuildIcon, FolderIcon, MenuIcon, MoonIcon, PanelRightIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
 import { StudioInspector } from "./components/StudioInspector.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
@@ -197,17 +197,22 @@ export function App() {
     typeof window !== "undefined" ? window.innerWidth >= 1200 : true,
   );
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => loadInitialInspectorOpen());
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const toggleInspector = useCallback(() => {
-    setInspectorOpen((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(inspectorOpenKey, String(next));
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  }, []);
+    if (isWideViewport) {
+      setInspectorOpen((prev) => {
+        const next = !prev;
+        try {
+          localStorage.setItem(inspectorOpenKey, String(next));
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+    } else {
+      setMobileInspectorOpen((prev) => !prev);
+    }
+  }, [isWideViewport]);
   const [bindingBusy, setBindingBusy] = useState(false);
   const autoOpenTriedRef = useRef(false);
   const pairInFlightRef = useRef<Promise<{ ok: true; token: string } | { ok: false; error: string }> | null>(null);
@@ -2905,7 +2910,13 @@ export function App() {
     },
   };
 
-  const showInspector = isBound && isWideViewport && inspectorOpen;
+  const showAttachedInspector = isBound && isWideViewport && inspectorOpen;
+  const showDrawerInspector = isBound && !isWideViewport && mobileInspectorOpen;
+  const showInspector = showAttachedInspector || showDrawerInspector;
+  const activeConversationIndex = currentConversation
+    ? Math.max(0, syncedConversations.findIndex((c) => c.id === currentConversation.id))
+    : 0;
+  const folioNumber = `P.${String(activeConversationIndex + 1).padStart(2, "0")}`;
   const openHandoffDialog = () => {
     const digest = buildHandoffDigest(state.messages ?? [], state.roles ?? []);
     setHandoffDraft(digest);
@@ -2925,47 +2936,10 @@ export function App() {
             <MenuIcon size={15} />
           </button>
           <div className="atelier-topbar-brand">
-            <AtelierLogo size={20} />
-            <span className="atelier-topbar-title">Atelier</span>
+            <AtelierLogo size={18} />
+            <span className="atelier-topbar-title">ATELIER</span>
           </div>
-          {isBound ? (
-            <>
-              <span className="nav-crumb-sep" aria-hidden="true">/</span>
-              <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
-              <h1 className="nav-crumb-workspace" title={state.workspace?.name}>
-                {state.workspace?.name}
-              </h1>
-              {currentConversation?.title && (
-                <>
-                  <span className="nav-crumb-sep hide-xs" aria-hidden="true">/</span>
-                  <span className="nav-crumb-conv hide-xs" title={currentConversation.title}>
-                    {currentConversation.title}
-                  </span>
-                </>
-              )}
-              <span
-                className={`conv-mode-pill topbar-mode-pill stamp ${effectiveWorkMode === "build" ? "build stamp-build" : "plan stamp-plan"}`}
-                title={effectiveWorkMode === "build" ? "Build 模式" : "Plan 模式"}
-                aria-label={effectiveWorkMode === "build" ? "Build 模式" : "Plan 模式"}
-              >
-                {effectiveWorkMode === "build" ? "实施" : "方案"}
-              </span>
-              {!isRestoredReadOnly && (
-                <button
-                  type="button"
-                  className="header-action-btn icon-only topbar-new-chat-btn"
-                  aria-label="新建对话"
-                  title={`新建对话 (${formatShortcut("N")})`}
-                  disabled={isHostBusy}
-                  onClick={() => void createConversationAction().catch(() => undefined)}
-                >
-                  <PlusIcon size={14} />
-                </button>
-              )}
-            </>
-          ) : (
-            <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
-          )}
+          <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
         </div>
         <div className="atelier-topbar-right">
           {!sseConnected && (
@@ -2983,13 +2957,13 @@ export function App() {
               <span>流转</span>
             </button>
           )}
-          {isBound && isWideViewport && (
+          {isBound && (
             <button
               type="button"
-              className={`header-action-btn icon-only${inspectorOpen ? " is-active" : ""}`}
-              aria-label={inspectorOpen ? "隐藏右侧检查器" : "显示右侧检查器"}
-              aria-pressed={inspectorOpen}
-              title={inspectorOpen ? "隐藏右侧检查器" : "显示右侧检查器"}
+              className={`header-action-btn icon-only${showInspector ? " is-active" : ""}`}
+              aria-label={showInspector ? "隐藏边注栏" : "显示边注栏"}
+              aria-pressed={showInspector}
+              title={showInspector ? "隐藏边注栏" : "显示边注栏"}
               onClick={toggleInspector}
             >
               <PanelRightIcon size={16} />
@@ -3061,7 +3035,9 @@ export function App() {
           }}
         />
 
-        <section className="chat">
+        <div className="proofing-desk">
+          <div className={`proofing-sheet${showAttachedInspector ? " has-margin" : ""}`}>
+            <section className="chat">
 
         {hasBanner && (
           <div className="float-notice-wrap">
@@ -3178,6 +3154,9 @@ export function App() {
             <ChatTimeline
               workspaceName={state.workspace?.name ?? "当前工作区"}
               conversationId={currentConversationId}
+              conversationTitle={currentConversation?.title}
+              folioNumber={folioNumber}
+              workMode={effectiveWorkMode}
               conversationSwitching={conversationSwitching}
               messages={state.messages ?? []}
               pendingMessages={pendingMessages.filter(
@@ -3261,24 +3240,65 @@ export function App() {
           buildActionStrip={isBound ? buildActionStrip : null}
           onSend={send}
         />
-        </section>
+            </section>
 
-        {showInspector && (
-          <StudioInspector
-            roles={state.roles ?? []}
-            workMode={effectiveWorkMode}
-            messageCount={activeMessageCount}
-            readOnly={isRestoredReadOnly}
-            plans={conversationPlans}
-            developmentRounds={conversationDevRounds}
-            directBuilds={directBuilds}
-            busyDirectBuildId={busyDirectBuildId}
-            onMentionRole={handleMentionRole}
-            onOpenMembers={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
-            onOpenTasks={(opener) => openSettingsFrom(opener, { taskId: "", tab: "tasks" })}
-            onHandoff={openHandoffDialog}
-            onApplyDirectBuild={applyDirectBuildAction}
-          />
+            {showAttachedInspector && (
+              <StudioInspector
+                roles={state.roles ?? []}
+                workMode={effectiveWorkMode}
+                messageCount={activeMessageCount}
+                readOnly={isRestoredReadOnly}
+                plans={conversationPlans}
+                developmentRounds={conversationDevRounds}
+                directBuilds={directBuilds}
+                busyDirectBuildId={busyDirectBuildId}
+                onMentionRole={handleMentionRole}
+                onOpenMembers={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
+                onOpenTasks={(opener) => openSettingsFrom(opener, { taskId: "", tab: "tasks" })}
+                onHandoff={openHandoffDialog}
+                onApplyDirectBuild={applyDirectBuildAction}
+              />
+            )}
+          </div>
+        </div>
+
+        {showDrawerInspector && (
+          <>
+            <div
+              className="nav-backdrop margin-drawer-backdrop"
+              onClick={() => setMobileInspectorOpen(false)}
+              aria-hidden="true"
+            />
+            <div className="margin-drawer-panel">
+              <StudioInspector
+                roles={state.roles ?? []}
+                workMode={effectiveWorkMode}
+                messageCount={activeMessageCount}
+                readOnly={isRestoredReadOnly}
+                plans={conversationPlans}
+                developmentRounds={conversationDevRounds}
+                directBuilds={directBuilds}
+                busyDirectBuildId={busyDirectBuildId}
+                onMentionRole={(role) => {
+                  handleMentionRole(role);
+                  setMobileInspectorOpen(false);
+                }}
+                onOpenMembers={(opener) => {
+                  setMobileInspectorOpen(false);
+                  openSettingsFrom(opener, { taskId: "", tab: "members" });
+                }}
+                onOpenTasks={(opener) => {
+                  setMobileInspectorOpen(false);
+                  openSettingsFrom(opener, { taskId: "", tab: "tasks" });
+                }}
+                onHandoff={() => {
+                  setMobileInspectorOpen(false);
+                  openHandoffDialog();
+                }}
+                onApplyDirectBuild={applyDirectBuildAction}
+              />
+            </div>
+          </>
         )}
       </div>
       {isBound && draftMessage && <PlanDraftDialog message={draftMessage} onClose={() => setDraftMessage(null)} onSave={saveChatPlan} />}

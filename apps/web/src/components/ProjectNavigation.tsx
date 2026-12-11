@@ -149,6 +149,18 @@ export function ProjectNavigation({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [pinned, open, onClose, editingConvId, confirmDeleteConvId, manualOpen]);
 
+  const activeConvIndex = useMemo(() => {
+    if (!activeConversationId || conversations.length === 0) return 0;
+    const found = conversations.findIndex((c) => c.id === activeConversationId);
+    return found >= 0 ? found + 1 : 1;
+  }, [activeConversationId, conversations]);
+
+  const folioLabel = useMemo(() => {
+    const total = conversations.length;
+    if (total === 0) return "";
+    return `${String(activeConvIndex || 1).padStart(2, "0")} / ${String(total).padStart(2, "0")}`;
+  }, [activeConvIndex, conversations.length]);
+
   if (!pinned && !open) return null;
 
   const closeIfOverlay = () => {
@@ -290,28 +302,16 @@ export function ProjectNavigation({
     }
   };
 
-  const activeConvIndex = useMemo(() => {
-    if (!activeConversationId || conversations.length === 0) return 0;
-    const found = conversations.findIndex((c) => c.id === activeConversationId);
-    return found >= 0 ? found + 1 : 1;
-  }, [activeConversationId, conversations]);
-
-  const folioLabel = useMemo(() => {
-    const total = conversations.length;
-    if (total === 0) return "";
-    return `${String(activeConvIndex || 1).padStart(2, "0")} / ${String(total).padStart(2, "0")}`;
-  }, [activeConvIndex, conversations.length]);
-
   const navBody = (
     <div className={pinned ? "sidebar-scroll" : "nav-drawer-body"}>
       <div className="nav-section nav-top-section">
         {bound ? (
           <div className="sidebar-workspace-row toc-brand">
             <div className="toc-brand-head">
-              <span className="sidebar-workspace-name toc-project-title" title={currentName}>
+              <h2 className="sidebar-workspace-name toc-project-title" title={currentName}>
                 {currentName}
                 {currentMode === "restored-read-only" ? "（恢复只读）" : ""}
-              </span>
+              </h2>
               {folioLabel && (
                 <span className="toc-folio" aria-hidden="true">
                   {folioLabel}
