@@ -1,6 +1,16 @@
 import { MessageBody } from "./MessageBody.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CheckIcon, CopyIcon, PaperclipIcon, UsersIcon } from "./Icons.tsx";
+import {
+  AtelierLogo,
+  BugIcon,
+  CheckIcon,
+  CodeIcon,
+  CopyIcon,
+  PaperclipIcon,
+  ShieldIcon,
+  SparklesIcon,
+  UsersIcon,
+} from "./Icons.tsx";
 import { PlanCard, type PlanSummary } from "./PlanCard.tsx";
 import { DirectBuildCard, type DirectBuildItem } from "./DirectBuildCard.tsx";
 import {
@@ -10,12 +20,33 @@ import {
 } from "./DevelopmentRound.tsx";
 import { providerStatusLabel, type DiscussionSummary } from "./GroupSettings.tsx";
 import { discussionStateLabel, formatDiscussionError } from "../discussion-status.ts";
+import { avatarInitial, roleToneIndex } from "../role-tone.ts";
 
-const STARTER_PROMPTS = [
-  "帮我梳理这个项目的目录结构和核心模块",
-  "针对新需求先一起讨论设计方案",
-  "检查当前代码里的潜在问题并给出改进清单",
-  "梳理最近改动的影响范围并补充验证方案",
+const SCENARIO_STARTERS = [
+  {
+    id: "arch",
+    label: "架构讨论",
+    icon: SparklesIcon,
+    prompt: "帮我梳理这个项目的目录结构和核心模块，并讨论架构改进方向",
+  },
+  {
+    id: "feature",
+    label: "功能实施",
+    icon: CodeIcon,
+    prompt: "针对新需求先一起拆解实现方案与文件改动边界",
+  },
+  {
+    id: "review",
+    label: "代码审查",
+    icon: ShieldIcon,
+    prompt: "检查当前代码里的潜在风险与边界条件，给出改进清单",
+  },
+  {
+    id: "debug",
+    label: "问题排查",
+    icon: BugIcon,
+    prompt: "梳理最近改动的影响范围、定位异常原因并补充验证方案",
+  },
 ] as const;
 
 export interface TimelineRole {
@@ -64,28 +95,10 @@ type TimelineEntry =
   | { kind: "round"; id: string; sortKey: string; order: number; data: DevelopmentRoundSummary }
   | { kind: "direct_build"; id: string; sortKey: string; order: number; data: DirectBuildItem };
 
-const ROLE_TONE_COUNT = 6;
 const HANDOFF_HEADER_RE = /^【来自「([^」]+)」的会话流转】\s*(?:\r?\n)*([\s\S]*)$/;
 const LEGACY_PLAN_REVIEW_RE = /^\[Plan Review Request\]\r?\n([\s\S]*)$/;
 const PLAN_REVIEW_PREFIX_RE = /^\[方案评审\]\s*([\s\S]*)$/;
 const LEGACY_PLAN_META_LINE_RE = /^(?:Plan ID|Version|Fingerprint|Inputs):/;
-
-function roleToneIndex(seed: string): number {
-  if (!seed) return 0;
-  let hash = 2166136261;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0) % ROLE_TONE_COUNT;
-}
-
-function avatarInitial(name: string): string {
-  const trimmed = name.trim();
-  if (!trimmed) return "A";
-  const first = Array.from(trimmed)[0] ?? "A";
-  return /^[a-z]$/.test(first) ? first.toUpperCase() : first;
-}
 
 function formatMessageTime(iso?: string): string {
   if (!iso) return "";
@@ -169,6 +182,7 @@ export function ChatTimeline({
   activityLabel = "",
   showTechnicalDetails = false,
   onPickStarterPrompt,
+  onMentionRole,
   onOpenMembersSettings,
   onDraftPlan,
   onHandoffMessage,
@@ -213,6 +227,7 @@ export function ChatTimeline({
   activityLabel?: string;
   showTechnicalDetails?: boolean;
   onPickStarterPrompt?: (text: string) => void;
+  onMentionRole?: (role: TimelineRole) => void;
   onOpenMembersSettings?: (opener: HTMLElement | null) => void;
   onDraftPlan?: (message: TimelineMessage) => void;
   onHandoffMessage?: (message: TimelineMessage) => void;
@@ -391,28 +406,33 @@ export function ChatTimeline({
       <div className={`stream-inner${conversationSwitching ? " switching" : ""}`}>
         {entries.length === 0 && (
           <div className="empty center-blank">
-            <div className="onboarding-card">
-              <div className="onboarding-head">
+            <div className="onboarding-card studio-hero">
+              <div className="onboarding-head studio-hero-head">
+                <AtelierLogo size={34} />
                 <h2 className="onboarding-title">{workspaceName}</h2>
-                <p className="onboarding-tagline">选择 Plan 模式讨论方案，或切换 Build 模式推进代码实施</p>
+                <p className="onboarding-tagline">选择一个场景开始，或点击右侧成员直接 @ 对话</p>
               </div>
 
-              <div className="onboarding-members" aria-label="已配置成员预览">
+              <div className="onboarding-members studio-hero-members" aria-label="已配置成员预览">
                 {roles.length > 0 ? (
                   roles.map((role) => {
                     const toneIndex = roleToneIndex(role.id || role.name);
                     return (
-                      <span
+                      <button
                         key={role.id}
+                        type="button"
                         className={`onboarding-member-pill role-tone-${toneIndex}`}
                         data-role-tone={toneIndex}
+                        disabled={readOnly}
+                        title={`点击 @ 提及 ${role.name}`}
+                        onClick={() => onMentionRole?.(role)}
                       >
                         <span className="onboarding-member-dot" aria-hidden="true" />
-                        <span className="onboarding-member-name">{role.name}</span>
+                        <span className="onboarding-member-name">@{role.name}</span>
                         <span className="onboarding-member-status">
                           {providerStatusLabel(role.providerStatus)}
                         </span>
-                      </span>
+                      </button>
                     );
                   })
                 ) : (
@@ -421,22 +441,31 @@ export function ChatTimeline({
               </div>
 
               <div className="onboarding-prompts" aria-label="推荐开场提示">
-                {STARTER_PROMPTS.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    className="onboarding-prompt-chip"
-                    disabled={readOnly}
-                    onClick={() => onPickStarterPrompt?.(prompt)}
-                  >
-                    <span>{prompt}</span>
-                    <span className="onboarding-prompt-arrow" aria-hidden="true">→</span>
-                  </button>
-                ))}
+                {SCENARIO_STARTERS.map((item) => {
+                  const ScenarioIcon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="onboarding-prompt-chip studio-scenario-card"
+                      disabled={readOnly}
+                      onClick={() => onPickStarterPrompt?.(item.prompt)}
+                    >
+                      <span className="studio-scenario-top">
+                        <span className="studio-scenario-label">
+                          <ScenarioIcon size={15} className="studio-scenario-icon" />
+                          <span>{item.label}</span>
+                        </span>
+                        <span className="onboarding-prompt-arrow" aria-hidden="true">→</span>
+                      </span>
+                      <span className="studio-scenario-preview">{item.prompt}</span>
+                    </button>
+                  );
+                })}
               </div>
 
-              {onOpenMembersSettings && (
-                <div className="onboarding-footer">
+              {onOpenMembersSettings && roles.length === 0 && (
+                <div className="onboarding-footer studio-hero-footer">
                   <button
                     type="button"
                     className="btn btn-soft onboarding-config-btn"

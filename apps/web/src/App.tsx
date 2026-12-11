@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
-import { AtelierLogo, BuildIcon, FolderIcon, MenuIcon, MoonIcon, PlusIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
+import { AtelierLogo, BuildIcon, FolderIcon, MenuIcon, MoonIcon, PanelRightIcon, PlusIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
+import { StudioInspector } from "./components/StudioInspector.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
 import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.tsx";
@@ -76,6 +77,18 @@ interface PendingMessage extends PendingTimelineMessage {
 const tokenKey = "pa_token";
 const locatorKey = "pa_backup_restore_locator";
 const workModeKey = "pa_work_mode";
+const inspectorOpenKey = "atelier_inspector_open";
+
+function loadInitialInspectorOpen(): boolean {
+  try {
+    const saved = localStorage.getItem(inspectorOpenKey);
+    if (saved === "true") return true;
+    if (saved === "false") return false;
+  } catch {
+    // ignore storage errors
+  }
+  return typeof window !== "undefined" ? window.innerWidth >= 1200 : true;
+}
 
 function loadInitialWorkMode(): WorkMode {
   try {
@@ -180,6 +193,21 @@ export function App() {
   const [isDesktopViewport, setIsDesktopViewport] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 900 : true,
   );
+  const [isWideViewport, setIsWideViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1160 : true,
+  );
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => loadInitialInspectorOpen());
+  const toggleInspector = useCallback(() => {
+    setInspectorOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(inspectorOpenKey, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const [bindingBusy, setBindingBusy] = useState(false);
   const autoOpenTriedRef = useRef(false);
   const pairInFlightRef = useRef<Promise<{ ok: true; token: string } | { ok: false; error: string }> | null>(null);
@@ -261,6 +289,14 @@ export function App() {
     sourceMessageIds?: string[];
   } | null>(null);
   const [starterPrompt, setStarterPrompt] = useState<{ text: string; seq: number } | null>(null);
+  const [mentionInsert, setMentionInsert] = useState<{ roleId: string; roleName: string; seq: number } | null>(null);
+  const handleMentionRole = useCallback((role: { id: string; name: string }) => {
+    setMentionInsert((prev) => ({
+      roleId: role.id,
+      roleName: role.name,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  }, []);
   const chatPlanTaskRef = useRef<{ requestId: string; title: string } | null>(null);
   const [draftMessage, setDraftMessage] = useState<TimelineMessage | null>(null);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
@@ -391,6 +427,15 @@ export function App() {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(min-width: 900px)");
     const update = () => setIsDesktopViewport(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 1160px)");
+    const update = () => setIsWideViewport(mq.matches);
     update();
     mq.addEventListener("change", update);
     return () => mq.removeEventListener("change", update);
@@ -2856,6 +2901,12 @@ export function App() {
     },
   };
 
+  const showInspector = isBound && isWideViewport && inspectorOpen;
+  const openHandoffDialog = () => {
+    const digest = buildHandoffDigest(state.messages ?? [], state.roles ?? []);
+    setHandoffDraft(digest);
+  };
+
   return (
     <main className={`workbench ${settings ? "settings-open" : ""}`}>
       <header className="atelier-topbar">
@@ -2918,17 +2969,26 @@ export function App() {
               离线重连中
             </span>
           )}
-          {isBound && !isRestoredReadOnly && (state.messages?.length ?? 0) > 0 && (
+          {isBound && !isRestoredReadOnly && (state.messages?.length ?? 0) > 0 && !showInspector && (
             <button
               type="button"
               className="header-action-btn"
               title="会话流转：将当前定稿内容交接到目标对话"
-              onClick={() => {
-                const digest = buildHandoffDigest(state.messages ?? [], state.roles ?? []);
-                setHandoffDraft(digest);
-              }}
+              onClick={openHandoffDialog}
             >
               <span>流转</span>
+            </button>
+          )}
+          {isBound && isWideViewport && (
+            <button
+              type="button"
+              className={`header-action-btn icon-only${inspectorOpen ? " is-active" : ""}`}
+              aria-label={inspectorOpen ? "隐藏右侧检查器" : "显示右侧检查器"}
+              aria-pressed={inspectorOpen}
+              title={inspectorOpen ? "隐藏右侧检查器" : "显示右侧检查器"}
+              onClick={toggleInspector}
+            >
+              <PanelRightIcon size={16} />
             </button>
           )}
           <button
@@ -3135,6 +3195,7 @@ export function App() {
               activityLabel={showTimelineActivity ? activityStatusText : ""}
               showTechnicalDetails={showTechnicalDetails}
               onPickStarterPrompt={(text) => setStarterPrompt((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }))}
+              onMentionRole={handleMentionRole}
               onOpenMembersSettings={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
               onDraftPlan={message => { chatPlanTaskRef.current = null; setDraftMessage(message); }}
               onHandoffMessage={message => setHandoffDraft({ content: message.body, sourceMessageIds: [message.id] })}
@@ -3192,10 +3253,29 @@ export function App() {
           workMode={effectiveWorkMode}
           onWorkModeChange={changeWorkMode}
           starterPrompt={isBound ? starterPrompt : null}
+          mentionInsert={isBound ? mentionInsert : null}
           buildActionStrip={isBound ? buildActionStrip : null}
           onSend={send}
         />
         </section>
+
+        {showInspector && (
+          <StudioInspector
+            roles={state.roles ?? []}
+            workMode={effectiveWorkMode}
+            messageCount={state.messages?.length ?? 0}
+            readOnly={isRestoredReadOnly}
+            plans={conversationPlans}
+            developmentRounds={conversationDevRounds}
+            directBuilds={directBuilds}
+            busyDirectBuildId={busyDirectBuildId}
+            onMentionRole={handleMentionRole}
+            onOpenMembers={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
+            onOpenTasks={(opener) => openSettingsFrom(opener, { taskId: "", tab: "tasks" })}
+            onHandoff={openHandoffDialog}
+            onApplyDirectBuild={applyDirectBuildAction}
+          />
+        )}
       </div>
       {isBound && draftMessage && <PlanDraftDialog message={draftMessage} onClose={() => setDraftMessage(null)} onSave={saveChatPlan} />}
       {isBound && handoffDraft && currentConversation && (

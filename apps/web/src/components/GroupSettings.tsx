@@ -3,7 +3,8 @@ import type { ContextDeliveryProjectionItem } from "../App.tsx";
 import type { ThemePreference } from "../theme.ts";
 import type { PlanSummary } from "./PlanCard.tsx";
 import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
-import { BuildIcon, CloseIcon, FolderIcon, RadioIcon, SettingsIcon, TasksIcon, UsersIcon } from "./Icons.tsx";
+import { BuildIcon, CloseIcon, FolderIcon, PlusIcon, RadioIcon, SettingsIcon, TasksIcon, UsersIcon } from "./Icons.tsx";
+import { avatarInitial, roleToneIndex } from "../role-tone.ts";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { TaskFlow, type LoadedRoundSummary, type TaskFlowGraph } from "./TaskFlow.tsx";
 import { CredentialsProbePanel } from "./settings/CredentialsProbePanel.tsx";
@@ -815,6 +816,7 @@ export function GroupSettings({
   const [roleAgent, setRoleAgent] = useState("none");
   const [roleModel, setRoleModel] = useState("");
   const [roleEffort, setRoleEffort] = useState("medium");
+  const [addMemberOpen, setAddMemberOpen] = useState<boolean>(() => (state.roles?.length ?? 0) === 0);
   const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
   const [confirmDeleteRoleId, setConfirmDeleteRoleId] = useState<string | null>(null);
   const [deletingRoleId, setDeletingRoleId] = useState<string | null>(null);
@@ -1126,21 +1128,36 @@ export function GroupSettings({
               <section className="soft-card">
                 <div className="row-between">
                   <h3>成员与角色</h3>
-                  {onPrepareMembers && !isRestoredReadOnly && (
-                    <button
-                      type="button"
-                      className="btn btn-soft btn-xs"
-                      aria-label="prepare-project-members"
-                      disabled={collabBusy}
-                      onClick={() => void onPrepareMembers()}
-                    >
-                      准备 / 重新检查成员
-                    </button>
-                  )}
+                  <div className="btn-row">
+                    {!isRestoredReadOnly && (
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-xs"
+                        aria-expanded={addMemberOpen || (state.roles?.length ?? 0) === 0}
+                        onClick={() => setAddMemberOpen((prev) => !prev)}
+                      >
+                        <PlusIcon size={12} />
+                        <span>{addMemberOpen ? "收起表单" : "新增成员"}</span>
+                      </button>
+                    )}
+                    {onPrepareMembers && !isRestoredReadOnly && (
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-xs"
+                        aria-label="prepare-project-members"
+                        disabled={collabBusy}
+                        onClick={() => void onPrepareMembers()}
+                      >
+                        准备 / 重新检查成员
+                      </button>
+                    )}
+                  </div>
                 </div>
+                {(state.roles?.length ?? 0) > 0 && (
                 <ul className="member-card-list">
                   {state.roles?.map((role) => {
                     const isEditing = editingRoleId === role.id;
+                    const toneIndex = roleToneIndex(role.id || role.name);
                     const editOpts = resolveBackendOptions(editAgent, editModel);
                     const backendId = role.backend ?? role.agentConfig;
                     const backendLabel =
@@ -1160,9 +1177,16 @@ export function GroupSettings({
                             ? "warn"
                             : "muted";
                     return (
-                      <li key={role.id} className="member-card" data-testid={`member-row-${role.id}`}>
+                      <li
+                        key={role.id}
+                        className={`member-card role-tone-${toneIndex}${isEditing ? " is-editing" : ""}`}
+                        data-testid={`member-row-${role.id}`}
+                      >
                         <div className="member-card-top">
                           <div className="member-card-title">
+                            <span className="member-card-avatar" aria-hidden="true">
+                              {avatarInitial(role.name)}
+                            </span>
                             <strong>{role.name}</strong>
                             <span className="role-kind-pill">{roleKindLabel(role.kind)}</span>
                             <span className={`tag ${statusTone}`} data-testid={`member-status-${role.id}`}>
@@ -1365,7 +1389,9 @@ export function GroupSettings({
                     );
                   })}
                 </ul>
+                )}
 
+                {(addMemberOpen || (state.roles?.length ?? 0) === 0) && (
                 <div className="member-add-section">
                   <h4 className="member-add-heading">新增成员</h4>
                   <div className="field-grid">
@@ -1473,13 +1499,17 @@ export function GroupSettings({
                           roleAgent,
                           roleAgent === "none" ? undefined : (roleModel || addOpts.selectedModel?.id || undefined),
                           roleAgent === "none" ? undefined : (activeEffort || undefined),
-                        ).then(() => setRoleName(""));
+                        ).then(() => {
+                          setRoleName("");
+                          setAddMemberOpen(false);
+                        });
                       }}
                     >
                       添加角色
                     </button>
                   </div>
                 </div>
+                )}
               </section>
 
               {devMode && (
