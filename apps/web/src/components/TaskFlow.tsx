@@ -121,6 +121,44 @@ function taskStateLabel(state?: string): string {
   }
 }
 
+function verdictStampClass(verdict: string): string {
+  switch (verdict) {
+    case "verified":
+    case "completed":
+    case "done":
+      return "stamp stamp-adopted";
+    case "active":
+    case "running":
+      return "stamp stamp-build";
+    case "deferred":
+      return "stamp stamp-review";
+    case "failed":
+    case "blocked":
+      return "stamp stamp-rejected";
+    default:
+      return "stamp stamp-plan";
+  }
+}
+
+function svgStampKind(stateOrVerdict?: string): "plan" | "build" | "review" | "adopted" | "rejected" {
+  switch (stateOrVerdict) {
+    case "verified":
+    case "completed":
+    case "done":
+      return "adopted";
+    case "active":
+    case "running":
+      return "build";
+    case "deferred":
+      return "review";
+    case "failed":
+    case "blocked":
+      return "rejected";
+    default:
+      return "plan";
+  }
+}
+
 function nodeStatusColor(kind: "task" | "round", stateOrVerdict?: string): string {
   switch (stateOrVerdict) {
     case "verified":
@@ -129,7 +167,7 @@ function nodeStatusColor(kind: "task" | "round", stateOrVerdict?: string): strin
       return "var(--ok)";
     case "active":
     case "running":
-      return "var(--seal-line)";
+      return "var(--ink-primary)";
     case "failed":
     case "blocked":
       return "var(--danger)";
@@ -550,8 +588,8 @@ export function TaskFlow({
                 className={`task-graph-edge ${isHighlighted ? "highlighted" : ""}`}
                 d={`M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`}
                 fill="none"
-                stroke={isHighlighted ? "var(--seal-line)" : "var(--rule-strong)"}
-                strokeWidth={isHighlighted ? 1.75 : 1.25}
+                stroke={isHighlighted ? "var(--ink-primary)" : "var(--rule-hair)"}
+                strokeWidth={isHighlighted ? 1.5 : 1}
                 strokeLinecap="square"
               />
             );
@@ -561,6 +599,7 @@ export function TaskFlow({
             const y = PAD_TOP + index * ROW_STEP;
             const isSelected = task.id === effectiveTaskId;
             const stateText = taskStateLabel(task.state);
+            const stampKind = svgStampKind(task.state);
             const displayLabel = formatTaskDisplayLabel(task.label);
             const dotColor = nodeStatusColor("task", task.state);
             const badgeW = 48;
@@ -616,14 +655,14 @@ export function TaskFlow({
                   height={badgeH}
                   rx={2}
                   ry={2}
-                  className="task-graph-badge-bg"
+                  className={`task-graph-badge-bg stamp-svg-${stampKind}`}
                 />
                 <text
                   x={badgeX + badgeW / 2}
                   y={y + NODE_H / 2}
                   textAnchor="middle"
                   dominantBaseline="central"
-                  className="task-graph-badge-text"
+                  className={`task-graph-badge-text stamp-svg-text-${stampKind}`}
                 >
                   {truncateGraphLabel(stateText, 6)}
                 </text>
@@ -636,6 +675,7 @@ export function TaskFlow({
             const isSelected = round.id === selectedRoundId;
             const detail = graph?.roundDetails?.[round.id];
             const verdict = detail?.verdict ?? round.state ?? "draft";
+            const stampKind = svgStampKind(verdict);
             const badgeText = verdictLabel(verdict);
             const dotColor = nodeStatusColor("round", verdict);
             const badgeW = 50;
@@ -691,14 +731,14 @@ export function TaskFlow({
                   height={badgeH}
                   rx={2}
                   ry={2}
-                  className="task-graph-badge-bg"
+                  className={`task-graph-badge-bg stamp-svg-${stampKind}`}
                 />
                 <text
                   x={badgeX + badgeW / 2}
                   y={y + NODE_H / 2}
                   textAnchor="middle"
                   dominantBaseline="central"
-                  className="task-graph-badge-text"
+                  className={`task-graph-badge-text stamp-svg-text-${stampKind}`}
                 >
                   {truncateGraphLabel(badgeText, 6)}
                 </text>
@@ -764,7 +804,7 @@ export function TaskFlow({
                         }}
                       >
                         <span className="round-label">{round.label}</span>
-                        <span className={`verdict-badge verdict-${verdict}`}>
+                        <span className={`verdict-badge verdict-${verdict} ${verdictStampClass(verdict)}`}>
                           {verdictLabel(verdict)}
                         </span>
                       </button>
