@@ -2939,9 +2939,10 @@ export function App() {
             <span className="atelier-topbar-title">ATELIER</span>
           </div>
           <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
-          {!isDesktopViewport && isBound && state.workspace?.name && (
-            <span className="topbar-mobile-project" title={state.workspace.name}>
-              {state.workspace.name}
+          {isBound && state.workspace?.name && (
+            <span className="topbar-project-crumb" title={state.workspace.name}>
+              <span className="topbar-crumb-sep" aria-hidden="true">/</span>
+              <span>{state.workspace.name}</span>
             </span>
           )}
         </div>
