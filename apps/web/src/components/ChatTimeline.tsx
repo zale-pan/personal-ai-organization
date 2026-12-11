@@ -430,7 +430,7 @@ export function ChatTimeline({
         latestRound.state === "apply_conflict" ||
         latestRoundStatus?.isDispatchedTerminalFailure
       ) {
-        return { label: "未完成", cls: "stamp stamp-rejected" };
+        return { label: "待修正", cls: "stamp stamp-review" };
       }
       if (
         latestRound.state === "submitted" ||
@@ -656,57 +656,26 @@ export function ChatTimeline({
             </div>
           </header>
 
-          {/* Collapsible Horizontal Proofing Timeline */}
+          {/* Floating Lightweight Horizontal Proofing Strip (overlays content, zero layout shift) */}
           {proofingExpanded && (
-            <section className="sheet-proofing-strip" aria-label="当前校次进度">
-              <div className="folio-num sheet-proofing-gutter" aria-hidden="true">
-                {sheetTimeline.gutter}
-              </div>
-              <div className="sheet-proofing-body">
-                <span className="crop-mark" aria-hidden="true" />
-                <div className="sheet-proofing-head">
-                  <span className="sheet-proofing-label">{sheetTimeline.heading}</span>
-                  <span
-                    className={`signal ${
-                      sheetTimeline.signalKind === "ok"
-                        ? "signal-ok"
-                        : sheetTimeline.signalKind === "fail"
-                          ? "signal-danger"
-                          : sheetTimeline.signalKind === "unknown"
-                            ? "signal-warn"
-                            : ""
-                    }`}
-                  >
-                    <span
-                      className={
-                        sheetTimeline.signalKind === "ok"
-                          ? "sig-ok"
-                          : sheetTimeline.signalKind === "running"
-                            ? "sig-running"
-                            : sheetTimeline.signalKind === "fail"
-                              ? "sig-fail"
-                              : sheetTimeline.signalKind === "unknown"
-                                ? "sig-unknown"
-                                : "sig-queued"
-                      }
-                      aria-hidden="true"
-                    />
-                    <span>{sheetTimeline.signalText}</span>
-                  </span>
+            <section className="sheet-proofing-strip sheet-proofing-overlay" aria-label="当前校次进度">
+              <div className="sheet-proofing-overlay-inner">
+                <div className="folio-num sheet-proofing-gutter" aria-hidden="true">
+                  {sheetTimeline.gutter}
                 </div>
+                <div className="sheet-proofing-body">
+                  <div className="proof-timeline sheet-proof-timeline">
+                    {sheetTimeline.nodes.map((node) => (
+                      <div key={node.label} className="proof-node">
+                        <span className={node.stamp}>{node.label}</span>
+                        <span className="proof-cap">{node.cap}</span>
+                      </div>
+                    ))}
+                  </div>
 
-                <div className="proof-timeline sheet-proof-timeline">
-                  {sheetTimeline.nodes.map((node) => (
-                    <div key={node.label} className="proof-node">
-                      <span className={node.stamp}>{node.label}</span>
-                      <span className="proof-cap">{node.cap}</span>
-                    </div>
-                  ))}
-                </div>
-
-                {canActOnTimeline &&
-                  (latestRound || approvedPlanWithoutRound || readyDirectBuild) && (
-                    <div className="sheet-proofing-actions">
+                  {canActOnTimeline &&
+                    (latestRound || approvedPlanWithoutRound || readyDirectBuild) && (
+                      <div className="sheet-proofing-actions">
                       {approvedPlanWithoutRound && (
                         <button
                           type="button"
@@ -774,19 +743,21 @@ export function ChatTimeline({
                       {(latestRound?.taskId || approvedPlanWithoutRound?.taskId) && (
                         <button
                           type="button"
-                          className="btn btn-soft btn-xs"
-                          onClick={(e) =>
+                          className="btn-text-quiet sheet-taskflow-link"
+                          onClick={(e) => {
+                            setProofingExpanded(false);
                             onOpenTaskFlow(e.currentTarget, {
                               taskId: latestRound?.taskId ?? approvedPlanWithoutRound?.taskId ?? "",
                               roundId: latestRound?.roundId ?? approvedPlanWithoutRound?.roundId,
-                            })
-                          }
+                            });
+                          }}
                         >
-                          查看任务图
+                          任务图 →
                         </button>
                       )}
                     </div>
                   )}
+                </div>
               </div>
             </section>
           )}
@@ -926,12 +897,13 @@ export function ChatTimeline({
                       {pm.status === "sending" && (
                         <span className="msg-pending-status" role="status">发送中…</span>
                       )}
+                      <span className="msg-user-byline">我 · 用户</span>
                       {timeLabel && (
                         <time className="msg-time" dateTime={pm.createdAt}>
                           {timeLabel}
                         </time>
                       )}
-                      <span className="msg-user-mark">我</span>
+                      <span className="msg-user-mark" aria-hidden="true">我</span>
                     </div>
                     <div className="msg-user-body">
                       <MessageBody body={pm.body} />
@@ -1007,12 +979,13 @@ export function ChatTimeline({
                             <span>方案评审</span>
                           </span>
                         )}
+                        <span className="msg-user-byline">我 · 用户</span>
                         {timeLabel && (
                           <time className="msg-time" dateTime={message.createdAt}>
                             {timeLabel}
                           </time>
                         )}
-                        <span className="msg-user-mark">我</span>
+                        <span className="msg-user-mark" aria-hidden="true">我</span>
                       </div>
                       <div className="msg-user-body">
                         <MessageBody body={displayBody} />
@@ -1405,6 +1378,9 @@ export function ChatTimeline({
             const canCancelOnBackend = d.state === "paused" || d.state === "blocked";
             const rawDetail = d.lastError || d.blockedReason || null;
             const friendlyDetail = formatDiscussionError(rawDetail);
+            const isConfigIssue = isBackendConfigError(rawDetail || friendlyDetail);
+            const showErrorTone = isErrorTone && !isConfigIssue;
+            const statusText = isConfigIssue ? "配置未就绪" : discussionStateLabel(d.state);
             const handleDismissOrCancel = () => {
               if (!canCancelOnBackend || readOnly) {
                 setDismissedDiscussionIds((prev) => ({ ...prev, [d.id]: true }));
@@ -1421,18 +1397,18 @@ export function ChatTimeline({
                   {folioText}
                 </div>
                 <div
-                  className={`disc-inline-strip ${isErrorTone ? "tone-err" : "tone-warn"}`}
+                  className={`disc-inline-strip ${showErrorTone ? "tone-err" : "tone-warn"}`}
                   data-testid="discussion-card"
                   role="status"
-                  aria-label={`${participantNames} ${discussionStateLabel(d.state)}`}
+                  aria-label={`${participantNames} ${statusText}`}
                 >
                   <div className="disc-inline-main">
                     <span
-                      className={isErrorTone ? "sig-fail" : "sig-unknown"}
+                      className={showErrorTone ? "sig-fail" : "sig-unknown"}
                       aria-hidden="true"
                     />
-                    <span className={`disc-inline-badge ${isErrorTone ? "err" : "warn"}`}>
-                      {discussionStateLabel(d.state)}
+                    <span className={`disc-inline-badge ${showErrorTone ? "err" : "warn"}`}>
+                      {statusText}
                     </span>
                     <span className="disc-inline-who">{participantNames}</span>
                     <span className="disc-inline-sep" aria-hidden="true">·</span>

@@ -93,7 +93,7 @@ function compactRoundStatus(round: DevelopmentRoundSummary): { label: string; st
       round.jobState === "timed_out" ||
       round.jobState === "interrupted_unknown"
     ) {
-      return { label: "未完成", stampClass: "stamp stamp-rejected" };
+      return { label: "待修正", stampClass: "stamp stamp-review" };
     }
     return { label: "实施", stampClass: "stamp stamp-build" };
   }
@@ -109,7 +109,7 @@ function compactRoundStatus(round: DevelopmentRoundSummary): { label: string; st
       return { label: "实施", stampClass: "stamp stamp-build" };
     case "failed":
     case "apply_conflict":
-      return { label: "未完成", stampClass: "stamp stamp-rejected" };
+      return { label: "待修正", stampClass: "stamp stamp-review" };
     default:
       return { label: "方案", stampClass: "stamp stamp-plan" };
   }
