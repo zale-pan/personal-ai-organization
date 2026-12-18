@@ -1,5 +1,13 @@
 export type ReviewKind = "round" | "direct";
 
+/** Multiple @mentions must share a discussion path. Individual previews can
+ * still be available when a pair cannot be dispatched together. */
+export function discussionGroupIssue(backends: readonly string[]): string | null {
+  const api = backends.some(id => id === "openai-api" || id === "deepseek-api");
+  const local = backends.some(id => id === "codex-app-server" || id === "deepseek-harness" || id === "agy");
+  return api && local ? "模型 API 成员和本地成员需要分开发送。请先移除一位成员，再分别提及。" : null;
+}
+
 export interface ReviewSource {
   kind: ReviewKind;
   id: string;

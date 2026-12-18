@@ -1336,6 +1336,164 @@ test("P2-T04 HTTP capabilities, role persistence across reopen, and @member rout
   }
 });
 
+test("Model API @mentions drain serially after success, failure and cancellation, respecting manual work and restarts", async () => {
+  const root = createTempTestDir("pa-chat-fifo-");
+  const nextRoot = createTempTestDir("pa-chat-switch-");
+  const role = { kind: "review" as const, backend: "deepseek-api", provider: "deepseek-official", model: "deepseek-flash" };
+  let store = WorkspaceStore.initialize(root, "Chat FIFO", [
+    { ...role, id: "first", name: "First" }, { ...role, id: "second", name: "Second" },
+    { id: "local", name: "Local", kind: "review", agentConfig: CODEX_BACKEND_ID },
+  ]);
+  const other = store.createConversation({ title: "Another topic" }).id;
+  const token = "chat-fifo-test";
+  const calls: Array<(status?: number) => void> = [];
+  let active = 0;
+  let peak = 0;
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    peak = Math.max(peak, ++active);
+    try {
+      const text = "reply-" + calls.length;
+      return await new Promise<Response>((resolve, reject) => {
+        calls.push((status = 200) => resolve(Response.json({
+          choices: [{ message: { role: "assistant", content: text } }],
+          usage: { prompt_tokens: 12, completion_tokens: 3 },
+        }, { status })));
+        init?.signal?.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+      });
+    } finally { active--; }
+  };
+  const config = { apiKey: "synthetic", fetchImpl, baseUrl: "http://127.0.0.1:1", maxRequests: 15 };
+  let host: WorkspaceHost = { store, autoDiscoverEnabled: false, deepSeekApiConfig: config };
+  let srv = await startServer(host, { token });
+  const post = async (path: string, payload: unknown) => {
+    const response = await apiJson(srv.url, token, path, { method: "POST", body: JSON.stringify(payload) });
+    assert.ok(response.ok, JSON.stringify(response.body));
+    return response.body;
+  };
+  const send = async (requestId: string, mentions: string[], conversationId = "default") =>
+    (await post("/api/messages", { author: "user", body: requestId, requestId, mentions, conversationId }))
+      .dispatch as { status: string; code?: string; reason?: string; jobIds: string[] };
+  const waitFor = async (jobId: string, state: string, count: number) => {
+    for (let i = 0; i < 400; i++) {
+      if (host.queue!.get(jobId).state === state && calls.length === count) return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(host.queue!.get(jobId).state, state, JSON.stringify(host.queue!.list()));
+    assert.equal(calls.length, count);
+  };
+  try {
+    const { workspaceBinding } = (await apiJson(srv.url, token, "/api/state")).body;
+    const preview = await post("/api/execution/preview", {
+      viewerRoleId: "owner", workspaceBinding, roleId: "first", phase: "discussion", mentions: ["first", "local"],
+    });
+    const mixed = await send("mixed", ["first", "local"]);
+    assert.equal(mixed.code, "MIXED_DISCUSSION_BACKENDS");
+    assert.equal(preview.available, false);
+    assert.equal(preview.reason, mixed.reason);
+    assert.match(mixed.reason!, /分开发送/);
+    assert.equal(host.queue!.list().length, 0);
+    assert.equal(calls.length, 0);
+
+    const pair = await send("pair", ["first", "second"]);
+    assert.equal(pair.status, "dispatched", JSON.stringify(pair));
+    const [first, second] = pair.jobIds;
+    await waitFor(first!, "running", 1);
+    await send("pair", ["first", "second"]);
+    assert.equal(host.queue!.list().length, 2, "a replay must not re-arm or submit duplicate calls");
+    const [third] = (await send("third", ["first"], other)).jobIds;
+    assert.equal(host.queue!.get(second!).state, "queued");
+    assert.equal(host.queue!.get(third!).state, "queued");
+    calls[0]!();
+    await waitFor(second!, "running", 2);
+    calls[1]!();
+    await waitFor(third!, "running", 3);
+    assert.deepEqual(store.listMessages(undefined, "default").filter(m => m.body.startsWith("reply-"))
+      .map(m => [m.roleId, m.body]), [["first", "reply-0"], ["second", "reply-1"]]);
+    const [fourth, fifth] = (await send("pair-after-failure", ["first", "second"], other)).jobIds;
+    calls[2]!(503);
+    await waitFor(fourth!, "running", 4);
+    assert.equal(host.queue!.get(third!).state, "failed");
+    await host.queue!.cancel(fourth!);
+    await waitFor(fifth!, "running", 5);
+    assert.equal(host.queue!.get(fourth!).state, "cancelled");
+    calls[4]!();
+    await waitFor(fifth!, "succeeded", 5);
+    assert.deepEqual(store.listMessages(undefined, other).filter(m => m.body.startsWith("reply-")).map(m => m.body), ["reply-4"]);
+
+    const task = store.createDraftTask("Manual");
+    const round = store.createDraftRound(task.id, "manual-001");
+    const manual = host.queue!.submit({ taskId: task.id, roundId: round.id, backend: "local-diagnostic",
+      backendVersion: "1", requestId: "chat-mention-job:fake" });
+    const [stale, next] = (await send("after-manual", ["first", "second"])).jobIds;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(host.queue!.get(manual.id).state, "queued");
+    assert.equal(host.queue!.get(stale!).state, "queued");
+    store.updateRoleConfig("first", { backend: "none", provider: null, model: null, effort: null });
+    await host.queue!.cancel(manual.id);
+    await waitFor(next!, "running", 6);
+    assert.equal(host.queue!.get(stale!).state, "cancelled");
+    const [pending] = (await send("pending", ["second"])).jobIds;
+    await srv.close();
+    assert.equal(host.queue!.get(pending!).state, "queued");
+    assert.equal(calls.length, 6);
+    store.close();
+
+    store = WorkspaceStore.open(root);
+    host = { store, autoDiscoverEnabled: false, deepSeekApiConfig: config };
+    srv = await startServer(host, { token });
+    await send("pending", ["second"]);
+    const [fresh] = (await send("fresh", ["second"])).jobIds;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(host.queue!.get(pending!).state, "queued");
+    assert.equal(host.queue!.get(fresh!).state, "queued");
+    await host.queue!.cancel(pending!);
+    await waitFor(fresh!, "running", 7);
+    calls[6]!();
+    await waitFor(fresh!, "succeeded", 7);
+
+    // Older diagnostic runs have no RunQueue terminal callback.
+    const { RunStore } = await import("../../packages/execution/run-store.ts");
+    const runs = new RunStore(store);
+    const diagnostic = runs.create({ taskId: task.id, roundId: round.id,
+      backend: "local-diagnostic", requestId: "legacy" });
+    const [afterDiagnostic] = (await send("after-diagnostic", ["second"])).jobIds;
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(host.queue!.get(afterDiagnostic!).state, "queued");
+    runs.finish(diagnostic.id, "succeeded", 0, "finished", 0, 0, false, null, null);
+    await waitFor(afterDiagnostic!, "running", 8);
+    calls[7]!();
+    await waitFor(afterDiagnostic!, "succeeded", 8);
+
+    const unknown = runs.create({ taskId: task.id, roundId: round.id,
+      backend: "local-diagnostic", requestId: "unknown" });
+    runs.finish(unknown.id, "interrupted_unknown", null, "unknown", 0, 0, false, null, null);
+    const [blocked] = (await send("unknown-blocked", ["second"])).jobIds;
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(host.queue!.get(blocked!).state, "queued");
+    assert.equal(calls.length, 8);
+
+    const oldApi = host.deepSeekApi;
+    const oldOpenAi = host.openAiApi;
+    await post("/api/workspace", { path: nextRoot, name: "New project" });
+    store = host.store!;
+    assert.notEqual(host.deepSeekApi, oldApi, "DeepSeek backend must bind the new workspace");
+    assert.notEqual(host.openAiApi, oldOpenAi, "OpenAI backend must bind the new workspace");
+    store.addRole({ ...role, id: "second", name: "Second" });
+    const [switched] = (await send("after-switch", ["second"])).jobIds;
+    await waitFor(switched!, "running", 9);
+    calls[8]!();
+    await waitFor(switched!, "succeeded", 9);
+    assert.deepEqual(store.listMessages().map(m => m.body), ["after-switch", "reply-8"]);
+    assert.equal(peak, 1);
+  } finally {
+    await srv.close();
+    await host.deepSeekApi?.close();
+    store.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    fs.rmSync(nextRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("P3-T03 HTTP: GET /api/collaboration/context-deliveries enforces binding, role visibility, read-only safety, and rejects PUT ack", async () => {
   const base = createTempTestDir("pa-p3t03-http-");
   const proj = join(base, "proj");

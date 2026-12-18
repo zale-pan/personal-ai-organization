@@ -7,7 +7,7 @@ import type { WorkspaceHost } from "../../apps/local-server/http.ts";
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
 test.use({ launchOptions: executablePath ? { executablePath } : {}, viewport: { width: 1350, height: 830 } });
 
-async function withWorkspace(page: Page, run: () => Promise<void>) {
+async function withWorkspace(page: Page, run: () => Promise<void>, mixedMembers = false) {
   const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
   if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
   const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
@@ -17,6 +17,11 @@ async function withWorkspace(page: Page, run: () => Promise<void>) {
   const store = WorkspaceStore.initialize(root, "Composer Demo", []);
   store.addRole({ id: "impl", name: "Implementation", kind: "implementation", agentConfig: "none", backend: "none" });
   store.addRole({ id: "review", name: "校对员", kind: "review", agentConfig: "none", backend: "none" });
+  if (mixedMembers) {
+    store.addRole({ id: "api", name: "云端", kind: "review", backend: "deepseek-api",
+      provider: "deepseek-official", model: "deepseek-flash" });
+    store.addRole({ id: "local", name: "本地", kind: "review", backend: "codex-app-server" });
+  }
   store.createConversation({ title: "其他对话" });
   const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
   const token = "composer-synthetic";
@@ -67,6 +72,32 @@ test("Atelier keeps text, mentions and files separate through 20 switches and re
     await expect(field).toHaveValue("乙");
     await expect(page.locator(".composer-status-row")).toHaveCount(0);
   });
+});
+
+test("Atelier blocks mixed API and local mentions before sending without losing text or files", async ({ page }) => {
+  await withWorkspace(page, async () => {
+    let sent = 0;
+    await page.route("**/api/messages", route => { sent++; return route.abort(); });
+    await page.getByRole("radio", { name: "讨论" }).click();
+    const field = page.getByTestId("message-body");
+    const send = page.getByRole("button", { name: "发送", exact: true });
+    await field.fill("请帮我核对 @云");
+    await field.press("Enter");
+    await expect(field).toHaveValue("请帮我核对 @云端 ");
+    await field.pressSequentially("@本");
+    await field.press("Enter");
+    const attachment = page.getByLabel("attachment", { exact: true });
+    await attachment.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("draft") });
+    await expect(page.locator(".composer-status-row")).toContainText("分开发送");
+    await expect(send).toBeDisabled();
+    await field.press("Enter");
+    await expect(field).toHaveValue("请帮我核对 @云端 @本地 ");
+    await expect(page.getByRole("button", { name: "移除附件 notes.txt" })).toBeVisible();
+    await page.getByRole("button", { name: "移除 本地" }).click();
+    await expect(send).toBeEnabled();
+    await expect(field).toHaveValue(/请帮我核对 @云端/);
+    expect(sent).toBe(0);
+  }, true);
 });
 
 test("Atelier accepts 100 KiB attachments, rejects oversized requests and preserves edits while encoding", async ({ page }) => {

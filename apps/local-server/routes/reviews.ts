@@ -6,6 +6,7 @@ import { readReview, saveFeedback } from "../../../packages/collaboration/review
 import { selectDirectBuildRole } from "../../../packages/collaboration/direct-build.ts";
 import { conversationTaskLinks } from "../../../packages/graph/conversation-links.ts";
 import { previewExecution } from "../../../packages/execution/execution-preview.ts";
+import { discussionGroupIssue } from "../../../packages/contracts/review.ts";
 import { bindingsEqual, decodePathParam, json, type WorkspaceBinding, type WorkspaceHost } from "../http-utils.ts";
 import { hostCapabilities } from "./backends.ts";
 
@@ -36,13 +37,26 @@ export async function reviewPost(host: WorkspaceHost, loop: DevelopmentLoopContr
     const direct = data.phase === "direct";
     const body = validateAllowedJsonBody(data,
       ["workspaceBinding", "viewerRoleId", "roleId", "phase", "configVersion",
-        ...(direct ? ["workTaskId", "conversationId"] : [])], "执行预检");
+        ...(direct ? ["workTaskId", "conversationId"] : data.phase === "discussion" ? ["mentions"] : [])], "执行预检");
     const roleId = direct && body.roleId === undefined ? null : requireNonEmptyString(body.roleId, "成员标识");
     const role = direct
       ? selectDirectBuildRole(loop.store.listRoles(), roleId ? [roleId] : [])
       : loop.store.getRole(roleId!);
     if (!role) throw new CollaborationError("not_found", roleId ? "未找到指定成员，请重新选择" : "请先添加一位实施成员");
     const preview = previewExecution(role, body.phase, body.configVersion, hostCapabilities(host));
+    if (body.phase === "discussion" && body.mentions !== undefined) {
+      if (!Array.isArray(body.mentions) || body.mentions.length > 2) {
+        throw new CollaborationError("invalid_input", "每条消息最多提及 2 位成员");
+      }
+      const group = new Set([role.id, ...body.mentions.map(id => requireNonEmptyString(id, "成员标识"))]);
+      if (group.size > 2) throw new CollaborationError("invalid_input", "每条消息最多提及 2 位成员");
+      const issue = discussionGroupIssue([...group].map(id => {
+        const member = loop.store.getRole(id);
+        if (!member) throw new CollaborationError("not_found", "未找到指定成员，请重新选择");
+        return member.backend;
+      }));
+      if (issue) return json(response, 200, { ...preview, access: "none", available: false, reason: issue });
+    }
     if (direct && body.workTaskId !== undefined) {
       const task = requireNonEmptyString(body.workTaskId, "任务标识");
       const conversation = requireNonEmptyString(body.conversationId, "对话标识");

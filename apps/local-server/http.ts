@@ -22,6 +22,7 @@ import { CollaborationStore, validateAllowedJsonBody } from "../../packages/coll
 import { CollaborationError } from "../../packages/collaboration/contracts.ts";
 import { checkFeedbackSource } from "../../packages/collaboration/review-workflow.ts";
 import { unsupportedReason } from "../../packages/execution/execution-preview.ts";
+import { discussionGroupIssue } from "../../packages/contracts/review.ts";
 import { requireReviewOwner, reviewGet, reviewPost } from "./routes/reviews.ts";
 import { messageLimit, readTimeline } from "./routes/timeline.ts";
 import { delegationRoute } from "./routes/delegations.ts";
@@ -1302,6 +1303,8 @@ async function dispatchChatMentions(
     .map((rid) => rolesById.get(rid))
     .filter((r): r is NonNullable<typeof r> => Boolean(r))
     .map((r) => r.backend || r.agentConfig || "none");
+  const groupIssue = discussionGroupIssue(targetBackends);
+  if (groupIssue) return { status: "blocked", code: "MIXED_DISCUSSION_BACKENDS", reason: groupIssue };
   await ensureBackendsReadyForIds(host, targetBackends);
   await ensureCodexCapabilitiesDiscovered(host);
   await ensureAgyCapabilitiesDiscovered(host);
@@ -1382,7 +1385,7 @@ async function dispatchChatMentions(
     });
   }
 
-  const isModelApiTarget = targets.some(
+  const isModelApiTarget = targets.length > 0 && targets.every(
     (t) => t.backend === OPENAI_API_BACKEND_ID || t.backend === DEEPSEEK_API_BACKEND_ID,
   );
   if (isModelApiTarget) {
@@ -1407,6 +1410,7 @@ async function dispatchChatMentions(
     const contextual = history ? `相关对话记录\n${history}\n\n当前消息\n${trigger.body}` : trigger.body;
     const promptBody = Buffer.byteLength(contextual, "utf8") > 65_536 ? trigger.body : contextual;
     const jobs: string[] = [];
+    const messageId = message.id;
     for (const target of targets) {
       const { request } = await providerStore.createAgentRequest({
         requestId: `chat-mention-req:${message.id}:${target.roleId}`,
@@ -1426,16 +1430,21 @@ async function dispatchChatMentions(
         purpose: "planning",
         visibility: Array.from(new Set([...uniqueMentions, ...(message.audience ?? [])])),
       });
-      const job = queue.submit({
+      const job = queue.submitModelChat({
         taskId: candidate.taskId,
         roundId: candidate.roundId,
         backend: target.backend,
         backendVersion: MODEL_API_BACKEND_VERSION,
         requestId: `chat-mention-job:${message.id}:${target.roleId}`,
         agentRequestId: request.id,
+      }, () => {
+        if (host.queue !== queue || host.store !== queue.workspace || host.hostLifecycle?.isStoppingOrStopped() ||
+            host.delegations?.exclusive) return false;
+        const current = queue.workspace.getRole(target.roleId);
+        return !!current && effectiveRoleBackend(current) === target.backend &&
+          current.configVersion === target.configVersion && canReceiveChat(queue.workspace, messageId, current.id);
       });
       jobs.push(job.id);
-      void queue.startNext().catch(() => undefined);
     }
     const mode = uniqueMentions.length === 1 ? "single_mention" : "bounded_discussion";
     host.store.db.prepare(
@@ -2579,6 +2588,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
             ? WorkspaceStore.open(root)
             : WorkspaceStore.initialize(root, name, []);
         if (prevStore && prevStore !== nextStore) {
+          host.queue?.stopAutomaticChats();
           host.delegations?.close();
           host.delegations = undefined;
           await host.developmentLoop?.close();
@@ -2586,6 +2596,8 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           await host.queue?.close();
           await host.codex?.close();
           await host.agy?.close();
+          await host.openAiApi?.close();
+          await host.deepSeekApi?.close();
           await host.runner?.close();
           prevStore.close();
           host.developmentLoop = undefined;
@@ -2595,6 +2607,8 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           host.queue = undefined;
           host.codex = undefined;
           host.agy = undefined;
+          host.openAiApi = undefined;
+          host.deepSeekApi = undefined;
         }
         host.store = nextStore;
         configureHostBackends(host);
@@ -3031,6 +3045,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
   serverSseHubMap.set(server, sseHub);
   serverRemoteRuntimeMap.set(server, remoteRuntime);
   server.on("close", () => {
+    host.queue?.stopAutomaticChats();
     host.delegations?.close();
     sseHub.close();
     host.supervisor?.close();
@@ -3072,6 +3087,7 @@ export function startServer(host: WorkspaceHost | WorkspaceStore, options: Serve
           }
         },
         close: async () => {
+          effective.queue?.stopAutomaticChats();
           effective.delegations?.close();
           serverSseHubMap.get(server)?.close();
           effective.supervisor?.close();

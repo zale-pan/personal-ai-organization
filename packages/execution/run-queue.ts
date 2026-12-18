@@ -100,6 +100,12 @@ export class RunQueue {
   private readonly active = new Map<string, ActiveEntry>();
   private readonly unknownHandles = new Map<string, UnknownHandleEntry>();
   private readonly jobLocks = new Map<string, Promise<unknown>>();
+  // An automatic start belongs only to a fresh @mention in this process.
+  // Never infer it from a persisted request ID, a recovered job or its backend.
+  private readonly chatStarts = new Map<string, () => boolean>();
+  private chatWake?: NodeJS.Timeout;
+  private startingChat = Promise.resolve();
+  private chatsStopped = false;
   private closed = false;
 
   constructor(workspace: unknown, options?: Partial<QueueOptions>) {
@@ -395,12 +401,65 @@ export class RunQueue {
     return this.submitResult(input).job;
   }
 
+  submitModelChat(input: QueueInput, authorized: () => boolean): QueueJob {
+    if (this.closed || this.chatsStopped) throw new QueueError("RESOURCE_BUSY", "queue is closing");
+    const request = input.agentRequestId && new ProviderStore(this.workspace).getAgentRequest(input.agentRequestId);
+    if (!request || request.backend !== input.backend || !["openai-api", "deepseek-api"].includes(input.backend) ||
+        request.purpose !== "planning" || request.effectivePolicy.sandboxPolicyType !== "readOnly" ||
+        !this.workspace.isSystemDiscussionTask(input.taskId)) {
+      throw new QueueError("INVALID_INPUT", "only read-only Model API project discussions can start automatically");
+    }
+    const { job, created } = this.submitResult(input);
+    if (created) {
+      this.chatStarts.set(job.id, authorized);
+      this.wakeChat();
+    }
+    return job;
+  }
+
+  private wakeChat(delay = 0): void {
+    if (this.closed || this.chatsStopped || !this.chatStarts.size) return;
+    if (this.chatWake) {
+      if (delay) return;
+      clearTimeout(this.chatWake);
+    }
+    this.chatWake = setTimeout(() => {
+      this.chatWake = undefined;
+      this.startingChat = this.startingChat.then(async () => {
+        if (this.closed || this.chatsStopped || !this.workspace.db.isOpen) return;
+        for (const id of this.chatStarts.keys()) {
+          if (this.get(id).state !== "queued") {
+            this.chatStarts.delete(id);
+            continue;
+          }
+          // Never call unqualified startNext: a manual FIFO head must remain queued.
+          await this.startNext(id);
+          break;
+        }
+      }).catch((error: unknown) => {
+        if (!(error instanceof QueueError && error.code === "RESOURCE_BUSY")) {
+          // An unknown effect or failed start requires explicit intervention.
+          this.chatStarts.clear();
+        }
+      });
+    }, delay);
+    if (delay) this.chatWake.unref();
+  }
+
+  stopAutomaticChats(): void {
+    this.chatsStopped = true;
+    if (this.chatWake) clearTimeout(this.chatWake);
+    this.chatWake = undefined;
+    this.chatStarts.clear();
+  }
+
   async startNext(expectedJobId?: string): Promise<QueueJob | null> {
     this.workspace.assertWritable("RunQueue.startNext");
     if (this.closed) {
       throw new QueueError("RESOURCE_BUSY", "queue instance is closed");
     }
 
+    const expectedChat = expectedJobId !== undefined && this.chatStarts.has(expectedJobId);
     // Probe any unknown handles retained by this instance before asserting occupancy
     for (const entry of [...this.unknownHandles.values()]) {
       try {
@@ -419,6 +478,7 @@ export class RunQueue {
       }
     }
 
+    if (this.closed || !this.workspace.db.isOpen || (expectedChat && !this.chatStarts.has(expectedJobId))) return null;
     const claimed = this.withTx(() => {
       if (!this.hasQueueTables()) {
         return null;
@@ -426,8 +486,10 @@ export class RunQueue {
 
       const activeJob = this.workspace.db.prepare(
         "SELECT id, state FROM run_queue_jobs WHERE project_id = ? AND state IN ('starting','running') LIMIT 1",
-      ).get(this.workspace.projectId) as { id?: string; state?: string } | undefined;
+      ).get(this.workspace.projectId) as { id: string; state: string } | undefined;
       if (activeJob) {
+        // Another queue instance has no local terminal notification.
+        if (expectedChat && !this.active.has(activeJob.id)) this.wakeChat(1000);
         throw new QueueError("RESOURCE_BUSY", `queue job '${activeJob.id}' is currently ${activeJob.state}`);
       }
 
@@ -435,6 +497,8 @@ export class RunQueue {
         "SELECT id, state FROM runs WHERE project_id = ? AND state IN ('created','starting','running') LIMIT 1",
       ).get(this.workspace.projectId) as { id?: string; state?: string } | undefined;
       if (activeRun) {
+        // A legacy diagnostic run also completes outside this queue.
+        if (expectedChat) this.wakeChat(1000);
         throw new QueueError("RESOURCE_BUSY", `run '${activeRun.id}' is currently ${activeRun.state}`);
       }
 
@@ -533,6 +597,8 @@ export class RunQueue {
     }
 
     const { job, backendImpl, attempt, ownerToken, runId, startedAt } = claimed;
+    const chatAuthorized = this.chatStarts.get(job.id);
+    this.chatStarts.delete(job.id);
     await this.onStage?.("after_claim", { ...job });
 
     // Prepare before_spawn durable intent, Run row, command.json, and materialized Run resource
@@ -658,28 +724,20 @@ export class RunQueue {
       return this.rowToJob(preSpawn);
     }
 
+    const rejectBeforeSpawn = async (endReason: string, cancelled = false) => {
+      const session = "pre-spawn-rejected";
+      this.workspace.db.prepare(
+        "UPDATE run_queue_jobs SET session_id = ? WHERE id = ? AND attempt = ? AND owner_token = ?",
+      ).run(session, job.id, attempt, ownerToken);
+      await this.finalizeHandleResult(job.id, attempt, ownerToken, runId, session, cmdFingerprint,
+        { state: cancelled ? "cancelled" : "failed", exitCode: cancelled ? null : 1, endReason });
+      return this.get(job.id);
+    };
     if (job.agentRequestId) {
       try {
         await new ProviderStore(this.workspace).verifyAgentRequestForExecution(job.agentRequestId);
       } catch (err) {
-        const preFailSession = "pre-spawn-rejected";
-        this.workspace.db.prepare(
-          "UPDATE run_queue_jobs SET session_id = ? WHERE id = ? AND attempt = ? AND owner_token = ?",
-        ).run(preFailSession, job.id, attempt, ownerToken);
-        await this.finalizeHandleResult(
-          job.id,
-          attempt,
-          ownerToken,
-          runId,
-          preFailSession,
-          cmdFingerprint,
-          {
-            state: "failed",
-            exitCode: 1,
-            endReason: err instanceof Error ? err.message : String(err),
-          },
-        );
-        return this.get(job.id);
+        return rejectBeforeSpawn(err instanceof Error ? err.message : String(err));
       }
     }
 
@@ -695,6 +753,17 @@ export class RunQueue {
     let handle: BackendHandle;
     let pinRecord: BoundJobPinRecord | null = null;
     try {
+      if (chatAuthorized) {
+        const current = this.getJobRow(job.id);
+        if (current.state !== "starting" || current.attempt !== attempt || current.owner_token !== ownerToken) {
+          await preStartMonitor.abort();
+          return this.rowToJob(current);
+        }
+        if (this.closed || this.chatsStopped || !chatAuthorized()) {
+          await preStartMonitor.abort();
+          return rejectBeforeSpawn("项目已关闭、成员配置已变化或不再有权读取消息，请核对后重新发送。", true);
+        }
+      }
       handle = await preStartMonitor.runWithSpawnCapture(() => backendImpl.start(backendContext));
       void handle.finished.catch(() => undefined);
       const childPid = typeof handle.pid === "number" && Number.isInteger(handle.pid) && handle.pid > 0 ? handle.pid : null;
@@ -983,6 +1052,7 @@ export class RunQueue {
     });
     this.releasePendingQueueConsumer(input.jobId, `finish:${input.attempt}`);
     });
+    this.wakeChat();
   }
 
   private markUnknownInDb(
@@ -1490,6 +1560,8 @@ export class RunQueue {
           ).run(ts, id);
           this.releasePendingQueueConsumer(id, "cancel-queued");
         });
+        this.chatStarts.delete(id);
+        this.wakeChat();
         return this.get(id);
       }
 
@@ -1569,6 +1641,8 @@ export class RunQueue {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.stopAutomaticChats();
+    await this.startingChat;
     const entries = [...this.active.values()];
     for (const entry of entries) {
       await this.withJobLock(entry.jobId, () => this.cancelOwnedEntry(entry)).catch(() => undefined);

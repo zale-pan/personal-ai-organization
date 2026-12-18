@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AtIcon, BuildIcon, CloseIcon, PaperclipIcon, PencilIcon, PlanIcon, SendIcon, TasksIcon } from "./Icons.tsx";
 import { formatShortcut } from "../platform.ts";
+import { discussionGroupIssue } from "../../../../packages/contracts/review.ts";
 import { emptyContent, type DraftContent } from "./composer-draft.ts";
 import { useComposerDraft } from "./useComposerDraft.ts";
 import type { WorkspaceBinding } from "../types.ts";
@@ -175,8 +176,11 @@ export function ChatComposer({
     conversationId, workTaskId, selected, members, invalidMention, post: previewPost,
   });
   const { directExecution } = preflight;
-  const blocked = direct && !directExecution;
-  const pin = JSON.stringify(directExecution);
+  const groupIssue = direct ? null : discussionGroupIssue(
+    members.filter(m => selected.includes(m.id)).map(m => m.backend || m.agentConfig),
+  );
+  const blocked = direct ? !directExecution : !!groupIssue;
+  const pin = JSON.stringify([directExecution, groupIssue]);
   const pinRef = useRef(pin);
   useLayoutEffect(() => { pinRef.current = pin; }, [pin]);
   const candidates = selected.length >= limit ? [] : members.filter(member => !selected.includes(member.id) &&
@@ -566,7 +570,7 @@ export function ChatComposer({
             </div>
           </div>
 
-          {(readOnly || missing || warning || error || notice || tooLarge) && (
+          {(readOnly || missing || warning || error || notice || tooLarge || groupIssue) && (
             <div className="composer-status-row">
               {readOnly && <p className="hint">恢复副本为只读模式，无法发送消息或修改项目。</p>}
               {missing && (
@@ -577,6 +581,7 @@ export function ChatComposer({
                 </p>
               )}
               {tooLarge && <p role="alert" className="error">消息超过 4 MB 请求上限，请缩短正文或分批发送附件（编码前合计约 3 MB）。</p>}
+              {groupIssue && <p role="alert" className="error">{groupIssue}</p>}
               {warning && <p role="alert" className="error">{warning}</p>}
               {error && <p role="alert" className="error">{error}</p>}
               {notice && <p className="hint" role="status">{notice}</p>}
