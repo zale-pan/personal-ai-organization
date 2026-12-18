@@ -211,7 +211,8 @@ export function App() {
   const [desktopBootstrapping, setDesktopBootstrapping] = useState(desktopMode);
   const [board, setBoard] = useState<Board | null>(null);
   const [assistant, setAssistant] = useState<AssistantEntry | null>(null);
-  const [review, setReview] = useState<{ kind: ReviewKind; id: string; initialPath?: string } | null>(null);
+  type ReviewTarget = { kind: ReviewKind; id: string; initialPath?: string };
+  const [review, setReview] = useState<(ReviewTarget & { back?: ReviewTarget }) | null>(null);
   const reviewSession = useRef(new Map<string, ReviewSession>());
   const [findOpen, setFindOpen] = useState(false);
   const [revision, setRevision] = useState<ReviewDraft>();
@@ -397,6 +398,8 @@ export function App() {
     setDraftTaskId(undefined);
     setMobileInspectorOpen(false);
     setRoundTask("");
+    setSelectedTaskId("");
+    setSelectedRoundId("");
     setSelectedRun("");
     setRunLogs("");
     selectedRef.current = "";
@@ -2865,17 +2868,20 @@ export function App() {
     if (!review || board !== page) boardBookmark.current = null;
     setBoard(page); setReview(null); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
   };
-  const openReview = (kind:ReviewKind,id:string,initialPath?:string) => {
+  const openReview = (kind:ReviewKind,id:string,initialPath?:string,back?:ReviewTarget) => {
     if (viewer !== "owner" || !state.workspaceBinding) return;
-    setReview({kind,id,initialPath}); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
+    setReview({kind,id,initialPath,back}); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
   };
   const openGraph = (item?:WorkSummary) => openSettingsFrom(null,{taskId:item?.taskId ?? "",roundId:item?.roundId,tab:"tasks"});
-  const openWork = (item:WorkSummary) => {
+  const openWork = (item:WorkSummary,fromAssistant = false) => {
     if (item.review && viewer==="owner" && (item.kind==="direct" || item.kind==="round")) {
-      openReview(item.kind,item.id);
+      const back = fromAssistant && review && (review.id !== item.id || review.kind !== item.kind)
+        ? {kind:review.kind,id:review.id,initialPath:review.initialPath} : review?.back;
+      openReview(item.kind,item.id,undefined,back);
       return;
     }
-    const target = item.conversations.find(id=>id===currentConversationId) ?? item.conversations[0];
+    const target = item.conversations.find(id=>id===currentConversationId)
+      ?? item.conversations.find(id => conversations.some(c => c.id === id));
     if (!target || item.kind==="task" || item.kind==="job") { openGraph(item); return; }
     selectConversationAction(target);
     setAnchor({kind:item.kind==="direct"?"direct-build":item.kind==="discussion"?"disc":item.kind,id:item.id});
@@ -2927,6 +2933,14 @@ export function App() {
             onSettings={opener => openSettingsFrom(opener, {taskId: "", tab: "members"})}
             onReview={id => { setAssistant(null); openReview("direct", id); }}
             hasInbox={pendingApprovalsCount > 0 || work.some(item => item.group === "attention")}
+            work={work}
+            onOpenWork={item => {
+              if (viewerRef.current !== "owner" || isRestoredReadOnly ||
+                  bindingKey(state.workspaceBinding) !== bindingKey(bindingRef.current) ||
+                  !work.includes(item)) return;
+              setAssistant(null);
+              openWork(item, true);
+            }}
             onOpenBoard={inbox => { setAssistant(null); openBoard(inbox ? "inbox" : "tasks"); }}
           />}
           <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
@@ -3035,7 +3049,7 @@ export function App() {
             <ReviewPage key={review.kind+review.id} {...review} session={reviewSession.current}
               viewerRoleId={viewer} workspaceBinding={state.workspaceBinding} readOnly={isRestoredReadOnly}
               busy={collabBusy} fetchJson={api.fetchJson} postJson={api.postJson} onRefresh={()=>load()}
-              onBack={()=>setReview(null)}
+              onBack={()=>setReview(review.back ?? null)}
               onRevise={draft=>startPlan({id:draft.sourceMessageId ?? "", author:"owner",body:draft.body,
                 roleId:null,attachments:[],audience:draft.visibility},draft.taskId,draft)} /> :
             board && <TaskBoard key={board} page={board} state={state}

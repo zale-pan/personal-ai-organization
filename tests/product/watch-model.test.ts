@@ -58,6 +58,11 @@ test("watch decisions send projected state only, preserve cumulative usage and a
 });
 
 test("watch rejects forged targets, operations, duplicate identifiers, unrelated fields and empty reasons", async () => {
+  const ask = { action: "ask", targetId: target.id, reason: "请查看任务" };
+  assert.deepEqual(await decideWatch(fixture(ask).ctx, input), ask);
+  for (const extra of [{ targetId: "unknown" }, { targetId: null }, { operation: "approve" }, { action: "wait" }]) {
+    await assert.rejects(decideWatch(fixture({ ...ask, ...extra }).ctx, input), /授权范围/);
+  }
   const other = { ...target, id: "T2", actions: ["dispatch"] };
   const decision = { action: "act", targetId: target.id, operation: "freeze", reason: "继续" };
   for (const extra of [{ targetId: other.id }, { operation: "apply" }, { command: "unsafe" }, { reason: "" },
@@ -96,7 +101,9 @@ test("a long backlog retains every active target and never lets the model operat
     { ...idle[0], id: "adopt", state: "verified", detail: "等待采纳" },
   ];
   const decision = { action: "act", reason: "批准已审核的方案", targetId: target.id, operation: "approve" };
-  const { ctx, sent } = fixture(decision, { ...decision, targetId: "draft" }, { action: "wait", reason: "等待" });
+  const { ctx, sent } = fixture(decision, { action: "ask", reason: "查看", targetId: "draft0" },
+    { ...decision, targetId: "draft" }, { action: "wait", reason: "等待" });
+  ctx.maxRequests = 4;
   const backlog = { goal, targets: [...idle, finished, ...important], history: ["旧".repeat(400), "新".repeat(400)] };
   assert.deepEqual(await decideWatch(ctx, backlog), decision);
   const projected = JSON.parse(JSON.parse(sent[0]).messages[1].content);
@@ -104,8 +111,9 @@ test("a long backlog retains every active target and never lets the model operat
   assert.deepEqual(projected.counts, { draft: 32, applied: 1 });
   assert(projected.history.length < 2 && Buffer.byteLength(sent[0]) <= 4096);
   await assert.rejects(decideWatch(ctx, backlog), /授权范围/);
+  await assert.rejects(decideWatch(ctx, backlog), /授权范围/);
   await decideWatch(ctx, { ...input, targets: [idle[0], finished] });
-  const small = JSON.parse(JSON.parse(sent[2]).messages[1].content);
+  const small = JSON.parse(JSON.parse(sent[3]).messages[1].content);
   assert.deepEqual(small.targets, [idle[0], finished]);
   assert.equal(small.counts, undefined);
 });

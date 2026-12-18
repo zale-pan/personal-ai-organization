@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { WATCH_MAX_COST_USD, WATCH_MAX_REQUESTS, type WatchState } from "../../../../../packages/contracts/watch.ts";
+import type { WorkSummary } from "../../../../../packages/graph/work-summary.ts";
 
 export const watchLabel: Record<WatchState["status"], string> = {
   watching: "跟进中", paused: "跟进暂停", attention: "等你处理", stopped: "已停止", done: "已完成",
@@ -12,9 +13,21 @@ function shortTime(value: string) {
   });
 }
 
-export function WatchCard({ item, disabled, available, hasInbox, details, answered, onControl, onSettings, onOpen }: {
+function actionFor(row: WorkSummary): string {
+  if (row.review && (row.kind === "round" || row.kind === "direct")) return "审查改动";
+  if (!row.conversations.length) return "查看任务";
+  if (row.kind === "plan") return "查看方案";
+  if (row.kind === "round") return "查看实施";
+  if (row.kind === "discussion") return "查看讨论";
+  if (row.kind === "direct") return "查看修改";
+  return "查看任务";
+}
+
+export function WatchCard({ item, disabled, available, hasInbox, details, answered, links, onOpenWork, onControl, onSettings, onOpen }: {
   item: WatchState; disabled: boolean; available: boolean; hasInbox: boolean;
   details: boolean; answered: boolean;
+  links: WorkSummary[];
+  onOpenWork: (row: WorkSummary) => void;
   onControl: (action: WatchControl) => void;
   onSettings: (node: HTMLElement) => void;
   onOpen: (inbox: boolean) => void;
@@ -22,9 +35,17 @@ export function WatchCard({ item, disabled, available, hasInbox, details, answer
   const [confirmStop, setConfirmStop] = useState(false);
   const running = item.status === "watching";
   const attention = item.status === "attention";
-  const inbox = attention && hasInbox;
+  const hasPending = (running || attention || item.status === "paused") && !!item.pendingItems?.length;
+  const inbox = (attention || hasPending) && hasInbox;
   const resumable = item.status === "paused" || attention;
   const active = running || resumable;
+  const actions = links.length > 0 && <div className="da-next" role="group" aria-label="需要你处理">
+    {links.map(row => <button type="button" key={row.kind + ":" + row.id}
+      className={links.length === 1 ? "da-primary" : "da-many"} title={row.title}
+      disabled={disabled} onClick={() => onOpenWork(row)}>
+      <strong>{actionFor(row)}</strong><span>{row.title}</span><i aria-hidden="true">→</i>
+    </button>)}
+  </div>;
   const openTask = <button type="button" className="da-action" disabled={disabled} onClick={() => onOpen(inbox)}>
     {inbox ? "查看待处理" : "项目任务"} <span aria-hidden="true">→</span>
   </button>;
@@ -37,14 +58,19 @@ export function WatchCard({ item, disabled, available, hasInbox, details, answer
     </svg>暂停跟进
   </button>;
   if (!details) return <section className="da-current" aria-label="项目跟进">
-    <span role="status" className="da-sr">{watchLabel[item.status]}</span>
+    <span role="status" className="da-sr">{links.length ? watchLabel.attention : watchLabel[item.status]}</span>
     {!answered && <p className="da-turn assistant">{item.summary || "我会留意项目的进展。"}</p>}
-    {running ? pause : attention ? openTask : resumable ? resume : null}
+    {actions}
+    <div className="da-inline-actions">
+      {!links.length && (attention || hasPending) && openTask}
+      {running ? pause : resumable ? resume : null}
+    </div>
   </section>;
   return <section className="da-watch" aria-label="跟进详情">
     <h3><span role="status">{watchLabel[item.status]}</span> · {item.mode === "advance" ? "可推进任务" : "仅观察"}</h3>
     {item.taskTitle && <p>{item.taskTitle}</p>}
     <p>{item.summary}</p>
+    {actions}
     <div className="da-watch-controls">
       {confirmStop ? <>
         <button type="button" disabled={disabled} onClick={() => setConfirmStop(false)}>取消</button>

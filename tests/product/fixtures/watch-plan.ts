@@ -25,7 +25,7 @@ export async function watchPlan(t: TestContext, extra: Partial<WorkspaceHost> = 
     codexConfig: { executable: process.execPath, appServerArgs: [fixture, "watch-approved", join(base, "codex.jsonl")],
       versionArgs: [fixture, "--version", "watch-approved"], expectedVersion: "0.169.0-alpha.11.1", model: "gpt-5.3-codex" },
     dshConfig: { executable: process.execPath, dshArgs: [
-      resolve("tests/product/fixtures/dsh-runtime.ts"), "proposal-json", join(base, "dsh.jsonl"),
+      resolve("tests/product/fixtures/dsh-runtime.ts"), "watch-pair", join(base, "dsh.jsonl"),
     ] },
   };
   const token = "watch-local-fixture";

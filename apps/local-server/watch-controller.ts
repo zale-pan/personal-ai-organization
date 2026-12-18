@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { CollaborationError, sha256Hex } from "../../packages/collaboration/contracts.ts";
 import { commit } from "../../packages/collaboration/delegation-store.ts";
 import type { DevelopmentLoopController } from "../../packages/collaboration/development-loop.ts";
-import { collectWatchTargets, executeWatchAction, resolveWatchScope } from "../../packages/collaboration/watch-actions.ts";
+import { executeWatchAction, pendingReviewDigest, resolveWatchScope, watchBoard } from "../../packages/collaboration/watch-actions.ts";
 import type { DelegationBackend } from "../../packages/contracts/delegation.ts";
 import {
-  WATCH_MAX_COST_USD, WATCH_MAX_REQUESTS, type WatchMode, type WatchScope, type WatchState,
+  WATCH_MAX_COST_USD, WATCH_MAX_REQUESTS, type WatchMode, type WatchPendingItem, type WatchScope, type WatchState,
 } from "../../packages/contracts/watch.ts";
 import { decideWatch } from "../../packages/execution/watch-model.ts";
 import type { WorkspaceStore } from "../../packages/workspace/project-store.ts";
@@ -21,6 +21,9 @@ type Stored = {
   stallNotified?: boolean;
   attempted: string[];
   pending?: "model" | "tool";
+  // Only a verified handoff with a current review digest may be excluded from
+  // future model requests. Navigation-only links are cleared on resume.
+  handoffs?: { token: string; item: WatchPendingItem; digest?: string }[];
 };
 export type WatchHooks = {
   loop: () => DevelopmentLoopController;
@@ -131,7 +134,22 @@ export class WatchController {
   snapshot() {
     if (!this.provider && !this.closed) this.record = load(this.runtime.store);
     this.expire();
-    return this.record?.state;
+    return this.record && this.present(this.record);
+  }
+
+  private present(record: Stored): WatchState {
+    const { state, handoffs } = record;
+    if (!handoffs?.length || !live(state) || this.closed || !this.runtime.store.db.isOpen) return state;
+    // Attention and paused watches don't poll. Revalidate links even when the
+    // owner completes a review in another window or supersedes an old plan.
+    try {
+      const { links } = watchBoard(this.runtime.loop(), state);
+      const pendingItems = handoffs.filter(h => links.has(h.token)).map(h => h.item);
+      return pendingItems.length ? { ...state, pendingItems } : state;
+    } catch {
+      // A broken work record must not prevent the owner from pausing/stopping.
+      return state;
+    }
   }
 
   progress(provider: Provider) {
@@ -146,7 +164,7 @@ export class WatchController {
     const record = load(this.runtime.store, key);
     if (!record) return;
     if (record.receipts[key] !== payload) throw new CollaborationError("conflict", "这条请求已处理。要更改目标，请重新安排跟进。");
-    return record.state;
+    return this.present(record);
   }
 
   start(goal: string, mode: WatchMode, scope: WatchScope, provider: Provider, key: string, payload: string) {
@@ -168,7 +186,7 @@ export class WatchController {
       if (previous && live(previous.state)) return previous;
       persisted(this.runtime.store, record);
     });
-    if (existing) return { reply: "这个项目已有跟进任务。要换目标，请先停止当前跟进。", watch: existing.state };
+    if (existing) return { reply: "这个项目已有跟进任务。要换目标，请先停止当前跟进。", watch: this.present(existing) };
     this.record = record;
     this.arm();
     return { reply: state.summary, watch: state };
@@ -196,6 +214,7 @@ export class WatchController {
       if (this.exhausted(provider)) throw new CollaborationError("conflict", "跟进额度已用完，请停止后重新安排");
       record.receipts[key] = payload;
       if (state.status === "attention" || record.pending) record.observed = undefined;
+      record.handoffs = record.handoffs?.filter(h => h.digest);
       record.pending = undefined;
       record.owner = process.pid;
       state.status = "watching";
@@ -208,7 +227,7 @@ export class WatchController {
       this.halt(action === "stop" ? "stopped" : "paused", action === "stop"
         ? "已停止跟进，未取消已安排的任务。" : "已暂停跟进，不会安排新操作。");
     }
-    return state;
+    return this.present(record);
   }
 
   close() {
@@ -249,6 +268,7 @@ export class WatchController {
     this.flight?.abort();
     this.provider = undefined;
     record.state.status = status;
+    if (!live(record.state)) record.handoffs = undefined;
     note(record, message);
     persisted(this.runtime.store, record);
     this.runtime.notify();
@@ -293,10 +313,15 @@ export class WatchController {
       }
       // A later task reusing the same title must never inherit this grant.
       if (scope.taskId) state.taskId = scope.taskId;
-      const targets = () => collectWatchTargets(loop, scope).map(target =>
-        state.mode === "advance" ? target : { ...target, actions: [] });
-      const current = targets();
-      const signature = sha256Hex(JSON.stringify(current));
+      const board = watchBoard(loop, scope);
+      const held = record.handoffs = record.handoffs?.filter(h => h.digest && board.links.has(h.token)) ?? [];
+      if (held.some(h => !board.independent.has(h.token))) {
+        this.halt("attention", "有任务可能互相影响。请核对待采纳的修改和其他任务。");
+        return;
+      }
+      const current = board.targets.filter(target => !held.some(h => h.token === target.id));
+      const fingerprint = (b: typeof board) => sha256Hex(JSON.stringify([b.targets, [...b.independent]]));
+      const signature = fingerprint(board);
       if (signature === record.observed) {
         if (!record.stallNotified && state.lastCheckedAt && Date.now() - Date.parse(state.lastCheckedAt) >= 15 * 60_000 &&
             current.some(target => ["queued", "starting", "running", "dispatched", "verifying", "applying"].includes(target.state))) {
@@ -318,27 +343,91 @@ export class WatchController {
           this.halt("attention", "没有找到唯一匹配的任务。请核对任务名称或编号。");
           return;
         }
-        note(record, "目前没有待跟进的任务。");
+        if (!held.length) note(record, "目前没有待跟进的任务。");
         save();
         return;
       }
       this.flight = abort;
+      // Check every verified project round, including those the model hasn't
+      // asked about. A task-scoped prompt still receives only its own targets.
+      const canAct = state.mode === "advance" && current.some(t => t.actions.length);
+      const project = canAct && scope.taskId ? watchBoard(loop, {}) : board;
+      const before = new Map<string, string>();
+      if (canAct) {
+        for (const id of project.verified) {
+          const work = project.links.get(id);
+          if (!work || !project.independent.has(id)) continue;
+          const digest = held.find(h => h.token === id)?.digest ?? await pendingReviewDigest(loop, work);
+          guard();
+          if (digest) before.set(id, digest);
+        }
+      }
       record.pending = "model";
+      // A model can select only a token from this request. Even for an
+      // unchanged task, a token from an earlier response is invalid.
+      const offered = current.map(target => ({ ...target, id: randomUUID().replaceAll("-", ""),
+        actions: state.mode === "advance" ? target.actions : [] }));
       const decision = await decideWatch({
         ...provider, signal: abort.signal, requestId: state.id,
         maxRequests: Math.min(WATCH_MAX_REQUESTS, provider.maxRequests),
         maxCostUsd: Math.min(WATCH_MAX_COST_USD, provider.maxCostUsd),
         usage: state.usage, saveUsage: usage => { guard(); state.usage = { ...usage }; save(); },
-      }, { goal: state.goal, targets: current, history: state.events.slice(-2).map(e => safeProgress(e.text, 160)).filter(Boolean) });
+      }, { goal: state.goal, targets: offered, history: state.events.slice(-2).map(e => safeProgress(e.text, 160)).filter(Boolean) });
       guard();
       record.pending = undefined;
-      if (sha256Hex(JSON.stringify(targets())) !== signature) {
+      const changed = () => fingerprint(watchBoard(loop, scope)) !== signature ||
+        (project !== board && fingerprint(watchBoard(loop, {})) !== fingerprint(project));
+      if (changed()) {
         note(record, "任务有了新进展，我会重新核对。");
         save();
         return;
       }
-      if (decision.action === "ask" || decision.action === "finish") {
-        this.halt(decision.action === "ask" ? "attention" : "done", decision.reason);
+      const target = current[offered.findIndex(t => t.id === decision.targetId)];
+      if (decision.action === "ask") {
+        if (!target && current.length > 1 && current.every(t => board.verified.includes(t.id))) {
+          // A joint question is not permission to keep working. Offer only
+          // exact, currently reviewable local records and pause globally.
+          const items: typeof held = [];
+          for (const t of current) {
+            const work = board.links.get(t.id);
+            if (!work || !await pendingReviewDigest(loop, work)) break;
+            guard();
+            items.push({ token: t.id, item: { ...work, reason: "验收已通过，请查看修改并决定是否采纳。", at: now() } });
+          }
+          guard();
+          if (items.length === current.length && !changed()) held.push(...items);
+        }
+        const selected = target ?? (current.length === 1 ? current[0] : undefined);
+        const work = selected && board.links.get(selected.id);
+        if (work && selected) {
+          const item = { ...work, reason: decision.reason, at: now() };
+          const reviewed = target && board.independent.has(target.id) && !runtime.otherWrites()
+            ? await pendingReviewDigest(loop, work) : undefined;
+          guard();
+          if (changed()) {
+            note(record, "任务有了新进展，我会重新核对。");
+            save();
+            return;
+          }
+          const digest = reviewed && !runtime.otherWrites() && (!canAct || reviewed === before.get(selected.id))
+            ? reviewed : undefined;
+          held.push({ token: selected.id, item, digest });
+          if (digest) {
+            note(record, decision.reason);
+            record.observed = undefined;
+            save();
+            delay = 300;
+            return;
+          }
+        }
+        this.halt("attention", decision.reason);
+        return;
+      }
+      if (decision.action === "finish") {
+        if (held.length) {
+          note(record, "还有 " + held.length + " 项修改等你采纳。");
+          save();
+        } else this.halt("done", decision.reason);
         return;
       }
       if (decision.action === "wait") {
@@ -346,12 +435,20 @@ export class WatchController {
         save();
         return;
       }
-      const target = current.find(t => t.id === decision.targetId);
       const operation = decision.operation;
       if (state.mode !== "advance" || !target || !operation || !actionLabel.has(operation) ||
           !target.actions.includes(operation) || runtime.otherWrites()) {
         this.halt("attention", "这一步暂时无法继续。请先查看项目任务。");
         return;
+      }
+      for (const id of project.verified) {
+        const work = project.links.get(id);
+        const digest = work && before.has(id) ? await pendingReviewDigest(loop, work) : undefined;
+        guard();
+        if (!digest || digest !== before.get(id) || runtime.otherWrites() || changed()) {
+          this.halt("attention", "无法确认任务互不影响。请先核对待采纳的修改。");
+          return;
+        }
       }
       const requestId = sha256Hex(JSON.stringify([state.id, target.id, operation]));
       if (record.attempted.includes(requestId)) {

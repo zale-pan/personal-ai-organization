@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Delegation, DelegationList, DelegationStatus } from "../../../../../packages/contracts/delegation.ts";
 import type { WatchState } from "../../../../../packages/contracts/watch.ts";
+import type { WorkSummary } from "../../../../../packages/graph/work-summary.ts";
 import type { createApiClient } from "../../api.ts";
 import type { WorkspaceBinding } from "../../types.ts";
 
@@ -21,6 +22,25 @@ export const pathKey = (path: string) => {
 };
 export const basename = (path: string) => path.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || path;
 export const messageBytes = (text: string) => new TextEncoder().encode(text).length;
+
+// A model's words and a task title never identify a navigation target. Match
+// one live, visible owner record, and reject collisions or changed versions.
+export function watchLinks(watch: WatchState | undefined, work: WorkSummary[]): WorkSummary[] {
+  if (!watch || !["watching", "attention", "paused"].includes(watch.status) ||
+      !(Date.parse(watch.expiresAt) > Date.now())) return [];
+  const pending = watch.pendingItems ?? [];
+  return pending.flatMap(ref => {
+    if (!ref.id || !ref.taskId || (watch.taskId && watch.taskId !== ref.taskId)) return [];
+    const same = (row: Pick<WorkSummary, "id" | "kind" | "taskId">) =>
+      row.kind === ref.kind && row.id === ref.id && row.taskId === ref.taskId;
+    if (pending.filter(same).length !== 1) return [];
+    const matching = work.filter(same);
+    const item = matching[0];
+    if (matching.length !== 1 || item.group === "done" || item.supersededByPlanId ||
+        (ref.updatedAt !== undefined && ref.updatedAt !== item.updatedAt)) return [];
+    return [item];
+  });
+}
 
 // A project address is a routing constraint. Even when no recent project
 // matches, never silently deliver an addressed message to the current one.

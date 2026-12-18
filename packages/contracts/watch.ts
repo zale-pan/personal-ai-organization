@@ -5,6 +5,16 @@ export const WATCH_MAX_COST_USD = 0.10;
 export type WatchMode = "observe" | "advance";
 export type WatchScope = { taskId?: string; taskTitle?: string };
 
+// Owner-only links into the current project's work summary, never model input.
+export type WatchPendingItem = {
+  kind: "plan" | "round" | "direct" | "discussion" | "job" | "task";
+  id: string;
+  taskId: string;
+  reason: string;
+  at: string;
+  updatedAt?: string;
+};
+
 export type WatchTarget = {
   id: string;
   title: string;
@@ -32,5 +42,6 @@ export type WatchState = WatchScope & {
   summary: string;
   usage: DelegationUsage;
   events: { at: string; text: string }[];
+  pendingItems?: WatchPendingItem[];
   revision: number;
 };

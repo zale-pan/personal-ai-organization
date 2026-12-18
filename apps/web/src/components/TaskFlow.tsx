@@ -262,7 +262,11 @@ export function TaskFlow({
   onFetchRoundSummary,
 }: TaskFlowProps) {
   const [showDiagram, setShowDiagram] = useState(false);
-  const [wholeProject, setWholeProject] = useState(false);
+  // A direct task link can come from another conversation or an unlinked task.
+  // Show the actual selection before validating it against the filtered graph.
+  const [wholeProject, setWholeProject] = useState(() =>
+    !!selectedTaskId && !!currentTaskIds && !currentTaskIds.includes(selectedTaskId) &&
+    !!projectGraph?.nodes.some(node => node.kind === "task" && node.id === selectedTaskId));
   const graph = useMemo(() => {
     if (!projectGraph || wholeProject || !currentTaskIds) return projectGraph;
     const ids = new Set(currentTaskIds);

@@ -174,7 +174,7 @@ rl.on("line", (line) => {
         { path: "input.txt", content: "changed" }, { path, content: "added" },
       ] });
     }
-    if (scenario === "proposal-json" || promptText.includes("[Development Implementation Dispatch - Restricted JSON Proposal]")) {
+    if (scenario === "proposal-json" || scenario === "watch-pair" || promptText.includes("[Development Implementation Dispatch - Restricted JSON Proposal]")) {
       const extract = (label: string) => {
         const m = new RegExp(`^${label}:\\s*(.+)$`, "m").exec(promptText);
         return m ? m[1].trim() : "";
@@ -184,7 +184,8 @@ rl.on("line", (line) => {
       const candidateId = extract("candidateId");
       const manifestHash = extract("manifestHash");
       const requestId = extract("requestId");
-      const inputPath = join(initializedCwd, "input.txt");
+      const path = scenario === "watch-pair" && promptText.includes("other.txt") ? "other.txt" : "input.txt";
+      const inputPath = join(initializedCwd, path);
       const baseSha256 = existsSync(inputPath)
         ? createHash("sha256").update(readFileSync(inputPath)).digest("hex")
         : null;
@@ -202,7 +203,7 @@ rl.on("line", (line) => {
           requestId,
           files: [
             {
-              path: "input.txt",
+              path,
               operation: "modify",
               baseSha256,
               content: "alpha-verified\n",

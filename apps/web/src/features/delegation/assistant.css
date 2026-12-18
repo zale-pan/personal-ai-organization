@@ -76,6 +76,17 @@
 .da .da-action { color: var(--ink-primary); font-weight: 600; font-size: 14px; background: var(--da-tint); padding-inline: 10px; }
 .da .da-action:hover:enabled { color: var(--seal-text); }
 .da .da-action svg { color: var(--ink-muted); }
+.da-next { display: grid; gap: 4px; margin-block: 10px 5px; }
+.da-next > button { min-width: 0; max-width: 100%; justify-content: flex-start; gap: 10px; padding: 8px 12px; font-size: 14px; }
+.da-next .da-primary { justify-self: start; }
+.da-next .da-many { background: var(--da-tint); }
+.da-next .da-many:hover:enabled { color: var(--seal-text); }
+.da-next strong, .da-next i { flex: none; font-style: normal; }
+.da-next span { flex: 1; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.da-inline-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.da-next + .da-inline-actions .da-action, .da-inline-actions .da-action + .da-action {
+  font-weight: 400; background: transparent; color: var(--ink-secondary); font-size: 13px;
+}
 .da .da-choice { display: flex; gap: 4px; padding: 10px 12px; width: 100%; margin-top: 10px; border: 1px solid var(--rule-hair); border-radius: 9px; }
 .da-choice > span:last-child { color: var(--ink-primary); flex: none; }
 .da .da-choice { align-items: center; justify-content: space-between; gap: 10px; }

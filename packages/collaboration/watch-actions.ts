@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
-import type { WatchScope, WatchTarget } from "../contracts/watch.ts";
+import type { WatchPendingItem, WatchScope, WatchTarget } from "../contracts/watch.ts";
 import { delegationDigests, safeText } from "../execution/delegation-model/files.ts";
 import { unsupportedReason } from "../execution/execution-preview.ts";
 import { reviewSuccessors } from "../memory/review-links.ts";
+import { getApplyHistory } from "../workspace/apply-history.ts";
+import { readReview } from "./review-workflow.ts";
 import type { DevelopmentRoundRecord as Round, PlanVersion as Plan } from "./contracts.ts";
 import type { DevelopmentLoopController as Loop } from "./development-loop.ts";
 
-type Entry = { target: WatchTarget; plan?: Plan; round?: Round };
+type Work = Omit<WatchPendingItem, "reason" | "at">;
+type Entry = { target: WatchTarget; work?: Work; plan?: Plan; round?: Round; declined?: boolean };
 type Step = [detail: string, operation?: "approve" | "freeze" | "dispatch" | "submit" | "verify"];
 
 function title(raw: string) {
@@ -128,29 +131,42 @@ function observations(loop: Loop, taskId: string | undefined, rounds: Round[], p
   const represented = new Set<string>();
   const handled = new Set(rounds.flatMap(r => [r.jobId, r.reviewJobId]));
   const include = (id: string) => taskId === undefined || id === taskId;
-  const observe = (task: string, type: string, id: string, state: string, detail: string) => {
+  const tasks = new Set(loop.store.listTasks().map(task => task.id));
+  const linked = new Set<string>();
+  const observe = (task: string, type: string, id: string, state: string, detail: string,
+      kind?: Work["kind"], updatedAt?: string) => {
     if (!include(task)) return;
     represented.add(task);
-    records.push({ target: { id: token(loop.store.projectId, type, id, state), title: type, state, detail, actions: [] } });
+    const work = kind && (tasks.has(task) || kind === "direct") ? { kind, id, taskId: task, updatedAt } : undefined;
+    records.push({ work, target: {
+      id: token(loop.store.projectId, type, id, task, state, updatedAt), title: type, state, detail, actions: [],
+    } });
   };
   if (loop.store.hasTable("direct_builds")) {
-    const builds = loop.store.db.prepare("SELECT id, task_id, job_id, state FROM direct_builds WHERE project_id=? ORDER BY id")
-      .all(loop.store.projectId) as Array<{id: string; task_id: string; job_id: string | null; state: string}>;
+    const builds = loop.store.db.prepare(
+      "SELECT d.id, d.task_id, d.job_id, d.state, d.updated_at, m.audience FROM direct_builds d " +
+      "LEFT JOIN messages m ON m.id=d.message_id WHERE d.project_id=? ORDER BY d.id")
+      .all(loop.store.projectId) as Array<{id: string; task_id: string; job_id: string | null; state: string;
+        updated_at: string; audience: string | null}>;
     for (const build of builds) {
       handled.add(build.job_id);
+      linked.add(build.task_id);
       if (successors.has("direct:" + build.id)) continue;
       const detail = build.state === "running" ? "正在修改。" : build.state === "ready" ? "待用户检查并采纳。" :
         build.state === "failed" ? "快速修改失败，请用户检查。" : undefined;
-      if (detail) observe(build.task_id, "快速修改", build.id, build.state, detail);
+      if (detail) observe(build.task_id, "快速修改", build.id, build.state, detail,
+        build.audience === "" ? "direct" : undefined, build.updated_at);
     }
   }
   const reviews = new Set(plans.map(plan => plan.reviewDiscussionId));
   for (const discussion of loop.collabStore.listDiscussions()) {
+    linked.add(discussion.taskId);
     for (const step of discussion.steps ?? []) handled.add(step.jobId);
     if (reviews.has(discussion.id) || ["completed", "cancelled"].includes(discussion.state)) continue;
     const progressing = ["prepared", "running"].includes(discussion.state);
     observe(discussion.taskId, "讨论", discussion.id, discussion.state,
-      progressing ? "正在讨论。" : "讨论已暂停或受阻，请人工检查。");
+      progressing ? "正在讨论。" : "讨论已暂停或受阻，请人工检查。",
+      discussion.visibility.length ? undefined : "discussion", discussion.updatedAt);
   }
   const pending = new Set<string>();
   for (const approval of loop.providerStore.listApprovals("pending")) {
@@ -163,9 +179,10 @@ function observations(loop: Loop, taskId: string | undefined, rounds: Round[], p
     if (handled.has(job.id) || pending.has(job.id) || ["succeeded", "cancelled"].includes(job.state) ||
         (job.state === "interrupted_unknown" && loop.queue.isUnknownAcknowledged(job.id))) continue;
     const running = ["running", "queued", "starting"].includes(job.state);
-    observe(job.taskId, "项目队列", job.id, job.state, running ? "正在执行或排队。" : "任务异常，请核对执行状态。");
+    observe(job.taskId, "项目队列", job.id, job.state, running ? "正在执行或排队。" : "任务异常，请核对执行状态。",
+      running || job.state === "interrupted_unknown" ? "job" : undefined);
   }
-  return { records, represented };
+  return { records, represented, linked };
 }
 
 function entries(loop: Loop, scope: WatchScope): Entry[] {
@@ -177,14 +194,15 @@ function entries(loop: Loop, scope: WatchScope): Entry[] {
   const parents = new Set(rounds.map(r => r.parentRoundId));
   const jobs = loop.queue.list();
   const successors = reviewSuccessors(loop.store);
-  const { records, represented } = observations(loop, resolved.taskId, rounds, plans, jobs, successors);
+  const { records, represented, linked } = observations(loop, resolved.taskId, rounds, plans, jobs, successors);
   const busy = jobs.some(job => ["queued", "running", "starting"].includes(job.state));
   const denied = new Set(loop.providerStore.listApprovals("decided")
     .filter(a => a.decision !== "accept").map(a => a.jobId));
   for (const task of selected) {
     const work = plans.filter(p => p.taskId === task.id);
     if (!work.length && !represented.has(task.id)) {
-      records.push({ target: { id: token(loop.store.projectId, task.id, task.state), title: title(task.title),
+      const work: Work | undefined = linked.has(task.id) ? undefined : { kind: "task", id: task.id, taskId: task.id };
+      records.push({ work, target: { id: token(loop.store.projectId, task.id, task.state), title: title(task.title),
         state: task.state, detail: "尚无可自动推进的方案。", actions: [] } });
     }
     for (const plan of work) {
@@ -194,9 +212,13 @@ function entries(loop: Loop, scope: WatchScope): Entry[] {
       const declined = [round?.jobId, round?.reviewJobId].some(id => id && denied.has(id));
       const [detail, operation] = active.length > 1 ? ["存在多个执行轮次，请人工核对。"] : nextStep(loop, plan, round, busy, declined);
       const state = round?.state ?? plan.state;
+      const work: Work | undefined = active.length > 1 || plan.visibility.length ||
+        (round && (round.taskId !== task.id || round.planFingerprint !== plan.fingerprint)) ? undefined :
+        { kind: round ? "round" : "plan", id: round?.id ?? plan.planId, taskId: task.id,
+          updatedAt: round?.updatedAt ?? plan.updatedAt };
       const id = token(loop.store.projectId, task.id, plan.planId, plan.version, plan.revision, plan.fingerprint,
-        round?.id, round?.revision, round?.manifestHash, round?.jobState, state, detail);
-      records.push({ plan, round, target: {
+        round?.id, round?.revision, round?.manifestHash, round?.jobState, state, detail, work);
+      records.push({ plan, round, work, declined, target: {
         id, state, detail, title: plan.visibility.length ? "受限任务" : title(plan.title),
         actions: operation ? [operation] : [],
       } });
@@ -207,6 +229,68 @@ function entries(loop: Loop, scope: WatchScope): Entry[] {
 
 export function collectWatchTargets(loop: Loop, scope: WatchScope = {}): WatchTarget[] {
   return entries(loop, scope).map(entry => entry.target);
+}
+
+// Only a reviewed, independent round may wait for the owner while work
+// continues. A missing binding, approval or unknown file scope fails closed.
+function independentRounds(loop: Loop, records: Entry[]) {
+  const eligible = new Set<string>();
+  const none = new Set<string>();
+  if (!records.some(r => r.round?.state === "verified") || !loop.store.hasTable("task_dependencies") ||
+      loop.store.listTaskDependencies().length || loop.store.workspaceMode !== "read-write") return none;
+  const tasks = new Set<string>();
+  const scopes = new Set<string>();
+  for (const { target, work, plan, round, declined } of records) {
+    if (target.state === "applied" || target.state === "rejected") continue;
+    if (!work || declined || tasks.has(work.taskId)) return none;
+    tasks.add(work.taskId);
+    if (work.kind === "task" && target.state === "draft") continue;
+    if (!plan || !plan.paths.length || plan.visibility.length || round?.commands.length ||
+        round?.manifest.commands.length || round?.conflicts.length || round?.appliedPaths.length ||
+        (round && (round.closure.status !== "pending" || round.closure.operationId ||
+          round.manifest.planFingerprint !== plan.fingerprint || round.manifest.taskId !== work.taskId ||
+          JSON.stringify(round.manifest.paths) !== JSON.stringify(plan.paths) ||
+          JSON.stringify(round.manifest.inputs) !== JSON.stringify(plan.inputs)))) return none;
+    // Inputs count too. A task cannot safely read another one's pending output.
+    const files = new Set([...plan.paths, ...plan.inputs].map(file => file.path.normalize("NFC").toLowerCase()));
+    for (const file of files) {
+      if ([...scopes].some(other => other === file || other.startsWith(file + "/") || file.startsWith(other + "/"))) return none;
+      scopes.add(file);
+    }
+    if (round?.state === "verified") {
+      if (!round.reviewJobId || !round.reviewSessionId || !round.submission?.files.length ||
+          getApplyHistory(loop.store, "round", round.id)) return none;
+      eligible.add(target.id);
+    } else if (!target.actions.length &&
+      !["draft", "review_pending", "dispatched", "running", "verifying"].includes(target.state)) return none;
+  }
+  return eligible;
+}
+
+export function watchBoard(loop: Loop, scope: WatchScope) {
+  const records = entries(loop, scope);
+  const links = new Map<string, Work>();
+  for (const { target, work } of records) {
+    if (work && !["applied", "rejected", "done", "completed", "cancelled"].includes(target.state)) {
+      links.set(target.id, work);
+    }
+  }
+  return {
+    targets: records.map(entry => entry.target), links,
+    verified: records.filter(r => r.round?.state === "verified").map(r => r.target.id),
+    independent: scope.taskId || scope.taskTitle ? new Set<string>() : independentRounds(loop, records),
+  };
+}
+
+// Reuse the same evidence as the actual review screen before parking a
+// handoff, and again before any write while the handoff remains outstanding.
+export async function pendingReviewDigest(loop: Loop, work: Work) {
+  if (work.kind !== "round") return;
+  try {
+    const { snapshot, taskId } = await readReview(loop, "round", work.id);
+    if (taskId === work.taskId && snapshot.state === "verified" && snapshot.canApply &&
+        !snapshot.applyHistory && snapshot.files.length) return snapshot.digest;
+  } catch { /* no trustworthy handoff */ }
 }
 
 export async function executeWatchAction(loop: Loop, target: WatchTarget, operation: string, requestId: string,

@@ -3,7 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { WorkspaceHost } from "../../apps/local-server/http.ts";
-import { findProjects } from "../../apps/web/src/features/delegation/assistant.ts";
+import type { WorkSummary } from "../../packages/graph/work-summary.ts";
+import type { WatchState } from "../../packages/contracts/watch.ts";
+import { findProjects, watchLinks } from "../../apps/web/src/features/delegation/assistant.ts";
 
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
 test.use({ launchOptions: executablePath ? { executablePath } : {}, viewport: { width: 1366, height: 768 } });
@@ -15,6 +17,8 @@ const patch = {summary:"已更新标题", files:[{path:paths[0],content:"<h1>新
 const verdict = {approved:true,summary:"标题符合要求"};
 interface Fixture {
   root: string;
+  host: WorkspaceHost;
+  newProject: () => string;
   calls: string[];
   responses: unknown[];
 }
@@ -25,6 +29,12 @@ async function withProject(page: Page, run: (f: Fixture) => Promise<void>, bound
   const { startServer } = await import(moduleURL("apps/local-server/http.ts"));
   const { WorkspaceStore } = await import(moduleURL("packages/workspace/project-store.ts"));
   const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "assistant-"));
+  const scratch = [root];
+  const newProject = () => {
+    const path = mkdtempSync(join(resolve(PA_TEST_ROOT), "assistant-switch-"));
+    scratch.push(path);
+    return path;
+  };
   writeFileSync(join(root, "index.html"), "旧标题");
   const responses: unknown[] = [];
   const calls: string[] = [];
@@ -51,13 +61,13 @@ async function withProject(page: Page, run: (f: Fixture) => Promise<void>, bound
     await page.addInitScript((value: string) => localStorage.setItem("pa_token", value), token);
     await page.goto(server.url);
     await expect(page.getByRole("button", {name:"助手",exact:true})).toBeVisible();
-    await run({root,calls,responses});
+    await run({root,calls,responses,host,newProject});
   } finally {
     await server.close();
     await host.orchestrator?.close();
     await host.queue?.close();
     host.store?.close();
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    for (const path of scratch) rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   }
 }
 
@@ -253,7 +263,7 @@ test("a dropped watch reply reconciles once, with an attention badge and a direc
   });
 });
 
-test("the watch answer is a single chat reply, with controls and cost information outside the chat history", async ({page}) => {
+test("the real acknowledgement stays in chat, with controls and cost information outside the chat history", async ({page}) => {
   await withProject(page, async ({calls,responses}) => {
     const dialog = await openAssistant(page);
     await selectProvider(dialog);
@@ -263,16 +273,165 @@ test("the watch answer is a single chat reply, with controls and cost informatio
     await dialog.getByLabel("告诉助手").press("Enter");
     const card = dialog.getByRole("region",{name:"项目跟进"});
     await expect(card.getByRole("status")).toHaveText("等你处理");
+    const acknowledgement = await dialog.locator(".da-turn.assistant").first().innerText();
+    expect(acknowledgement).toContain("进度");
     await dialog.getByLabel("告诉助手").fill("现在怎么样了？");
     await dialog.getByLabel("告诉助手").press("Enter");
     await expect(dialog.getByText("还没找到叫「封面」的任务。",{exact:true})).toBeVisible();
-    await expect(dialog.locator(".da-turn.assistant")).toHaveCount(1);
+    await expect(dialog.locator(".da-turn.assistant")).toHaveCount(2);
     await expect(dialog.locator(".da-turn.user")).toHaveCount(2);
+    await expect(dialog.locator(".da-turn")).toHaveText([request,acknowledgement,"现在怎么样了？","还没找到叫「封面」的任务。"]);
+    expect(calls[1]).toContain(acknowledgement);
     await expect(card.getByRole("button",{name:/项目任务/})).toBeVisible();
     await expect(dialog).not.toContainText("预算上限");
     expect(calls).toHaveLength(2);
     expect(calls[1]).not.toContain("查看待处理");
     expect(calls[1]).not.toContain("模型按量计费");
+  });
+});
+
+async function draftPlan(page: Page) {
+  await page.getByTestId("message-body").fill("核对封面标题");
+  await page.locator(".composer").getByRole("button",{name:"发送",exact:true}).click();
+  await page.getByRole("button",{name:"整理为方案",exact:true}).click();
+  await page.getByPlaceholder("项目内的相对文件路径").fill("index.html");
+  await page.getByLabel("验收条件",{exact:true}).fill("保留封面原意");
+  await page.getByRole("button",{name:"保存方案",exact:true}).click();
+  await expect(page.getByTestId("plan-card")).toContainText("核对封面标题");
+}
+
+function watchFixture(rows: WorkSummary[]): WatchState {
+  const now = new Date().toISOString();
+  return {
+    id:"fixture",mode:"observe",status:"watching",backendId:"deepseek-api",goal:"留意项目进度",
+    createdAt:now,expiresAt:new Date(Date.now()+60000).toISOString(),summary:"需要你核对几个事项。",
+    events:[],revision:1,usage:{requests:1,inputTokens:40,outputTokens:10,estimatedCostUsd:0},
+    pendingItems: rows.map(({kind,id,taskId,updatedAt}) => ({kind,id,taskId,updatedAt,at:now,reason:"需要核对"})),
+  };
+}
+
+test("work links reject changes in identity, version, ambiguity, completed work, or expired watch", () => {
+  const row: WorkSummary = {kind:"plan",id:"plan",taskId:"task",title:"封面",label:"待审核",group:"attention",
+    updatedAt:new Date().toISOString(),detail:"等待决定",conversations:["one"]};
+  const watch = watchFixture([row]);
+  expect(watchLinks(watch,[row])).toEqual([row]);
+  for (const change of [{id:"stale"},{taskId:"other"},{kind:"discussion" as const},
+    {updatedAt:"changed"},{supersededByPlanId:"new"},{group:"done" as const}]) {
+    expect(watchLinks(watch,[{...row,...change}])).toEqual([]);
+  }
+  expect(watchLinks(watch,[row,row])).toEqual([]);
+  expect(watchLinks(watchFixture([row,row]),[row])).toEqual([]);
+  expect(watchLinks({...watch,expiresAt:"2000-01-01T00:00:00Z"},[row])).toEqual([]);
+  expect(watchLinks({...watch,status:"stopped"},[row])).toEqual([]);
+  expect(watchLinks({...watch,taskId:"other"},[row])).toEqual([]);
+});
+
+test("a real watch question links to the exact plan in another conversation and lets the owner resume", async ({page}) => {
+  await withProject(page, async ({responses,calls,root}) => {
+    await draftPlan(page);
+    await page.getByRole("button",{name:"新建",exact:true}).click();
+    await expect(page.getByTestId("plan-card")).toHaveCount(0);
+    const dialog = await openAssistant(page);
+    await selectProvider(dialog);
+    const question = "请核对封面标题。";
+    responses.push({reply:"会跟进。",watch:true,mode:"observe"},{action:"ask",reason:question});
+    await dialog.getByLabel("告诉助手").fill("请留意整个项目，需要我确认时告诉我。");
+    await dialog.getByLabel("告诉助手").press("Enter");
+    const action = dialog.getByRole("button",{name:/查看方案.*核对封面标题/});
+    await expect(action).toBeVisible({timeout:12000});
+    await expect(dialog.getByText(question,{exact:true})).toHaveCount(1);
+    await expect(dialog.getByRole("button",{name:"继续跟进"})).toBeEnabled();
+    await action.click();
+    await expect(page.locator(".proof-entry-card:focus")).toContainText("核对封面标题");
+    await expect(page.getByRole("button",{name:"放弃草稿"})).toBeVisible();
+    expect(calls).toHaveLength(2);
+    expect(readFileSync(join(root,"index.html"),"utf8")).toBe("旧标题");
+    responses.push({action:"wait",reason:"等你完成核对。"});
+    await openAssistant(page);
+    await dialog.getByRole("button",{name:"继续跟进"}).click();
+    await expect(dialog.getByRole("button",{name:"暂停跟进"})).toBeVisible();
+    await expect(action).toHaveCount(0);
+  });
+});
+
+test("multiple pending links open real reviews, unlinked tasks and plan cards from the board or another review", async ({page}) => {
+  test.setTimeout(50000);
+  await withProject(page, async ({host,root,responses,calls,newProject}) => {
+    const sourceProject = host.store!.projectId;
+    const orphan = host.store!.createDraftTask("核对索引");
+    responses.push(plan,patch,verdict);
+    const dialog = await openAssistant(page);
+    await selectProvider(dialog);
+    await dialog.getByLabel("告诉助手").fill(goal);
+    await showDetails(dialog);
+    await dialog.getByRole("button",{name:"手动交办"}).click();
+    await dialog.getByRole("button",{name:"确认托管",exact:true}).click();
+    await expect(dialog.getByRole("button",{name:"审查改动",exact:true})).toBeVisible({timeout:15000});
+    await page.keyboard.press("Escape");
+    await page.getByRole("button",{name:"新建",exact:true}).click();
+    await draftPlan(page);
+    await page.getByRole("button",{name:"新建",exact:true}).click();
+    await expect(page.getByTestId("plan-card")).toHaveCount(0);
+    const state = await page.request.get(new URL("/api/state?messages=active&limit=50",page.url()).href,
+      {headers:{"x-pa-token":"assistant-ui-fixture"}});
+    const rows: WorkSummary[] = (await state.json()).workSummary;
+    const watch = watchFixture(rows);
+    expect(rows.map(row=>row.kind).sort()).toEqual(["direct","plan","task"]);
+    // Inject only the watch notification. All destinations are real workspace data.
+    await page.route("**/api/delegations?*", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      await route.fulfill({response,json:data.workspaceBinding?.projectId === sourceProject ? {...data,watch} : data});
+    });
+    await page.reload();
+    const trigger = page.getByRole("button",{name:"助手",exact:true});
+    await expect(trigger).toContainText("等你处理");
+    await page.getByRole("button",{name:"项目任务",exact:true}).click();
+    const board = page.getByRole("heading",{name:"项目任务"});
+    await expect(board).toBeVisible();
+    const writes:string[] = [];
+    page.on("request",req=>{ if (req.method()==="POST") writes.push(req.url()); });
+    await trigger.click();
+    const pending = dialog.getByRole("group",{name:"需要你处理"});
+    await expect(pending.getByRole("button")).toHaveCount(3);
+    await expect(dialog.getByRole("button",{name:"暂停跟进"})).toBeVisible();
+    await pending.getByRole("button",{name:/查看任务.*核对索引/}).click();
+    await expect(page.getByRole("button",{name:"整个项目",exact:true})).toHaveAttribute("aria-pressed","true");
+    await expect(page.locator(".task-node-btn.selected")).toHaveAttribute("data-task-id",orphan.id);
+    await page.keyboard.press("Escape");
+    await expect(board).toBeVisible();
+    await trigger.click();
+    await pending.getByRole("button",{name:/审查改动/}).click();
+    const review = page.getByRole("region",{name:"审查改动"});
+    await expect(review.getByRole("button",{name:"采纳改动",exact:true})).toBeVisible();
+    await review.getByRole("button",{name:/返回/}).click();
+    await expect(board).toBeVisible();
+    await trigger.click();
+    await pending.getByRole("button",{name:/审查改动/}).click();
+    await expect(review).toBeVisible();
+    await trigger.click();
+    await pending.getByRole("button",{name:/查看方案.*核对封面标题/}).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTestId("plan-card")).toContainText("核对封面标题");
+    await expect(page.locator(".proof-entry-card:focus")).toContainText("核对封面标题");
+    expect(writes).toEqual([]);
+    expect(calls).toHaveLength(3);
+    expect(readFileSync(join(root,"index.html"),"utf8")).toBe("旧标题");
+    await trigger.click();
+    await dialog.getByRole("button",{name:"漫游手记"}).click();
+    await dialog.getByLabel("助手项目目录").fill(newProject());
+    await dialog.getByRole("button",{name:"确认打开"}).click();
+    await expect(dialog.getByRole("button",{name:/assistant-switch-/})).toBeVisible();
+    await expect(dialog.getByRole("region",{name:"项目跟进"})).toHaveCount(0);
+    await expect(dialog).not.toContainText("核对封面标题");
+    await page.keyboard.press("Escape");
+    await expect(trigger).not.toContainText("等你处理");
+    await page.getByRole("button",{name:"项目任务",exact:true}).click();
+    await page.getByRole("button",{name:"任务图",exact:true}).click();
+    await expect(page.getByRole("button",{name:"当前对话",exact:true})).toHaveAttribute("aria-pressed","true");
+    await expect(page.locator(".task-node-btn")).toHaveCount(0);
+    await expect(page.getByText("原选中的任务",{exact:false})).toHaveCount(0);
+    expect(calls).toHaveLength(3);
   });
 });
 

@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Delegation, DelegationBackend } from "../../../../../packages/contracts/delegation.ts";
 import type { WatchState } from "../../../../../packages/contracts/watch.ts";
+import type { WorkSummary } from "../../../../../packages/graph/work-summary.ts";
 import type { WorkspaceBinding } from "../../types.ts";
 import { isDesktopPlatform, pickNativeDirectory } from "../../platform.ts";
 import { ChevronDownIcon, CloseIcon, PlusIcon, RefreshIcon, SendIcon } from "../../components/Icons.tsx";
 import { basename, chatWindow, findProjects, messageBytes, needsAttention, pathKey, projectAddress, running, scopeKey,
-  statusLabel, suggestedPaths, useDelegations, type Api, type Destination, type Draft, type Turn } from "./assistant.ts";
+  statusLabel, suggestedPaths, useDelegations, watchLinks, type Api, type Destination, type Draft, type Turn } from "./assistant.ts";
 import { Authorization, Report, type Control } from "./DelegationCards.tsx";
 import { WatchCard, watchLabel, type WatchControl } from "./WatchCard.tsx";
 import "./assistant.css";
@@ -31,6 +32,8 @@ interface Props {
   onSettings: (opener: HTMLElement) => void;
   onReview: (directId: string) => void;
   hasInbox: boolean;
+  work: WorkSummary[];
+  onOpenWork: (item: WorkSummary) => void;
   onOpenBoard: (inbox: boolean) => void;
 }
 
@@ -55,12 +58,13 @@ export function AssistantButton(props: Props) {
 }
 
 function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conversationId,
-  changeSeq, recent, onSettings, onReview, hasInbox, onOpenBoard, projectBusy, onSwitch, carry }: Props & {
+  changeSeq, recent, onSettings, onReview, work, onOpenWork, hasInbox, onOpenBoard, projectBusy, onSwitch, carry }: Props & {
     carry?: Transfer; onSwitch: (target: Destination, next: Omit<Transfer,"path">) => Promise<void>;
   }) {
   const visible = !!entry && !settingsOpen;
   const { list, error: readError, refresh, accept, acceptWatch, active } = useDelegations(api, binding, visible, changeSeq);
   const watch = list?.watch;
+  const links = watchLinks(watch, work);
   const watchStatus = watch && !["done","stopped"].includes(watch.status) ? watchLabel[watch.status] : "";
   const [screen, setScreen] = useState<Screen>("talk");
   const [details, setDetails] = useState(false);
@@ -247,8 +251,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
       });
       if (!live.current) return;
       unconfirmed.current = null;
-      const history: Turn[] = [...turns, {role:"user", content:value}];
-      if (result.reply !== result.watch?.summary) history.push({role:"assistant", content:result.reply});
+      const history: Turn[] = [...turns, {role:"user", content:value}, {role:"assistant", content:result.reply}];
       // Merge an adjacent progress answer with the controls for that exact update.
       // Never put view state, summaries or control text into the outgoing chat.
       setAnswer(watch && !result.watch ? { watchId: watch.id, at: Date.now() } : undefined);
@@ -308,7 +311,8 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
       if (live.current) { setError("操作未确认，请刷新后核对最新进度。"); void refresh(); }
     } finally { if (live.current) setPending(false); }
   }
-  const label = watchStatus || (highlight && (running(highlight) || needsAttention(highlight)) ? statusLabel[highlight.status] : "");
+  const label = links.length ? watchLabel.attention : watchStatus ||
+    (highlight && (running(highlight) || needsAttention(highlight)) ? statusLabel[highlight.status] : "");
   const sendOnPick = afterPick === "send" && !!requestedText && !fromMessage;
   const configure = !!binding && !!list && noModel && !fromMessage && !needsProject;
   const update = watch?.events.at(-1);
@@ -316,9 +320,10 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     turns.at(-1)?.content === watch.summary ||
     (answer?.watchId === watch.id && (!update || Date.parse(update.at) <= answer.at))
   );
-  const showWatch = !!watch && (details || (!targets && !reply && !draft && (!!watchStatus || !turns.length || turns.at(-1)?.role === "user")));
+  const showWatch = !!watch && (details || (!targets && !reply && (!draft || !!links.length) &&
+    (!!watchStatus || !turns.length || turns.at(-1)?.role === "user" || watch.goal === turns.at(-2)?.content)));
   const watchCard = showWatch && <WatchCard key={watch.id + watch.status} item={watch} disabled={working}
-    details={details} answered={answered} hasInbox={hasInbox}
+    details={details} answered={answered} hasInbox={hasInbox} links={links} onOpenWork={onOpenWork}
     available={!!list?.providers.find(p => p.backendId === watch.backendId)?.available}
     onOpen={onOpenBoard} onControl={action => void controlWatch(action)} onSettings={onSettings}/>;
   return <>
@@ -327,7 +332,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
       aria-description={label || undefined}
       onClick={() => { setDetails(false); setTargets(null); if (watchStatus) setScreen("talk"); onEntry({}); }}>
       <span className="da-orbit" aria-hidden="true"/>助手
-      {label && <span className={watch?.status === "watching" || !watchStatus && active ? "da-badge" : "da-badge attention"}>{label}</span>}
+      {label && <span className={!links.length && (watch?.status === "watching" || !watchStatus && active) ? "da-badge" : "da-badge attention"}>{label}</span>}
     </button>
     <dialog ref={dialog} className="da" aria-label="助手"
       onCancel={event => {

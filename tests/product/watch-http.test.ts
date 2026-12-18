@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createCandidate } from "../../packages/workspace/candidates.ts";
+import { collectWatchTargets, executeWatchAction, watchBoard } from "../../packages/collaboration/watch-actions.ts";
 import type { WatchState, WatchTarget } from "../../packages/contracts/watch.ts";
 import { createTempTestDir } from "./test-root.ts";
+import { watchPlan } from "./fixtures/watch-plan.ts";
 
 type Stub = {
   chat: Record<string, unknown>;
@@ -15,17 +18,16 @@ type Stub = {
 };
 const base = "/api/delegations";
 const original = "请持续跟进这个项目，观察并提醒我。";
-async function fixture(t: TestContext, stub: Stub) {
-  const dir = createTempTestDir("watch-http-");
-  const workspace = join(dir, "project");
+function mockProvider(stub: Stub) {
   const key = "mock-" + randomUUID();
-  const token = randomUUID();
   const decisions: WatchTarget[][] = [];
+  const requests: string[] = [];
   const chatCalls: string[] = [];
   const prompts: string[] = [];
   const config = {
     env: {}, apiKey: key, baseUrl: "http://127.0.0.1:49001", maxRequests: 24,
     fetchImpl: (async (_, init) => {
+      requests.push(String(init?.body));
       const req = JSON.parse(String(init?.body));
       const data = JSON.parse(req.messages.at(-1).content);
       const targets = data.targets as WatchTarget[] | undefined;
@@ -44,6 +46,14 @@ async function fixture(t: TestContext, stub: Stub) {
       });
     }) as typeof fetch,
   };
+  return { key, decisions, chatCalls, prompts, config, requests };
+}
+
+async function fixture(t: TestContext, stub: Stub) {
+  const dir = createTempTestDir("watch-http-");
+  const workspace = join(dir, "project");
+  const token = randomUUID();
+  const { key, decisions, chatCalls, prompts, config } = mockProvider(stub);
   let host: WorkspaceHost;
   let server: Awaited<ReturnType<typeof startServer>>;
   let binding: object;
@@ -114,6 +124,7 @@ test("a project watch idles locally, wakes on actual changes, deduplicates start
   const attention = await env.until(state => state.status === "attention");
   assert.equal(attention.usage.requests, 2);
   assert.equal(attention.summary, "需要确认第二项");
+  assert.equal(attention.pendingItems, undefined);
   assert.equal((await env.chat("请继续观察")).watch.id, waiting.id);
   assert.equal((await env.latest())?.goal, original);
   await env.control(waiting, "stop", 409);
@@ -122,6 +133,148 @@ test("a project watch idles locally, wakes on actual changes, deduplicates start
   assert.equal((await env.control(attention, "stop", 200, request)).status, "stopped");
   await env.control(attention, "resume", 409);
 });
+
+test("single-item navigation is owner-only and durable, and old prompt tokens cannot open even the same task", async t => {
+  let first = "";
+  const env = await fixture(t, { chat: { watch: true }, decision: targets => {
+    if (first) return { action: "ask", targetId: first, reason: "stale" };
+    first = targets[0].id;
+    return { action: "ask", reason: "请确定任务范围" };
+  } });
+  const task = env.store().createDraftTask("项目说明");
+  await env.chat();
+  const attention = await env.until(state => state.status === "attention");
+  const item = attention.pendingItems?.[0];
+  assert.equal(item?.kind, "task");
+  assert.equal(item?.id, task.id);
+  assert.equal(item?.taskId, task.id);
+  assert.notEqual(first, task.id);
+  assert.equal(item?.reason, attention.summary);
+  await env.request(base + "?roleId=other", undefined, 403);
+  assert(!JSON.stringify(await env.request("/api/state")).includes(item.reason));
+  await env.restart();
+  const restored = (await env.latest())!;
+  assert.deepEqual(restored.pendingItems, [item]);
+  assert.equal(env.decisions.length, 1);
+  await env.control(restored, "resume");
+  const refused = await env.until(state => state.status === "attention");
+  assert.notEqual(env.decisions[1][0].id, first);
+  assert(!JSON.stringify(refused).includes("stale"));
+  assert.equal(refused.pendingItems, undefined);
+  assert.equal((await env.control(refused, "stop")).pendingItems, undefined);
+});
+
+async function verifiedCase(t: TestContext, scenario: "targeted" | "joint" | "overlap") {
+  const { config, decisions, requests } = mockProvider({ chat: { watch: true, mode: "advance" }, decision: targets => {
+    if (scenario !== "targeted") {
+      const next = targets.find(item => item.actions.length);
+      return next ? { action: "act", targetId: next.id, operation: next.actions[0], reason: "推进第二项" }
+        : { action: "ask", reason: "请核对两项修改" };
+    }
+    const ready = targets.find(item => item.state === "verified");
+    if (ready) return { action: "ask", targetId: ready.id, reason: "请采纳第一项" };
+    const next = targets.find(item => item.actions.includes("approve"));
+    if (next) return { action: "act", targetId: next.id, operation: "approve", reason: "批准另一项" };
+    return { action: "wait", reason: "继续跟进" };
+  } });
+  const { root, store, task, loop, collab, server, headers, post } = await watchPlan(t, { deepSeekApiConfig: config });
+  for (const op of ["approve", "freeze", "dispatch", "submit", "verify"]) {
+    await executeWatchAction(loop, collectWatchTargets(loop)[0], op, randomUUID(), () => {});
+  }
+  const verified = loop.listRounds()[0];
+  assert.equal(verified.state, "verified");
+  const second = store.createDraftTask("更新目录");
+  const round = store.createDraftRound(second.id, "另一轮");
+  writeFileSync(join(root, "other.txt"), "beta\n");
+  const path = scenario === "overlap" ? "input.txt" : "other.txt";
+  const candidate = await createCandidate(store, { projectId: store.projectId, taskId: second.id, roundId: round.id,
+    inputs: [path], exclusions: [], operationId: randomUUID() });
+  const plan = await collab.createPlan({
+    requestId: randomUUID(), taskId: second.id, roundId: round.id, candidateId: candidate.candidateId,
+    title: second.title, body: "PRIVATE_PLAN_BODY", paths: [{ path, operation: "modify" }],
+    inputs: [{ path, hash: createHash("sha256").update(readFileSync(join(root, path))).digest("hex") }],
+    acceptance: [{ id: "AC1", assertion: "[独立审查] 更新目录" }], visibility: [],
+  });
+  await post("/api/collaboration/plans/" + plan.planId + "/review", {
+    requestId: randomUUID(), version: plan.version, fingerprint: plan.fingerprint, maxTurns: 1,
+  });
+  for (let i = 0; i < 300 && collab.getPlan(plan.planId).state === "review_pending"; i++) await wait(50);
+  assert.equal(watchBoard(loop, {}).independent.size, scenario === "overlap" ? 0 : 1);
+  assert.equal(watchBoard(loop, { taskId: task.id }).independent.size, 0);
+  const list = async (): Promise<WatchState> => (await (await fetch(server.url + base, { headers })).json()).watch;
+  await post(base + "/chat", { viewerRoleId: "owner", requestId: randomUUID(), backendId: "deepseek-api",
+    messages: [{ role: "user", content: "请跟进所有任务并帮我安排实施" }] });
+  let state = await list();
+  for (let i = 0; i < 480 && state.status === "watching" && state.summary !== "继续跟进"; i++) {
+    await wait(60);
+    state = await list();
+  }
+  assert.equal(readFileSync(join(root, "input.txt"), "utf8"), "alpha\n");
+  assert.equal(readFileSync(join(root, "other.txt"), "utf8"), "beta\n");
+  assert.equal(state.status, scenario === "targeted" ? "watching" : "attention", JSON.stringify(state));
+  if (scenario === "overlap") {
+    assert.equal(decisions.length, 1);
+    assert.equal(collab.getPlan(plan.planId).state, "awaiting_user");
+    assert.equal(loop.listRounds().length, 1);
+    assert.match(state.summary, /互不影响/);
+    return;
+  }
+  assert.equal(state.pendingItems?.length, scenario === "joint" ? 2 : 1, JSON.stringify(state));
+  const item = state.pendingItems!.find(entry => entry.id === verified.id)!;
+  assert.equal(item.kind, "round");
+  assert.equal(item.id, verified.id);
+  assert.equal(item.taskId, task.id);
+  const summary = (await (await fetch(server.url + "/api/workbench", { headers })).json()).workSummary;
+  assert(summary.some((s: typeof item) => s.kind === item.kind && s.taskId === item.taskId &&
+    s.id === item.id && s.updatedAt === item.updatedAt));
+  assert.equal(collab.getPlan(plan.planId).decidedBy, "watch");
+  if (scenario === "joint") {
+    assert.equal(decisions.length, 6);
+    assert.equal(loop.listRounds().length, 2);
+    for (const entry of state.pendingItems!) {
+      const match = loop.getRound(entry.id);
+      assert.equal(match.state, "verified");
+      assert.equal(match.taskId, entry.taskId);
+    }
+    assert.equal(new Set(state.pendingItems!.map(entry => entry.id)).size, 2);
+    return;
+  }
+  assert.equal(decisions.length, 3);
+  assert(decisions.slice(1).every(batch => !batch.some(entry => entry.state === "verified")));
+  for (const secret of [task.id, second.id, verified.id, plan.planId, "PRIVATE_", "input.txt", "other.txt", "pendingItems"]) {
+    assert(!requests.some(req => req.includes(secret)), secret);
+  }
+  await wait(2300);
+  assert.equal(decisions.length, 3);
+  assert.equal((await list()).events.filter(e => e.text === "请采纳第一项").length, 1);
+  const control = async (action: string) => {
+    const current = await list();
+    await post(base + "/watch/" + action, { viewerRoleId: "owner", requestId: randomUUID(),
+      id: current.id, expectedRevision: current.revision });
+  };
+  await control("pause");
+  assert.deepEqual((await list()).pendingItems, [item]);
+  store.createDraftTask("另一项新增工作");
+  await control("resume");
+  for (let i = 0; i < 150 && decisions.length === 3; i++) await wait(50);
+  assert.equal(decisions.length, 4);
+  assert(decisions.at(-1)?.some(row => row.title === "另一项新增工作"));
+  assert(!decisions.at(-1)?.some(row => row.state === "verified"));
+  assert.deepEqual((await list()).pendingItems, [item]);
+  store.createDraftTask("依赖第一项的任务", randomUUID(), [task.id]);
+  assert.equal(watchBoard(loop, {}).independent.size, 0);
+  for (let i = 0; i < 150 && (await list()).status === "watching"; i++) await wait(50);
+  assert.equal((await list()).status, "attention");
+  assert.equal(decisions.length, 4);
+  await loop.applyRound(verified.id, { requestId: randomUUID(), expectedRevision: verified.revision,
+    manifestHash: verified.manifestHash, viewerRoleId: "owner", confirmed: true });
+  assert.equal((await list()).pendingItems, undefined);
+}
+
+for (const scenario of ["targeted", "joint", "overlap"] as const) {
+  test("verified work requires owner adoption and an independent scope before more actions: " + scenario,
+    { timeout: 90_000 }, t => verifiedCase(t, scenario));
+}
 
 test("scoped watches never broaden on unknown title, cannot act in observe mode and never leak a hidden goal", async t => {
   const stub: Stub = { chat: { watch: true, taskTitle: "点心" },
