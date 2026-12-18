@@ -529,6 +529,106 @@ test("assistant chats once, waits for a scope grant, stages a change and links t
   });
 });
 
+test("cancelling a message handoff restores the assistant draft, caret, history and pending retry", async ({page}) => {
+  await withProject(page, async ({calls,responses}) => {
+    await page.getByTestId("message-body").fill(goal);
+    await page.locator(".composer").getByRole("button",{name:"发送",exact:true}).click();
+    const delegate = page.getByRole("button",{name:"交给助手",exact:true});
+    const dialog = await openAssistant(page);
+    await selectProvider(dialog);
+    const input = dialog.getByLabel("告诉助手");
+    responses.push({reply:"可以先看标题。"},{reply:"可以改成蓝色。"});
+    await input.fill("封面先看哪里？");
+    await input.press("Enter");
+    await expect(dialog).toContainText("可以先看标题。");
+    const requests: string[] = [];
+    await page.route("**/api/delegations/chat", route => {
+      requests.push(route.request().postDataJSON().requestId);
+      return requests.length === 1 ? route.abort() : route.continue();
+    });
+    const original = "标题用什么颜色？";
+    await input.fill(original);
+    await input.press("Enter");
+    await expect(dialog.getByRole("alert")).toContainText("未收到确认");
+    await input.press("Home");
+    await input.press("ArrowRight");
+    await page.keyboard.press("Escape");
+    await delegate.click();
+    await expect(input).toHaveValue(goal);
+    await input.press("End");
+    await page.keyboard.press("Escape");
+    await openAssistant(page);
+    await expect(input).toHaveValue(original);
+    await expect.poll(() => input.evaluate(el => (el as HTMLTextAreaElement).selectionStart)).toBe(1);
+    await expect(dialog).toContainText("可以先看标题。");
+    await expect(dialog.getByRole("alert")).toContainText("未收到确认");
+    await page.keyboard.press("Escape");
+    await delegate.click();
+    await dialog.getByRole("button",{name:"填写交办"}).click();
+    await dialog.getByRole("button",{name:"返回对话"}).click();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue(original);
+    await expect.poll(() => input.evaluate(el => (el as HTMLTextAreaElement).selectionStart)).toBe(1);
+    await expect(dialog.getByRole("button",{name:"发送",exact:true})).toBeEnabled();
+    expect(calls).toHaveLength(1);
+    expect(requests).toHaveLength(1);
+    await input.press("Enter");
+    await expect(dialog).toContainText("可以改成蓝色。");
+    expect(requests).toEqual([requests[0],requests[0]]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toContain("可以先看标题。");
+    expect(calls[1]).not.toContain(goal);
+  });
+});
+
+test("a watch alert arriving during a chat stays visible through an unrelated answer and manual authorization", async ({page}) => {
+  await withProject(page, async ({calls,responses}) => {
+    const watch = watchFixture([]);
+    watch.summary = "还在等实施结果。";
+    await page.route("**/api/delegations?*", async route => {
+      const response = await route.fetch();
+      await route.fulfill({json:{...await response.json(), watch}});
+    });
+    const dialog = await openAssistant(page);
+    await selectProvider(dialog);
+    const card = dialog.getByRole("region",{name:"项目跟进"});
+    await expect(card).toContainText(watch.summary);
+    const input = dialog.getByLabel("告诉助手");
+    let finish!: (result:unknown) => void;
+    responses.push(new Promise(resolve => {finish = resolve;}), chat);
+    await input.fill("封面配色有什么建议？");
+    await input.press("Enter");
+    await expect.poll(() => calls.length).toBe(1);
+    watch.status = "attention";
+    watch.summary = "标题和正文有冲突，请核对两份方案。";
+    watch.revision++;
+    watch.events.push({at:new Date().toISOString(),text:watch.summary});
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    try {
+      await expect(card).toContainText(watch.summary);
+    } finally { finish({reply:"可以用蓝色。"}); }
+    await expect(dialog).toContainText("可以用蓝色。");
+    await expect(card).toContainText(watch.summary);
+    await input.fill(goal);
+    await input.press("Enter");
+    await expect(dialog.getByRole("button",{name:/核对托管范围/})).toBeVisible();
+    await expect(card).toContainText(watch.summary);
+    await page.setViewportSize({width:320,height:568});
+    await dialog.getByRole("button",{name:/核对托管范围/}).click();
+    await expect(card.getByRole("button",{name:"继续跟进"})).toBeInViewport({ratio:0.99});
+    await expect(dialog.getByRole("button",{name:"确认托管",exact:true})).toBeInViewport({ratio:0.99});
+    await expect(dialog.getByText(watch.summary,{exact:true})).toHaveCount(1);
+    watch.status = "stopped";
+    watch.summary = "跟进时间已到。如需继续，请重新安排。";
+    watch.revision++;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(card).toContainText(watch.summary);
+    await expect(card.getByRole("button",{name:"继续跟进"})).toHaveCount(0);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).not.toContain(watch.summary);
+  });
+});
+
 test("assistant can be opened from my public message; optional auto apply is not reused", async ({page}) => {
   await withProject(page, async ({root,calls,responses}) => {
     await page.getByTestId("message-body").fill(goal);

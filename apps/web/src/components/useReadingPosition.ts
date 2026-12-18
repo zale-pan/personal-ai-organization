@@ -44,7 +44,8 @@ export function useReadingPosition(
   messages: number,
   latest: string | undefined,
   first: string | undefined,
-  paging?: TimelinePaging,
+  paging: TimelinePaging | undefined,
+  onFollowingChange: (following: boolean) => void,
 ) {
   // No message bodies or scroll state on disk. Closing the timeline drops the cache.
   const density = useDensity();
@@ -69,6 +70,7 @@ export function useReadingPosition(
       ...(!following && firstVisibleEntry(viewport)),
     });
     setJump(label);
+    onFollowingChange(following);
   }
 
   function handleScroll() {
@@ -87,6 +89,7 @@ export function useReadingPosition(
     if (!active || !viewport) {
       current.current = null;
       restoring.current = null;
+      onFollowingChange(false);
       return;
     }
     const returning = current.current !== scope;
@@ -116,6 +119,7 @@ export function useReadingPosition(
           !paging.error && restoring.current !== scope) {
         restoring.current = scope;
         current.current = null;
+        onFollowingChange(false);
         void paging.reveal(saved.anchor.slice(4));
         return;
       }
@@ -128,7 +132,7 @@ export function useReadingPosition(
     if (!paged && latest && latest !== saved.latest && messages >= saved.messages) next = "有新消息";
     else if (!paged && entries > saved.entries && next !== "有新消息") next = "有新动态";
     remember(next);
-  }, [scope, active, entries, messages, latest, first, density, pageRevision, latestRequest, paging?.error]);
+  }, [scope, active, entries, messages, latest, first, density, pageRevision, latestRequest, paging?.error, onFollowingChange]);
 
   return { scrollRef, handleScroll, scrollToBottom, jump };
 }

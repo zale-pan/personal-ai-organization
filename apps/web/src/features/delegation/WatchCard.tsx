@@ -23,9 +23,9 @@ function actionFor(row: WorkSummary): string {
   return "查看任务";
 }
 
-export function WatchCard({ item, disabled, available, hasInbox, details, answered, links, onOpenWork, onControl, onSettings, onOpen }: {
+export function WatchCard({ item, disabled, available, hasInbox, details, answered, compact, links, onOpenWork, onControl, onSettings, onOpen }: {
   item: WatchState; disabled: boolean; available: boolean; hasInbox: boolean;
-  details: boolean; answered: boolean;
+  details: boolean; answered: boolean; compact: boolean;
   links: WorkSummary[];
   onOpenWork: (row: WorkSummary) => void;
   onControl: (action: WatchControl) => void;
@@ -59,7 +59,9 @@ export function WatchCard({ item, disabled, available, hasInbox, details, answer
   </button>;
   if (!details) return <section className="da-current" aria-label="项目跟进">
     <span role="status" className="da-sr">{links.length ? watchLabel.attention : watchLabel[item.status]}</span>
-    {!answered && <p className="da-turn assistant">{item.summary || "我会留意项目的进展。"}</p>}
+    {!answered && <p aria-live="polite" className={compact ? "da-important" : "da-turn assistant"}>
+      {item.summary || "我会留意项目的进展。"}
+    </p>}
     {actions}
     <div className="da-inline-actions">
       {!links.length && (attention || hasPending) && openTask}

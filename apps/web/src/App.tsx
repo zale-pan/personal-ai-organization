@@ -367,6 +367,12 @@ export function App() {
     messagePage: state?.messagePage,
     closeSearch: () => setFindOpen(false),
   });
+  // Returning to a conversation may briefly mount the latest page before
+  // restoring an older anchor. Only the reader can confirm it followed the end.
+  const [followingScope, setFollowingScope] = useState<string | null>(null);
+  const onFollowingChange = useCallback((following: boolean) => {
+    setFollowingScope(following ? timeline.scope : null);
+  }, [timeline.scope]);
   const [handoffDraft, setHandoffDraft] = useState<{
     content: string;
     sourceMessageIds?: string[];
@@ -3011,7 +3017,8 @@ export function App() {
         {isBound && <ProjectNavigation
           binding={state.workspaceBinding}
           canRead={chatVisible && !waitingForConversation && !settings && !assistant && !showDrawerInspector &&
-            !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft && !state.messagePage?.hasNewer}
+            !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft &&
+            followingScope === timeline.scope && !timeline.paging.busy && !timeline.paging.after}
           draftIds={viewer === "owner" ? draftIds : undefined}
           key={bindingKey(state.workspaceBinding)+viewer}
           page={review?"review":board ?? "chat"}
@@ -3145,6 +3152,7 @@ export function App() {
               messages={waitingForConversation ? [] : timeline.messages}
               messageTotal={activeMessageCount}
               paging={waitingForConversation ? undefined : timeline.paging}
+              onFollowingChange={onFollowingChange}
               pendingMessages={pendingMessages.filter(
                 item => item.viewer === viewer && bindingKey(item.payload.workspaceBinding) === bindingKey(state.workspaceBinding) &&
                   item.conversationId === (currentConversationId ?? "default"),

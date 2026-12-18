@@ -108,9 +108,19 @@ test("recent window, anchored history, cross-page find, handoff and return to la
     await expect(items).toHaveCount(100);
     store.sendMessage({ conversationId: "default", author: "owner", body: "新增的一页" });
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const main = nav.locator(".nav-conv-row").filter({ hasText: "正文" });
+    await expect(page.locator(".masthead-title")).toHaveAttribute("title", "正文 · 352 条消息");
+    await expect(main).toHaveAttribute("data-unread", "1");
+    const afterPaging = await position();
+    await nav.getByText("附录", { exact: true }).click();
+    await expect(scroll).toContainText("参考书目");
+    await main.getByText("正文", { exact: true }).click();
+    await expect.poll(async () => (await position()).id).toBe(afterPaging.id);
+    await expect(main).toHaveAttribute("data-unread", "1");
     await button(/回到最新/).click();
     await expect(items.last()).toContainText("新增的一页");
     await expect(items.last()).toBeInViewport();
+    await expect(main).not.toHaveAttribute("data-unread");
     await expect(field).toHaveValue("保留我的草稿");
   });
 });
@@ -118,19 +128,33 @@ test("recent window, anchored history, cross-page find, handoff and return to la
 test("a new message does not displace a reader on the oldest visible row of the latest page", async ({ page }) => {
   await withTimeline(page, async store => {
     const scroll = page.locator(".messages.stream-scroll");
-    const row = scroll.locator('[data-entry-id="msg:item-301"]');
+    const main = page.locator(".nav-conv-row").filter({ hasText: "正文" });
+    // This row stays on the latest page as a reply arrives. No history request is involved.
+    await scroll.locator('[data-entry-id="msg:item-315"]').evaluate(el => el.scrollIntoView({ block: "start" }));
+    await expect(page.getByRole("button", { name: /回到最新/ })).toBeVisible();
+    store.sendMessage({ conversationId: "default", author: "owner", body: "同页新消息" });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(main).toHaveAttribute("data-unread", "1");
+    await expect(scroll.getByText("同页新消息", { exact: true })).toBeAttached();
+    await expect(scroll.getByText("同页新消息", { exact: true })).not.toBeInViewport();
+    await page.getByRole("button", { name: /有新消息|回到最新/ }).click();
+    await expect(scroll.getByText("同页新消息", { exact: true })).toBeInViewport();
+    await expect(main).not.toHaveAttribute("data-unread");
+    const row = scroll.locator('[data-entry-id="msg:item-302"]');
     await scroll.evaluate(el => { el.scrollTop = 0; });
     await expect(page.getByRole("button", { name: /回到最新/ })).toBeVisible();
     const offset = () => row.evaluate(el => el.getBoundingClientRect().top);
     const top = await offset();
-    const restored = page.waitForResponse(response => response.url().includes("around=item-301"));
+    const restored = page.waitForResponse(response => response.url().includes("around=item-302"));
     store.sendMessage({ conversationId: "default", author: "owner", body: "刚收到的消息" });
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
     await restored;
     await expect(row).toBeInViewport();
     await expect.poll(async () => Math.abs(top - await offset())).toBeLessThan(2);
+    await expect(main).toHaveAttribute("data-unread", "1");
     await page.getByRole("button", { name: /回到最新/ }).click();
     await expect(scroll.getByText("刚收到的消息", { exact: true })).toBeInViewport();
+    await expect(main).not.toHaveAttribute("data-unread");
   });
 });
 

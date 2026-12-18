@@ -195,6 +195,7 @@ export function ChatTimeline({
   messages,
   messageTotal,
   paging,
+  onFollowingChange,
   pendingMessages = [],
   discussions,
   plans,
@@ -252,6 +253,7 @@ export function ChatTimeline({
   messages: TimelineMessage[];
   messageTotal?: number;
   paging?: TimelinePaging;
+  onFollowingChange: (following: boolean) => void;
   pendingMessages?: PendingTimelineMessage[];
   discussions: DiscussionSummary[];
   plans: PlanSummary[];
@@ -411,6 +413,7 @@ export function ChatTimeline({
     messages.at(-1)?.id,
     messages[0]?.id,
     paging,
+    onFollowingChange,
   );
 
   const latestMessageTime = useMemo(() => {

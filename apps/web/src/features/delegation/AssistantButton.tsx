@@ -67,10 +67,14 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const watch = list?.watch;
   const links = watchLinks(watch, work);
   const watchStatus = watch && !["done","stopped"].includes(watch.status) ? watchLabel[watch.status] : "";
+  const currentWatch = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!visible) currentWatch.current = undefined;
+    else if (watchStatus) currentWatch.current = watch?.id;
+  }, [visible, watchStatus, watch?.id]);
   const [screen, setScreen] = useState<Screen>("talk");
   const [details, setDetails] = useState(false);
   const [showFees, setShowFees] = useState(false);
-  const [answer, setAnswer] = useState<{ watchId: string; at: number }>();
   const [selectedId, setSelectedId] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [progressQuestion, setProgressQuestion] = useState("");
@@ -94,6 +98,12 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const caret = useRef<{ value: string; start: number; end: number } | null>(null);
+  // An invitation from a public message is a temporary handoff, not a new
+  // conversation. Keep its text, retry token and cursor separate from chat.
+  const suspended = useRef<{
+    turns: Turn[]; text: string; draft: Draft | null; progressQuestion: string; confirmedName: string;
+    providerId?: DelegationBackend; error: string; caret: typeof caret.current; retry: typeof unconfirmed.current;
+  } | null>(null);
   const rememberCaret = (node: HTMLTextAreaElement) => {
     caret.current = { value: node.value, start: node.selectionStart, end: node.selectionEnd };
   };
@@ -136,25 +146,33 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     setSelectedId(item.id);
     setScreen("report");
   };
-  const fresh = () => {
-    setDetails(false); setAnswer(undefined);
-    setProgressQuestion("");
-    setText(""); setTurns([]); setReply(""); setDraft(null); setError("");
+  const resetChat = (restore = false) => {
+    const saved = restore ? suspended.current : null;
+    suspended.current = null;
+    setDetails(false);
+    setProgressQuestion(saved?.progressQuestion ?? "");
+    setText(saved?.text ?? ""); setTurns(saved?.turns ?? []); setReply("");
+    setDraft(saved?.draft ?? null); setError(saved?.error ?? "");
     setTargets(null); setRequestedText(""); setTransferText(false);
-    setScreen("talk"); setConfirmedName(""); source.current = null;
+    setScreen("talk"); setConfirmedName(saved?.confirmedName ?? ""); source.current = null;
     setFromMessage(false); continuation.current = undefined;
-    unconfirmed.current = null;
-    requestAnimationFrame(() => input.current?.focus());
+    caret.current = saved?.caret ?? null;
+    unconfirmed.current = saved?.retry ?? null;
+    if (saved) setProviderId(saved.providerId);
   };
   useLayoutEffect(() => {
     live.current = true;
     return () => { live.current = false; };
   }, []);
   useLayoutEffect(() => {
+    if (!entry && fromMessage) { resetChat(true); return; }
     if (!entry || lastEntry.current === entry) return;
     lastEntry.current = entry;
     if (entry.message && entry.scope === scopeKey(binding) && entry.conversationId === conversationId) {
-      fresh();
+      const previous = { turns, text, draft, progressQuestion, confirmedName, providerId, error,
+        caret: caret.current, retry: unconfirmed.current };
+      resetChat();
+      suspended.current = previous;
       setText(entry.message.body);
       setFromMessage(true);
       setConfirmedName(entry.message.body);
@@ -174,6 +192,9 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     scroll.current.scrollTop = inTalk && !targets ? scroll.current.scrollHeight : 0;
     if (inTalk && !targets) focusComposer();
   }, [turns, reply, progressQuestion, screen, targets, visible, details]);
+  useEffect(() => {
+    if (visible && inTalk && !targets && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+  }, [watch?.id, watch?.status, watch?.summary]);
   useEffect(() => {
     if (!entry && screen === "authorize") setScreen("talk");
   }, [entry, screen]);
@@ -216,10 +237,9 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   };
   const started = (item: Delegation) => {
     accept(item);
-    setProgressQuestion("");
+    if (fromMessage) resetChat(true);
+    else { setProgressQuestion(""); setDraft(null); setText(""); }
     selectReport(item);
-    setDraft(null); setText(""); setFromMessage(false); setReply("");
-    source.current = null;
   };
   const send = async (manual: boolean, picked = false) => {
     if (pending || posting.current) return;
@@ -257,14 +277,11 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
       unconfirmed.current = null;
       if (result.lookup === "progress") {
         setProgressQuestion(value);
-        setText(""); setReply(""); setDraft(null); setAnswer(undefined);
+        setText(""); setReply(""); setDraft(null);
         return;
       }
       setProgressQuestion("");
       const history: Turn[] = [...turns, {role:"user", content:value}, {role:"assistant", content:result.reply}];
-      // Merge an adjacent progress answer with the controls for that exact update.
-      // Never put view state, summaries or control text into the outgoing chat.
-      setAnswer(watch && !result.watch ? { watchId: watch.id, at: Date.now() } : undefined);
       setTurns(history);
       setText(""); setReply("");
       const paths = result.paths?.length ? result.paths : suggestedPaths(value);
@@ -326,14 +343,16 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     (highlight && (running(highlight) || needsAttention(highlight)) ? statusLabel[highlight.status] : "");
   const sendOnPick = afterPick === "send" && !!requestedText && !fromMessage;
   const configure = !!binding && !!list && noModel && !fromMessage && !needsProject;
-  const update = watch?.events.at(-1);
-  const answered = !!watch && turns.at(-1)?.role === "assistant" && (
-    turns.at(-1)?.content === watch.summary ||
-    (answer?.watchId === watch.id && (!update || Date.parse(update.at) <= answer.at))
-  );
-  const showWatch = !!watch && (details || (!targets && !reply && (!draft || !!links.length) &&
-    (!!watchStatus || (!progressQuestion && (!turns.length || turns.at(-1)?.role === "user" || watch.goal === turns.at(-2)?.content)))));
+  const last = turns.at(-1);
+  // A reply can arrive after a new decision it never saw. Only collapse a
+  // summary that is already displayed verbatim in the adjacent conversation.
+  const answered = inTalk && last?.role === "assistant" && last.content === watch?.summary;
+  const liveUpdate = !!watch && (!!watchStatus || currentWatch.current === watch.id);
+  const recentWatch = !reply && !draft && !progressQuestion &&
+    (!turns.length || last?.role === "user" || watch?.goal === turns.at(-2)?.content);
+  const showWatch = !!watch && (details || (!targets && (liveUpdate || recentWatch)));
   const watchCard = showWatch && <WatchCard key={watch.id + watch.status} item={watch} disabled={working}
+    compact={!!last || !!progressQuestion || !!reply || screen === "authorize"}
     details={details} answered={answered} hasInbox={hasInbox} links={links} onOpenWork={onOpenWork}
     available={!!list?.providers.find(p => p.backendId === watch.backendId)?.available}
     onOpen={onOpenBoard} onControl={action => void controlWatch(action)} onSettings={onSettings}/>;
@@ -378,11 +397,13 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
           disabled={pending} onClick={() => onEntry(null)}><CloseIcon/></button>
       </header>
       {(readError || error) && <p className="da-warn" role="alert">{readError || error}</p>}
+      {screen === "authorize" && liveUpdate && watchCard &&
+        <div style={{ flex: "none", maxHeight: "24dvh", overflowY: "auto", paddingInline: 16 }}>{watchCard}</div>}
       <div className={"da-body" + (screen === "authorize" ? " authorizing" : "")} ref={scroll}>
         {details && <div className="da-tools">
           {watchCard}
           <div className="da-tools-row">
-            <button type="button" disabled={pending} onClick={fresh}><PlusIcon size={15}/>新建助手对话</button>
+            <button type="button" disabled={pending} onClick={() => resetChat()}><PlusIcon size={15}/>新建助手对话</button>
             {binding && !fromMessage && <button type="button" disabled={working || !list} onClick={() => void send(true)}>手动交办</button>}
           </div>
           {binding && <div className="da-tools-row">
@@ -468,7 +489,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
           api={api} binding={binding} conversationId={conversationId} draft={draft} provider={provider}
           disabled={working || locked || noModel} pending={pending} setPending={setPending}
           onStart={item => { if (live.current) started(item); }}
-          onBack={() => { setScreen("talk"); setError(""); }}
+          onBack={() => { if (fromMessage) resetChat(true); else { setScreen("talk"); setError(""); } }}
           onSettings={onSettings} reportError={message => { setError(message); void refresh(); }}/>}
         {!details && screen === "history" && <>
           <h3>托管记录</h3>
