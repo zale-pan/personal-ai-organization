@@ -137,7 +137,7 @@ test("GET /api/events streams ready and state-changed on POST /api/messages", as
     const ready = await reader.nextEvent(3000);
     assert.ok(ready, "expected ready event");
     assert.equal(ready.event, "ready");
-    assert.deepEqual(JSON.parse(ready.data), { ok: true });
+    assert.deepEqual(JSON.parse(ready.data), { ok: true, seq: 0, scope: "state" });
 
     const postRes = await fetch(`${server.url}/api/messages`, {
       method: "POST",
@@ -153,8 +153,7 @@ test("GET /api/events streams ready and state-changed on POST /api/messages", as
     const changed = await reader.nextEvent(3000);
     assert.ok(changed, "expected state-changed event");
     assert.equal(changed.event, "state-changed");
-    const parsed = JSON.parse(changed.data) as { reason?: string };
-    assert.equal(parsed.reason, "/api/messages");
+    assert.deepEqual(JSON.parse(changed.data), { reason: "/api/messages", seq: 1, scope: "state" });
   } finally {
     controller.abort();
     if (reader) await reader.cancel();
@@ -192,5 +191,85 @@ test("running.close() completes promptly with an open SSE client connected", asy
     if (reader) await reader.cancel();
     store.close();
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* scratch */ }
+  }
+});
+
+test("background writes invalidate an idle snapshot, omit private identifiers and resume with the latest sequence", async () => {
+  const dir = createTempTestDir("sse-background-");
+  const store = WorkspaceStore.initialize(dir, "SSE", [
+    { id: "private-role", name: "Implementation", kind: "implementation" },
+  ]);
+  const token = "sse-change-test";
+  const server = await startServer({ store, autoDiscoverEnabled: false }, { token });
+  const headers = { "x-pa-token": token };
+  const connect = async () => new SseReader((await fetch(server.url + "/api/events", { headers })).body!);
+  let reader: SseReader | undefined;
+  try {
+    reader = await connect();
+    assert.deepEqual(JSON.parse((await reader.nextEvent())!.data), { ok: true, scope: "state", seq: 0 });
+    // No HTTP write, no active jobs. This exercises the watcher itself.
+    const thread = store.createConversation({ title: "PRIVATE-CONVERSATION" });
+    const message = store.sendMessage({
+      author: "user", audience: ["private-role"], conversationId: thread.id, body: "PRIVATE-BODY",
+    });
+    const observed = await reader.nextEvent();
+    assert.equal(observed?.event, "state-changed");
+    assert.deepEqual(JSON.parse(observed.data), { reason: "background-state", scope: "state", seq: 1 });
+    server.emitStateChanged("/api/conversations/" + thread.id + "/handoff");
+    server.emitStateChanged("/api/private-role/" + message.id);
+    const merged = await reader.nextEvent();
+    assert.deepEqual(JSON.parse(merged!.data), { reason: "changed", scope: "state", seq: 2 });
+    await reader.cancel();
+    reader = await connect();
+    assert.deepEqual(JSON.parse((await reader.nextEvent())!.data), { ok: true, scope: "state", seq: 2 });
+    for (const endpoint of ["/api/state", "/api/workbench"]) {
+      const snapshot = await (await fetch(server.url + endpoint, { headers })).json();
+      assert.equal(snapshot.changeSeq, 2);
+    }
+  } finally {
+    await reader?.cancel();
+    await server.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("revision watcher distinguishes log progress from execution transitions and coalesces mixed updates", async () => {
+  const dir = createTempTestDir("sse-scopes-");
+  const store = WorkspaceStore.initialize(dir, "SSE", []);
+  const db = store.db;
+  const token = "sse-scope-test";
+  const server = await startServer({ store, autoDiscoverEnabled: false }, { token });
+  let reader: SseReader | undefined;
+  try {
+    const headers = { "x-pa-token": token };
+    const res = await fetch(server.url + "/api/events", { headers });
+    reader = new SseReader(res.body!);
+    await reader.nextEvent();
+    db.prepare(
+      "INSERT INTO runs(id,project_id,task_id,round_id,backend,state,request_id,request_fingerprint,created_at,command_path,result_path) " +
+      "VALUES('r',?,'t','round','stub','running','req','fp','now','cmd','out')",
+    ).run(store.projectId);
+    let seq = 0;
+    const pair = async (scope: string) => {
+      for (const kind of ["queue-changed", "state-changed"]) {
+        const frame = await reader!.nextEvent();
+        assert.equal(frame?.event, kind);
+        assert.deepEqual(JSON.parse(frame.data), { seq: ++seq, scope, reason: "background-queue" });
+      }
+    };
+    await pair("state");
+    db.exec("UPDATE runs SET stdout_bytes=88 WHERE id='r'");
+    await pair("workbench");
+    db.exec("UPDATE runs SET stdout_bytes=96 WHERE id='r'");
+    store.sendMessage({ author: "owner", body: "同时更新" });
+    await pair("state");
+    db.exec("UPDATE runs SET state='succeeded' WHERE id='r'");
+    await pair("state");
+  } finally {
+    await reader?.cancel();
+    await server.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

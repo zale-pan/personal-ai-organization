@@ -140,7 +140,7 @@ function ReviewSheet({ review, scope, locked, onApply, onRollback, onSubmit, ...
       <div className="rv-meta">
         <span className="rv-status">{stateLabel(review)}</span>
         <span>{review.kind === "direct" ? "快速修改 · 未经独立验收"
-          : "双人协作" + (review.planVersion ? " · 方案 v" + review.planVersion : "")}</span>
+          : "按方案实施" + (review.planVersion ? " · 方案 v" + review.planVersion : "")}</span>
         <span>{files.length} 个文件</span>
         {review.digest && <code title={review.digest}>{review.digest.slice(0, 12)}</code>}
       </div>

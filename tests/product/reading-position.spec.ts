@@ -122,7 +122,8 @@ test("Atelier shows the first member action and a compact tab bar on narrow scre
     const help = page.getByRole("dialog", { name: "快捷键与模式说明" });
     await expect(help).toContainText("查找当前对话");
     await expect(help).toContainText("快速修改");
-    await expect(help).toContainText("双人协作");
+    await expect(help).toContainText("会话流转");
+    await expect(help).toContainText("整理为方案");
   });
 });
 

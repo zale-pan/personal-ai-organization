@@ -4,6 +4,7 @@ import {
   checkOriginAndHost,
   decodePathParam,
   json,
+  parseWorkspaceViewer,
   readJson,
   type ServerOptions,
   type WorkspaceHost,
@@ -25,11 +26,7 @@ export async function handleConversationsGet(
     json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" });
     return true;
   }
-  const roleId = url.searchParams.get("roleId") ?? undefined;
-  if (roleId && !host.store.hasRole(roleId)) {
-    json(response, 403, { error: "unknown role" });
-    return true;
-  }
+  const roleId = parseWorkspaceViewer(host, url);
   json(response, 200, { conversations: host.store.listConversations(roleId) });
   return true;
 }
@@ -136,6 +133,7 @@ export async function handleConversationsPost(
 
   const fromConversationId = decodePathParam(handoffMatch![1], "conversationId");
   const result = host.store.handoffConversation({
+    requestId: data.requestId as string | undefined,
     fromConversationId,
     taskId: data.taskId as string | undefined,
     toConversationId:

@@ -3857,11 +3857,6 @@ pre {
   background: var(--bg-pane);
   border-left: 1px solid var(--line-hair);
 }
-@media (max-width: 1199px) {
-  .studio-inspector {
-    display: none;
-  }
-}
 .inspector-card {
   background: transparent;
   border: 0;
@@ -5481,7 +5476,8 @@ button.onboarding-member-pill:hover:not(:disabled) {
 
 /* Attached Right Margin Notes inside Proofing Sheet (280px when open >= 1280px) */
 .proofing-sheet > .studio-inspector {
-  width: 280px;
+  width: 100%;
+  min-width: 0;
   height: 100%;
   background: var(--paper-surface);
   border-left: 1px solid var(--rule-hair);
@@ -5566,17 +5562,39 @@ button.onboarding-member-pill:hover:not(:disabled) {
 }
 .margin-drawer-panel {
   position: fixed;
-  top: 44px;
+  inset: 0 0 0 auto;
+  margin: 0;
+  padding: 0;
+  max-height: 100dvh;
+  height: 100dvh;
+  color: var(--ink-primary);
+  border: 0;
   right: 0;
-  bottom: 0;
-  width: min(260px, 85vw);
+  width: min(320px, 88vw);
   z-index: 36;
   background: var(--paper-surface);
   border-left: 1px solid var(--rule-strong);
   box-shadow: var(--shadow-float);
   overflow-y: auto;
 }
+.margin-drawer-panel[open] {
+  display: flex;
+  flex-direction: column;
+}
+.margin-drawer-panel::backdrop {
+  background: var(--bg-backdrop-soft);
+}
+.margin-drawer-panel > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--rule-hair);
+  font-size: 14px;
+}
 .margin-drawer-panel > .studio-inspector {
+  flex: 1;
+  min-height: 0;
   width: 100%;
   border-left: 0;
   background: var(--paper-surface);
@@ -5858,7 +5876,7 @@ button.onboarding-member-pill:hover:not(:disabled) {
 }
 .proof-empty-sheet {
   padding: 4px 0 12px;
-  margin: 0;
+  margin-inline: auto;
   max-width: 680px;
 }
 .proof-reg-mark {
@@ -6206,9 +6224,6 @@ button.onboarding-member-pill:hover:not(:disabled) {
 @media (max-width: 1279px) {
   .proofing-sheet {
     max-width: 860px;
-  }
-  .margin-drawer-panel {
-    width: min(300px, 85vw);
   }
 }
 @media (max-width: 959px) {

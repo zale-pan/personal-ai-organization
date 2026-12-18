@@ -1,3 +1,15 @@
+.timeline-pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+  align-items: center;
+  padding-block: 6px 12px;
+  font-size: 13px;
+}
+
+.timeline-pages:last-child { padding-bottom: 48px; }
+
 .proofing-stage-col > .new-msg-pill {
   position: absolute;
   bottom: 12px;

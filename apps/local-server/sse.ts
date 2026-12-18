@@ -1,10 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 export interface SseStateSnapshot {
-  hasActiveWork: boolean;
   queueFingerprint: string;
   stateFingerprint: string;
 }
+
+type Scope = "workbench" | "state";
 
 export interface SseHubOptions {
   heartbeatMs?: number;
@@ -28,6 +29,8 @@ export class SseHub {
   private pendingStateReason: string | null = null;
   private pendingQueueReason: string | null = null;
   private lastSnapshot: SseStateSnapshot | null = null;
+  private pendingScope: Scope = "workbench";
+  private seq = 0;
 
   constructor(options: SseHubOptions) {
     this.heartbeatMs = options.heartbeatMs ?? 15_000;
@@ -38,6 +41,12 @@ export class SseHub {
 
   get clientCount(): number {
     return this.clients.size;
+  }
+
+  // Per connection epoch, not the raw DB revision. Transaction counts can
+  // encode private activity. Only published invalidations advance this cursor.
+  get sequence(): number {
+    return this.seq;
   }
 
   addClient(request: IncomingMessage, response: ServerResponse): void {
@@ -54,7 +63,7 @@ export class SseHub {
       "x-accel-buffering": "no",
     });
     response.flushHeaders?.();
-    response.write('event: ready\ndata: {"ok":true}\n\n');
+    response.write(`event: ready\ndata: ${JSON.stringify({ ok: true, seq: this.seq, scope: "state" })}\n\n`);
 
     this.clients.add(response);
 
@@ -71,7 +80,8 @@ export class SseHub {
     response.on("error", cleanup);
 
     this.ensureHeartbeat();
-    this.syncBaselineAndMaybeWatch();
+    // A second subscriber cannot consume the first subscriber's pending change.
+    if (this.clients.size === 1) this.syncBaselineAndMaybeWatch();
   }
 
   emitStateChanged(reason: string): void {
@@ -86,15 +96,18 @@ export class SseHub {
     this.scheduleQueueEmit(reason);
   }
 
-  private scheduleStateEmit(reason: string): void {
+  private scheduleStateEmit(reason: string, scope: Scope = "state"): void {
     if (this.closed || this.clients.size === 0) return;
+    if (scope === "state") this.pendingScope = "state";
     this.pendingStateReason = reason;
     if (this.stateEmitTimer) return;
     this.stateEmitTimer = setTimeout(() => {
       this.stateEmitTimer = null;
       const emitReason = this.pendingStateReason ?? reason;
       this.pendingStateReason = null;
-      this.broadcast("state-changed", { reason: emitReason });
+      const pendingScope = this.pendingScope;
+      this.pendingScope = "workbench";
+      this.broadcast("state-changed", emitReason, pendingScope);
     }, this.coalesceMs);
     this.stateEmitTimer.unref();
   }
@@ -107,7 +120,7 @@ export class SseHub {
       this.queueEmitTimer = null;
       const emitReason = this.pendingQueueReason ?? reason;
       this.pendingQueueReason = null;
-      this.broadcast("queue-changed", { reason: emitReason });
+      this.broadcast("queue-changed", emitReason, this.pendingScope);
     }, this.coalesceMs);
     this.queueEmitTimer.unref();
   }
@@ -144,8 +157,13 @@ export class SseHub {
     }
   }
 
-  private broadcast(event: string, payload: Record<string, unknown>): void {
+  private broadcast(event: string, reason: string, scope: Scope): void {
     if (this.closed || this.clients.size === 0) return;
+    // All viewers share the stream. Never include arbitrary reasons or route
+    // segments (conversation IDs, role IDs, job IDs, project paths) on it.
+    const safe = ["/api/messages", "background-queue", "background-state"].includes(reason)
+      ? reason : "changed";
+    const payload = { reason: safe, seq: ++this.seq, scope };
     const frame = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const res of [...this.clients]) {
       if (res.writableEnded || res.destroyed) {
@@ -201,7 +219,7 @@ export class SseHub {
     if (this.closed || this.clients.size === 0) return;
     const snap = this.safeGetSnapshot();
     this.lastSnapshot = snap;
-    if (snap?.hasActiveWork) {
+    if (snap) {
       this.ensureWatcher();
     }
   }
@@ -215,27 +233,21 @@ export class SseHub {
       }
       const next = this.safeGetSnapshot();
       const prev = this.lastSnapshot;
+      // A transient busy read must not discard the last observed revision.
+      if (!next) return;
       this.lastSnapshot = next;
-
-      if (!next) {
-        this.stopWatcher();
-        return;
-      }
 
       if (prev) {
         const queueChanged = next.queueFingerprint !== prev.queueFingerprint;
         const stateChanged = next.stateFingerprint !== prev.stateFingerprint;
         if (queueChanged) {
           this.scheduleQueueEmit("background-queue");
-          this.scheduleStateEmit("background-queue");
+          this.scheduleStateEmit("background-queue", stateChanged ? "state" : "workbench");
         } else if (stateChanged) {
           this.scheduleStateEmit("background-state");
         }
       }
 
-      if (!next.hasActiveWork) {
-        this.stopWatcher();
-      }
     }, this.watchIntervalMs);
     this.watcherTimer.unref();
   }

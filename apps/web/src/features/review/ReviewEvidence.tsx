@@ -59,7 +59,7 @@ function FollowUp({ review, onInspect }: { review: ReviewSnapshot; onInspect: (n
     <section aria-label="上轮批注">
       <h3>上轮批注 · {source.comments.length}</h3>
       <details className="rv-origin">
-        <summary>{source.kind === "round" ? "双人协作" : "快速修改"} · <code>{source.digest.slice(0, 12)}</code></summary>
+        <summary>{source.kind === "round" ? "按方案实施" : "快速修改"} · <code>{source.digest.slice(0, 12)}</code></summary>
         <div>源候选 <code>{source.candidateId}</code></div>
         <div>版本 <code>{source.digest}</code></div>
         <div>批次 <code>{source.requestId}</code></div>

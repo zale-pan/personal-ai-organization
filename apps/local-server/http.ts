@@ -23,6 +23,7 @@ import { CollaborationError } from "../../packages/collaboration/contracts.ts";
 import { checkFeedbackSource } from "../../packages/collaboration/review-workflow.ts";
 import { unsupportedReason } from "../../packages/execution/execution-preview.ts";
 import { requireReviewOwner, reviewGet, reviewPost } from "./routes/reviews.ts";
+import { messageLimit, readTimeline } from "./routes/timeline.ts";
 import {
   applyDirectBuild,
   discardDirectBuild,
@@ -105,6 +106,7 @@ import {
   json,
   parseRunRequest,
   parseTrustedOriginsEnv,
+  parseWorkspaceViewer,
   readJson,
   sameOrigin,
   sendDomainError,
@@ -305,16 +307,6 @@ function parseOptionalViewerRoleId(host: WorkspaceHost, url: URL): string | unde
   if (roleId === null) return undefined;
   if (!roleId.trim() || !host.store?.hasRole(roleId)) {
     throw new CollaborationError("forbidden", "unknown role");
-  }
-  return roleId;
-}
-
-function parseWorkspaceViewer(host: WorkspaceHost, url: URL): string | undefined {
-  const roles = [...url.searchParams.getAll("roleId"),
-    ...url.searchParams.getAll("viewerRoleId").map(id => id === "owner" ? undefined : id)];
-  const roleId = roles[0];
-  if (roles.some(id => id !== roleId) || (roleId !== undefined && !host.store?.hasRole(roleId))) {
-    throw new CollaborationError("forbidden", "unknown or conflicting viewer");
   }
   return roleId;
 }
@@ -1762,45 +1754,35 @@ const serverRemoteRuntimeMap = new WeakMap<Server, RemoteAccessRuntime>();
 
 function readSseStateSnapshot(host: WorkspaceHost): SseStateSnapshot | null {
   const store = host.store;
-  if (!store) return null;
-  const pid = store.projectId;
-  const row = store.db.prepare(`
+  if (!store || store.workspaceMode === "restored-read-only") return null;
+  const epoch = getHostRuntime(host).epoch;
+  // These two single-row lookups use the existing active-job indexes. A
+  // transition into/out of execution can also affect per-round status in
+  // /api/state, whereas progress increments only require the workbench.
+  const activity = store.db.prepare(`
     SELECT
-      (SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), '') || ':' || COALESCE(SUM(last_sequence), 0) || ':' || COALESCE(SUM(CASE WHEN state IN ('starting','running') THEN 1 ELSE 0 END), 0) FROM run_queue_jobs WHERE project_id = ?) AS q_jobs,
-      (SELECT COALESCE(SUM(CASE WHEN state IN ('starting','running') THEN 1 ELSE 0 END), 0) FROM run_queue_jobs WHERE project_id = ?) AS active_jobs,
-      (SELECT COUNT(*) || ':' || COALESCE(MAX(COALESCE(decided_at, expired_at, created_at)), '') FROM agent_approvals WHERE project_id = ?) AS approvals,
-      (SELECT COUNT(*) || ':' || COALESCE(MAX(COALESCE(closed_at, created_at)), '') FROM agent_sessions WHERE project_id = ?) AS sessions,
-      (SELECT COUNT(*) || ':' || COALESCE(MAX(COALESCE(ended_at, started_at, created_at)), '') || ':' || COALESCE(SUM(CASE WHEN state IN ('created','starting','running') THEN 1 ELSE 0 END), 0) FROM runs WHERE project_id = ?) AS runs,
-      (SELECT COALESCE(SUM(CASE WHEN state IN ('created','starting','running') THEN 1 ELSE 0 END), 0) FROM runs WHERE project_id = ?) AS active_runs,
-      (SELECT COUNT(*) || ':' || COALESCE(MAX(created_at), '') FROM messages WHERE project_id = ?) AS msgs,
-      (SELECT COUNT(*) || ':' || COALESCE(SUM(revision), 0) || ':' || COALESCE(MAX(updated_at), '') FROM collaboration_discussions WHERE project_id = ?) AS discs,
-      (SELECT COALESCE(SUM(CASE WHEN state = 'running' THEN 1 ELSE 0 END), 0) FROM collaboration_discussions WHERE project_id = ?) AS active_discs,
-      (SELECT COUNT(*) || ':' || COALESCE(SUM(revision), 0) || ':' || COALESCE(MAX(updated_at), '') FROM collaboration_plans WHERE project_id = ?) AS plans,
-      (SELECT COALESCE(SUM(CASE WHEN state = 'review_pending' THEN 1 ELSE 0 END), 0) FROM collaboration_plans WHERE project_id = ?) AS active_plans,
-      (SELECT COUNT(*) || ':' || COALESCE(SUM(revision), 0) || ':' || COALESCE(MAX(updated_at), '') FROM development_rounds WHERE project_id = ?) AS dev_rounds,
-      (SELECT COALESCE(SUM(CASE WHEN state IN ('dispatched','running','verifying','applying') THEN 1 ELSE 0 END), 0) FROM development_rounds WHERE project_id = ?) AS active_dev,
-      (SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), '') FROM collaboration_steps WHERE project_id = ?) AS steps
-  `).get(pid, pid, pid, pid, pid, pid, pid, pid, pid, pid, pid, pid, pid, pid) as Record<string, unknown> | undefined;
-  if (!row) return null;
-  const directBuildRow = store.hasTable("direct_builds")
-    ? (store.db
-        .prepare(
-          "SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), '') AS builds, " +
-            "COALESCE(SUM(CASE WHEN state = 'running' THEN 1 ELSE 0 END), 0) AS active_builds " +
-            "FROM direct_builds WHERE project_id = ?",
-        )
-        .get(pid) as { builds?: string; active_builds?: number } | undefined)
+      (SELECT id || ':' || state FROM run_queue_jobs WHERE project_id = ?
+       AND state IN ('starting','running') LIMIT 1) AS job,
+      (SELECT id || ':' || state FROM runs WHERE project_id = ?
+       AND state IN ('created','starting','running') LIMIT 1) AS run
+  `).get(store.projectId, store.projectId)!;
+  const stamp = `${epoch}:${activity.job ?? ""}:${activity.run ?? ""}`;
+  const changes = store.hasTable("workspace_changes")
+    ? store.db.prepare("SELECT revision, state_revision FROM workspace_changes WHERE id = 1").get()
     : undefined;
-  const hasActiveWork =
-    Number(row.active_jobs ?? 0) > 0 ||
-    Number(row.active_runs ?? 0) > 0 ||
-    Number(row.active_discs ?? 0) > 0 ||
-    Number(row.active_plans ?? 0) > 0 ||
-    Number(row.active_dev ?? 0) > 0 ||
-    Number(directBuildRow?.active_builds ?? 0) > 0;
-  const queueFingerprint = `${String(row.q_jobs ?? "")}|${String(row.approvals ?? "")}|${String(row.sessions ?? "")}`;
-  const stateFingerprint = `${queueFingerprint}|${String(row.runs ?? "")}|${String(row.msgs ?? "")}|${String(row.discs ?? "")}|${String(row.plans ?? "")}|${String(row.dev_rounds ?? "")}|${String(row.steps ?? "")}|${String(directBuildRow?.builds ?? "")}`;
-  return { hasActiveWork, queueFingerprint, stateFingerprint };
+  if (changes) {
+    return {
+      queueFingerprint: `${epoch}:${Number(changes.revision) - Number(changes.state_revision)}`,
+      stateFingerprint: `${stamp}:${changes.state_revision}`,
+    };
+  }
+  // Old workspaces have no revision row. SQLite's counters cover writes on
+  // both this connection and other connections without scanning messages
+  // (messages is workspace-local and has no project_id column).
+  const version = store.db.prepare(
+    "SELECT total_changes() AS local, (SELECT data_version FROM pragma_data_version) AS external",
+  ).get()!;
+  return { queueFingerprint: stamp, stateFingerprint: `${stamp}:${version.local}:${version.external}` };
 }
 
 function hasActiveWorkForRole(store: WorkspaceStore, roleId: string): boolean {
@@ -2126,10 +2108,25 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       if (request.method === "GET" && (await handleBackendsGet(host, request, url, effectiveOptions, response))) {
         return;
       }
-      if (request.method === "GET" && url.pathname === "/api/state") {
+      const timeline = url.pathname.match(/^\/api\/conversations\/([^/]+)\/messages$/);
+      if (request.method === "GET" && timeline) {
+        if (!checkOriginAndHost(request, effectiveOptions, response, trustedOrigins)) return;
+        if (!host.store) {
+          json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" });
+          return;
+        }
+        readTimeline(host.store, decodePathParam(timeline[1], "conversationId"),
+          parseWorkspaceViewer(host, url), url, response, getWorkspaceBinding(host));
+        return;
+      }
+      const workbenchOnly = url.pathname === "/api/workbench";
+      if (request.method === "GET" && (url.pathname === "/api/state" || workbenchOnly)) {
+        const activeOnly = url.searchParams.get("messages") === "active";
+        const limit = activeOnly && url.searchParams.has("limit") ? messageLimit(url) : undefined;
         if (!host.store) {
           json(response, 200, {
             bound: false,
+            changeSeq: sseHub.sequence,
             workspaceMode: null,
             restoreId: null,
             restoreInfo: null,
@@ -2170,7 +2167,6 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           json(response, 403, { error: "unknown role" }); return;
         }
         const conversations = reading.listConversations(roleId);
-        const activeOnly = url.searchParams.get("messages") === "active";
         const validRequest = !activeOnly || conversations.some(c => c.id === requestedConvId);
         const activeConversationId = (validRequest ? requestedConvId : undefined) ?? conversations[0]?.id ?? DEFAULT_CONVERSATION_ID;
         const builds = rawBuilds.filter(build => !roleId || reading.isMessageVisible(build.messageId, roleId));
@@ -2191,8 +2187,6 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           applyHistory: !roleId && ["applied", "ready"].includes(build.state)
             ? getApplyHistory(host.store!, "direct", build.id) : undefined,
         }));
-        const codexStatus = deriveCodexStatus(host);
-        const directBuilds = projectBuilds.filter(build => build.conversationId === activeConversationId);
         const visibleAgentRequests = provider.listAgentRequests(roleId);
         const visibleReqIds = new Set(visibleAgentRequests.map((r) => r.id));
         const allQueueJobs = ensureQueue(host).list();
@@ -2228,69 +2222,78 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           }
         }
         const graph = buildProjection(host.store, { viewerRoleId: roleId, observedSummaryFailures });
+        const developmentRounds = ensureDevelopmentLoop(host).listRounds(roleId).map(round => ({
+          ...round,
+          supersededByPlanId: successor("round:" + round.id),
+          applyHistory: !roleId && ["applied", "apply_conflict"].includes(round.state)
+            ? getApplyHistory(reading, "round", round.id) : undefined,
+        }));
+        const discussions = collabStore.listDiscussions(roleId);
+        const messageConversations = new Map<string, string>();
+        const sources = [...plans.map(p => p.sourceMessageId), ...discussions.map(d => d.triggerMessageId)].filter(Boolean);
+        if (sources.length && reading.db.prepare("PRAGMA table_info(messages)").all().some(c => c.name === "conversation_id")) {
+          const rows = reading.db.prepare(
+            "SELECT id, conversation_id FROM messages WHERE id IN (SELECT value FROM json_each(?)) " +
+            "AND (? IS NULL OR audience = '' OR instr(',' || audience || ',', ',' || ? || ',') > 0)",
+          ).all(JSON.stringify(sources), roleId ?? null, roleId ?? null);
+          for (const row of rows) messageConversations.set(String(row.id), String(row.conversation_id ?? DEFAULT_CONVERSATION_ID));
+        }
+        // Both endpoints share one visibility-filtered projection. A queue-only
+        // refresh omits chat history, candidates, sessions and handoff payloads.
+        const workbench = {
+          bound: true,
+          changeSeq: sseHub.sequence,
+          workspaceBinding: readBinding,
+          conversations,
+          queue: visibleQueueJobs,
+          queueAcknowledgedIds,
+          runs: visibleRuns,
+          workSummary: summarizeWork({ graph, plans, discussions, rounds: developmentRounds, jobs: visibleQueueJobs,
+            direct: projectBuilds, conversations, messageConversations, queueAcknowledgedIds, includeUnlinked: !roleId }),
+        };
+        if (workbenchOnly) {
+          json(response, 200, workbench);
+          return;
+        }
         const tasks = host.store.listTasks();
         const taskLabels = roleId
           ? new Map(graph.nodes.filter(node => node.kind === "task").map(node => [node.id, node.label]))
           : undefined;
-        const handoffs = host.store.listConversationHandoffs(activeConversationId).filter(h =>
+        const handoffs = host.store.listConversationHandoffs(activeConversationId, roleId).filter(h =>
           !roleId || (h.targetMessageId && host.store!.isMessageVisible(h.targetMessageId, roleId) &&
             (!h.taskId || graph.taskConversations[h.taskId]?.includes(h.toConversationId)) &&
             h.sourceMessageIds.every(id => host.store!.isMessageVisible(id, roleId))),
         );
+        const page = limit === undefined ? undefined
+          : reading.listMessagePage({ conversationId: activeConversationId, roleId, limit });
         json(response, 200, {
-          bound: true,
+          ...workbench,
           workspace: host.store.info(),
           workspaceMode: host.store.workspaceMode,
           restoreId: host.store.restoreId,
           restoreInfo: host.store.restoreInfo,
           capabilities: buildCapabilities(host.store),
-          workspaceBinding: getWorkspaceBinding(host),
           roles: deriveRolesWithProviderStatus(host),
-          conversations,
           activeConversationId,
           handoffs,
-          directBuilds,
-          messages: host.store.listMessages(roleId, activeOnly ? activeConversationId : requestedConvId),
+          directBuilds: projectBuilds.filter(build => build.conversationId === activeConversationId),
+          messages: page?.messages ?? reading.listMessages(roleId, activeOnly ? activeConversationId : requestedConvId),
+          messagePage: page?.messagePage,
           tasks: taskLabels ? tasks.filter(task => taskLabels.has(task.id))
             .map(task => ({ ...task, title: taskLabels.get(task.id)! })) : tasks,
           candidates: listWorkspaceCandidates(host.store, roleId ? graph.roundDetails : undefined),
           graph,
-          runs: visibleRuns,
-          queue: visibleQueueJobs,
-          queueAcknowledgedIds,
-          codexStatus,
+          codexStatus: deriveCodexStatus(host),
           agyStatus: deriveAgyStatus(host),
           agentRequests: visibleAgentRequests,
           agentSessions: provider.listSessions(undefined, roleId),
           agentApprovals: provider.listApprovals(undefined, roleId),
-          ...(() => {
-            const developmentRounds = ensureDevelopmentLoop(host).listRounds(roleId).map(round => ({
-              ...round,
-              supersededByPlanId: successor("round:" + round.id),
-              applyHistory: !roleId && ["applied", "apply_conflict"].includes(round.state)
-                ? getApplyHistory(host.store!, "round", round.id) : undefined,
-            }));
-            const discussions = collabStore.listDiscussions(roleId);
-            const messageConversations = new Map<string, string>();
-            const sources = [...plans.map(p => p.sourceMessageId), ...discussions.map(d => d.triggerMessageId)].filter(Boolean);
-            if (sources.length && host.store!.db.prepare("PRAGMA table_info(messages)").all().some(c => c.name === "conversation_id")) {
-              const rows = host.store!.db.prepare(
-                "SELECT id, conversation_id FROM messages WHERE id IN (SELECT value FROM json_each(?)) " +
-                "AND (? IS NULL OR audience = '' OR instr(',' || audience || ',', ',' || ? || ',') > 0)",
-              ).all(JSON.stringify(sources), roleId ?? null, roleId ?? null);
-              for (const row of rows) messageConversations.set(String(row.id), String(row.conversation_id ?? DEFAULT_CONVERSATION_ID));
-            }
-            return {
-              workSummary: summarizeWork({ graph, plans, discussions, rounds: developmentRounds, jobs: visibleQueueJobs,
-                direct: projectBuilds, conversations, messageConversations, queueAcknowledgedIds, includeUnlinked: !roleId }),
-              collaboration: {
-                config: collabStore.getConfig(), discussions, plans,
-                knowledge: listKnowledge(host.store, roleId),
-                developmentRounds,
-              },
-              developmentRounds,
-            };
-          })(),
+          collaboration: {
+            config: collabStore.getConfig(), discussions, plans,
+            knowledge: listKnowledge(host.store, roleId),
+            developmentRounds,
+          },
+          developmentRounds,
           spaceOperations: new SpaceManager(host.store, { lifecycle: resolveLifecycleProvider(host) }).listOperations(),
           hostLifecycle: host.hostLifecycle?.getState() ?? null,
         });
@@ -2370,10 +2373,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       }
       const objectMatch = url.pathname.match(/^\/api\/objects\/([0-9a-f]{64})$/);
       if (request.method === "GET" && objectMatch && host.store) {
-        const roleId = url.searchParams.get("roleId");
-        if (roleId && !host.store.hasRole(roleId)) {
-          json(response, 403, { error: "unknown role" }); return;
-        }
+        const roleId = parseWorkspaceViewer(host, url);
         if (roleId && !host.store.attachmentVisible(roleId, objectMatch[1])) {
           json(response, 403, { error: "attachment is not visible to this role" }); return;
         }
@@ -2574,6 +2574,11 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
+      if (/^\/api\/conversations\/[^/]+\/handoff$/.test(url.pathname) &&
+          "workspaceBinding" in data && !bindingsEqual(getWorkspaceBinding(host), data.workspaceBinding)) {
+        json(response, 409, { code: "WORKSPACE_CHANGED", error: "项目已切换，请刷新后重试。" });
+        return;
+      }
       if (
         await handleConversationsPost(
           host,

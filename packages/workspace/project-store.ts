@@ -1,4 +1,5 @@
 import { conversationTaskLinks } from "../graph/conversation-links.ts";
+import { HandoffVisibility } from "./handoff-visibility.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync,
@@ -17,7 +18,6 @@ import {
 import {
   applySchema,
   LEGACY_SCHEMA_VERSION,
-  migrateNullableMessageRoleId,
   openDatabase,
   SCHEMA_VERSION,
 } from "../memory/database.ts";
@@ -127,6 +127,7 @@ export interface ConversationHandoffRecord {
 }
 
 export interface ConversationHandoffInput {
+  requestId?: string;
   fromConversationId: string;
   toConversationId?: string | null;
   targetTitle?: string;
@@ -160,6 +161,21 @@ export interface Message {
   mentions: string[];
   attachments: Array<{ name: string; mime: string; sha256: string }>;
   source?: MessageSourceRef;
+}
+
+export interface MessagePageRequest {
+  conversationId: string;
+  roleId?: string;
+  limit: number;
+  before?: string;
+  after?: string;
+  around?: string;
+  messageIds?: string[];
+}
+
+export interface MessagePage {
+  messages: Message[];
+  messagePage: { hasMore: boolean; hasNewer: boolean; before?: string; after?: string };
 }
 
 const VISIBLE_MESSAGE = "(audience = '' OR instr(','||audience||',', ','||?||',') > 0)";
@@ -312,6 +328,10 @@ export class WorkspaceStore {
     this.restoreId = restoreId;
     this.restoreInfo = restoreInfo;
     this.db.exec("PRAGMA busy_timeout = 5000");
+    // SQLite lower() only handles ASCII. Keep history search consistent with
+    // the renderer, including on restored databases. No schema changes.
+    this.db.function("pa_fold", { deterministic: true, directOnly: true }, value =>
+      String(value).toLocaleLowerCase());
     if (this.workspaceMode !== "restored-read-only") {
       this.ensureDefaultConversation();
     }
@@ -342,10 +362,14 @@ export class WorkspaceStore {
         if (pending.schemaVersion === SCHEMA_VERSION && pending.root === projectRoot &&
             typeof pending.projectId === "string") {
           const db = openDatabase(join(dataPath, "state.sqlite"), false);
-          db.exec("PRAGMA busy_timeout = 5000");
-          applySchema(db);
-          const row = db.prepare("SELECT id FROM workspace LIMIT 1").get();
-          db.close();
+          let row;
+          try {
+            db.exec("PRAGMA busy_timeout = 5000");
+            applySchema(db);
+            row = db.prepare("SELECT id FROM workspace LIMIT 1").get();
+          } finally {
+            db.close();
+          }
           if (row) {
             atomicJson(join(dataPath, META), {
               schemaVersion: SCHEMA_VERSION, projectId: pending.projectId, name: pending.name,
@@ -384,8 +408,10 @@ export class WorkspaceStore {
     if (!existsSync(dataPath)) throw new Error("workspace data directory is missing");
     assertContained(projectRoot, join(dataPath, "objects"));
     let meta: Record<string, unknown>;
+    let metadata: string;
     try {
-      meta = JSON.parse(readFileSync(join(dataPath, META), "utf8")) as Record<string, unknown>;
+      metadata = readFileSync(join(dataPath, META), "utf8");
+      meta = JSON.parse(metadata) as Record<string, unknown>;
     } catch {
       throw new Error("workspace metadata is missing or corrupt");
     }
@@ -431,6 +457,7 @@ export class WorkspaceStore {
         db.close();
         throw new Error("database is v2 but no migration pending record exists");
       }
+      db.close();
       atomicJson(join(dataPath, META), {
         schemaVersion: SCHEMA_VERSION, projectId, name: meta.name,
         root: projectRoot, status: "committed", createdAt: meta.createdAt ?? now(),
@@ -447,15 +474,13 @@ export class WorkspaceStore {
       throw new Error(`database version ${dbVersion} disagrees with workspace metadata`);
     }
     if (!readOnly && meta.schemaVersion === LEGACY_SCHEMA_VERSION) {
-      atomicJson(migrationPath, { from: 1, to: 2, projectId, root: projectRoot, startedAt: now() });
       try {
-        db.exec("BEGIN IMMEDIATE");
-        applySchema(db);
-        db.exec("PRAGMA user_version = 2");
-        db.exec("COMMIT");
-        migrateNullableMessageRoleId(db);
+        applySchema(db, {
+          metadata,
+          startLegacyMigration: () =>
+            atomicJson(migrationPath, { from: 1, to: 2, projectId, root: projectRoot, startedAt: now() }),
+        });
       } catch (error) {
-        try { db.exec("ROLLBACK"); } catch { /* already rolled back */ }
         db.close();
         throw new Error(`workspace migration failed: ${String(error)}`);
       }
@@ -465,7 +490,12 @@ export class WorkspaceStore {
       });
       unlinkSync(migrationPath);
     } else if (!readOnly) {
-      applySchema(db);
+      try {
+        applySchema(db, { metadata });
+      } catch (error) {
+        db.close();
+        throw error;
+      }
     } else {
       const queueTables = db.prepare(
         "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('run_queue_jobs', 'run_queue_attempts')",
@@ -688,13 +718,16 @@ export class WorkspaceStore {
     return { deleted: true, roleId };
   }
 
-  private requestResult(key: string | undefined, print: string): unknown | undefined {
+  private requestResult(key: string | undefined, print: string, operation?: "handoff"): unknown | undefined {
     if (!key) return undefined;
-    if (key.startsWith("__pa_internal__:")) throw new Error("reserved request key namespace");
+    if (!operation && key.startsWith("__pa_internal__:")) throw new Error("reserved request key namespace");
     const row = this.db.prepare("SELECT fingerprint, result FROM requests WHERE key = ?").get(key) as
       { fingerprint: string; result: string } | undefined;
     if (!row) return undefined;
-    if (row.fingerprint !== print) throw new Error("request id reused with different content");
+    if (row.fingerprint !== print) {
+      if (operation === "handoff") throw new CollaborationError("conflict", "同一流转请求已提交，内容不一致");
+      throw new Error("request id reused with different content");
+    }
     return JSON.parse(row.result) as unknown;
   }
 
@@ -1022,24 +1055,39 @@ export class WorkspaceStore {
       (roleId ? " WHERE " + VISIBLE_MESSAGE : "") + " GROUP BY conversation",
     ).all(...(roleId ? [roleId] : []));
     const byConversation = new Map(counts.map(row => [String(row.conversation), Number(row.cnt)]));
-    const hiddenTitles = new Map<string, string | null>();
-    if (roleId) {
-      // The first owner message can automatically name a conversation. Never
-      // echo a private first line to another role, including in older projects.
-      const hidden = this.db.prepare(
-        "SELECT " + key + " AS conversation, body FROM messages WHERE rowid IN (" +
-        "SELECT MIN(rowid) FROM messages WHERE LOWER(TRIM(author)) IN ('owner','user') GROUP BY " + key +
-        ") AND NOT " + VISIBLE_MESSAGE,
-      ).all(roleId);
-      for (const item of hidden) hiddenTitles.set(String(item.conversation), automaticTitle(String(item.body)));
-    }
+    const visibility = roleId && this.handoffVisibility(roleId);
     return rows.map(row => {
       const conversation = this.mapConversationRow(row, byConversation.get(String(row.id)) ?? 0);
-      if (conversation.title === hiddenTitles.get(conversation.id)) {
-        conversation.title = conversation.id === DEFAULT_CONVERSATION_ID ? "默认对话" : "新对话";
-      }
+      if (visibility) conversation.title = visibility.title(conversation.id, conversation.title);
       return conversation;
     });
+  }
+
+  private handoffVisibility(roleId: string): HandoffVisibility {
+    const key = this.hasMessageConversationIdColumn() ? "COALESCE(conversation_id, 'default')" : "'default'";
+    const hidden = this.db.prepare(
+      "SELECT " + key + " AS conversation, body, " +
+      "EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_handoffs') AS has_handoffs, " +
+      "EXISTS(SELECT 1 FROM pragma_table_info('conversation_handoffs') WHERE name='target_message_id') AS has_target " +
+      "FROM messages WHERE rowid IN (SELECT MIN(rowid) FROM messages " +
+      "WHERE LOWER(TRIM(author)) IN ('owner','user') GROUP BY " + key + ") AND NOT " + VISIBLE_MESSAGE,
+    ).all(roleId);
+    const roots = new Map<string, string>();
+    for (const row of hidden) {
+      const title = automaticTitle(String(row.body));
+      if (title) roots.set(String(row.conversation), title);
+    }
+    return new HandoffVisibility(this.db, this.projectId, roots,
+      !!hidden[0]?.has_handoffs && this.hasMessageConversationIdColumn(), !!hidden[0]?.has_target);
+  }
+
+  protectHandoffHeaders(messages: Message[], roles: string[]): Message[] {
+    if (!roles.length || !messages.some(m => m.body.includes("【来自「"))) return messages;
+    const filters = roles.map(role => this.handoffVisibility(role));
+    return messages.map(message => ({
+      ...message,
+      body: filters.reduce((body, filter) => filter.body(message.id, body), message.body),
+    }));
   }
 
   getConversation(id: string): ConversationRecord | null {
@@ -1206,15 +1254,50 @@ export class WorkspaceStore {
     message: Message;
   } {
     this.assertWritable("handoffConversation");
+    const { requestId } = input;
+    if (requestId !== undefined && (typeof requestId !== "string" || !requestId.trim() ||
+        requestId.length > 256 || requestId.includes("\0") || requestId.startsWith("__pa_internal__:"))) {
+      throw new CollaborationError("invalid_input", "invalid handoff requestId");
+    }
+    const key = requestId && "__pa_internal__:handoff:" + fingerprint(requestId);
+    const print = key ? fingerprint({
+      from: input.fromConversationId, to: input.toConversationId ?? null, task: input.taskId,
+      title: input.targetTitle, content: input.content, mode: input.mode, sources: input.sourceMessageIds ?? [],
+    }) : "";
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      // Reserve the key and commit the transfer in the same transaction. The
+      // receipt references the existing record instead of duplicating content.
+      const previous = this.requestResult(key, print, "handoff");
+      if (previous !== undefined) {
+        const result = this.replayHandoff(previous, input.fromConversationId);
+        this.db.exec("COMMIT");
+        return result;
+      }
       const result = this.writeHandoff(input);
+      this.remember(key, print, result.handoff.id);
       this.db.exec("COMMIT");
       return result;
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  private replayHandoff(id: unknown, fromConversationId: string) {
+    const row = typeof id === "string" && this.db.prepare(
+      "SELECT * FROM conversation_handoffs WHERE project_id = ? AND id = ? AND from_conversation_id = ?",
+    ).get(this.projectId, id, fromConversationId);
+    const targetConversation = row && this.getConversation(String(row.to_conversation_id));
+    if (!row || !targetConversation || !row.target_message_id) {
+      throw new CollaborationError("conflict", "流转已完成，但目标对话已不可用");
+    }
+    const handoff = this.mapHandoff(row);
+    const message = this.getMessage(String(row.target_message_id));
+    if (message.conversationId !== targetConversation.id) {
+      throw new CollaborationError("conflict", "流转记录与目标对话不匹配");
+    }
+    return { handoff, targetConversation, message };
   }
 
   private writeHandoff(input: ConversationHandoffInput) {
@@ -1339,7 +1422,7 @@ export class WorkspaceStore {
     };
   }
 
-  listConversationHandoffs(conversationId?: string): ConversationHandoffRecord[] {
+  listConversationHandoffs(conversationId?: string, roleId?: string): ConversationHandoffRecord[] {
     if (!this.hasTable("conversation_handoffs")) {
       return [];
     }
@@ -1360,32 +1443,35 @@ export class WorkspaceStore {
             .all(this.projectId)
     ) as Array<Record<string, unknown>>;
 
-    return rows.map((row) => {
-      let sourceMessageIds: string[] = [];
-      if (typeof row.source_message_ids_json === "string" && row.source_message_ids_json.trim().length > 0) {
-        try {
-          const parsed = JSON.parse(row.source_message_ids_json) as unknown;
-          if (Array.isArray(parsed)) {
-            sourceMessageIds = parsed.filter((item): item is string => typeof item === "string");
-          }
-        } catch {
-          /* ignore malformed json */
+    const visibility = (roleId && rows.length) ? this.handoffVisibility(roleId) : undefined;
+    return rows.map(row => this.mapHandoff(row, visibility));
+  }
+
+  private mapHandoff(row: Record<string, unknown>, visibility?: HandoffVisibility): ConversationHandoffRecord {
+    let sourceMessageIds: string[] = [];
+    if (typeof row.source_message_ids_json === "string" && row.source_message_ids_json.trim().length > 0) {
+      try {
+        const parsed = JSON.parse(row.source_message_ids_json) as unknown;
+        if (Array.isArray(parsed)) {
+          sourceMessageIds = parsed.filter((item): item is string => typeof item === "string");
         }
+      } catch {
+        /* ignore malformed json */
       }
-      return {
-        id: String(row.id),
-        projectId: String(row.project_id),
-        fromConversationId: String(row.from_conversation_id),
-        toConversationId: String(row.to_conversation_id),
-        title: String(row.title),
-        content: String(row.content),
-        mode: String(row.mode) === "plan" ? "plan" : "build",
-        sourceMessageIds,
-        taskId: typeof row.task_id === "string" ? row.task_id : undefined,
-        targetMessageId: typeof row.target_message_id === "string" ? row.target_message_id : undefined,
-        createdAt: String(row.created_at),
-      };
-    });
+    }
+    return {
+      id: String(row.id),
+      projectId: String(row.project_id),
+      fromConversationId: String(row.from_conversation_id),
+      toConversationId: String(row.to_conversation_id),
+      title: visibility?.title(String(row.to_conversation_id), String(row.title)) ?? String(row.title),
+      content: visibility?.body(String(row.target_message_id), String(row.content)) ?? String(row.content),
+      mode: String(row.mode) === "plan" ? "plan" : "build",
+      sourceMessageIds,
+      taskId: typeof row.task_id === "string" ? row.task_id : undefined,
+      targetMessageId: typeof row.target_message_id === "string" ? row.target_message_id : undefined,
+      createdAt: String(row.created_at),
+    };
   }
 
   private readMessages(where: string, params: string[]): Message[] {
@@ -1488,7 +1574,7 @@ export class WorkspaceStore {
     ).get(digest, roleId));
   }
 
-  listMessages(roleId?: string, conversationId?: string): Message[] {
+  private messageScope(roleId?: string, conversationId?: string) {
     const clauses: string[] = [];
     const params: string[] = [];
     if (roleId) {
@@ -1497,14 +1583,91 @@ export class WorkspaceStore {
     }
     if (conversationId !== undefined) {
       if (this.hasMessageConversationIdColumn()) {
-        clauses.push("(conversation_id = ? OR (? = 'default' AND conversation_id IS NULL))");
-        params.push(conversationId, conversationId);
+        clauses.push(conversationId === DEFAULT_CONVERSATION_ID
+          ? "(conversation_id = ? OR conversation_id IS NULL)" : "conversation_id = ?");
+        params.push(conversationId);
       } else if (conversationId !== DEFAULT_CONVERSATION_ID) {
-        return [];
+        clauses.push("0");
       }
     }
-    const whereClause = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
-    return this.readMessages(whereClause, params);
+    return { clauses, params };
+  }
+
+  listMessages(roleId?: string, conversationId?: string): Message[] {
+    const { clauses, params } = this.messageScope(roleId, conversationId);
+    const messages = this.readMessages(clauses.length ? " WHERE " + clauses.join(" AND ") : "", params);
+    return roleId ? this.protectHandoffHeaders(messages, [roleId]) : messages;
+  }
+
+  searchMessageIds(conversationId: string, query: string, roleId?: string): string[] {
+    const { clauses, params } = this.messageScope(roleId, conversationId);
+    const needle = query.toLocaleLowerCase();
+    // A search hit is also information. Match handoff headers against their
+    // viewer-safe text, never against a hidden source title.
+    const header = roleId ? "instr(body, '【来自「') > 0" : "0";
+    clauses.push("(instr(pa_fold(body), ?) > 0 OR " + header + ")");
+    const rows = this.db.prepare(
+      "SELECT id, CASE WHEN " + header + " THEN body END AS handoff " +
+      "FROM messages WHERE " + clauses.join(" AND ") + " ORDER BY created_at, id",
+    ).all(...params, needle);
+    const visibility = roleId && rows.some(row => row.handoff) ? this.handoffVisibility(roleId) : undefined;
+    return rows.filter(row => !row.handoff || !visibility ||
+      visibility.body(String(row.id), String(row.handoff)).toLocaleLowerCase().includes(needle))
+      .map(row => String(row.id));
+  }
+
+  // The cursor is a visible message ID, never a client-supplied timestamp.
+  // Resolve it in the exact same scope as the page. Hidden, wrong-thread and
+  // deleted cursors all return null without exposing the anchor's position.
+  listMessagePage(request: MessagePageRequest): MessagePage | null {
+    const { limit, before, after, around, messageIds } = request;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+      throw new CollaborationError("invalid_input", "invalid message limit");
+    }
+    const { clauses, params } = this.messageScope(request.roleId, request.conversationId);
+    if (messageIds) {
+      clauses.push("id IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(messageIds));
+    }
+    const scope = " FROM messages WHERE " + (clauses.join(" AND ") || "1");
+    const cursor = before ?? after ?? around;
+    const anchor = cursor === undefined ? undefined : this.db.prepare(
+      "SELECT id, created_at" + scope + " AND id = ?",
+    ).get(...params, cursor);
+    if (cursor !== undefined && !anchor) return null;
+
+    // Fetch one extra *key* in each requested direction to detect boundaries.
+    // Body text, mention lists and attachment metadata are read only for the
+    // final page. Stable tie-breaking also handles imports with equal dates.
+    const seek = (forward: boolean) => {
+      const bounds = anchor ? " AND (created_at, id) " + (forward ? ">" : "<") + " (?, ?)" : "";
+      const order = forward ? " ORDER BY created_at, id" : " ORDER BY created_at DESC, id DESC";
+      return this.db.prepare("SELECT id" + scope + bounds + order + " LIMIT ?")
+        .all(...params, ...(anchor ? [String(anchor.created_at), String(anchor.id)] : []), limit + 1)
+        .map(row => String(row.id));
+    };
+    const older = after === undefined ? seek(false) : [];
+    const newer = after !== undefined || around !== undefined ? seek(true) : [];
+    const slots = limit - (around !== undefined ? 1 : 0);
+    const left = Math.min(older.length, Math.max(Math.ceil(slots / 2), slots - newer.length));
+    const right = Math.min(newer.length, slots - left);
+    const ids = older.slice(0, left).reverse();
+    if (around !== undefined) ids.push(around);
+    ids.push(...newer.slice(0, right));
+    const messages = ids.length
+      ? this.readMessages(" WHERE id IN (SELECT value FROM json_each(?))" +
+        (request.roleId ? " AND " + VISIBLE_MESSAGE : ""),
+        [JSON.stringify(ids), ...(request.roleId ? [request.roleId] : [])])
+      : [];
+    return {
+      messages: request.roleId ? this.protectHandoffHeaders(messages, [request.roleId]) : messages,
+      messagePage: {
+        hasMore: after !== undefined || older.length > left,
+        hasNewer: before !== undefined || newer.length > right,
+        before: ids[0],
+        after: ids.at(-1),
+      },
+    };
   }
 
   getMessageAudience(id: string): string[] | null {

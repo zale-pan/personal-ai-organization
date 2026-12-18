@@ -712,7 +712,7 @@ test("read-only pre-conversation databases retain default-only messages and priv
   try {
     store.sendMessage({ author: "owner", body: "私有", audience: ["one"] });
     const visible = store.sendMessage({ author: "owner", body: "公开" });
-    store.db.exec("ALTER TABLE messages DROP COLUMN conversation_id; ALTER TABLE messages DROP COLUMN mentions;");
+    store.db.exec("DROP INDEX messages_by_conversation_time; ALTER TABLE messages DROP COLUMN conversation_id; ALTER TABLE messages DROP COLUMN mentions;");
     store.close();
     const dbPath = join(path, ".personal-agent", "state.sqlite");
     const beforeSha = createHash("sha256").update(readFileSync(dbPath)).digest("hex");

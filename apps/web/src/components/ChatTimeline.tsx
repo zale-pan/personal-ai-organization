@@ -1,5 +1,6 @@
 import "./ChatTimeline.css";
 import { useReadingPosition } from "./useReadingPosition.ts";
+import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import type { RollbackHandler } from "./RollbackAction.tsx";
 import { copyText, MessageBody } from "./MessageBody.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -187,6 +188,8 @@ export function ChatTimeline({
   workMode = "plan",
   conversationSwitching = false,
   messages,
+  messageTotal,
+  paging,
   pendingMessages = [],
   discussions,
   plans,
@@ -208,6 +211,7 @@ export function ChatTimeline({
   onMentionRole,
   onOpenMembersSettings,
   onDraftPlan,
+  onHandoff,
   onHandoffMessage,
   onRetryPendingMessage,
   onDismissPendingMessage,
@@ -240,6 +244,8 @@ export function ChatTimeline({
   workMode?: "plan" | "build";
   conversationSwitching?: boolean;
   messages: TimelineMessage[];
+  messageTotal?: number;
+  paging?: TimelinePaging;
   pendingMessages?: PendingTimelineMessage[];
   discussions: DiscussionSummary[];
   plans: PlanSummary[];
@@ -261,6 +267,7 @@ export function ChatTimeline({
   onMentionRole?: (role: TimelineRole) => void;
   onOpenMembersSettings?: (opener: HTMLElement | null) => void;
   onDraftPlan?: (message: TimelineMessage) => void;
+  onHandoff?: () => void;
   onHandoffMessage?: (message: TimelineMessage) => void;
   onRetryPendingMessage?: (tempId: string) => void;
   onDismissPendingMessage?: (tempId: string) => void;
@@ -391,6 +398,8 @@ export function ChatTimeline({
     entries.length,
     messages.length,
     messages.at(-1)?.id,
+    messages[0]?.id,
+    paging,
   );
 
   const latestMessageTime = useMemo(() => {
@@ -440,7 +449,7 @@ export function ChatTimeline({
                 {mastheadTitle}
               </h1>
               <p className="masthead-sub tabular-nums">
-                {workspaceName} · {messages.length} 条 · {roles.length} 人
+                {workspaceName} · {messageTotal ?? messages.length} 条 · {roles.length} 人
                 {latestMessageTime ? ` · ${latestMessageTime}` : ""}
               </p>
             </div>
@@ -453,6 +462,15 @@ export function ChatTimeline({
                     card?.scrollIntoView({ block: "center" });
                   }}>{focusLabel} ↓</button>
               ) : hasActiveWork ? <span role="status">{activityLabel || "正在处理"}</span> : null}
+              {onHandoff && <button type="button" className="conversation-handoff-btn" onClick={onHandoff}
+                disabled={readOnly || conversationSwitching}
+                title={readOnly ? "恢复副本只读，无法流转" : "编辑交接内容，转到新对话或已有对话"}>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 5v6a5 5 0 0 0 5 5h12m-5-5 5 5-5 5"/>
+                </svg>
+                会话流转
+              </button>}
             </div>
           </header>
         </div>
@@ -465,6 +483,12 @@ export function ChatTimeline({
         onScroll={handleScroll}
       >
         <div className={`stream-inner${conversationSwitching ? " switching" : ""}`}>
+        {paging?.before && <div className="timeline-pages">
+          <button type="button" className="btn btn-ghost" disabled={!!paging.busy} onClick={paging.before}>
+            {paging.busy === "before" ? "加载中…" : "↑ 加载更早的消息"}
+          </button>
+          {paging.error && <span role="alert">{paging.error}</span>}
+        </div>}
         {entries.length === 0 && (
           <div className="proof-entry proof-empty-entry">
             <div className="folio-num proof-folio" aria-hidden="true">
@@ -527,7 +551,7 @@ export function ChatTimeline({
                     })
                   ) : (
                     <div className="timeline-invite">
-                      <span>添加一位 AI 成员就能开始讨论。需要独立验收时，再邀请审核人。</span>
+                      <span>添加一位 AI 成员，一起讨论需求或修改项目。</span>
                       {onOpenMembersSettings && !readOnly && viewer === "owner" && (
                         <button type="button" className="btn btn-primary onboarding-config-btn"
                           onClick={e => onOpenMembersSettings(e.currentTarget)}>
@@ -1217,12 +1241,18 @@ export function ChatTimeline({
             </button>
           </div>
         )}
+        {paging?.after && <div className="timeline-pages">
+          <button type="button" className="btn btn-ghost" disabled={!!paging.busy} onClick={paging.after}>
+            {paging.busy === "after" ? "加载中…" : "加载后续消息 ↓"}
+          </button>
+          {paging.error && <span role="alert">{paging.error}</span>}
+        </div>}
         </div>
       </div>
-      {visible && !conversationSwitching && jump && (
+      {visible && !conversationSwitching && (jump || paging?.after) && (
         <button type="button" className="new-msg-pill" aria-live="polite"
-          title="跳转到最新消息" onClick={scrollToBottom}>
-          ↓ {jump}
+          title="跳转到最新消息" onClick={paging?.after ? paging.latestPage : scrollToBottom}>
+          ↓ {paging?.after ? "回到最新" : jump}
         </button>
       )}
     </div>

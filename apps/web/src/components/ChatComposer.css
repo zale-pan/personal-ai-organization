@@ -31,6 +31,17 @@
   margin: 0;
 }
 .composer-editor .composer-toolbar-left { gap: 4px; }
+.composer-more { position: relative; }
+.composer-more-panel {
+  position: absolute;
+  z-index: 2;
+  inset: auto 0 calc(100% + 5px) auto;
+  padding: 4px;
+  background: var(--paper-elevated);
+  border: 1px solid var(--rule-hair);
+  border-radius: var(--radius-ctrl);
+  box-shadow: var(--shadow-float);
+}
 .composer-editor .composer-tool-btn,
 .composer-editor .composer-modes button,
 .composer-editor .composer-plan {

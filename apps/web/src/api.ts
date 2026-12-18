@@ -1,4 +1,5 @@
 import type { CandidateDiffPreviewData } from "./components/DevelopmentRound.tsx";
+import type { HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
 import type {
   AgentApprovalSummary,
   AgentSessionSummary,
@@ -55,17 +56,21 @@ export async function postJson<T = unknown>(
   return parsed as unknown as T;
 }
 
+export const MESSAGE_PAGE_SIZE = 50;
+
 export async function fetchState(
   token: string,
   role = "owner",
   conversationId?: string,
+  signal?: AbortSignal,
 ): Promise<State> {
   const params = new URLSearchParams();
   if (role !== "owner") params.set("roleId", role);
   params.set("messages", "active");
+  params.set("limit", String(MESSAGE_PAGE_SIZE));
   if (conversationId) params.set("conversationId", conversationId);
   const query = params.toString() ? `?${params.toString()}` : "";
-  const response = await fetch(`/api/state${query}`, { headers: authHeaders(token) });
+  const response = await fetch(`/api/state${query}`, { headers: authHeaders(token), signal });
   const payload = (await response.json()) as State & { error?: string };
   if (!response.ok) {
     throw new Error(payload.error ?? "加载失败");
@@ -143,14 +148,7 @@ export async function deleteConversation(
 export async function handoffConversation(
   token: string,
   fromId: string,
-  payload: {
-    toConversationId?: string | null;
-    targetTitle?: string;
-    mode?: "plan" | "build";
-    content: string;
-    sourceMessageIds?: string[];
-    taskId?: string;
-  },
+  payload: HandoffSubmitPayload & { workspaceBinding?: WorkspaceBinding | null },
 ): Promise<{
   handoff: ConversationHandoffItem;
   targetConversation: ConversationItem;
@@ -167,6 +165,7 @@ export async function fetchContextDeliveries(
   token: string,
   role: string,
   workspaceBinding?: WorkspaceBinding | null,
+  signal?: AbortSignal,
 ): Promise<{ available?: boolean; items?: ContextDeliveryProjectionItem[] } | null> {
   const params = new URLSearchParams();
   if (role !== "owner") params.set("roleId", role);
@@ -177,6 +176,7 @@ export async function fetchContextDeliveries(
   try {
     const response = await fetch(`/api/collaboration/context-deliveries${qs}`, {
       headers: authHeaders(token),
+      signal,
     });
     return response.ok
       ? ((await response.json()) as { available?: boolean; items?: ContextDeliveryProjectionItem[] })
@@ -189,6 +189,7 @@ export async function fetchContextDeliveries(
 export async function fetchMemberRuntime(
   token: string,
   workspaceBinding?: WorkspaceBinding | null,
+  signal?: AbortSignal,
 ): Promise<MemberRuntimeSnapshotSummary | null> {
   const params = new URLSearchParams();
   if (workspaceBinding) {
@@ -198,6 +199,7 @@ export async function fetchMemberRuntime(
   try {
     const response = await fetch(`/api/collaboration/members/runtime${qs}`, {
       headers: authHeaders(token),
+      signal,
     });
     return response.ok ? ((await response.json()) as MemberRuntimeSnapshotSummary) : null;
   } catch {
@@ -581,8 +583,8 @@ export function createApiClient(getToken: () => string) {
       return body as T;
     },
     postJson: <T = unknown>(path: string, payload: unknown) => postJson<T>(getToken(), path, payload),
-    fetchState: (role = "owner", activeToken = getToken(), conversationId?: string) =>
-      fetchState(activeToken, role, conversationId),
+    fetchState: (role = "owner", activeToken = getToken(), conversationId?: string, signal?: AbortSignal) =>
+      fetchState(activeToken, role, conversationId, signal),
     createConversation: (input?: { title?: string; mode?: "plan" | "build" }) =>
       createConversation(getToken(), input),
     updateConversation: (id: string, input: { title?: string; mode?: "plan" | "build" }) =>
@@ -591,22 +593,16 @@ export function createApiClient(getToken: () => string) {
     deleteConversation: (id: string) => deleteConversation(getToken(), id),
     handoffConversation: (
       fromId: string,
-      payload: {
-        toConversationId?: string | null;
-        targetTitle?: string;
-        mode?: "plan" | "build";
-        content: string;
-        sourceMessageIds?: string[];
-        taskId?: string;
-      },
+      payload: HandoffSubmitPayload & { workspaceBinding?: WorkspaceBinding | null },
     ) => handoffConversation(getToken(), fromId, payload),
     fetchContextDeliveries: (
       role: string,
       workspaceBinding?: WorkspaceBinding | null,
       activeToken = getToken(),
-    ) => fetchContextDeliveries(activeToken, role, workspaceBinding),
-    fetchMemberRuntime: (workspaceBinding?: WorkspaceBinding | null, activeToken = getToken()) =>
-      fetchMemberRuntime(activeToken, workspaceBinding),
+      signal?: AbortSignal,
+    ) => fetchContextDeliveries(activeToken, role, workspaceBinding, signal),
+    fetchMemberRuntime: (workspaceBinding?: WorkspaceBinding | null, activeToken = getToken(), signal?: AbortSignal) =>
+      fetchMemberRuntime(activeToken, workspaceBinding, signal),
     fetchQueue: (activeToken = getToken()) => fetchQueue(activeToken),
     fetchBackendCapabilities: (activeToken = getToken()) => fetchBackendCapabilities(activeToken),
     fetchBackendCredentials: (activeToken = getToken()) => fetchBackendCredentials(activeToken),

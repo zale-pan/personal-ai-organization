@@ -1203,6 +1203,11 @@ function rebindStageState(input: {
 
     db.exec("BEGIN IMMEDIATE");
     try {
+      // Rebinding disk identities is private to this unpublished restore.
+      // Preserve the snapshot's change counters for the full table comparison.
+      const counters = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_changes'").get()
+        ? db.prepare("SELECT revision, state_revision FROM workspace_changes WHERE id = 1").get()
+        : undefined;
       const updateStmt = db.prepare("UPDATE requests SET fingerprint = ?, result = ? WHERE key = ?");
 
       const cleanedCandidateIds = new Set<string>();
@@ -1304,6 +1309,10 @@ function rebindStageState(input: {
         }
       }
 
+      if (counters && (resourcesRebound || leasesCleared)) {
+        db.prepare("UPDATE workspace_changes SET revision = ?, state_revision = ? WHERE id = 1")
+          .run(counters.revision, counters.state_revision);
+      }
       db.exec("COMMIT");
     } catch (error) {
       try {

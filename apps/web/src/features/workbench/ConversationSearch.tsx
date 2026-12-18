@@ -1,32 +1,83 @@
 import { useEffect, useRef, useState } from "react";
 import type { Message } from "../../types.ts";
 import { CloseIcon } from "../../components/Icons.tsx";
-export function ConversationSearch({messages,close}:{messages:Message[];close:()=>void}) {
-  const [term,setTerm]=useState("");
-  const [index,setIndex]=useState(0);
+import type { TimelinePaging } from "../../workspace/useTimelineWindow.ts";
+
+interface SearchProps {
+  messages: Message[];
+  total?: number;
+  search?: (query: string, signal: AbortSignal) => Promise<string[]>;
+  reveal: TimelinePaging["reveal"];
+  close: () => void;
+}
+
+export function ConversationSearch({ messages, total, search, reveal, close }: SearchProps) {
+  const [term, setTerm] = useState("");
+  const [index, setIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
-  const query=term.trim().toLocaleLowerCase();
-  const matches=query?messages.filter(m=>m.body.toLocaleLowerCase().includes(query)):[];
-  const current=matches[index]?.id;
-  useEffect(()=>{input.current?.focus();},[]);
-  useEffect(()=>{
-    if(!current)return;
-    const el=document.querySelector<HTMLElement>('[data-entry-id="msg:'+CSS.escape(current)+'"]');
+  const [results, setResults] = useState<{ query: string; ids: string[]; failed?: boolean }>();
+  const actions = useRef({ search, reveal });
+  actions.current = { search, reveal };
+  const query = term.trim();
+  const remote = !!search;
+  const pending = remote && !!query && results?.query !== query;
+  const ids = !query || pending ? [] : remote ? results?.ids ?? [] :
+    messages.filter(m => m.body.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(m => m.id);
+  const selected = index < ids.length ? index : 0;
+  const current = ids[selected];
+  const inWindow = messages.some(m => m.id === current);
+
+  useEffect(() => { input.current?.focus(); }, []);
+  useEffect(() => {
+    if (!query || !remote) {
+      setResults(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const ids = await actions.current.search?.(query, controller.signal);
+        if (!controller.signal.aborted && ids) setResults({ query, ids });
+      } catch {
+        if (!controller.signal.aborted) setResults({ query, ids: [], failed: true });
+      }
+    }, 160);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [query, remote, total]);
+
+  useEffect(() => {
+    if (!current || inWindow) return;
+    const controller = new AbortController();
+    void actions.current.reveal(current, controller.signal);
+    return () => controller.abort();
+    // Only navigate for a newly selected result, not when the reader manually loads other pages.
+  }, [current]);
+  useEffect(() => {
+    if (!current || !inWindow) return;
+    const el = document.querySelector<HTMLElement>('[data-entry-id="msg:' + CSS.escape(current) + '"]');
     el?.classList.add("at-found");
-    el?.scrollIntoView({block:"center"});
-    return ()=>el?.classList.remove("at-found");
-  },[current]);
-  const advance=(n:number)=>{if(matches.length)setIndex((index+n+matches.length)%matches.length);};
+    el?.scrollIntoView({ block: "center" });
+    return () => el?.classList.remove("at-found");
+  }, [current, inWindow]);
+
+  const advance = (n: number) => {
+    if (!ids.length) return;
+    if (ids.length === 1 && !inWindow) void reveal(ids[0]);
+    setIndex((selected + n + ids.length) % ids.length);
+  };
   return <div className="at-search" role="search" aria-label="搜索当前对话">
     <input className="ctrl" type="search" aria-label="消息关键词" ref={input} placeholder="查找当前对话中的消息" value={term}
-      onChange={e=>{setIndex(0);setTerm(e.target.value);}} onKeyDown={e=>{
-        if(e.nativeEvent.isComposing)return;
-        if(e.key==="Enter"){e.preventDefault();advance(e.shiftKey?-1:1);}
-        if(e.key==="Escape"){e.preventDefault();close();}
+      onChange={e => { setIndex(0); setTerm(e.target.value); }} onKeyDown={e => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === "Enter") { e.preventDefault(); advance(e.shiftKey ? -1 : 1); }
+        if (e.key === "Escape") { e.preventDefault(); close(); }
       }}/>
-    <span aria-live="polite">{matches.length?index+1:0}/{matches.length}</span>
-    <button type="button" className="btn btn-ghost" disabled={!matches.length} aria-label="上一条匹配消息" onClick={()=>advance(-1)}>↑</button>
-    <button type="button" className="btn btn-ghost" disabled={!matches.length} aria-label="下一条匹配消息" onClick={()=>advance(1)}>↓</button>
+    <span aria-live="polite">{pending ? "查找中" : results?.failed ? "查找失败" : (ids.length ? selected + 1 : 0) + "/" + ids.length}</span>
+    <button type="button" className="btn btn-ghost" disabled={!ids.length} aria-label="上一条匹配消息" onClick={() => advance(-1)}>↑</button>
+    <button type="button" className="btn btn-ghost" disabled={!ids.length} aria-label="下一条匹配消息" onClick={() => advance(1)}>↓</button>
     <button type="button" className="btn btn-ghost" aria-label="关闭查找" onClick={close}><CloseIcon/></button>
   </div>;
 }

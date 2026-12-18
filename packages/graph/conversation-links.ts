@@ -120,10 +120,11 @@ export function chatHistory(store: WorkspaceStore, trigger: Message, recipients:
   const messages = store.listMessages(recipients[0], trigger.conversationId);
   const index = messages.findIndex(m => m.id === trigger.id);
   if (index < 0) return [];
-  return messages.slice(0, index).filter(m =>
+  const history = messages.slice(0, index).filter(m =>
     (!m.audience?.length || recipients.every(r => m.audience!.includes(r))) &&
     !excluded?.has(m.id) && allowed.every(ids => ids.has(m.id)),
   ).slice(-12);
+  return store.protectHandoffHeaders(history, recipients.slice(1));
 }
 
 // Reuse native project sessions only when every prior trigger has the same conversation and work task.

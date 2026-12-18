@@ -1,0 +1,209 @@
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { test, type TestContext } from "node:test";
+import { startServer } from "../../apps/local-server/http.ts";
+import { chatHistory } from "../../packages/graph/conversation-links.ts";
+import { WorkspaceStore, type Message, type MessagePage } from "../../packages/workspace/project-store.ts";
+import { createTempTestDir } from "./test-root.ts";
+
+async function fixture(t: TestContext) {
+  const root = createTempTestDir("timeline-pages-");
+  const store = WorkspaceStore.initialize(root, "分页", [
+    { id: "one", name: "甲", kind: "implementation" },
+    { id: "two", name: "乙", kind: "review" },
+  ]);
+  const token = "timeline-test";
+  const server = await startServer({ store, autoDiscoverEnabled: false }, { token });
+  t.after(async () => {
+    await server.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const get = async (path: string, expected = 200) => {
+    const response = await fetch(server.url + path, { headers: { "x-pa-token": token } });
+    const json = await response.json();
+    assert.equal(response.status, expected, JSON.stringify(json).slice(0, 300));
+    return json;
+  };
+  return { store, get, url: server.url, token };
+}
+
+test("handoff replay survives lost responses and reopen without duplicating an existing or new target", async t => {
+  const { store, get, url, token } = await fixture(t);
+  const binding = (await get("/api/state")).workspaceBinding;
+  const submit = async (data: object, expected = 201) => {
+    const response = await fetch(url + "/api/conversations/default/handoff", {
+      method: "POST", headers: { "x-pa-token": token, origin: url, "content-type": "application/json" },
+      body: JSON.stringify({ workspaceBinding: binding, ...data }),
+    });
+    const json = await response.json();
+    assert.equal(response.status, expected, JSON.stringify(json));
+    return json;
+  };
+  const original = store.sendMessage({ requestId: "reused-key", author: "owner", body: "secret", audience: ["one"] });
+  const input = { requestId: "reused-key", targetTitle: "手记", content: "private transfer", sourceMessageIds: [original.id] };
+  await submit({ ...input, workspaceBinding: { ...binding, epoch: -1 } }, 409);
+  await submit({ ...input, requestId: "" }, 400);
+  await submit({ ...input, sourceMessageIds: ["absent"] }, 400);
+  const [first, replay] = await Promise.all([submit(input), submit(input)]);
+  assert.deepEqual(first, replay);
+  assert.equal(store.listConversations().length, 2);
+  assert.equal(store.listConversationHandoffs().length, 1);
+  assert.equal(store.listMessages().length, 2);
+  assert.deepEqual(first.message.audience, ["one"]);
+  await submit({ ...input, content: "changed" }, 409);
+  await submit({ ...input, sourceMessageIds: [] }, 409);
+  const existing = { ...input, requestId: "repeat", toConversationId: first.targetConversation.id };
+  const second = await submit(existing);
+  assert.deepEqual(await submit(existing), second);
+  assert.equal(store.listMessages().length, 3);
+  const entries = store.db.prepare("SELECT result FROM requests WHERE key GLOB '__pa_internal__:handoff:*'").all();
+  assert.deepEqual(entries.map(row => JSON.parse(String(row.result))).sort(), [first.handoff.id, second.handoff.id].sort());
+  const reopened = WorkspaceStore.open(store.root);
+  try {
+    const result = reopened.handoffConversation({ ...input, fromConversationId: "default" });
+    assert.equal(result.handoff.id, first.handoff.id);
+    assert.equal(result.message.id, first.message.id);
+    assert.equal(result.targetConversation.messageCount, 2);
+    assert.equal(reopened.listConversationHandoffs().length, 2);
+  } finally { reopened.close(); }
+  // Unkeyed clients can still intentionally repeat an action.
+  await submit({ ...existing, requestId: undefined });
+  assert.equal(store.listMessages().length, 4);
+  store.deleteConversation(first.targetConversation.id);
+  await submit(input, 409);
+  assert.equal(store.listConversationHandoffs().length, 3);
+});
+
+test("100 x 100 timeline reads one visible window, batches attachments and seeks by (created_at, id)", async t => {
+  const { store, get } = await fixture(t);
+  const db = store.db;
+  const insertConversation = db.prepare(
+    "INSERT INTO conversations(id, project_id, title, created_at, updated_at) VALUES(?, ?, ?, '2026', '2026')",
+  );
+  const insertMessage = db.prepare(
+    "INSERT INTO messages(id, conversation_id, author, body, audience, created_at) VALUES(?, ?, 'user', ?, ?, '2026')",
+  );
+  db.exec("BEGIN");
+  for (let i = 0; i < 100; i++) {
+    const cid = "thread-" + i;
+    insertConversation.run(cid, store.projectId, cid);
+    for (let j = 0; j < 100; j++) {
+      const id = cid + "-" + String(j).padStart(3, "0");
+      insertMessage.run(id, cid, j % 10 === 0 ? "PRIVATE-NEEDLE" : j === 1 ? "École _% 巴黎" : id,
+        j % 10 === 0 ? "one" : "");
+    }
+  }
+  db.exec("COMMIT");
+  const cid = "thread-14";
+  const withFile = store.sendMessage({ author: "user", conversationId: cid, body: "with attachments",
+    attachments: [{ name: "public.txt", mime: "text/plain", bytes: Buffer.from("public") }] });
+  const expected = store.listMessages("two", cid);
+  assert.equal(expected.length, 91);
+  const before = t.mock.method(store, "listMessages");
+  const state = await get("/api/state?conversationId=" + cid + "&messages=active&limit=50&roleId=two");
+  assert.equal(before.mock.callCount(), 0);
+  assert.deepEqual(state.messages, expected.slice(-50));
+  assert.equal(state.messages.at(-1).id, withFile.id);
+  assert.deepEqual(state.messagePage, {
+    hasMore: true, hasNewer: false, before: expected.at(-50)!.id, after: withFile.id,
+  });
+  const base = "/api/conversations/" + cid + "/messages?roleId=two";
+  const older: MessagePage = await get(base + "&before=" + state.messagePage.before);
+  assert.deepEqual([...older.messages, ...state.messages], expected);
+  assert.equal(older.messagePage.hasMore, false);
+  assert.equal(older.messagePage.hasNewer, true);
+  const newer: MessagePage = await get(base + "&after=" + older.messagePage.after);
+  assert.deepEqual(newer.messages, state.messages);
+  assert.deepEqual(newer.messagePage, state.messagePage);
+  for (const i of [0, 1, 45, 89, 90]) {
+    const around: MessagePage = await get(base + "&around=" + expected[i].id + "&limit=5");
+    const start = Math.min(Math.max(i - 2, 0), expected.length - 5);
+    assert.deepEqual(around.messages, expected.slice(start, start + 5));
+    assert.equal(around.messagePage.hasMore, start > 0);
+    assert.equal(around.messagePage.hasNewer, start + 5 < expected.length);
+  }
+  assert.deepEqual((await get(base + "&q=" + encodeURIComponent("éCOLE _%"))).messageIds, [expected[0].id]);
+  assert.deepEqual((await get(base + "&q=PRIVATE")).messageIds, []);
+  assert.deepEqual((await get(base + "&taskId=unknown&limit=6")).messages, []);
+  for (const cursor of ["before", "around", "after"]) {
+    const missing = await get(base + "&" + cursor + "=missing", 404);
+    assert.deepEqual(await get(base + "&" + cursor + "=thread-14-000", 404), missing);
+    assert.deepEqual(await get(base + "&" + cursor + "=thread-15-003", 404), missing);
+  }
+  for (const invalid of ["limit=0", "limit=1001", "limit=2.5", "limit=3&limit=2", "before=x&after=y", "q= "]) {
+    await get(base + "&" + invalid, 400);
+  }
+  await get(base + "&viewerRoleId=owner", 403);
+  await get("/api/workbench?roleId=unknown", 403);
+  const summary = await get("/api/workbench?roleId=two");
+  for (const key of Object.keys(summary)) assert.deepEqual(summary[key], state[key], key);
+  for (const key of ["messages", "graph", "handoffs", "collaboration", "agentApprovals"]) {
+    assert.equal(key in summary, false);
+  }
+  assert.equal(before.mock.callCount(), 0);
+  before.mock.restore();
+  const legacy = await get("/api/state?messages=active&roleId=two&conversationId=" + cid);
+  assert.deepEqual(legacy.messages, expected);
+  assert.equal("messagePage" in legacy, false);
+  const probes = t.mock.method(db, "prepare");
+  store.listMessagePage({ limit: 50, roleId: "two", conversationId: cid });
+  const queries = probes.mock.calls.map(call => call.arguments[0]);
+  probes.mock.restore();
+  assert.equal(queries.length, 3);
+  assert.match(queries[0], /SELECT id FROM messages .*audience.* ORDER BY created_at DESC, id DESC LIMIT \?/);
+  assert.match(queries[1], /FROM messages WHERE id IN/);
+  assert.match(queries[2], /FROM attachments/);
+});
+
+test("private automatic titles stay private across public transfers, nested digests, search and restored history", async t => {
+  const { store, get } = await fixture(t);
+  const secret = "PRIVATE_TITLE_71";
+  const source = store.createConversation({ title: "新对话" });
+  const hidden = store.sendMessage({ conversationId: source.id, author: "owner", body: secret + "\n内部详情", audience: ["one"] });
+  const publicMessage = store.sendMessage({ conversationId: source.id, author: "owner", body: "公开内容" });
+  const send = (message: Message, targetTitle?: string, toConversationId?: string) =>
+    store.handoffConversation({
+      fromConversationId: message.conversationId, content: message.body, targetTitle, toConversationId,
+      sourceMessageIds: [message.id],
+    });
+  const forwarded = send(hidden, secret + "（续）");
+  const first = send(publicMessage, secret + "（续）");
+  const second = send(first.message);
+  const third = send(second.message, "公开说明");
+  const blank = store.createConversation({ title: "新对话" });
+  send(publicMessage, undefined, blank.id);
+  // Old labels in envelopes should not become public after a manual rename.
+  store.renameConversation(source.id, "现在的名称");
+  const scope = "/api/conversations/" + third.targetConversation.id + "/messages?";
+  const message = store.sendMessage({ author: "owner", conversationId: third.targetConversation.id, body: "继续" });
+  const mixed = chatHistory(store, message, ["one", "two"]);
+  assert.doesNotMatch(JSON.stringify(mixed), /PRIVATE_TITLE_71/);
+  const visible = await get(scope + "roleId=two");
+  assert.match(visible.messages[0].body, /公开内容/);
+  assert.deepEqual((await get(scope + "q=PRIVATE_TITLE_71&roleId=two")).messageIds, []);
+  assert.deepEqual((await get(scope + "q=公开内容&roleId=two")).messageIds, [third.message.id]);
+  assert.deepEqual((await get(scope + "q=PRIVATE_TITLE_71&roleId=one")).messageIds, [third.message.id]);
+  assert.deepEqual(store.listMessages("two", forwarded.targetConversation.id), []);
+  for (const path of ["/api/state?roleId=two", "/api/conversations?viewerRoleId=two", "/api/workbench?roleId=two"]) {
+    const other = await get(path);
+    assert.doesNotMatch(JSON.stringify(other), /PRIVATE_TITLE_71|内部详情/);
+    assert.match(JSON.stringify(other.conversations), /公开说明/);
+    assert.match(JSON.stringify(other.conversations), /现在的名称/);
+  }
+  for (const c of [first, second, third, forwarded]) {
+    const id = c.targetConversation.id;
+    const other = await get("/api/state?messages=active&limit=50&roleId=two&conversationId=" + id);
+    assert.doesNotMatch(JSON.stringify(other), /PRIVATE_TITLE_71|内部详情/);
+    assert.match(JSON.stringify((await get("/api/state?roleId=one&conversationId=" + id)).messages), /PRIVATE_TITLE_71/);
+  }
+  assert.deepEqual((await get(scope + "limit=1&around=" + third.message.id)).messages, [third.message]);
+  // Older projects may have gained the optional column without values.
+  store.db.exec("UPDATE conversation_handoffs SET target_message_id = NULL");
+  const restored = WorkspaceStore.open(store.root, { readOnly: true });
+  try {
+    assert.doesNotMatch(JSON.stringify(restored.listMessages("two")), /PRIVATE_TITLE_71/);
+    assert.doesNotMatch(JSON.stringify(restored.listConversations("two")), /PRIVATE_TITLE_71/);
+    assert.match(JSON.stringify(restored.listMessages("one")), /PRIVATE_TITLE_71/);
+  } finally { restored.close(); }
+});

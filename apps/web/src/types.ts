@@ -153,7 +153,16 @@ export interface ConversationHandoffItem {
   createdAt: string;
 }
 
+export interface MessagePage {
+  hasMore: boolean;
+  hasNewer: boolean;
+  before?: string;
+  after?: string;
+}
+
 export interface State {
+  messagePage?: MessagePage;
+  changeSeq?: number;
   workSummary?: import("../../../packages/graph/work-summary.ts").WorkSummary[];
   bound: boolean;
   workspace?: { projectId: string; name: string; dataPath: string };

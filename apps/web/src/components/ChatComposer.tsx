@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AtIcon, BuildIcon, CloseIcon, PaperclipIcon, PlanIcon, SendIcon, TasksIcon, UsersIcon } from "./Icons.tsx";
+import { AtIcon, BuildIcon, CloseIcon, PaperclipIcon, PencilIcon, PlanIcon, SendIcon, TasksIcon } from "./Icons.tsx";
 import { formatShortcut } from "../platform.ts";
 import { emptyContent, type DraftContent } from "./composer-draft.ts";
 import { useComposerDraft } from "./useComposerDraft.ts";
@@ -138,6 +138,8 @@ export function ChatComposer({
   }, [sendScope]);
 
   const [menu, setMenu] = useState<MentionRange | null>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
   const [active, setActive] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -176,6 +178,7 @@ export function ChatComposer({
 
   useLayoutEffect(() => {
     setMenu(null);
+    setMoreOpen(false);
     setError("");
     setNotice("");
     setDragging(false);
@@ -185,7 +188,7 @@ export function ChatComposer({
   }, [draft]);
 
   useEffect(() => {
-    if (overlayOpen || disabled) setMenu(null);
+    if (overlayOpen || disabled) { setMenu(null); setMoreOpen(false); }
     else onReady?.();
   }, [overlayOpen, disabled, draft, onReady]);
 
@@ -336,6 +339,8 @@ export function ChatComposer({
   };
 
   const openPlan = () => {
+    setMoreOpen(false);
+    moreButton.current?.focus();
     if (files.length || selected.length || missing !== null) {
       setError("这条消息包含附件或指定成员。请先" + (workMode === "build" ? "切换至「讨论」并" : "") +
         "发送，再点击消息下方的「整理为方案」。");
@@ -517,11 +522,30 @@ export function ChatComposer({
                   <BuildIcon size={14} />快速修改
                 </button>
               </div>
-              {canPlan && (
-                <button type="button" className="composer-plan" disabled={disabled}
-                  title="整理方案，交由实施人和审核人协作" onClick={openPlan}>
-                  <UsersIcon size={15} />双人协作
-                </button>
+              {canPlan && !!body.trim() && (
+                <div className="composer-more"
+                  onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false); }}
+                  onKeyDown={event => {
+                    if (event.key === "Escape" && moreOpen) {
+                      event.preventDefault();
+                      setMoreOpen(false);
+                      moreButton.current?.focus();
+                    }
+                  }}>
+                  <button type="button" className="composer-tool-btn" ref={moreButton} disabled={disabled}
+                    aria-label="更多操作" aria-expanded={moreOpen} title="更多操作"
+                    onClick={() => setMoreOpen(open => !open)}>
+                    <svg width="17" height="17" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
+                      <circle cx="4" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="16" cy="10" r="1.5"/>
+                    </svg>
+                  </button>
+                  {moreOpen && <div className="composer-more-panel">
+                    <button type="button" className="composer-plan" onClick={openPlan} disabled={disabled}
+                      title="用草稿拟定文件范围和验收条件">
+                      <PencilIcon size={15}/> 整理为方案
+                    </button>
+                  </div>}
+                </div>
               )}
             </div>
             <div className="composer-toolbar-right">

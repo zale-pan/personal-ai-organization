@@ -72,7 +72,7 @@ export function useDirectExecution({
     : selected.length > 1 ? "快速修改只能指定一位实施成员，请移除多余成员"
     : invalidMention ? "请从 @ 菜单重新选择一位实施成员"
     : !binding || !post ? "当前项目尚未就绪"
-    : !members.length ? "请先添加一位实施成员" : "";
+    : !members.length ? "添加实施成员后即可快速修改" : "";
   const chosen = members.find(r => r.id === roleId);
   const request = JSON.stringify({
     phase: "direct", workspaceBinding: binding, viewerRoleId: "owner", conversationId, workTaskId,
@@ -106,7 +106,7 @@ export function useDirectExecution({
   const directExecution = enabled && preview?.available && !error
     ? { roleId: preview.roleId, configVersion: preview.configVersion } : undefined;
   return {
-    directExecution, error, member: member?.label ?? chosen?.label, preview, owner,
+    directExecution, error, member: member?.label ?? chosen?.label, preview, owner, needsMember: owner && !members.length,
     canRefresh: !invalid, refresh: () => setRevision(value => value + 1),
   };
 }
@@ -123,7 +123,7 @@ export function DirectExecutionLine({ status, onSettings }: {
     <div className="direct-preview" role="status" aria-label="快速修改预检">
       {member && <strong title={title}>实施 · {member}</strong>}
       {error ? <>
-        <span className="at-warning">{error}</span>
+        <span className={status.needsMember ? undefined : "at-warning"}>{error}</span>
         {canRefresh && <button type="button" onClick={refresh}>重新检查</button>}
         {owner && onSettings && <button type="button" onClick={e => onSettings(e.currentTarget)}>成员设置</button>}
       </> : preview ? <>

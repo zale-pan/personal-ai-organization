@@ -89,10 +89,11 @@ export function ShortcutHelpDialog({ onClose }: { onClose: () => void }) {
                 <p>一位成员修改项目副本。结果未经独立验收，由你审查后决定是否采纳。</p>
               </div>
               <div className="shortcut-mode-card">
-                <strong>双人协作</strong>
-                <p>先整理方案，由你批准实施。独立审核人逐项验收后，你再决定是否采纳。</p>
+                <strong>会话流转</strong>
+                <p>点击对话标题旁的「会话流转」，把结论和任务带到其他对话。也可以只流转一条消息。</p>
               </div>
             </div>
+            <p className="muted">需要独立审核时，可在消息下方或草稿的「更多操作」中选择「整理为方案」。送审前要指定不同的实施人和审核人。</p>
           </section>
         </div>
       </div>

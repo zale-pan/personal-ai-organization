@@ -139,10 +139,15 @@ test("Atelier member completion respects the caret and IME, ignores email, and f
   });
 });
 
-test("Atelier opens a two-person plan from the composer without sending or losing the original draft", async ({ page }) => {
+test("Atelier opens a plan in draft actions without sending or losing the original draft", async ({ page }) => {
   await withWorkspace(page, async () => {
     const field = page.getByTestId("message-body");
-    const plan = page.locator(".composer").getByRole("button", { name: "双人协作", exact: true });
+    const more = page.locator(".composer").getByRole("button", { name: "更多操作", exact: true });
+    const plan = page.locator(".composer").getByRole("button", { name: "整理为方案", exact: true });
+    const openPlan = async () => {
+      await more.click();
+      await plan.click();
+    };
     const dialog = page.getByRole("dialog", { name: "整理为方案" });
     const requests: string[] = [];
     page.on("request", request => {
@@ -151,8 +156,15 @@ test("Atelier opens a two-person plan from the composer without sending or losin
       }
     });
     const text = "核对封面配色\n保留标题样式和图片比例。";
+    await expect(more).toHaveCount(0);
     await field.fill(text);
-    await plan.click();
+    await expect(plan).toHaveCount(0);
+    await more.click();
+    await page.keyboard.press("Escape");
+    await expect(more).toBeFocused();
+    await expect(plan).toHaveCount(0);
+    await openPlan();
+    await expect(dialog).toContainText("一位负责实施，另一位独立审核");
     await expect(dialog.getByRole("textbox", { name: "方案内容", exact: true })).toHaveValue(text);
     await dialog.getByRole("textbox", { name: "方案内容", exact: true }).fill("改写窗口中的方案");
     await page.keyboard.press("Escape");
@@ -163,14 +175,14 @@ test("Atelier opens a two-person plan from the composer without sending or losin
     await field.press("End");
     await page.keyboard.insertText(" @校");
     await field.press("Enter");
-    await plan.click();
+    await openPlan();
     await expect(page.locator(".composer-status-row")).toContainText("请先发送");
     await expect(dialog).toHaveCount(0);
     await page.getByRole("button", { name: "移除 校对员" }).click();
     await page.getByLabel("attachment", { exact: true }).setInputFiles({
       name: "cover.txt", mimeType: "text/plain", buffer: Buffer.from("cover"),
     });
-    await plan.click();
+    await openPlan();
     await expect(dialog).toHaveCount(0);
     await expect(page.locator(".composer-status-row")).toContainText("整理为方案");
     expect(requests).toEqual([]);

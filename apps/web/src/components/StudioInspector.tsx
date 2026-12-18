@@ -1,4 +1,6 @@
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { avatarInitial, roleToneIndex } from "../role-tone.ts";
+import { CloseIcon } from "./Icons.tsx";
 import type { Role } from "../types.ts";
 import type { DirectBuildItem } from "./DirectBuildCard.tsx";
 import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
@@ -21,7 +23,31 @@ export interface StudioInspectorProps {
   onMentionRole: (role: Role) => void;
   onOpenMembers: (opener: HTMLElement | null) => void;
   onOpenTasks: (opener: HTMLElement | null) => void;
-  onHandoff: () => void;
+  onHandoff?: () => void;
+}
+
+export function InspectorDrawer({ children, onClose }: { children: ReactNode; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog ref={ref} className="margin-drawer-panel" aria-label="右侧栏"
+      onCancel={event => { event.preventDefault(); onClose(); }}
+      onClick={event => {
+        if (event.target === event.currentTarget && event.clientX < event.currentTarget.getBoundingClientRect().left) onClose();
+      }}>
+      <header>
+        <strong>会话详情</strong>
+        <button type="button" className="header-action-btn icon-only" onClick={onClose} aria-label="关闭右侧栏">
+          <CloseIcon size={16}/>
+        </button>
+      </header>
+      {children}
+    </dialog>
+  );
 }
 
 function memberSubtitle(role: Role): string {
@@ -92,7 +118,7 @@ export function StudioInspector({
   const plan = plans.find(p=>p.planId===(round?.planId ?? focus?.id));
   const files = direct?.files ?? round?.submission?.files ?? [];
   return (
-    <aside className="studio-inspector" aria-label="工作区检查器">
+    <aside className="studio-inspector" aria-label="会话详情">
       {focus && <section className="inspector-card at-summary">
         <header className="inspector-card-head">
           <h2 className="inspector-card-title">当前进度</h2>
@@ -238,11 +264,11 @@ export function StudioInspector({
         <button
           type="button"
           className="inspector-handoff-link"
-          disabled={readOnly || messageCount === 0}
-          title="将当前定稿内容交接到目标对话"
+          disabled={readOnly || !onHandoff}
+          title={readOnly ? "恢复副本只读，无法流转" : "编辑交接内容，转到新对话或已有对话"}
           onClick={onHandoff}
         >
-          会话流转 →
+          流转到其他对话 →
         </button>
       </section>
 

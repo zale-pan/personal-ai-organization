@@ -72,7 +72,7 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
       return;
     }
     if (paths.some(p => p.operation === "delete")) {
-      setError("双人协作暂不支持删除文件，请移除该项或改为修改后再保存");
+      setError("方案暂不支持删除文件，请移除该项或改为修改后再保存");
       return;
     }
     const automation: string[] = [];
@@ -122,7 +122,7 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
         <header className="plan-dialog-header">
           <div className="plan-dialog-head-text">
             <h2 id="plan-draft-title">{revision ? "确认返修方案" : "整理为方案"}</h2>
-            <p className="plan-dialog-subtitle">{revision ? "批注已合并。请复核范围和命令，保存后进入新轮次。" : "保存后可在聊天中审核和确认执行。"}</p>
+            <p className="plan-dialog-subtitle">{revision ? "批注已合并。请复核范围和命令，保存后进入新轮次。" : "保存方案不会修改文件。送审前需指定两位 AI 成员，一位负责实施，另一位独立审核。"}</p>
           </div>
           <button
             type="button"

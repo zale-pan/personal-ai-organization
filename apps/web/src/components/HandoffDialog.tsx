@@ -3,6 +3,7 @@ import type { ConversationItem } from "../types.ts";
 import { CloseIcon } from "./Icons.tsx";
 
 export interface HandoffSubmitPayload {
+  requestId: string;
   toConversationId?: string | null;
   targetTitle?: string;
   mode?: "plan" | "build";
@@ -10,6 +11,8 @@ export interface HandoffSubmitPayload {
   taskId?: string;
   sourceMessageIds?: string[];
 }
+
+interface HandoffDraft { content: string; sourceMessageIds?: string[] }
 
 export function HandoffDialog({
   tasks,
@@ -24,7 +27,7 @@ export function HandoffDialog({
 }: {
   tasks: { id: string; label: string }[];
   suggestedTaskId?: string;
-  digestForTask: (id: string) => { content: string; sourceMessageIds: string[] };
+  digestForTask: (id: string, signal: AbortSignal) => Promise<HandoffDraft>;
   fromConversation: ConversationItem;
   otherConversations: ConversationItem[];
   initialContent: string;
@@ -33,6 +36,9 @@ export function HandoffDialog({
   onSubmit: (payload: HandoffSubmitPayload) => Promise<void>;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const sourceId = useRef(fromConversation.id);
+  const submitting = useRef(false);
+  const attempts = useRef(new Map<string, string>());
   const defaultNewTitle = `${fromConversation.title}（续）`;
   const [targetKind, setTargetKind] = useState<"new" | "existing">("new");
   const [targetTitle, setTargetTitle] = useState(() => defaultNewTitle);
@@ -44,13 +50,29 @@ export function HandoffDialog({
     () => otherConversations[0]?.id ?? "",
   );
   const [taskId, setTaskId] = useState(() => tasks.find(t => t.id === suggestedTaskId)?.id ?? "");
-  const [drafts, setDrafts] = useState<Record<string, {content: string; sourceMessageIds?: string[]}>>(
-    () => ({ "": {content: initialContent, sourceMessageIds}, ...(taskId ? { [taskId]: digestForTask(taskId) } : {}) }),
-  );
-  const current = drafts[taskId];
-  const content = current.content;
+  const [drafts, setDrafts] = useState(() =>
+    new Map<string, HandoffDraft>([["", {content: initialContent, sourceMessageIds}]]));
+  const current = drafts.get(taskId);
+  const content = current?.content ?? "";
+  // Keep the source pinned to this dialog. A task may have no messages in the
+  // current page, and a late response must never replace a draft being edited.
+  const readDigest = useRef(digestForTask);
+  const [loadFailure, setLoadFailure] = useState("");
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void readDigest.current(taskId, signal).then(draft => {
+      if (!signal.aborted) setDrafts(values => new Map(values).set(taskId, draft));
+    }, () => {
+      if (!signal.aborted) setLoadFailure("未能读取该任务的交接内容。");
+    });
+    return () => controller.abort();
+  }, [taskId, current, retry]);
   const selectTask = (id: string) => {
-    if (!drafts[id]) setDrafts({ ...drafts, [id]: digestForTask(id) });
+    setLoadFailure("");
+    setError("");
     setTaskId(id);
     if (id) setTargetMode("plan");
   };
@@ -68,7 +90,11 @@ export function HandoffDialog({
   }, []);
 
   const handleSubmit = async () => {
-    if (busy) return;
+    if (submitting.current || !current) return;
+    if (sourceId.current !== fromConversation.id) {
+      setError("当前对话已变更，请关闭后重新流转。");
+      return;
+    }
     const trimmedContent = content.trim();
     if (!trimmedContent) {
       setError("请输入要流转的内容");
@@ -79,10 +105,11 @@ export function HandoffDialog({
       return;
     }
 
+    submitting.current = true;
     setBusy(true);
     setError("");
     try {
-      const payload: HandoffSubmitPayload =
+      const payload: Omit<HandoffSubmitPayload, "requestId"> =
         targetKind === "existing"
           ? {
               toConversationId: selectedExistingId,
@@ -97,11 +124,20 @@ export function HandoffDialog({
               content: trimmedContent,
               sourceMessageIds: current.sourceMessageIds,
             };
-      await onSubmit(taskId ? { ...payload, taskId } : payload);
+      if (taskId) payload.taskId = taskId;
+      // The first write may have committed even if its response was lost.
+      // IDs live only for this open dialog and are keyed on the exact payload.
+      const key = JSON.stringify(payload);
+      const requestId = attempts.current.get(key) ?? crypto.randomUUID();
+      attempts.current.set(key, requestId);
+      await onSubmit({ ...payload, requestId });
       onClose();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "会话流转失败");
+      setError(reason instanceof TypeError
+        ? "未能确认流转结果。保留原内容重试可避免重复发送。"
+        : reason instanceof Error ? reason.message : "会话流转失败");
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -131,7 +167,11 @@ export function HandoffDialog({
         <header className="plan-dialog-header">
           <div className="plan-dialog-head-text">
             <h2 id="handoff-dialog-title">会话流转</h2>
-            <p className="plan-dialog-subtitle">选择要带到另一个对话的内容</p>
+            <p className="plan-dialog-subtitle">
+              {current?.sourceMessageIds?.length
+                ? `已带入 ${current.sourceMessageIds.length} 条消息，可编辑后转到其他对话。原对话会保留。`
+                : "可以手写交接内容，也可以从消息下方点「流转」。原对话会保留。"}
+            </p>
           </div>
           <button
             type="button"
@@ -207,7 +247,7 @@ export function HandoffDialog({
                         className={`mode-seg-btn ${targetMode === "plan" ? "active" : ""}`}
                         onClick={() => setTargetMode("plan")}
                       >
-                        方案
+                        讨论
                       </button>
                       <button
                         type="button"
@@ -233,7 +273,7 @@ export function HandoffDialog({
                     >
                       {otherConversations.map((conv) => (
                         <option key={conv.id} value={conv.id}>
-                          {conv.title} [{conv.mode === "build" ? "快速修改" : "方案"}] · {conv.messageCount} 条
+                          {conv.title} [{conv.mode === "build" ? "快速修改" : "讨论"}] · {conv.messageCount} 条
                         </option>
                       ))}
                     </select>
@@ -257,7 +297,7 @@ export function HandoffDialog({
                         className={`mode-seg-btn ${existingModeChoice === "plan" ? "active" : ""}`}
                         onClick={() => setExistingModeChoice("plan")}
                       >
-                        切换为方案
+                        切换为讨论
                       </button>
                       <button
                         type="button"
@@ -279,15 +319,20 @@ export function HandoffDialog({
                 <label className="plan-section-title" htmlFor="handoff-content-textarea">
                   交接内容
                 </label>
-                <span className="muted handoff-editable-hint">可编辑</span>
+                <span className="muted handoff-editable-hint">{current ? "可编辑" : loadFailure ? "" : "读取中…"}</span>
               </div>
+              {loadFailure && <div role="alert" className="error">
+                {loadFailure}
+                <button type="button" className="btn btn-soft" onClick={() => { setLoadFailure(""); setRetry(n => n + 1); }}>重试</button>
+              </div>}
               <textarea
                 id="handoff-content-textarea"
                 required
                 className="ctrl handoff-content-input"
                 rows={8}
                 value={content}
-                onChange={e => setDrafts({ ...drafts, [taskId]: { ...current, content: e.target.value } })}
+                disabled={!current}
+                onChange={e => setDrafts(new Map(drafts).set(taskId, { ...current, content: e.target.value }))}
                 placeholder="整理需要交给目标对话的定稿结论、约束与下一步任务…"
               />
             </section>

@@ -89,6 +89,16 @@ export const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
   ".css": "text/css",
 };
 
+export function parseWorkspaceViewer(host: WorkspaceHost, url: URL): string | undefined {
+  const roles = [...url.searchParams.getAll("roleId"),
+    ...url.searchParams.getAll("viewerRoleId").map(id => id === "owner" ? undefined : id)];
+  const roleId = roles[0];
+  if (roles.some(id => id !== roleId) || (roleId !== undefined && (!roleId.trim() || !host.store?.hasRole(roleId)))) {
+    throw new CollaborationError("forbidden", "unknown or conflicting viewer");
+  }
+  return roleId;
+}
+
 export function bindingsEqual(expected: WorkspaceBinding | null, provided: unknown): boolean {
   if (!expected || !provided || typeof provided !== "object" || Array.isArray(provided)) {
     return false;

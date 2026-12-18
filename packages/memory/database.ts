@@ -1,29 +1,53 @@
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
+import { backupBeforeMigration, installTimelineSchema, migrationVersion } from "./schema-migrations.ts";
 
 export const SCHEMA_VERSION = 2;
 export const LEGACY_SCHEMA_VERSION = 1;
 
 export function openDatabase(path: string, migrate = true, readOnly = false): DatabaseSync {
   const db = readOnly ? new DatabaseSync(path, { readOnly: true }) : new DatabaseSync(path);
-  db.exec("PRAGMA foreign_keys = ON");
-  if (!readOnly) {
-    db.exec("PRAGMA journal_mode = WAL");
-    if (migrate) applySchema(db);
+  try {
+    db.exec("PRAGMA foreign_keys = ON");
+    if (!readOnly) {
+      // Reject a newer format before changing its persistent journal mode.
+      assertWritableVersion(db);
+      if (migrate) applySchema(db);
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
   }
-  return db;
 }
 
-export function applySchema(db: DatabaseSync): void {
-  const schemaSql = readFileSync(new URL("./schema.sql", import.meta.url), "utf8");
-  const nested = Boolean((db as DatabaseSync & { isTransaction?: boolean }).isTransaction);
-  const savepoint = nested ? "pa_schema_migrate" : null;
-  if (savepoint) {
-    db.exec(`SAVEPOINT ${savepoint}`);
-  } else {
-    db.exec("BEGIN IMMEDIATE");
+function assertWritableVersion(db: DatabaseSync): number {
+  const version = db.prepare("PRAGMA user_version").get()?.user_version;
+  if (version !== 0 && version !== LEGACY_SCHEMA_VERSION && version !== SCHEMA_VERSION) {
+    throw new Error(`unsupported database version: ${version}`);
   }
+  return migrationVersion(db);
+}
+
+export function applySchema(db: DatabaseSync, options: {
+  metadata?: string;
+  startLegacyMigration?: () => void;
+} = {}): void {
+  if (db.isTransaction) throw new Error("schema migration needs its own transaction");
+  const schemaSql = readFileSync(new URL("./schema.sql", import.meta.url), "utf8");
+  // The legacy messages table must be rebuilt without firing FK cascades.
+  // SQLite only permits changing foreign_keys outside a transaction.
+  const foreignKeys = db.prepare("PRAGMA foreign_keys").get()?.foreign_keys;
+  if (foreignKeys) db.exec("PRAGMA foreign_keys = OFF");
   try {
+    db.exec("BEGIN IMMEDIATE");
+    const version = assertWritableVersion(db);
+    const rebuild = db.prepare("PRAGMA table_info(messages)").all()
+      .some(col => col.name === "role_id" && col.notnull === 1);
+    if (version === 0 || rebuild || options.startLegacyMigration) {
+      backupBeforeMigration(db, options.metadata);
+    }
+    options.startLegacyMigration?.();
     if (tableExists(db, "model_api_calls")) {
       ensureColumn(db, "model_api_calls", "authorization_id", "TEXT");
     }
@@ -82,92 +106,55 @@ export function applySchema(db: DatabaseSync): void {
     ensureColumn(db, "tasks", "container_kind", "TEXT NOT NULL DEFAULT 'standard'");
     ensureColumn(db, "rounds", "origin", "TEXT NOT NULL DEFAULT 'user'");
     ensureColumn(db, "rounds", "container_kind", "TEXT NOT NULL DEFAULT 'standard'");
-    if (savepoint) {
-      db.exec(`RELEASE SAVEPOINT ${savepoint}`);
-    } else {
-      db.exec("COMMIT");
-    }
+    if (rebuild) migrateNullableMessageRoleId(db);
+    installTimelineSchema(db, schemaSql, version);
+    if (options.startLegacyMigration) db.exec("PRAGMA user_version = 2");
+    db.exec("COMMIT");
   } catch (error) {
-    try {
-      if (savepoint) {
-        db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-        db.exec(`RELEASE SAVEPOINT ${savepoint}`);
-      } else {
-        db.exec("ROLLBACK");
-      }
-    } catch {
-      /* already rolled back */
-    }
+    if (db.isTransaction) db.exec("ROLLBACK");
     throw error;
+  } finally {
+    if (foreignKeys) db.exec("PRAGMA foreign_keys = ON");
   }
-  if (!nested) {
-    migrateNullableMessageRoleId(db);
-  }
+  db.exec("PRAGMA journal_mode = WAL");
 }
 
-export function migrateNullableMessageRoleId(db: DatabaseSync): void {
-  if (!tableExists(db, "messages")) return;
-  const cols = db.prepare("PRAGMA table_info(messages)").all() as Array<{ name?: string; notnull?: number }>;
-  const roleCol = cols.find((item) => item.name === "role_id");
-  if (!roleCol || roleCol.notnull !== 1) return;
-
-  const fkRow = db.prepare("PRAGMA foreign_keys").get() as { foreign_keys?: number } | undefined;
-  const fkWasOn = Boolean(fkRow?.foreign_keys);
-  if (fkWasOn) {
-    db.exec("PRAGMA foreign_keys = OFF");
-  }
-  try {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const customIndexes = db
-        .prepare(
-          "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages' AND sql IS NOT NULL",
-        )
-        .all() as Array<{ sql?: string }>;
-      db.exec(`
-        CREATE TABLE messages__nullable_role_mig (
-          id TEXT PRIMARY KEY,
-          role_id TEXT REFERENCES roles(id),
-          conversation_id TEXT,
-          author TEXT NOT NULL,
-          body TEXT NOT NULL,
-          audience TEXT NOT NULL DEFAULT '',
-          mentions TEXT NOT NULL DEFAULT '[]',
-          request_id TEXT UNIQUE,
-          agent_session_id TEXT,
-          agent_turn_id TEXT,
-          agent_item_id TEXT,
-          agent_attempt INTEGER,
-          created_at TEXT NOT NULL
-        );
-        INSERT INTO messages__nullable_role_mig (
-          id, role_id, conversation_id, author, body, audience, mentions, request_id,
-          agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at
-        )
-        SELECT
-          id, role_id, conversation_id, author, body, audience, mentions, request_id,
-          agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at
-        FROM messages;
-        DROP TABLE messages;
-        ALTER TABLE messages__nullable_role_mig RENAME TO messages;
-      `);
-      for (const idx of customIndexes) {
-        if (typeof idx.sql === "string" && idx.sql.trim().length > 0) {
-          db.exec(idx.sql);
-        }
-      }
-      db.exec("COMMIT");
-    } catch (error) {
-      try {
-        db.exec("ROLLBACK");
-      } catch {
-        /* already rolled back */
-      }
-      throw error;
-    }
-  } finally {
-    if (fkWasOn) {
-      db.exec("PRAGMA foreign_keys = ON");
+function migrateNullableMessageRoleId(db: DatabaseSync): void {
+  const customIndexes = db
+    .prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages' AND sql IS NOT NULL",
+    )
+    .all() as Array<{ sql?: string }>;
+  db.exec(`
+    CREATE TABLE messages__nullable_role_mig (
+      id TEXT PRIMARY KEY,
+      role_id TEXT REFERENCES roles(id),
+      conversation_id TEXT,
+      author TEXT NOT NULL,
+      body TEXT NOT NULL,
+      audience TEXT NOT NULL DEFAULT '',
+      mentions TEXT NOT NULL DEFAULT '[]',
+      request_id TEXT UNIQUE,
+      agent_session_id TEXT,
+      agent_turn_id TEXT,
+      agent_item_id TEXT,
+      agent_attempt INTEGER,
+      created_at TEXT NOT NULL
+    );
+    INSERT INTO messages__nullable_role_mig (
+      id, role_id, conversation_id, author, body, audience, mentions, request_id,
+      agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at
+    )
+    SELECT
+      id, role_id, conversation_id, author, body, audience, mentions, request_id,
+      agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at
+    FROM messages;
+    DROP TABLE messages;
+    ALTER TABLE messages__nullable_role_mig RENAME TO messages;
+  `);
+  for (const idx of customIndexes) {
+    if (typeof idx.sql === "string" && idx.sql.trim().length > 0) {
+      db.exec(idx.sql);
     }
   }
 }
