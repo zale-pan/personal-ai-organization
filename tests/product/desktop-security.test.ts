@@ -11,6 +11,7 @@ const {
   isAllowedNavigationUrl,
   validateIpcSender,
   validatePickDirectoryRequest,
+  resolveDroppedProject,
   validateDraftReadRequest,
   validateDraftWriteRequest,
   validateDraftScope,
@@ -33,6 +34,29 @@ test("navigation guard allows only exact loopback service origin and rejects rem
   assert.equal(isAllowedNavigationUrl("file:///C:/Windows/win.ini", origin), false);
   assert.equal(isAllowedNavigationUrl("javascript:alert(1)", origin), false);
 });
+
+test("desktop accepts a verified local project folder only while unbound and never initializes rejected paths",
+  { skip: process.platform !== "win32" }, async t => {
+    const base = createTempTestDir("desktop-project-drop-");
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const folder = path.join(base, "中文 项目");
+    const link = path.join(base, "junction");
+    const file = path.join(base, "readme.txt");
+    fs.mkdirSync(folder);
+    fs.writeFileSync(file, "sample");
+    fs.symlinkSync(folder, link, "junction");
+    const unbound = { queryWorkspaceBinding: async () => ({ ok: true, bound: false }) };
+    for (const input of [undefined, [folder], { path: folder }, "", "  ", ".", "file:///D:/projects",
+      "https://example.invalid", "\\\\example.invalid\\projects", "\\\\?\\C:\\folder", path.parse(folder).root,
+      folder + "\\..", file, link, path.join(base, "missing")]) {
+      assert.equal((await resolveDroppedProject(input, unbound)).ok, false);
+    }
+    const bound = { queryWorkspaceBinding: async () => ({ ok: true, bound: true }) };
+    assert.equal((await resolveDroppedProject(folder, bound)).ok, false);
+    assert.deepEqual(await resolveDroppedProject(folder, unbound), { ok: true, path: fs.realpathSync.native(folder) });
+    assert.deepEqual(fs.readdirSync(folder), []);
+    assert.equal(fs.existsSync(path.join(base, "missing")), false);
+  });
 
 test("desktop reload binds encrypted key to the saved endpoint, never falls back on address change or clear", async t => {
   const root = createTempTestDir("desktop-paired-key-");

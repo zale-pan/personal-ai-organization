@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -70,10 +70,11 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
     }),
   });
 
-  async function launch(run: (app: ElectronApplication, page: Page) => Promise<void>, explicitQuit = false) {
+  async function launch(run: (app: ElectronApplication, page: Page) => Promise<void>, explicitQuit = false, dataRoot = profile) {
     const app = await _electron.launch({
       executablePath: packaged || resolve("node_modules/electron/dist/electron.exe"),
-      args: packaged ? [] : [resolve(".")], cwd: packaged ? dirname(packaged) : process.cwd(), env,
+      args: packaged ? [] : [resolve(".")], cwd: packaged ? dirname(packaged) : process.cwd(),
+      env: { ...env, PA_DESKTOP_DATA_ROOT: dataRoot },
     });
     const child = app.process();
     try {
@@ -82,7 +83,7 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
         dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
         return { profile: app.getPath("userData"), packaged: app.isPackaged };
       }, project);
-      assert.deepEqual(actual, { profile, packaged: !!packaged });
+      assert.deepEqual(actual, { profile: dataRoot, packaged: !!packaged });
       const page = await app.firstWindow();
       await run(app, page);
       // Install both listeners before asking the real native window to close.
@@ -119,6 +120,19 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
     await launch(async (_, page) => {
       await expect(open(page)).toBeVisible({ timeout: 12_000 });
       await expect(page.getByTestId("message-body")).toHaveCount(0);
+      const center = await page.locator(".workspace-welcome").evaluate(root => {
+        const bounds = root.getBoundingClientRect();
+        return [".unbound-brand", ".welcome-actions", ".welcome-note"].map(selector => {
+          const rect = root.querySelector(selector)!.getBoundingClientRect();
+          return Math.abs(rect.x + rect.width / 2 - bounds.x - bounds.width / 2);
+        });
+      });
+      assert(Math.max(...center) <= 1, "welcome content should share the page center");
+      await page.getByRole("button", { name: "找助手", exact: true }).click();
+      const assistant = page.getByRole("dialog", { name: "助手", exact: true });
+      await expect(assistant.getByLabel("告诉助手")).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(assistant).not.toBeVisible();
     });
     await launch(async (app, page) => {
       await open(page).click();
@@ -256,6 +270,45 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
       assert.match(afterQuit.summary, /重新打开项目后可继续/);
       assert.equal(mockCalls, 1, "minimizing, pausing and resuming an idle watch must not trigger another model request");
     });
+    await launch(async (_, page) => {
+      await expect(open(page)).toBeVisible({ timeout: 12_000 });
+      const url = page.url();
+      const projectA = join(tmp, "拖入项目 A");
+      const projectB = join(tmp, "拖入项目 B");
+      const file = join(tmp, "drop-note.txt");
+      mkdirSync(projectA);
+      mkdirSync(projectB);
+      writeFileSync(file, "test");
+      const session = await page.context().newCDPSession(page);
+      const drop = async (files: string[], target = ".workspace-welcome", urlOnly = false) => {
+        const rect = await page.locator(target).boundingBox();
+        assert(rect);
+        const data = { files, dragOperationsMask: 1,
+          items: urlOnly ? [{ mimeType: "text/uri-list", data: "https://example.invalid" }] : [] };
+        for (const type of ["dragEnter", "dragOver", "drop"] as const) {
+          await session.send("Input.dispatchDragEvent", { type, data, x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
+        }
+      };
+      let opens = 0;
+      page.on("request", req => { if (req.method() === "POST" && req.url().endsWith("/api/workspace")) opens++; });
+      await drop([], ".workspace-welcome", true);
+      await drop([projectA, projectB]);
+      await expect(page.locator(".welcome-note")).toContainText("请只拖入");
+      await drop([file]);
+      await expect(page.locator(".welcome-note")).toContainText("请拖入一个本地");
+      assert.equal(page.url(), url);
+      assert.equal(opens, 0);
+      assert.deepEqual(readdirSync(projectA), []);
+      assert.deepEqual(readdirSync(projectB), []);
+      await drop([projectA]);
+      await expect(page.getByTestId("message-body")).toBeEnabled({ timeout: 12_000 });
+      assert.equal(existsSync(join(projectA, ".personal-agent")), true);
+      await drop([file], ".composer-editor");
+      await expect(page.getByRole("button", { name: "移除附件 drop-note.txt" })).toBeVisible();
+      await page.getByRole("button", { name: "移除附件 drop-note.txt" }).click();
+      assert.equal(opens, 1);
+      await session.detach();
+    }, false, join(tmp, "drop-profile"));
   } finally {
     model.closeAllConnections();
     model.close();

@@ -9,7 +9,8 @@ import "./features/workbench/workbench.css";
 import { taskProgressGraph } from "./components/TaskFlow.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, messageRequest, type ComposerMessage } from "./components/ChatComposer.tsx";
-import { AtelierLogo, FolderIcon, MenuIcon, SearchIcon, MoonIcon, PanelRightIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
+import { AtelierLogo, MenuIcon, SearchIcon, MoonIcon, PanelRightIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
+import { WorkspaceWelcome } from "./components/WorkspaceWelcome.tsx";
 import { InspectorDrawer, StudioInspector } from "./components/StudioInspector.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
@@ -3101,79 +3102,31 @@ export function App() {
         )}
 
         {!isBound ? (
-          <div className={`messages stream-scroll ${hasBanner ? "has-banner" : ""}`} aria-label="messages">
-            <div className="stream-inner">
-              <div className="empty center-blank unbound-canvas">
-                <div className="unbound-head">
-                  <div className="unbound-brand">
-                    <AtelierLogo size={32} />
-                    <h2 className="unbound-title">Atelier</h2>
-                  </div>
-                  <p className="unbound-tagline">打开本地项目继续工作，或在左上角告诉助手要做什么。</p>
-                </div>
-                {desktopMode && <button
-                  type="button"
-                  className="btn btn-primary unbound-open-pill"
-                  disabled={bindingBusy}
-                  onClick={handleOpenProjectFolder}
-                >
-                  <FolderIcon size={15} />
-                  <span>{bindingBusy ? "正在打开…" : "打开项目目录"}</span>
-                </button>}
-                {validRecentProjects.length > 0 && (
-                  <div className="unbound-recent" aria-label="最近项目">
-                    <span className="unbound-recent-label">最近打开</span>
-                    <div className="unbound-recent-grid">
-                      {validRecentProjects.slice(0, 4).map((item) => {
-                        const displayName =
-                          item.name?.trim() ||
-                          item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ||
-                          item.path;
-                        return (
-                          <button
-                            key={item.path}
-                            type="button"
-                            className="unbound-recent-card"
-                            disabled={bindingBusy}
-                            title={item.path}
-                            onClick={() => void bind(item.path, item.name).catch(() => undefined)}
-                          >
-                            <FolderIcon size={15} className="unbound-recent-icon" />
-                            <span className="unbound-recent-text">
-                              <span className="unbound-recent-name">{displayName}</span>
-                              <span className="unbound-recent-path mono">{item.path}</span>
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-                {!desktopMode && (
-                  <form className="unbound-browser-bar" onSubmit={event=>{ event.preventDefault();void bind().catch(()=>undefined); }}>
-                    <input
-                      ref={projectPathInputRef}
-                      className="ctrl"
-                      aria-label="project-path"
-                      value={projectPath}
-                      onChange={(event) => setProjectPath(event.target.value)}
-                      required placeholder="项目目录绝对路径"
-                    />
-                    <input
-                      className="ctrl"
-                      aria-label="workspace-name"
-                      value={projectName}
-                      onChange={(event) => setProjectName(event.target.value)}
-                      placeholder="工作区名称（可选）"
-                    />
-                    <button type="submit" className="btn btn-primary" disabled={bindingBusy || !projectPath.trim()}>
-                      {bindingBusy ? "正在打开…" : "初始化或打开工作区"}
-                    </button>
-                  </form>
-                )}
-              </div>
-            </div>
-          </div>
+          <WorkspaceWelcome desktop={desktopMode} busy={bindingBusy} overlayOpen={!!assistant || settings || shortcutHelpOpen}
+            recent={validRecentProjects} onChoose={handleOpenProjectFolder} onBind={bind} onAssistant={() => setAssistant({})}>
+            {!desktopMode && (
+              <form className="unbound-browser-bar" onSubmit={event=>{ event.preventDefault();void bind().catch(()=>undefined); }}>
+                <input
+                  ref={projectPathInputRef}
+                  className="ctrl"
+                  aria-label="project-path"
+                  value={projectPath}
+                  onChange={(event) => setProjectPath(event.target.value)}
+                  required placeholder="项目目录绝对路径"
+                />
+                <input
+                  className="ctrl"
+                  aria-label="workspace-name"
+                  value={projectName}
+                  onChange={(event) => setProjectName(event.target.value)}
+                  placeholder="工作区名称（可选）"
+                />
+                <button type="submit" className="btn btn-primary" disabled={bindingBusy || !projectPath.trim()}>
+                  {bindingBusy ? "正在打开…" : "初始化或打开工作区"}
+                </button>
+              </form>
+            )}
+          </WorkspaceWelcome>
         ) : (
           <>
             {findOpen && !waitingForConversation && <ConversationSearch key={timeline.scope}

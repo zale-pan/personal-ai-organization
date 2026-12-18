@@ -119,6 +119,7 @@ export interface DesktopCredentialsStatusResult {
 }
 
 export interface DesktopBridge {
+  onProjectDrop?: (listener: (event: DirectoryPickResult | { checking: true }) => void) => () => void;
   saveAppearance?: (appearance: DesktopAppearance) => Promise<{ ok: boolean; code?: string; message?: string }>;
   bootstrap: () => Promise<DesktopBootstrapInfo | { ok: false; code?: string; message?: string }>;
   pickDirectory: (purpose: "project" | "backup" | "restore") => Promise<DirectoryPickResult>;

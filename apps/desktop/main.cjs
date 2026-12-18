@@ -2,6 +2,7 @@
 
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const { execFile } = require("node:child_process");
 const path = require("node:path");
 const { DesktopServiceHost } = require("./service-host.cjs");
 const { DesktopStateStore, canonicalizePath, isValidExpectedRevision } = require("./state-store.cjs");
@@ -47,6 +48,45 @@ function validatePickDirectoryRequest(payload) {
     return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid directory purpose" };
   }
   return { ok: true, purpose: payload.purpose };
+}
+
+// A mapped network drive has a normal drive letter. Check it before even
+// probing the path. Only a validated drive root reaches the fixed command.
+function localDrive(root) {
+  const windows = process.env.SystemRoot;
+  if (process.platform !== "win32" || !/^[a-z]:\\$/i.test(root) || !windows) return false;
+  const program = path.join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return new Promise(resolve => {
+    execFile(program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+      "[System.IO.DriveInfo]::new($env:PA_DROP_DRIVE).DriveType.ToString()"], {
+      shell: false, windowsHide: true, timeout: 1800, maxBuffer: 4096,
+      env: { SystemRoot: windows, WINDIR: windows, PA_DROP_DRIVE: root },
+    }, (error, output) => resolve(!error && ["Fixed", "Removable"].includes(output.trim())));
+  });
+}
+
+async function resolveDroppedProject(raw, serviceHost) {
+  const invalid = { ok: false, message: "请拖入一个本地项目文件夹，或点击“打开项目目录”选择。" };
+  if (typeof raw !== "string" || !/^[a-z]:\\[^\\]/i.test(raw) || raw.length > 32767) return invalid;
+  const drive = raw.slice(0, 3);
+  const parts = raw.slice(3).split("\\");
+  if (parts.some(p => !p || p !== p.trim() || /[\x00-\x1f<>:"/|?*]|\.$/.test(p))) return invalid;
+  try {
+    if (!await localDrive(drive)) return invalid;
+    const binding = await serviceHost.queryWorkspaceBinding();
+    if (!binding.ok || binding.bound !== false) return invalid;
+    // Refuse junctions and symlinks, including those above the dropped folder.
+    let current = drive;
+    for (const part of parts) {
+      current = path.join(current, part);
+      const stat = fs.lstatSync(current);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) return invalid;
+    }
+    const actual = fs.realpathSync.native(current);
+    if (actual.toLowerCase() !== raw.toLowerCase()) return invalid;
+    fs.opendirSync(actual).closeSync();
+    return { ok: true, path: actual };
+  } catch { return invalid; }
 }
 
 function validateDraftReadRequest(payload) {
@@ -493,6 +533,7 @@ function startDesktopApp() {
       }
       return { ok: true, cancelled: false, path: path.resolve(result.filePaths[0]) };
     });
+    handleGuarded("desktop:project:drop", raw => resolveDroppedProject(raw, serviceHost));
 
     handleGuarded("desktop:draft:read", async (payload) => {
       const binding = await serviceHost.queryWorkspaceBinding();
@@ -712,6 +753,7 @@ module.exports = {
   isAllowedNavigationUrl,
   validateIpcSender,
   validatePickDirectoryRequest,
+  resolveDroppedProject,
   validateDraftReadRequest,
   validateDraftWriteRequest,
   validateDraftScope,

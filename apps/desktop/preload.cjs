@@ -1,11 +1,45 @@
 "use strict";
 
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 const ALLOWED_PURPOSES = new Set(["project", "backup", "restore"]);
 
+// The renderer subscribes while the welcome surface is mounted. It cannot
+// supply a path, a File, or a synthetic event to the native resolver.
+function onProjectDrop(listener) {
+  if (typeof listener !== "function") return;
+  let alive = true;
+  let checking = false;
+  const drop = async event => {
+    if (!event.isTrusted || !event.target?.closest?.("[data-project-drop]")) return;
+    event.preventDefault();
+    if (checking) return;
+    const data = event.dataTransfer;
+    const invalid = { ok: false, message: "请只拖入一个本地项目文件夹。" };
+    if (!data || data.files.length !== 1 || data.items.length !== 1 || data.items[0]?.kind !== "file" ||
+        data.types.some(type => type !== "Files")) {
+      listener(invalid);
+      return;
+    }
+    checking = true;
+    listener({ checking: true });
+    try {
+      const path = webUtils.getPathForFile(data.files[0]);
+      const result = path ? await ipcRenderer.invoke("desktop:project:drop", path) : invalid;
+      if (alive) listener(result);
+    } catch { if (alive) listener(invalid); }
+    finally { checking = false; }
+  };
+  window.addEventListener("drop", drop, true);
+  return () => {
+    alive = false;
+    window.removeEventListener("drop", drop, true);
+  };
+}
+
 const desktopAPI = Object.freeze({
   bootstrap: () => ipcRenderer.invoke("desktop:bootstrap"),
+  ...(process.platform === "win32" && typeof webUtils?.getPathForFile === "function" ? { onProjectDrop } : {}),
   saveAppearance: (appearance) => ipcRenderer.invoke("desktop:appearance:save", appearance),
 
   pickDirectory: (purpose) => {
