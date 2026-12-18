@@ -68,7 +68,7 @@ export interface BackendCapabilityItem {
   entryVersion: string | null;
   credentialConfigured?: boolean;
   reason?: string;
-  statusKind?: "ready" | "auth_required" | "not_installed" | "unconfigured" | "error";
+  statusKind?: "unchecked" | "ready" | "auth_required" | "not_installed" | "unconfigured" | "error";
   detectedPath?: string | null;
   actionHint?: string | null;
   providers: Array<{
@@ -537,6 +537,8 @@ interface State {
   queue?: QueueJob[];
   queueAcknowledgedIds?: string[];
   graph?: TaskFlowGraph;
+  conversations?: {id: string; title: string}[];
+  activeConversationId?: string | null;
   spaceOperations?: PersistedSpaceOperation[];
   developmentRounds?: DevelopmentRoundSummary[];
   collaboration?: {
@@ -589,6 +591,8 @@ export function GroupSettings({
   onCancelRun,
   onSelectRun,
   onClose,
+  currentTaskIds,
+  onJumpConversation,
   selectedTaskId,
   selectedRoundId,
   onSelectTask,
@@ -710,6 +714,8 @@ export function GroupSettings({
   ) => Promise<void>;
   onCreateTask: (title: string, dependsOnTaskIds?: string[]) => Promise<void>;
   onCreateRound: (taskId: string, title: string) => Promise<void>;
+  currentTaskIds: string[];
+  onJumpConversation: (id: string) => void;
   selectedTaskId: string;
   selectedRoundId: string;
   onSelectTask: (taskId: string) => void;
@@ -828,6 +834,12 @@ export function GroupSettings({
   const [cfgImplRole, setCfgImplRole] = useState(state.collaboration?.config.implementationRoleId ?? "");
   const [cfgReviewRole, setCfgReviewRole] = useState(state.collaboration?.config.reviewRoleId ?? "");
   const [cfgDiscRole, setCfgDiscRole] = useState(state.collaboration?.config.discussionRoleId ?? "");
+  const savedPair = state.collaboration?.config;
+  useEffect(() => {
+    setCfgImplRole(savedPair?.implementationRoleId ?? "");
+    setCfgReviewRole(savedPair?.reviewRoleId ?? "");
+    setCfgDiscRole(savedPair?.discussionRoleId ?? "");
+  }, [savedPair?.implementationRoleId, savedPair?.reviewRoleId, savedPair?.discussionRoleId, state.workspaceBinding?.root]);
   const [discTask, setDiscTask] = useState("");
   const [discRound, setDiscRound] = useState("");
   const [discCandidate, setDiscCandidate] = useState("");
@@ -881,13 +893,14 @@ export function GroupSettings({
           },
           {
             id: "deepseek-harness",
-            label: "DeepSeek Harness (Restricted)",
-            available: true,
+            label: "DeepSeek Harness（副本写入）",
+            available: false,
+            statusKind: "unchecked",
             entryVersion: null,
             providers: [
               {
                 id: "deepseek-official",
-                models: [{ id: "deepseek-v4-flash", efforts: ["low", "high"], defaultEffort: "low", verified: true }],
+                models: [],
               },
             ],
           },
@@ -923,8 +936,6 @@ export function GroupSettings({
   const tasks = state.tasks ?? [];
   const rounds = state.graph?.nodes.filter((node) => node.kind === "round") ?? [];
   const candidates = (state.candidates ?? []).filter((candidate) => !candidate.materialsCleaned);
-  const totalRuns = state.runs?.length ?? 0;
-  const succeeded = state.runs?.filter((run) => run.state === "succeeded").length ?? 0;
 
   useEffect(() => {
     closeBtnRef.current?.focus();
@@ -1459,7 +1470,7 @@ export function GroupSettings({
                           >
                             {addOpts.models.map((m) => (
                               <option key={m.id} value={m.id}>
-                                {m.id === "deepseek-v4-flash" ? `${m.id}（已验证默认）` : m.id}
+                                {m.id}
                               </option>
                             ))}
                           </select>
@@ -1513,9 +1524,10 @@ export function GroupSettings({
                 )}
               </section>
 
-              {devMode && (
+              {isBound && viewer === "owner" && (
                 <section className="soft-card" aria-label="collaboration-settings">
-                  <h3>协作角色组合</h3>
+                  <h3>双代理协作</h3>
+                  <p className="meta">你批准范围后，实施人修改副本，审核人独立验收。最后由你决定是否采纳。</p>
                   <div className="meta">
                     实施：{resolveRoleName(state.roles, state.collaboration?.config.implementationRoleId)} · 审核：
                     {resolveRoleName(state.roles, state.collaboration?.config.reviewRoleId)} · 讨论：
@@ -1535,13 +1547,13 @@ export function GroupSettings({
                   {collabStatusMessage && <div className="status-box" role="status">{collabStatusMessage}</div>}
                   <div className="field-grid">
                     <select className="ctrl" aria-label="collab-impl-role" disabled={isRestoredReadOnly || collabBusy} value={cfgImplRole} onChange={(e) => setCfgImplRole(e.target.value)}>
-                      <option value="">选择实施角色</option>
+                      <option value="">选择实施人</option>
                       {(state.roles ?? []).filter((r) => r.kind === "implementation").map((r) => (
                         <option key={r.id} value={r.id}>{r.name}</option>
                       ))}
                     </select>
                     <select className="ctrl" aria-label="collab-review-role" disabled={isRestoredReadOnly || collabBusy} value={cfgReviewRole} onChange={(e) => setCfgReviewRole(e.target.value)}>
-                      <option value="">选择审核角色</option>
+                      <option value="">选择独立审核人</option>
                       {(state.roles ?? []).filter((r) => r.kind === "review").map((r) => (
                         <option key={r.id} value={r.id}>{r.name}</option>
                       ))}
@@ -1564,11 +1576,11 @@ export function GroupSettings({
                         discussionRoleId: cfgDiscRole || null,
                       })}
                     >
-                      保存协作角色组合
+                      保存并准备成员
                     </button>
-                    <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || codexBusy} onClick={() => void onCheckCodex()}>
+                    {devMode && <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || codexBusy} onClick={() => void onCheckCodex()}>
                       检查 Codex 连接
-                    </button>
+                    </button>}
                   </div>
                 </section>
               )}
@@ -1641,18 +1653,12 @@ export function GroupSettings({
 
           {isBound && activeTab === "tasks" && (
             <>
-              <section className="soft-card">
-                <h3>项目进展</h3>
-                <div className="btn-row">
-                  <span className="tag muted">任务 {tasks.length}</span>
-                  <span className="tag muted">轮次 {rounds.length}</span>
-                  <span className="tag muted">运行 {totalRuns}</span>
-                  <span className="tag ok">运行成功 {succeeded}</span>
-                </div>
-
-              </section>
-
               <TaskFlow
+                key={state.activeConversationId}
+                conversations={state.conversations}
+                conversationId={state.activeConversationId}
+                currentTaskIds={currentTaskIds}
+                onJumpConversation={onJumpConversation}
                 projectId={state.workspace?.projectId ?? ""}
                 viewer={viewer}
                 graph={state.graph}

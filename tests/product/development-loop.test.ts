@@ -331,6 +331,34 @@ outRl.on("line", (line) => {
   };
 }
 
+test("owner stops queued implementation without changing project files or retaining write permission", async (t) => {
+  const h = await createDevHarness();
+  try {
+    const { plan } = await h.createApprovedPlan();
+    const { workspaceBinding } = h;
+    const frozen = (await h.api("POST", "/api/development/rounds", {
+      workspaceBinding, requestId: "stop-freeze", planId: plan.planId, version: plan.version,
+      fingerprint: plan.fingerprint, commands: h.defaultCommands,
+    })).json;
+    // Hold the worker before execution so the cancellation race is deterministic.
+    t.mock.method(h.host.queue!, "startNext", async () => undefined);
+    const dispatch = h.api("POST", `/api/development/rounds/${frozen.id}/dispatch`, {
+      workspaceBinding, requestId: "stop-dispatch", expectedRevision: frozen.revision, manifestHash: frozen.manifestHash,
+    });
+    const current = () => h.host.developmentLoop!.getRound(frozen.id as string);
+    for (let i = 0; i < 100 && !current().jobId; i++) await new Promise(r => setTimeout(r, 30));
+    assert.ok(current().jobId);
+    const stopped = await h.api("POST", `/api/queue/${current().jobId}/cancel`, { workspaceBinding });
+    assert.equal(stopped.json.state, "cancelled", JSON.stringify(stopped.json));
+    assert.equal((await dispatch).status, 200);
+    assert.equal(current().state, "failed");
+    assert.equal(current().writePermission, false);
+    assert.equal(readFileSync(join(h.root, "input.txt"), "utf8"), "alpha\n");
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test("D01-D05 & D07: freeze, concurrent dispatch, bad submission guards, failed check -> explicit retry -> verify -> apply & lifecycle", async () => {
   const h = await createDevHarness();
   try {
@@ -562,6 +590,13 @@ test("D01-D05 & D07: freeze, concurrent dispatch, bad submission guards, failed 
     assert.equal(apply2.status, 200);
     assert.equal(apply2.json.state, "applied");
     assert.equal(readFileSync(join(h.root, "input.txt"), "utf8"), "alpha-verified\n");
+
+    const closedRetry = await h.api("POST", `/api/development/rounds/${devRound2.id}/close`, {
+      workspaceBinding: h.workspaceBinding, requestId: "close-applied-retry",
+      expectedRevision: apply2.json.revision, manifestHash: apply2.json.manifestHash, confirmed: true,
+    });
+    assert.equal(closedRetry.status, 200);
+    assert.equal((closedRetry.json.closure as {status: string}).status, "complete", JSON.stringify(closedRetry.json.closure));
 
     // Previous failed round and summary remain intact
     const oldRound = (await h.api("GET", `/api/development/rounds/${devRound1.id}`)).json;
@@ -1241,7 +1276,7 @@ test("T02-NATIVE-REVIEW: buildIndependentReviewPrompt verifies read bytes agains
   const testRoot = resolveTestRoot();
   const candDir = mkdtempSync(join(testRoot, "pa-review-prompt-"));
   try {
-    const matchedText = "hello-digest-match\n";
+    const matchedText = "完整内容".repeat(960) + "hello-digest-match\n";
     const matchedDigest = sha256Text(matchedText);
     writeFileSync(join(candDir, "input.txt"), matchedText, "utf8");
     const scannedFiles = new Map<string, { sha256: string; bytes: number }>([
@@ -2976,5 +3011,139 @@ test("POST /api/development/rounds/:id/submit auto-synthesizes report from succe
     assert.equal(verRes.json.state, "verified", JSON.stringify(verRes.json));
   } finally {
     await h.cleanup();
+  }
+});
+
+test("Atelier review-only approval needs an explicit mode, complete evidence and an independent verdict", async () => {
+  for (const verdict of ["REVIEW APPROVED", "REVIEW REJECTED: mismatch"]) {
+    const h = await createDevHarness({ customReviewReply: verdict });
+    try {
+      const { workspaceBinding } = h;
+      const freeze = async (assertion: string, requestId: string) => {
+        const ctx = await h.createApprovedPlan(undefined, [{ id: "A1", assertion }]);
+        const frozen = await h.api("POST", "/api/development/rounds", {
+          workspaceBinding, requestId, planId: ctx.plan.planId, version: ctx.plan.version,
+          fingerprint: ctx.plan.fingerprint,
+        });
+        return { frozen, candidate: ctx.candidate };
+      };
+      if (verdict === "REVIEW APPROVED") {
+        const legacy = await freeze("原始自然语言，尚未指定验收方式", "freeze-legacy");
+        assert.equal(legacy.frozen.status, 409);
+      }
+      const { frozen, candidate } = await freeze("[独立审查] input.txt contains alpha-verified", "freeze-review-only");
+      assert.equal(frozen.status, 201, JSON.stringify(frozen.json));
+      const url = `/api/development/rounds/${frozen.json.id}`;
+      const action = (name: string, previous: typeof frozen, extra: Record<string, unknown> = {}) =>
+        h.api("POST", url + "/" + name, {
+          workspaceBinding, requestId: "review-only-" + name, expectedRevision: previous.json.revision,
+          manifestHash: previous.json.manifestHash, ...extra,
+        });
+      const disp = await action("dispatch", frozen);
+      const job = await h.waitQueueJob(disp.json.jobId as string);
+      writeFileSync(join(candidate.sourcePath, "input.txt"), "alpha-verified\n");
+      const sub = await action("submit", disp, { report: {
+        runId: job.runId, manifestHash: disp.json.manifestHash, success: true,
+        files: [{ path: "input.txt", operation: "modify", sha256: sha256Text("alpha-verified\n") }],
+      } });
+      assert.equal(sub.status, 200, JSON.stringify(sub.json));
+      const verified = await action("verify", sub);
+      const approved = verdict === "REVIEW APPROVED";
+      assert.equal(verified.json.state, approved ? "verified" : "failed", JSON.stringify(verified.json));
+      assert.deepEqual(verified.json.checks, []);
+      const prompt = readReviewPromptsFromTrace(h.tracePath).at(-1) ?? "";
+      assert.match(prompt, /No automated tests ran/);
+      assert.match(prompt, /BEGIN CANDIDATE DATA/);
+      assert.match(prompt, /alpha-verified/);
+      assert.equal(readFileSync(join(h.root, "input.txt"), "utf8"), "alpha\n");
+      const applied = await action("apply", verified, { confirmed: true });
+      assert.equal(applied.status, approved ? 200 : 409, JSON.stringify(applied.json));
+      assert.equal(readFileSync(join(h.root, "input.txt"), "utf8"), approved ? "alpha-verified\n" : "alpha\n");
+    } finally {
+      await h.cleanup();
+    }
+  }
+});
+
+test("Atelier review-only rejects partial, binary or missing source evidence", () => {
+  const base = mkdtempSync(join(resolveTestRoot(), "pa-review-evidence-"));
+  try {
+    for (const content of ["x".repeat(25_000), "binary\0file", "no files"]) {
+      writeFileSync(join(base, "text.txt"), content);
+      const sha256 = sha256Text(content);
+      const result = buildIndependentReviewPrompt({
+        roundId: "r", manifestHash: "m", candidateRoot: base, checks: [],
+        acceptance: [{ id: "A1", assertion: "[独立审查] verify the text" }],
+        submissionFiles: content === "no files" ? [] : [{ path: "text.txt", operation: "modify", sha256 }],
+        scannedFiles: new Map([["text.txt", { sha256, bytes: content.length }]]),
+      });
+      assert.equal(result.ok, false);
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("Atelier owner execution stops at verified or failed; replay does not run agents twice", async () => {
+  for (const scenario of ["ready", "review-rejected"]) {
+    const h = await createDevHarness({ implBackend: "deepseek-harness", codexScenario: scenario });
+    try {
+      const { workspaceBinding } = h;
+      const { plan } = await h.createApprovedPlan();
+      const frozen = (await h.api("POST", "/api/development/rounds", {
+        workspaceBinding, requestId: "auto-freeze", planId: plan.planId,
+        version: plan.version, fingerprint: plan.fingerprint,
+      })).json;
+      const url = `/api/development/rounds/${frozen.id}`;
+      const input = {
+        workspaceBinding, viewerRoleId: "owner", confirmed: true, expectedRevision: frozen.revision,
+        manifestHash: frozen.manifestHash,
+      };
+      for (const [override, code] of [[{ confirmed: false }, 400], [{ viewerRoleId: "review" }, 403],
+        [{ manifestHash: "wrong" }, 409], [{ expectedRevision: 55 }, 409]] as const) {
+        assert.equal((await h.api("POST", url + "/execute", { ...input, ...override })).status, code);
+      }
+      const result = await h.api("POST", url + "/execute", input);
+      assert.equal(result.status, 200, JSON.stringify(result.json));
+      assert.equal(result.json.state, scenario === "ready" ? "verified" : "failed", String(result.json.failureReason));
+      assert.equal(result.json.writePermission, false);
+      assert.ok(result.json.reviewJobId);
+      assert.notEqual(result.json.reviewJobId, result.json.jobId);
+      const replay = await h.api("POST", url + "/execute", input);
+      assert.equal(replay.json.jobId, result.json.jobId);
+      assert.equal(replay.json.reviewJobId, result.json.reviewJobId);
+      assert.equal(h.host.developmentLoop!.listRounds().length, 1);
+      const file = join(h.root, "input.txt");
+      assert.equal(readFileSync(file, "utf8"), "alpha\n");
+      const apply = await h.api("POST", url + "/apply", {
+        ...input, requestId: "auto-adopt", expectedRevision: result.json.revision, closeAfterApply: true,
+      });
+      if (scenario !== "ready") {
+        assert.equal(apply.status, 409);
+        assert.equal(readFileSync(file, "utf8"), "alpha\n");
+        continue;
+      }
+      assert.equal(apply.json.state, "applied", JSON.stringify(apply.json));
+      assert.equal((apply.json.closure as { status: string }).status, "complete");
+      assert.equal(readFileSync(file, "utf8"), "alpha-verified\n");
+      const state = (await h.api("GET", "/api/state")).json;
+      const displayed = (state.developmentRounds as Array<{id:string;applyHistory?: {status:string; paths:string[]}}>)
+        .find(row => row.id === frozen.id);
+      assert.equal(displayed?.applyHistory?.status, "available");
+      const rollback = { workspaceBinding, viewerRoleId: "owner", confirmed: true, paths: ["input.txt"] };
+      for (const [override, code] of [[{ viewerRoleId: "review" }, 403], [{ confirmed: false }, 400],
+          [{ workspaceBinding: {} }, 409], [{ paths: ["wrong.txt"] }, 409]] as const) {
+        assert.equal((await h.api("POST", url + "/rollback", { ...rollback, ...override })).status, code);
+      }
+      writeFileSync(file, "owner edit");
+      assert.equal((await h.api("POST", url + "/rollback", rollback)).status, 409);
+      assert.equal(readFileSync(file, "utf8"), "owner edit");
+      writeFileSync(file, "alpha-verified\n");
+      assert.equal((await h.api("POST", url + "/rollback", rollback)).json.status, "reverted");
+      assert.equal(readFileSync(file, "utf8"), "alpha\n");
+      assert.equal((await h.api("POST", url + "/rollback", rollback)).json.status, "reverted");
+    } finally {
+      await h.cleanup();
+    }
   }
 });

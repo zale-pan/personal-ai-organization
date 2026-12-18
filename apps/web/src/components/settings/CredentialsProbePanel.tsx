@@ -7,7 +7,7 @@ import type {
 } from "../GroupSettings.tsx";
 import { CheckIcon, CopyIcon, RefreshIcon } from "../Icons.tsx";
 
-type ProviderStatusKind = "ready" | "auth_required" | "not_installed" | "unconfigured" | "invalid_key" | "error";
+type ProviderStatusKind = "unchecked" | "ready" | "auth_required" | "not_installed" | "unconfigured" | "invalid_key" | "error";
 
 interface ProviderSpec {
   id: "codex-app-server" | "agy" | "deepseek-harness" | "openai-api" | "deepseek-api";
@@ -36,6 +36,7 @@ const PROVIDER_SPECS: readonly ProviderSpec[] = [
 
 function statusPillLabel(kind: ProviderStatusKind): string {
   switch (kind) {
+    case "unchecked": return "待探测";
     case "ready":
       return "已就绪";
     case "auth_required":
@@ -58,6 +59,7 @@ function statusPillTone(kind: ProviderStatusKind): "ok" | "warn" | "muted" | "er
     case "auth_required":
     case "unconfigured":
       return "warn";
+    case "unchecked":
     case "not_installed":
       return "muted";
     case "invalid_key":
@@ -83,6 +85,9 @@ function resolveProviderStatus(
   cred: ModelApiCredentialView | undefined,
   probe: BackendProbeResultItem | undefined,
 ): ProviderStatusKind {
+  if (spec.id === "deepseek-harness" && cap?.statusKind) {
+    return cap.statusKind === "auth_required" ? "invalid_key" : cap.statusKind;
+  }
   if (probe) {
     if (probe.status === "ready") return "ready";
     if (probe.status === "unconfigured") return spec.kind === "cli" ? "not_installed" : "unconfigured";
@@ -247,7 +252,9 @@ export function CredentialsProbePanel({
 
           const actionHint = !isApi && statusKind !== "ready" ? cap?.actionHint?.trim() || null : null;
           const showActionHint = Boolean(actionHint && (devMode || expandedHintFor[spec.id]));
-          const errorLine = formatProbeErrorMessage(probe, statusKind, isApi, devMode);
+          const errorLine = spec.id === "deepseek-harness"
+            ? (statusKind === "ready" ? `${modelCount} 个模型 · 与 DeepSeek API 共用官方密钥` : cap?.reason)
+            : formatProbeErrorMessage(probe, statusKind, isApi, devMode);
 
           return (
             <div
@@ -270,7 +277,7 @@ export function CredentialsProbePanel({
 
                 {!isApi && (
                   <div className="provider-head-actions">
-                    {actionHint && !devMode && (
+                    {actionHint && spec.id !== "deepseek-harness" && !devMode && (
                       <button
                         type="button"
                         className="btn btn-ghost btn-xs"
@@ -444,7 +451,7 @@ export function CredentialsProbePanel({
               )}
 
               {errorLine && (
-                <div className="provider-error-line" role="status">
+                <div className={statusKind === "ready" ? "provider-hint" : "provider-error-line"} role="status">
                   {errorLine}
                 </div>
               )}

@@ -791,6 +791,7 @@ export class ProviderStore {
     memberConfigFingerprint?: string | null;
     visibility: string[];
     preferredSessionId?: string | null;
+    matchesScope?: (id: string, generation: number | null) => boolean;
   }): AgentSessionRecord | null {
     if (!this.hasProviderTables()) return null;
     const expectedPolicyKey = computePolicyKey(computeEffectivePolicy(input.roleKind, input.candidatePath, "planning"));
@@ -828,6 +829,8 @@ export class ProviderStore {
         (input.memberConfigFingerprint === undefined ||
           (session.memberConfigFingerprint ?? null) === (input.memberConfigFingerprint ?? null))
       ) {
+        if (input.matchesScope && !input.matchesScope(session.id,
+          row.binding_generation == null ? null : Number(row.binding_generation))) continue;
         return session;
       }
     }

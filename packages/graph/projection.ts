@@ -1,3 +1,4 @@
+import { conversationTaskLinks } from "./conversation-links.ts";
 import { createHash } from "node:crypto";
 import {
   inspectControlledPathSafety,
@@ -85,7 +86,7 @@ export interface RoundProjectionDetail {
 export interface MessageTaskBinding {
   taskId: string;
   roundId: string;
-  source: "development_round_review";
+  source: "development_round_review" | "plan" | "discussion" | "handoff" | "chat";
 }
 
 export interface Projection {
@@ -94,6 +95,7 @@ export interface Projection {
   revision: string;
   roundDetails: Record<string, RoundProjectionDetail>;
   messageBindings: Record<string, MessageTaskBinding>;
+  taskConversations: Record<string, string[]>;
 }
 
 export interface ObservedSummaryFailure {
@@ -315,7 +317,7 @@ export function buildProjection(store: WorkspaceStore, options?: BuildProjection
   }
 
   const devRoundsByRound = new Map<string, { id: string; state: string; hasReport: boolean; reviewMessageId: string | null }>();
-  const messageBindingCandidates = new Map<string, Array<{ taskId: string; roundId: string }>>();
+  const messageBindingCandidates = new Map<string, MessageTaskBinding[]>();
   if (hasTable(store, "development_rounds") && hasTable(store, "collaboration_plans")) {
     const devRows = store.db.prepare(
       "SELECT dr.id, dr.task_id, dr.round_id, dr.state, dr.submission_json, dr.manifest_json, dr.review_job_id, p.visibility_json " +
@@ -357,20 +359,28 @@ export function buildProjection(store: WorkspaceStore, options?: BuildProjection
       for (const reviewMsgId of new Set(boundMsgIds)) {
         if (store.isMessageVisible(reviewMsgId, viewerRoleId)) {
           const arr = messageBindingCandidates.get(reviewMsgId) ?? [];
-          arr.push({ taskId, roundId });
+          arr.push({ taskId, roundId, source: "development_round_review" });
           messageBindingCandidates.set(reviewMsgId, arr);
         }
       }
     }
   }
 
+  const taskConversations: Record<string, string[]> = Object.create(null);
+  for (const link of conversationTaskLinks(store, viewerRoleId)) {
+    if (!taskIds.has(link.taskId)) continue;
+    const ids = taskConversations[link.taskId] ??= [];
+    if (!ids.includes(link.conversationId)) ids.push(link.conversationId);
+    const entries = messageBindingCandidates.get(link.messageId) ?? [];
+    entries.push({ taskId: link.taskId, roundId: link.roundId, source: link.source });
+    messageBindingCandidates.set(link.messageId, entries);
+  }
   const messageBindings: Record<string, MessageTaskBinding> = {};
-  for (const [msgId, bindings] of messageBindingCandidates.entries()) {
-    const uniquePairs = new Map(bindings.map((b) => [`${b.taskId}:${b.roundId}`, b]));
-    if (uniquePairs.size === 1) {
-      const only = Array.from(uniquePairs.values())[0]!;
-      messageBindings[msgId] = { taskId: only.taskId, roundId: only.roundId, source: "development_round_review" };
-    }
+  for (const [msgId, bindings] of messageBindingCandidates) {
+    // A shared source may lead to several tasks. Do not silently pick a winner.
+    if (new Set(bindings.map(b => b.taskId)).size !== 1) continue;
+    const roundIds = new Set(bindings.map(b => b.roundId).filter(Boolean));
+    messageBindings[msgId] = { ...bindings[0]!, roundId: roundIds.size === 1 ? [...roundIds][0]! : "" };
   }
 
   const apiUsageByRound = new Map<string, RoundModelApiUsage>();
@@ -688,8 +698,8 @@ export function buildProjection(store: WorkspaceStore, options?: BuildProjection
   }
 
   const revision = createHash("sha256")
-    .update(JSON.stringify({ nodes, edges, roundDetails, messageBindings }))
+    .update(JSON.stringify({ nodes, edges, roundDetails, messageBindings, taskConversations }))
     .digest("hex");
 
-  return { nodes, edges, revision, roundDetails, messageBindings };
+  return { nodes, edges, revision, roundDetails, messageBindings, taskConversations };
 }

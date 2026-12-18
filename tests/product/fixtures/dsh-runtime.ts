@@ -168,6 +168,12 @@ rl.on("line", (line) => {
     }
 
     let replyText = `DSH fixture reply (${scenario})`;
+    if (scenario === "direct-files") {
+      const path = promptText.includes("outside-probe") ? "../outside.txt" : "new.txt";
+      replyText = JSON.stringify({ files: [
+        { path: "input.txt", content: "changed" }, { path, content: "added" },
+      ] });
+    }
     if (scenario === "proposal-json" || promptText.includes("[Development Implementation Dispatch - Restricted JSON Proposal]")) {
       const extract = (label: string) => {
         const m = new RegExp(`^${label}:\\s*(.+)$`, "m").exec(promptText);

@@ -132,6 +132,7 @@ export async function handleConversationsPost(
   const fromConversationId = decodePathParam(handoffMatch![1], "conversationId");
   const result = host.store.handoffConversation({
     fromConversationId,
+    taskId: data.taskId as string | undefined,
     toConversationId:
       typeof data.toConversationId === "string" || data.toConversationId === null
         ? data.toConversationId
@@ -139,9 +140,7 @@ export async function handleConversationsPost(
     targetTitle: typeof data.targetTitle === "string" ? data.targetTitle : undefined,
     mode: data.mode === undefined || data.mode === null ? undefined : (data.mode as ConversationMode),
     content: typeof data.content === "string" ? data.content : "",
-    sourceMessageIds: Array.isArray(data.sourceMessageIds)
-      ? (data.sourceMessageIds as string[])
-      : undefined,
+    sourceMessageIds: data.sourceMessageIds as string[] | undefined,
   });
   json(response, 201, result);
   return true;

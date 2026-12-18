@@ -1,3 +1,5 @@
+import { getApplyHistory, rollbackAppliedChanges } from "../../packages/workspace/apply-history.ts";
+import { canReceiveChat, chatHistory } from "../../packages/graph/conversation-links.ts";
 import {
   createServer as createHttpServer,
   type IncomingMessage,
@@ -546,10 +548,11 @@ async function handleCollaborationPost(
           : { available: false, reason: "codex-app-server executable is not configured" };
       }
       if (backend === DSH_BACKEND_ID) {
+        await ensureDsh(host).check();
         const st = ensureDsh(host).getStatus();
         return st.available
           ? { available: true }
-          : { available: false, reason: "deepseek-harness is unavailable" };
+          : { available: false, reason: st.reason ?? "deepseek-harness is unavailable" };
       }
       if (backend === AGY_BACKEND_ID) {
         await ensureAgyCapabilitiesDiscovered(host);
@@ -593,10 +596,11 @@ async function handleCollaborationPost(
           : { available: false, reason: "codex-app-server executable is not configured" };
       }
       if (backend === DSH_BACKEND_ID) {
+        await ensureDsh(host).check();
         const st = ensureDsh(host).getStatus();
         return st.available
           ? { available: true }
-          : { available: false, reason: "deepseek-harness is unavailable" };
+          : { available: false, reason: st.reason ?? "deepseek-harness is unavailable" };
       }
       if (backend === AGY_BACKEND_ID) {
         await ensureAgyCapabilitiesDiscovered(host);
@@ -750,10 +754,12 @@ async function handleCollaborationPost(
         "acceptance",
         "budget",
         "visibility",
+        "sourceMessageId",
       ],
       "create plan",
     );
     const created = await collabStore.createPlan({
+      sourceMessageId: body.sourceMessageId as string | undefined,
       requestId: body.requestId as string,
       taskId: body.taskId as string,
       roundId: body.roundId as string,
@@ -955,6 +961,22 @@ async function handleDevelopmentPost(
     return true;
   }
 
+  const rollback = pathname.match(/^\/api\/development\/(rounds|direct-builds)\/([^/]+)\/rollback$/);
+  if (rollback) {
+    const body = validateAllowedJsonBody(data,
+      ["workspaceBinding", "viewerRoleId", "confirmed", "paths"], "rollback adoption");
+    if (body.viewerRoleId !== "owner") throw new CollaborationError("forbidden", "仅项目拥有者可回退");
+    if (body.confirmed !== true) throw new CollaborationError("invalid_input", "请先确认回退范围");
+    const kind = rollback[1] === "rounds" ? "round" : "direct";
+    const id = decodePathParam(rollback[2], "adoptionId");
+    const history = getApplyHistory(host.store, kind, id);
+    if (!history || JSON.stringify(history.paths) !== JSON.stringify(body.paths)) {
+      throw new CollaborationError("conflict", "采纳范围已经变化，请刷新后重新确认");
+    }
+    json(response, 200, rollbackAppliedChanges(host.store, kind, id));
+    return true;
+  }
+
   const devLoop = ensureDevelopmentLoop(host);
 
   if (pathname === "/api/development/rounds") {
@@ -972,6 +994,50 @@ async function handleDevelopmentPost(
       viewerRoleId: body.viewerRoleId as string | undefined,
     });
     json(response, created ? 201 : 200, round);
+    return true;
+  }
+
+  // One explicit owner action runs a single frozen round up to the adoption gate.
+  // Existing /dispatch, /submit and /verify stay available for manual recovery.
+  const executeMatch = pathname.match(/^\/api\/development\/rounds\/([^/]+)\/execute$/);
+  if (executeMatch) {
+    const id = decodePathParam(executeMatch[1], "developmentRoundId");
+    const body = validateAllowedJsonBody(data,
+      ["workspaceBinding", "expectedRevision", "manifestHash", "viewerRoleId", "confirmed"], "execute round");
+    if (body.viewerRoleId !== "owner") throw new CollaborationError("forbidden", "仅项目拥有者可启动实施");
+    if (body.confirmed !== true) throw new CollaborationError("invalid_input", "请确认实施和独立验收");
+    const guard = () => {
+      if (host.store !== devLoop.store || !bindingsEqual(getWorkspaceBinding(host), expectedBinding)) {
+        throw new CollaborationError("conflict", "已切换项目，流程已暂停");
+      }
+    };
+    const frozen = devLoop.getRound(id);
+    if (frozen.manifestHash !== body.manifestHash) throw new CollaborationError("conflict", "方案已变更");
+    if (frozen.state !== "frozen") {
+      // A second tab or a repeated click must not start another worker or resume a stopped job.
+      json(response, 200, frozen);
+      return true;
+    }
+    if (frozen.revision !== body.expectedRevision) throw new CollaborationError("stale_revision", "轮次已变更");
+    const roles = [frozen.manifest.implementationRoleId, frozen.manifest.reviewRoleId];
+    await ensureBackendsReadyForIds(host, roles.map(roleId => {
+      const role = devLoop.store.getRole(roleId);
+      return role?.backend && role.backend !== "none" ? role.backend : role?.agentConfig || CODEX_BACKEND_ID;
+    }));
+    guard();
+    const action = (step: string, expectedRevision: number) => ({
+      requestId: `atelier-${step}-${id}`, expectedRevision, manifestHash: frozen.manifestHash, viewerRoleId: "owner",
+    });
+    let current = await devLoop.dispatchRound(id, action("dispatch", frozen.revision));
+    guard();
+    if (current.state === "dispatched" && current.jobState === "succeeded") {
+      current = await devLoop.submitRound(id, action("submit", current.revision));
+      guard();
+      if (current.state === "submitted") {
+        current = await devLoop.verifyRound(id, action("verify", current.revision));
+      }
+    }
+    json(response, 200, current);
     return true;
   }
 
@@ -1068,7 +1134,7 @@ async function handleDevelopmentPost(
     const id = decodePathParam(applyMatch[1], "developmentRoundId");
     const body = validateAllowedJsonBody(
       data,
-      ["workspaceBinding", "requestId", "expectedRevision", "manifestHash", "confirmed", "viewerRoleId"],
+      ["workspaceBinding", "requestId", "expectedRevision", "manifestHash", "confirmed", "viewerRoleId", "closeAfterApply"],
       "apply development round",
     );
     const applied = await devLoop.applyRound(id, {
@@ -1078,6 +1144,21 @@ async function handleDevelopmentPost(
       confirmed: body.confirmed,
       viewerRoleId: body.viewerRoleId as string | undefined,
     });
+    if (body.closeAfterApply === true && applied.state === "applied" &&
+        applied.closure.status !== "complete" && !applied.closure.operationId &&
+        host.store === devLoop.store && bindingsEqual(getWorkspaceBinding(host), expectedBinding)) {
+      try {
+        const closed = await devLoop.closeRound(id, {
+          requestId: `atelier-close-${id}`, expectedRevision: applied.revision, manifestHash: applied.manifestHash,
+          confirmed: true, viewerRoleId: body.viewerRoleId as string | undefined,
+        });
+        json(response, 200, closed);
+      } catch (error) {
+        // The write already succeeded. Never tell the client to repeat the adoption.
+        json(response, 200, { ...applied, closureWarning: error instanceof Error ? error.message : "收尾未完成" });
+      }
+      return true;
+    }
     json(response, 200, applied);
     return true;
   }
@@ -1146,7 +1227,7 @@ function deriveRolesWithProviderStatus(host: WorkspaceHost) {
       configReason: configCheck.reason ?? null,
     };
     if (role.backend === DSH_BACKEND_ID || role.agentConfig === DSH_BACKEND_ID) {
-      const providerStatus = !dshStatus.available
+      const providerStatus = !dshStatus.available || !configCheck.valid
         ? ("unconfigured" as const)
         : activeRoleIds.has(role.id)
           ? ("running" as const)
@@ -1200,6 +1281,9 @@ async function dispatchChatMentions(
     };
   }
 
+  if (uniqueMentions.some(id => !canReceiveChat(host.store!, message.id, id))) {
+    return { status: "blocked", code: "SCOPE_MISMATCH", reason: "所选成员无法查看这条消息或关联任务" };
+  }
   const rolesById = new Map(host.store.listRoles().map((r) => [r.id, r]));
   const targetBackends = uniqueMentions
     .map((rid) => rolesById.get(rid))
@@ -1289,17 +1373,7 @@ async function dispatchChatMentions(
     (t) => t.backend === OPENAI_API_BACKEND_ID || t.backend === DEEPSEEK_API_BACKEND_ID,
   );
   if (isModelApiTarget) {
-    const readyCandidates = listWorkspaceCandidates(host.store).filter((c) => c.state === "ready" && !c.materialsCleaned);
-    let candidate: { taskId: string; roundId: string; candidateId: string } | undefined = readyCandidates.at(-1);
-    if (!candidate) {
-      const discussionScope =
-        getActiveProjectDiscussionScope(host.store) ?? (await ensureProjectDiscussionScope(host.store));
-      candidate = {
-        taskId: discussionScope.taskId,
-        roundId: discussionScope.roundId,
-        candidateId: discussionScope.candidateId,
-      };
-    }
+    const candidate = getActiveProjectDiscussionScope(host.store) ?? (await ensureProjectDiscussionScope(host.store));
     for (const target of targets) {
       if (target.backend === OPENAI_API_BACKEND_ID || target.backend === DEEPSEEK_API_BACKEND_ID) {
         const cfg = target.backend === OPENAI_API_BACKEND_ID ? host.openAiApiConfig : host.deepSeekApiConfig;
@@ -1314,10 +1388,11 @@ async function dispatchChatMentions(
     }
     const queue = ensureQueue(host);
     const providerStore = new ProviderStore(host.store);
-    const msgRow = host.store.db.prepare("SELECT body FROM messages WHERE id = ?").get(message.id) as
-      | { body?: string }
-      | undefined;
-    const promptBody = msgRow?.body ?? "";
+    const trigger = host.store.getMessage(message.id);
+    const history = chatHistory(host.store, trigger, uniqueMentions)
+      .map(m => `[${m.author}] ${m.body.slice(0, 800)}`).join("\n");
+    const contextual = history ? `相关对话记录\n${history}\n\n当前消息\n${trigger.body}` : trigger.body;
+    const promptBody = Buffer.byteLength(contextual, "utf8") > 65_536 ? trigger.body : contextual;
     const jobs: string[] = [];
     for (const target of targets) {
       const { request } = await providerStore.createAgentRequest({
@@ -1335,7 +1410,7 @@ async function dispatchChatMentions(
         effort: target.effort,
         memberConfigVersion: target.configVersion,
         memberConfigFingerprint: target.memberConfigFingerprint,
-        purpose: "execute",
+        purpose: "planning",
         visibility: Array.from(new Set([...uniqueMentions, ...(message.audience ?? [])])),
       });
       const job = queue.submit({
@@ -2023,8 +2098,10 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         await ensureDevelopmentLoop(host).waitForShortMutations();
         const conversations = host.store.listConversations();
         const activeConversationId = requestedConvId ?? conversations[0]?.id ?? DEFAULT_CONVERSATION_ID;
-        const handoffs = host.store.listConversationHandoffs(activeConversationId);
-        const directBuilds = await listDirectBuilds(host.store, activeConversationId);
+        const directBuilds = (await listDirectBuilds(host.store, activeConversationId)).map(build =>
+          roleId || !["applied", "ready"].includes(build.state) ? build :
+            { ...build, applyHistory: getApplyHistory(host.store!, "direct", build.id) },
+        );
         const provider = new ProviderStore(host.store);
         const collabStore = new CollaborationStore(host.store);
         const codexStatus = deriveCodexStatus(host);
@@ -2059,6 +2136,12 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
             runtimeState.summaryVerificationFailures.delete(key);
           }
         }
+        const graph = buildProjection(host.store, { viewerRoleId: roleId, observedSummaryFailures });
+        const handoffs = host.store.listConversationHandoffs(activeConversationId).filter(h =>
+          !roleId || (h.targetMessageId && host.store!.isMessageVisible(h.targetMessageId, roleId) &&
+            (!h.taskId || graph.taskConversations[h.taskId]?.includes(h.toConversationId)) &&
+            h.sourceMessageIds.every(id => host.store!.isMessageVisible(id, roleId))),
+        );
         json(response, 200, {
           bound: true,
           workspace: host.store.info(),
@@ -2075,7 +2158,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           messages: host.store.listMessages(roleId, requestedConvId),
           tasks: host.store.listTasks(),
           candidates: listWorkspaceCandidates(host.store),
-          graph: buildProjection(host.store, { viewerRoleId: roleId, observedSummaryFailures }),
+          graph,
           runs: visibleRuns,
           queue: visibleQueueJobs,
           queueAcknowledgedIds: visibleQueueJobs
@@ -2087,7 +2170,10 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           agentSessions: provider.listSessions(undefined, roleId),
           agentApprovals: provider.listApprovals(undefined, roleId),
           ...(() => {
-            const developmentRounds = ensureDevelopmentLoop(host).listRounds(roleId);
+            const developmentRounds = ensureDevelopmentLoop(host).listRounds(roleId).map(round =>
+              roleId || !["applied", "apply_conflict"].includes(round.state) ? round :
+                { ...round, applyHistory: getApplyHistory(host.store!, "round", round.id) },
+            );
             return {
               collaboration: {
                 config: collabStore.getConfig(),
@@ -2392,6 +2478,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       if (await handleDevelopmentPost(host, url.pathname, data, response)) {
+        if (url.pathname.endsWith("/rollback") && response.statusCode === 200) sseHub.emitStateChanged("adoption_reverted");
         return;
       }
       if (await handleStoragePost(storageCtx, url.pathname, data, response)) {
@@ -2425,6 +2512,8 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       if (url.pathname === "/api/roles") {
         if ((data.backend ?? data.agentConfig) === CODEX_BACKEND_ID) {
           await ensureCodexCapabilitiesDiscovered(host);
+        } else if ((data.backend ?? data.agentConfig) === DSH_BACKEND_ID) {
+          await ensureDsh(host).check();
         } else if ((data.backend ?? data.agentConfig) === AGY_BACKEND_ID) {
           await ensureAgyCapabilitiesDiscovered(host);
         }
@@ -2461,6 +2550,8 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         const targetRoleId = decodePathParam(roleConfigMatch[1], "roleId");
         if ((data.backend ?? data.agentConfig) === CODEX_BACKEND_ID) {
           await ensureCodexCapabilitiesDiscovered(host);
+        } else if ((data.backend ?? data.agentConfig) === DSH_BACKEND_ID) {
+          await ensureDsh(host).check();
         } else if ((data.backend ?? data.agentConfig) === AGY_BACKEND_ID) {
           await ensureAgyCapabilitiesDiscovered(host);
         }
@@ -2517,6 +2608,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         const requestedMode = data.mode === "build" ? "build" : data.mode === "plan" ? "plan" : undefined;
         const autoDispatch = data.autoDispatch === true;
         const message = postMessage(host.store, {
+          workTaskId: data.workTaskId as string | undefined,
           roleId: rawRoleId,
           conversationId:
             typeof data.conversationId === "string" && data.conversationId.trim().length > 0
@@ -2534,6 +2626,11 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         if (requestedMode === "build" && isUserAuthor) {
           const allRoles = host.store.listRoles();
           const role = selectDirectBuildRole(allRoles, message.mentions);
+          if (role && !canReceiveChat(host.store, message.id, role.id)) {
+            json(response, 201, { ...message, dispatch: { status: "blocked", code: "SCOPE_MISMATCH",
+              reason: "实施成员无法查看这条消息或关联任务，请改选可见成员" } });
+            return;
+          }
           if (!role) {
             json(response, 201, {
               ...message,

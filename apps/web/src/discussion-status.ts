@@ -30,6 +30,12 @@ export function formatDiscussionError(raw: string | null | undefined): string {
     return "执行未完成，请稍后重试";
   }
   const text = raw.trim();
+  if (/DSH turn failed \(AUTH\)|Authentication Fails/i.test(text)) {
+    return "DeepSeek 未通过身份验证，请检查 API Key";
+  }
+  if (/DSH turn failed \(TRANSPORT\)/i.test(text)) {
+    return "无法连接 DeepSeek，请检查网络后重试";
+  }
 
   if (/queue\s+job\s+['"]?[0-9a-f-]*['"]?\s+is\s+currently\s+running/i.test(text)) {
     return "当前有其他任务正在执行，请稍候片刻后重试";

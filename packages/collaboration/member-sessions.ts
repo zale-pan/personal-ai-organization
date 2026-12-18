@@ -1460,6 +1460,8 @@ export function bindMemberSessionFromAttempt(
     .run(check.sessionId, ts, store.projectId, input.roleId, currentGen);
 
   if (Number(res.changes ?? 0) === 1) {
+    store.db.prepare("UPDATE agent_sessions SET binding_generation = ? WHERE id = ? AND project_id = ?")
+      .run(currentGen, actualSessionId, store.projectId);
     retainDiscussionCandidateForConsumer(
       store,
       scope.candidateId,

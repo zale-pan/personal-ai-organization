@@ -64,6 +64,7 @@ export interface CreateDiscussionInput {
 }
 
 export interface CreatePlanInput {
+  sourceMessageId?: string;
   requestId: string;
   taskId: string;
   roundId: string;
@@ -787,9 +788,7 @@ export class CollaborationStore {
             "SELECT result_message_id FROM collaboration_steps WHERE discussion_id = ? AND state = 'succeeded' AND result_message_id IS NOT NULL ORDER BY step_index DESC LIMIT 1",
           ).get(discId) as { result_message_id?: string } | undefined;
           if (stepRow?.result_message_id) {
-            this.workspace.db.prepare(
-              "UPDATE collaboration_plans SET state = 'awaiting_user', review_result_message_id = ?, revision = revision + 1, updated_at = ? WHERE plan_id = ? AND version = ?",
-            ).run(stepRow.result_message_id, timestamp, String(pRow.plan_id), Number(pRow.version));
+            this.finishPlanReview(String(pRow.plan_id), Number(pRow.version), String(stepRow.result_message_id), timestamp);
           }
         } else if (discRow.state === "failed" || discRow.state === "cancelled") {
           this.workspace.db.prepare(
@@ -804,6 +803,7 @@ export class CollaborationStore {
     const planId = String(row.plan_id);
     return {
       id: planId,
+      sourceMessageId: row.source_message_id == null ? null : String(row.source_message_id),
       planId,
       projectId: String(row.project_id),
       version: Number(row.version),
@@ -862,7 +862,13 @@ export class CollaborationStore {
       : (this.workspace.db.prepare(
           "SELECT * FROM collaboration_plans WHERE project_id = ? ORDER BY created_at ASC, plan_id ASC, version ASC",
         ).all(this.workspace.projectId) as Array<Record<string, unknown>>);
-    return rows.map((r) => this.rowToPlan(r)).filter((p) => isVisibleToRole(p.visibility, viewerRoleId));
+    return rows.map(r => this.rowToPlan(r)).filter(p => isVisibleToRole(p.visibility, viewerRoleId)).map(plan => {
+      const id = plan.reviewResultMessageId;
+      if (plan.state !== "awaiting_user" || !id || !this.workspace.isMessageVisible(id, viewerRoleId)) return plan;
+      const brief = this.workspace.db.prepare("SELECT substr(body, 1, 4097) AS body FROM messages WHERE id = ?").get(id);
+      const text = String(brief?.body ?? "");
+      return { ...plan, reviewBrief: text.length > 4096 ? text.slice(0, 4096) + "…（完整意见见来源对话）" : text };
+    });
   }
 
   verifyPlanBindingsCurrent(plan: PlanVersion): void {
@@ -953,6 +959,32 @@ export class CollaborationStore {
     return { requestId, taskId, roundId, candidateId, title, body, paths, inputs, acceptance, budget, visibility };
   }
 
+  // Both live completion and startup reconciliation call this inside their transaction.
+  finishPlanReview(planId: string, version: number, resultId: string, timestamp: string): void {
+    this.assertWritable("CollaborationStore.finishPlanReview");
+    const plan = this.getPlan(planId, version);
+    if (plan.state !== "review_pending") return;
+    if (plan.sourceMessageId) {
+      this.workspace.db.prepare(
+        "UPDATE messages SET conversation_id = COALESCE((SELECT conversation_id FROM messages WHERE id = ?), conversation_id) WHERE id = ?",
+      ).run(plan.sourceMessageId, resultId);
+    }
+    this.workspace.db.prepare(
+      "UPDATE collaboration_plans SET state = 'awaiting_user', review_result_message_id = ?, revision = revision + 1, updated_at = ? " +
+      "WHERE project_id = ? AND plan_id = ? AND version = ? AND state = 'review_pending'",
+    ).run(resultId, timestamp, this.workspace.projectId, planId, version);
+  }
+
+  private checkPlanSource(id: string | null, visibility: string[]): void {
+    if (!id) return;
+    const source = this.workspace.db.prepare("SELECT audience FROM messages WHERE id = ?").get(id) as { audience: string } | undefined;
+    if (!source) throw new CollaborationError("invalid_input", "找不到方案来源消息");
+    const audience = source.audience.split(",").filter(Boolean);
+    if (audience.length && (!visibility.length || visibility.some(role => !audience.includes(role)))) {
+      throw new CollaborationError("forbidden", "方案不能扩大原消息的可见范围");
+    }
+  }
+
   async createPlan(input: CreatePlanInput): Promise<PlanVersion> {
     this.assertWritable("CollaborationStore.createPlan");
     if (
@@ -969,6 +1001,8 @@ export class CollaborationStore {
     }
     const v = await this.validatePlanPayload(input);
 
+    const source = input.sourceMessageId === undefined ? null : requireNonEmptyString(input.sourceMessageId, "sourceMessageId");
+    this.checkPlanSource(source, v.visibility);
     const existingRow = this.workspace.db.prepare(
       "SELECT * FROM collaboration_plans WHERE request_id = ?",
     ).get(v.requestId) as Record<string, unknown> | undefined;
@@ -988,7 +1022,7 @@ export class CollaborationStore {
         budget: v.budget,
         visibility: v.visibility,
       });
-      if (existing.version !== 1 || existing.fingerprint !== expectedFp) {
+      if (existing.sourceMessageId !== source || existing.version !== 1 || existing.fingerprint !== expectedFp) {
         throw new CollaborationError("conflict", "plan create requestId reused with different content");
       }
       return existing;
@@ -1015,8 +1049,8 @@ export class CollaborationStore {
       "INSERT INTO collaboration_plans (" +
       "plan_id, version, project_id, revision, request_id, task_id, round_id, candidate_id, " +
       "title, body, paths_json, inputs_json, acceptance_json, budget_json, visibility_json, " +
-      "state, fingerprint, created_at, updated_at" +
-      ") VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)",
+      "state, fingerprint, created_at, updated_at, source_message_id" +
+      ") VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)",
     ).run(
       planId,
       version,
@@ -1035,6 +1069,7 @@ export class CollaborationStore {
       planFingerprint,
       timestamp,
       timestamp,
+      source,
     );
     return this.getPlan(planId, version);
   }
@@ -1082,6 +1117,7 @@ export class CollaborationStore {
           `plan version conflict: expected ${expectedVersion}, actual ${latest.version}`,
         );
       }
+      this.checkPlanSource(latest.sourceMessageId ?? null, v.visibility);
       const nextVersion = latest.version + 1;
       const planFingerprint = computePlanFingerprint({
         planId: targetPlanId,
@@ -1102,8 +1138,8 @@ export class CollaborationStore {
         "INSERT INTO collaboration_plans (" +
         "plan_id, version, project_id, revision, request_id, task_id, round_id, candidate_id, " +
         "title, body, paths_json, inputs_json, acceptance_json, budget_json, visibility_json, " +
-        "state, fingerprint, created_at, updated_at" +
-        ") VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)",
+        "state, fingerprint, created_at, updated_at, source_message_id" +
+        ") VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)",
       ).run(
         targetPlanId,
         nextVersion,
@@ -1122,6 +1158,7 @@ export class CollaborationStore {
         planFingerprint,
         timestamp,
         timestamp,
+        latest.sourceMessageId ?? null,
       );
       return this.getPlan(targetPlanId, nextVersion);
     });
@@ -1169,6 +1206,17 @@ export class CollaborationStore {
           "stale_revision",
           `plan revision conflict: expected ${expectedRevision}, actual ${current.revision}`,
         );
+      }
+      // A draft can be retired without granting approval or creating a review receipt.
+      if (current.state === "draft" && input.decision === "reject") {
+        const at = nowIso();
+        const result = this.workspace.db.prepare(
+          "UPDATE collaboration_plans SET state = 'rejected', decision = 'reject', decision_reason = ?, " +
+          "decision_request_id = ?, decided_by = 'owner', decided_at = ?, updated_at = ?, revision = revision + 1 " +
+          "WHERE project_id = ? AND plan_id = ? AND version = ? AND revision = ? AND state = 'draft'",
+        ).run(reason, requestId, at, at, this.workspace.projectId, targetPlanId, version, expectedRevision);
+        if (result.changes !== 1) throw new CollaborationError("stale_revision", "draft changed before discard");
+        return this.getPlan(targetPlanId, version);
       }
       if (
         current.state === "draft" ||

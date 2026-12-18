@@ -1,3 +1,5 @@
+import type { PlanSummary } from "./PlanCard.tsx";
+import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 export interface TaskFlowNode {
@@ -6,6 +8,7 @@ export interface TaskFlowNode {
   kind: "task" | "round" | string;
   state?: string;
   synthetic?: boolean;
+  progress?: string;
   taskId?: string;
 }
 
@@ -63,7 +66,50 @@ export interface TaskFlowGraph {
   edges: TaskFlowEdge[];
   revision?: string;
   roundDetails?: Record<string, RoundProjectionDetail>;
+  taskConversations?: Record<string, string[]>;
   messageBindings?: Record<string, { taskId: string; roundId: string; source: string }>;
+}
+
+// Display labels never overwrite persisted task state or formal verdicts.
+export function taskProgressGraph(graph: TaskFlowGraph | undefined, plans: PlanSummary[], rounds: DevelopmentRoundSummary[]) {
+  if (!graph) return undefined;
+  const progress = new Map<string, string>();
+  const lastByPlan = new Map(rounds.map(r => [r.planId, r]));
+  for (const plan of plans) {
+    const round = lastByPlan.get(plan.planId);
+    let label = { draft: "草稿", review_pending: "审核中", awaiting_user: "待批准", approved: "待实施",
+      rejected: plan.reviewResultMessageId ? "已驳回" : "已放弃" }[plan.state];
+    if (round && round.planVersion === plan.version) {
+      label = round.applyHistory?.status === "reverted" ? "已回退"
+        : round.closure?.status === "blocked" ? "待收尾"
+        : round.closure?.status === "complete" ? "已收尾" : ({
+        frozen: "待实施", dispatched: round.jobState === "succeeded" ? "待验收" : "实施中",
+        running: "实施中", submitted: "待验收", verifying: "验收中", verified: "待采纳",
+        failed: round.jobState === "cancelled" ? "已取消" : "未通过", unknown: "待核实",
+        applying: "采纳中", apply_conflict: "有冲突", applied: "已采纳",
+      })[round.state];
+    }
+    progress.set(plan.roundId, label);
+  }
+  // A newer draft or completed round cannot clear another round's unresolved outcome.
+  const attention = ["待核实", "有冲突", "未通过", "待收尾", "待采纳", "待批准", "待验收", "验收中", "实施中", "待实施", "审核中", "草稿"];
+  const rank = (label: string) => {
+    const index = attention.indexOf(label);
+    return index < 0 ? attention.length : index;
+  };
+  const counts = new Map<string, number>();
+  for (const n of graph.nodes) {
+    if (n.kind === "task") counts.set(n.label, (counts.get(n.label) ?? 0) + 1);
+    if (n.kind === "round" && n.taskId && progress.has(n.id)) {
+      const next = progress.get(n.id)!;
+      if (rank(next) <= rank(progress.get(n.taskId) ?? "")) progress.set(n.taskId, next);
+    }
+  }
+  const nodes = graph.nodes.map(n => ({
+    ...n, progress: progress.get(n.id),
+    label: n.kind === "task" && (counts.get(n.label) ?? 0) > 1 ? n.label + " · " + n.id.slice(0, 6) : n.label,
+  }));
+  return { ...graph, nodes };
 }
 
 export interface LoadedRoundSummary {
@@ -75,6 +121,10 @@ export interface LoadedRoundSummary {
 }
 
 interface TaskFlowProps {
+  conversations?: {id: string; title: string}[];
+  conversationId?: string | null;
+  currentTaskIds?: string[];
+  onJumpConversation?: (id: string) => void;
   projectId: string;
   viewer: string;
   graph?: TaskFlowGraph;
@@ -203,13 +253,24 @@ function truncateGraphLabel(text: string, maxUnits: number): string {
 export function TaskFlow({
   projectId,
   viewer,
-  graph,
+  graph: projectGraph,
+  currentTaskIds, conversations, conversationId, onJumpConversation,
   selectedTaskId,
   selectedRoundId,
   onSelectTask,
   onSelectRound,
   onFetchRoundSummary,
 }: TaskFlowProps) {
+  const [showDiagram, setShowDiagram] = useState(false);
+  const [wholeProject, setWholeProject] = useState(false);
+  const graph = useMemo(() => {
+    if (!projectGraph || wholeProject || !currentTaskIds) return projectGraph;
+    const ids = new Set(currentTaskIds);
+    const nodes = projectGraph.nodes.filter(node => ids.has(node.taskId ?? node.id));
+    const included = new Set(nodes.map(node => node.id));
+    const edges = projectGraph.edges.filter(e => included.has(e.from) && included.has(e.to));
+    return { ...projectGraph, nodes, edges };
+  }, [projectGraph, currentTaskIds, wholeProject]);
   const [summaryOpenRoundId, setSummaryOpenRoundId] = useState("");
   const [summaryState, setSummaryState] = useState<{
     loading: boolean;
@@ -241,6 +302,18 @@ export function TaskFlow({
     () => (graph?.nodes ?? []).filter((n) => n.kind === "round"),
     [graph?.nodes],
   );
+  const roundLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    const positions = new Map<string, number>();
+    const titles = new Map(tasks.map(t => [t.id, t.label]));
+    for (const r of rounds) {
+      const task = r.taskId ?? "";
+      const index = (positions.get(task) ?? 0) + 1;
+      positions.set(task, index);
+      labels.set(r.id, r.label === titles.get(task) ? "第 " + index + " 轮" : r.label);
+    }
+    return labels;
+  }, [tasks, rounds]);
   const depEdges = useMemo(
     () => (graph?.edges ?? []).filter((e) => e.kind === "depends_on"),
     [graph?.edges],
@@ -482,7 +555,22 @@ export function TaskFlow({
   return (
     <section className="task-flow" aria-label="任务流程">
       <div className="task-flow-header">
-        <h3>任务流程</h3>
+        {currentTaskIds ? (
+          <div className="button-row" role="group" aria-label="任务图范围">
+            {[false, true].map(all => <button type="button" key={String(all)}
+              className={all === wholeProject ? "btn btn-primary" : "btn btn-ghost"}
+              aria-pressed={wholeProject === all} onClick={() => {
+                if (all === wholeProject) return;
+                setWholeProject(all);
+                setNotice("");
+                if (!all && !currentTaskIds.includes(selectedTaskId)) {
+                  onSelectTask("");
+                  onSelectRound("");
+                  setSummaryOpenRoundId("");
+                }
+              }}>{all ? "整个项目" : "当前对话"}</button>)}
+          </div>
+        ) : <h3>任务流程</h3>}
         {graph?.revision && (
           <details className="inline-tech-fold">
             <summary>技术详情</summary>
@@ -491,6 +579,18 @@ export function TaskFlow({
         )}
       </div>
 
+      {effectiveTask && onJumpConversation && (graph?.taskConversations?.[effectiveTaskId] ?? []).length > 0 && (
+        <div className="button-row" aria-label="关联对话">
+          <span className="meta">关联对话</span>
+          {graph?.taskConversations?.[effectiveTaskId]?.map(id => {
+            const conversation = conversations?.find(c => c.id === id);
+            return conversation && <button key={id} type="button" className="btn btn-soft"
+              disabled={id === conversationId} onClick={() => onJumpConversation(id)}>
+              {conversation.title}{id === conversationId ? " · 当前" : ""}
+            </button>;
+          })}
+        </div>
+      )}
       {notice && (
         <p className="status-box" role="status">
           {notice}
@@ -502,7 +602,7 @@ export function TaskFlow({
           <div className="task-flow-empty" role="status">
             <p className="task-flow-empty-title">暂无任务流程</p>
             <p className="task-flow-empty-desc">
-              在 Plan 模式中与成员完成需求讨论后，点击消息下方的「整理为方案」，系统会自动创建任务节点并在此追踪每轮开发与验收进度。
+              {currentTaskIds && !wholeProject ? "当前对话还没有关联任务。可切换到整个项目查看其他任务。" : "在对话中点击「整理为方案」创建任务。"}
             </p>
           </div>
         ) : (
@@ -528,14 +628,18 @@ export function TaskFlow({
         )}
       </div>
 
-      <div className="task-graph-canvas">
+      {tasks.length > 0 && <button type="button" className="btn btn-ghost task-diagram-switch"
+        aria-expanded={showDiagram} onClick={() => setShowDiagram(!showDiagram)}>
+        {showDiagram ? "收起关系图" : "展开关系图"}
+      </button>}
+      <div className={`task-graph-canvas${showDiagram ? " expanded" : ""}`} hidden={!tasks.length}>
         <svg
           data-testid="relationship-graph"
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
           width={svgWidth}
           height={svgHeight}
           role="img"
-          aria-label="任务主干与 round 分支关系图"
+          aria-label="任务与轮次关系图"
         >
           <defs>
             <marker
@@ -598,7 +702,7 @@ export function TaskFlow({
           {tasks.map((task, index) => {
             const y = PAD_TOP + index * ROW_STEP;
             const isSelected = task.id === effectiveTaskId;
-            const stateText = taskStateLabel(task.state);
+            const stateText = task.progress ?? taskStateLabel(task.state);
             const stampKind = svgStampKind(task.state);
             const displayLabel = formatTaskDisplayLabel(task.label);
             const dotColor = nodeStatusColor("task", task.state);
@@ -676,7 +780,7 @@ export function TaskFlow({
             const detail = graph?.roundDetails?.[round.id];
             const verdict = detail?.verdict ?? round.state ?? "draft";
             const stampKind = svgStampKind(verdict);
-            const badgeText = verdictLabel(verdict);
+            const badgeText = round.progress ?? verdictLabel(verdict);
             const dotColor = nodeStatusColor("round", verdict);
             const badgeW = 50;
             const badgeH = 20;
@@ -722,7 +826,7 @@ export function TaskFlow({
                   dominantBaseline="central"
                   className="task-graph-label"
                 >
-                  {truncateGraphLabel(round.label, 21)}
+                  {truncateGraphLabel(roundLabels.get(round.id) ?? round.label, 21)}
                 </text>
                 <rect
                   x={badgeX}
@@ -753,8 +857,7 @@ export function TaskFlow({
           <div className="task-flow-title">
             <strong>{effectiveTask.label}</strong>
             <span className="meta">
-              {taskStateLabel(effectiveTask.state)}
-              {effectiveTask.synthetic ? " · 系统内置作用域" : ""} · {taskRounds.length} 个轮次
+              {effectiveTask.progress ?? taskStateLabel(effectiveTask.state)} · {taskRounds.length} 个轮次
             </span>
           </div>
           {(prereqs.length > 0 || dependents.length > 0) && (
@@ -778,7 +881,7 @@ export function TaskFlow({
               <p className="meta">暂无轮次</p>
             ) : (
               <div className="round-list">
-                {taskRounds.map((round) => {
+                {taskRounds.map((round, index) => {
                   const detail = graph?.roundDetails?.[round.id];
                   const isOpen = selectedRoundId === round.id;
                   const verdict = detail?.verdict ?? round.state ?? "draft";
@@ -803,18 +906,17 @@ export function TaskFlow({
                           }
                         }}
                       >
-                        <span className="round-label">{round.label}</span>
+                        <span className="round-label">第 {index + 1} 轮 · {round.label}</span>
                         <span className={`verdict-badge verdict-${verdict} ${verdictStampClass(verdict)}`}>
-                          {verdictLabel(verdict)}
+                          {round.progress ?? verdictLabel(verdict)}
                         </span>
                       </button>
 
                       {isOpen && detail && (
                         <article className="round-detail" aria-label={`轮次详情 ${round.label}`}>
-                          <div className="round-meta-row">
-                            <span>正式裁决：{verdictLabel(detail.verdict)}</span>
-                            <span>轮次状态：{taskStateLabel(detail.state)}</span>
-                          </div>
+                          {detail.verdict !== "draft" && <div className="round-meta-row">
+                            <span>正式裁决 · {verdictLabel(detail.verdict)}</span>
+                          </div>}
 
                           <div className="round-summary-actions">
                             {detail.summaryRef.status === "available" ? (
@@ -862,13 +964,11 @@ export function TaskFlow({
                               <p className="error" role="alert" data-summary-status="missing">
                                 摘要文件缺失：{detail.summaryRef.reason}
                               </p>
-                            ) : (
-                              <p className="meta">暂无已关闭唯一摘要（未证实）</p>
-                            )}
+                            ) : null}
                           </div>
 
                           <details className="sub-fold">
-                            <summary>技术详情（来源、Run 与证据）</summary>
+                            <summary>技术详情</summary>
                             <div className="meta" style={{ marginTop: "6px" }}>
                               裁决来源：{detail.verdictSource} · 轮次 ID：{detail.roundId}
                             </div>

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -59,7 +60,7 @@ function sha256Bytes(bytes: Uint8Array | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function assertNoDuplicateJsonKeys(raw: string): void {
+export function assertNoDuplicateJsonKeys(raw: string): void {
   let i = 0;
   const len = raw.length;
   const skipWs = () => {
@@ -575,6 +576,23 @@ export async function applyFrozenCandidatePatch(
         backupPath: null,
       });
     }
+  }
+
+  // Proposal backends cannot run a shell. Parse JS from stdin before staging,
+  // without executing candidate code, loading project config or inheriting NODE_OPTIONS.
+  const scripts = prepared.filter(item => /\.[cm]?js$/i.test(item.path));
+  if (scripts.length > 32) throw new Error("一次提案最多检查 32 个 JavaScript 文件，请拆分提交");
+  for (const file of scripts) {
+    const formats = /\.mjs$/i.test(file.path) ? ["module"]
+      : /\.cjs$/i.test(file.path) ? ["commonjs"] : ["module", "commonjs"];
+    const valid = formats.some(format => {
+      const result = spawnSync(process.execPath, ["--check", `--input-type=${format}`, "-"], {
+        input: file.newBytes, windowsHide: true, timeout: 3000,
+        env: { SystemRoot: process.env.SystemRoot }, stdio: ["pipe", "ignore", "ignore"],
+      });
+      return !result.error && result.status === 0;
+    });
+    if (!valid) throw new Error(`${file.path} 未通过 Node.js 语法检查，未写入本次改动`);
   }
 
   // Stage all files and backups first; clean up staged files on any failure before commit

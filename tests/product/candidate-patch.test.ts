@@ -236,3 +236,20 @@ test("DSH-F04 round-003: crash recovery rejects occupied add target without over
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("candidate JS preflight checks the whole proposal without executing its contents", async () => {
+  const candidateRoot = makeTempDir("pa-proposal-syntax-");
+  try {
+    const identity = { projectId: "p", roundId: "r", candidateId: "c", manifestHash: "h", requestId: "js" };
+    const paths = ["app.js", "main.mjs", "test.cjs"].map(path => ({ path, operation: "add" as const, baseSha256: null }));
+    const context = { ...identity, candidateRoot, paths };
+    const files = paths.map((rule, i) => ({ ...rule, content:
+      ["export const answer = 42", "throw new Error('must not execute')", "const = ;"][i] }));
+    await assert.rejects(applyFrozenCandidatePatch(context, { ...identity, files }), /test.cjs.*语法检查/);
+    assert.deepEqual(readdirSync(candidateRoot), []);
+    files[2].content = "module.exports = 1";
+    assert.equal((await applyFrozenCandidatePatch(context, { ...identity, files })).files.length, 3);
+  } finally {
+    rmSync(candidateRoot, { recursive: true, force: true });
+  }
+});

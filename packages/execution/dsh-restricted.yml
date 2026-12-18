@@ -1,3 +1,15 @@
+- id: tool-ask-user
+  disabled: true
+- id: present
+  disabled: true
+- id: tool-office
+  disabled: true
+- id: tool-agent-team
+  disabled: true
+- id: tool-schedule
+  disabled: true
+- id: tool-worktree
+  disabled: true
 - id: tool-plugin-manager
   disabled: true
 - id: tool-working-directory

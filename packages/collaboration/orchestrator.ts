@@ -1,3 +1,4 @@
+import { chatHistory, sameChatSession } from "../graph/conversation-links.ts";
 import { randomUUID } from "node:crypto";
 import {
   buildOrReuseContextSnapshot,
@@ -465,7 +466,7 @@ export class CollaborationOrchestrator {
     }
 
     const pathsSummary = plan.paths.map((p) => `${p.path} (${p.operation})`).join(", ");
-    const acceptanceSummary = plan.acceptance.map((a) => `${a.id}: ${a.assertion}`).join("\n- ");
+    const acceptanceSummary = plan.acceptance.map((a) => `${a.id}: ${a.assertion.replace(/^\[独立审查\] /, "")}`).join("\n- ");
     const headerLines = [`[方案评审] ${plan.title} (v${plan.version})`];
     if (pathsSummary) {
       headerLines.push(`涉及文件：${pathsSummary}`);
@@ -478,6 +479,7 @@ export class CollaborationOrchestrator {
       32_768,
     );
     const triggerMsg = this.store.sendMessage({
+      conversationId: plan.sourceMessageId ? this.store.getMessage(plan.sourceMessageId).conversationId : undefined,
       roleId: null,
       author: "user",
       body: triggerBody,
@@ -572,10 +574,10 @@ export class CollaborationOrchestrator {
         .reverse()
         .find((s) => s.state === "succeeded" && s.resultMessageId !== null);
       if (successStep?.resultMessageId) {
-        this.store.db.prepare(
-          "UPDATE collaboration_plans SET state = 'awaiting_user', review_result_message_id = ?, revision = revision + 1, updated_at = ? " +
-          "WHERE plan_id = ? AND version = ? AND state = 'review_pending'",
-        ).run(successStep.resultMessageId, ts, String(planRow.plan_id), Number(planRow.version));
+        const resultId = successStep.resultMessageId;
+        this.collabStore.withTx(() => {
+          this.collabStore.finishPlanReview(String(planRow.plan_id), Number(planRow.version), resultId, ts);
+        });
       } else {
         this.store.db.prepare(
           "UPDATE collaboration_plans SET state = 'draft', revision = revision + 1, updated_at = ? " +
@@ -807,6 +809,7 @@ export class CollaborationOrchestrator {
             configVersion: memberConfigVersion,
           });
 
+          const triggerMsg = this.store.getMessage(disc.triggerMessageId);
           const memberDir = getMemberDiscussionSessionDirective(this.store, roleId, disc.candidateId);
           const shouldSkipReuse = skipReuseForRole.delete(roleId) || memberDir.forceFreshSession;
           const reusableSession = shouldSkipReuse
@@ -824,8 +827,12 @@ export class CollaborationOrchestrator {
                 memberConfigFingerprint,
                 visibility: disc.visibility,
                 preferredSessionId: memberDir.preferredSessionId,
+                // Search past the latest binding when switching conversations, but never cross a reset.
+                matchesScope: memberDir.isProjectDiscussion
+                  ? (id, gen) => (id === memberDir.preferredSessionId || gen === memberDir.bindingGeneration)
+                    && sameChatSession(this.store, id, triggerMsg)
+                  : undefined,
               });
-
           const stepId = reservedUnqueuedStep ? reservedUnqueuedStep.id : randomUUID();
           const stepRequestId = reservedUnqueuedStep
             ? reservedUnqueuedStep.requestId
@@ -865,11 +872,23 @@ export class CollaborationOrchestrator {
             });
           }
 
-          const triggerMsg = this.store.getMessage(disc.triggerMessageId);
+          const sourceIds = memberDir.isProjectDiscussion
+            ? [
+                ...chatHistory(this.store, triggerMsg, disc.visibility).map(m => m.id),
+                triggerMsg.id,
+                ...existingSteps.flatMap(step => step.state === "succeeded" && step.resultMessageId
+                  ? [step.resultMessageId] : []),
+              ]
+            : undefined;
+          const reviewingPlan = this.store.db.prepare(
+            "SELECT 1 FROM collaboration_plans WHERE project_id = ? AND review_discussion_id = ? AND state = 'review_pending'",
+          ).get(this.store.projectId, disc.id);
           const basePromptHeader =
             `[Collaboration Planning Turn ${stepIndex + 1}/${disc.maxTurns}]\n` +
             `Role: ${role.name} (${role.kind})\n` +
-            `Mode: read-only planning (no workspace edits allowed)\n`;
+            `Mode: read-only planning (no workspace edits allowed)\n` +
+            (reviewingPlan ? "你负责方案整理和实施交接。只依据本次方案，简短写出目标、逐文件修改范围、按验收编号对应的检查方法和待确认问题。" +
+              "指出缺失条件和越界风险。结尾给出建议批准或建议修订的理由。不得新增授权、执行修改或声称已通过验收。\n" : "");
           const baseHeaderBytes = Buffer.byteLength(`${basePromptHeader}\n`, "utf8");
           const availableContextBytes = Math.min(40_000, MAX_AGENT_PROMPT_UTF8_BYTES - baseHeaderBytes - 64);
           if (availableContextBytes < 256) {
@@ -887,6 +906,7 @@ export class CollaborationOrchestrator {
           }
 
           const snapshot = buildOrReuseContextSnapshot(this.store, {
+            sourceIds,
             roleId: role.id,
             taskId: disc.taskId,
             roundId: disc.roundId,
@@ -895,6 +915,7 @@ export class CollaborationOrchestrator {
           });
           let effectiveSession = reusableSession;
           let delivery = prepareContextDelivery(this.store, {
+            sourceIds,
             roleId: role.id,
             taskId: disc.taskId,
             roundId: disc.roundId,
@@ -913,6 +934,7 @@ export class CollaborationOrchestrator {
           if (delivery.state === "rebuild_required") {
             effectiveSession = null;
             delivery = prepareContextDelivery(this.store, {
+              sourceIds,
               roleId: role.id,
               taskId: disc.taskId,
               roundId: disc.roundId,

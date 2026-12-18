@@ -1,3 +1,5 @@
+import { DshAccess, type DshConnection } from "./dsh-access.ts";
+import type { ModelApiProbeResult } from "./backend-probe.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -10,10 +12,10 @@ import { DEFAULT_DSH_EFFORT, DEFAULT_DSH_MODEL, DEFAULT_DSH_PROVIDER } from "./r
 import type { Backend, BackendContext, BackendHandle, BackendResult, QueueJob } from "./run-queue.ts";
 
 export const DSH_BACKEND_ID = "deepseek-harness";
-export const DSH_BACKEND_VERSION = "0.2.1-rc.5-adapter.1";
-export const EXPECTED_DSH_VERSION = "0.2.1-rc.5";
+export const DSH_BACKEND_VERSION = "0.2.2-rc.5-adapter.1";
+export const EXPECTED_DSH_VERSION = "0.2.2-rc.5";
 export const DEFAULT_DSH_SDK_ROOT =
-  "D:/PythonProject/personal agent/.agent-local/tools/dsh-sdk-0.2.1-rc.5-locked";
+  resolve(dirname(fileURLToPath(import.meta.url)), "dsh-runtime");
 export const DEFAULT_DSH_BIN = join(
   DEFAULT_DSH_SDK_ROOT,
   "node_modules/@deepseek-ai/dsh/lib/bin.js",
@@ -31,7 +33,7 @@ export const DEFAULT_DSH_NATIVE_BINDING = resolve(
   "dsh-native-binding.cjs",
 );
 export const EXPECTED_DSH_KOFFI_SHA256 =
-  "499d42fc7e4b394767319a8e30af4839dd20b3b8a44aaf23d95e3f28e1331587";
+  "eb0587c804bb76262968bf83028528da4dc2d4322f558845cce205c709e2ba20";
 
 const REQUIRED_WITNESS_TOOLS = [
   "write",
@@ -44,11 +46,15 @@ const REQUIRED_WITNESS_TOOLS = [
 ] as const;
 
 export const DEFAULT_DSH_REQUEST_TIMEOUT_MS = 15_000;
+// A fresh role home initializes the SDK and native dependencies before the first RPC response.
+export const DEFAULT_DSH_INITIALIZE_TIMEOUT_MS = 60_000;
 export const DEFAULT_DSH_TURN_TIMEOUT_MS = 180_000;
 
 export interface DshBackendOptions {
   executable?: string;
   dshBin?: string;
+  connection?: () => DshConnection;
+  access?: DshAccess;
   dshArgs?: string[];
   profilePath?: string;
   dshHomeRoot?: string;
@@ -90,6 +96,8 @@ export interface DshRunTurnResult {
 }
 
 export interface DshBackendStatus {
+  runtimeAvailable?: boolean;
+  access?: ModelApiProbeResult;
   backend: typeof DSH_BACKEND_ID;
   available: boolean;
   version: string | null;
@@ -104,6 +112,10 @@ const SCRUBBED_ENV_KEYS = new Set([
   "OPENAI_API_KEY",
   "ANTHROPIC_API_KEY",
   "PA_TEST_SECRET_TOKEN",
+  "PA_SESSION_TOKEN",
+  "DEEPSEEK_BASE_URL",
+  "DEEPSEEK_API_BASE_URL",
+  "DEEPSEEK_API_KEY",
 ]);
 
 function buildScrubbedDshEnv(
@@ -306,11 +318,6 @@ function resolveLockedKoffiBinding(
   const candidates = [
     join(sdkNodeModules, "@koromix", platformPkg, triplet, "koffi.node"),
     join(sdkNodeModules, "koffi", "build", "koffi", triplet, "koffi.node"),
-    join(dirname(sdkNodeModules), "interrupted-node_modules", "@koromix", platformPkg, triplet, "koffi.node"),
-    join(DEFAULT_DSH_SDK_ROOT, "interrupted-node_modules", "@koromix", platformPkg, triplet, "koffi.node"),
-    join(dirname(DEFAULT_DSH_SDK_ROOT), "dsh-sdk-0.2.1-rc.5-round002", "node_modules", "@koromix", platformPkg, triplet, "koffi.node"),
-    "D:/DSH/resources/app.asar.unpacked/dsh/node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node",
-    "D:/AgentGovernance/personal-agent-upgrade/audit/P2-T02/entry-002/bound-native/koffi/win32_x64/koffi.node",
   ];
   const mismatchedHashes: string[] = [];
   for (const candidate of candidates) {
@@ -445,7 +452,7 @@ function sanitizeDshErrorDiagnostic(raw: string): string {
   const redacted = raw
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_KEY]")
-    .replace(/\b(api[_-]?key|access[_-]?token|auth[_-]?token|secret|password)\s*[:=]\s*[^\s,;}"']+/gi, "$1=[REDACTED]")
+    .replace(/\b(api[\s_-]?key|access[_-]?token|auth[_-]?token|secret|password)\s*[:=]\s*[^\s,;}"']+/gi, "$1=[REDACTED]")
     .replace(/[\r\n\t]+/g, " ")
     .trim();
   if (redacted.length <= 400) return redacted;
@@ -499,15 +506,48 @@ function extractDshTurnEndError(
 
 export class DshBackend {
   readonly options: DshBackendOptions;
+  private readonly access: DshAccess;
   private activeChild: ChildProcess | null = null;
   private activeRoleId: string | null = null;
   private closed = false;
 
   constructor(options: DshBackendOptions = {}) {
     this.options = options;
+    this.access = options.access ?? new DshAccess();
+  }
+
+  private connection(): DshConnection {
+    const env = this.options.env ?? process.env;
+    return this.options.connection?.() ?? {
+      apiKey: env.DEEPSEEK_API_KEY, baseUrl: env.DEEPSEEK_BASE_URL ?? env.DEEPSEEK_API_BASE_URL,
+    };
+  }
+
+  async check(force = false, conn = this.connection()): Promise<ModelApiProbeResult> {
+    const runtime = this.getRuntimeStatus();
+    if (!runtime.available) return { ok: false, status: "error", latencyMs: 0, reason: runtime.reason };
+    // Alternative launchers are injected by the isolated protocol tests.
+    if (this.options.dshArgs?.length && !this.options.connection) {
+      return this.launcherAccess(runtime.model);
+    }
+    return this.access.check(conn, force);
+  }
+
+  private launcherAccess(model: string): ModelApiProbeResult {
+    return { ok: true, status: "ready", latencyMs: 0, sampleModels: [...new Set([model, "deepseek-v4-flash"])] };
   }
 
   getStatus(): DshBackendStatus {
+    const runtime = this.getRuntimeStatus();
+    if (!runtime.available) return runtime;
+    const access = this.options.dshArgs?.length && !this.options.connection
+      ? this.launcherAccess(runtime.model) : this.access.current(this.connection());
+    return { ...runtime, runtimeAvailable: true, available: access?.ok === true, access,
+      model: this.options.model ?? access?.sampleModels?.[0] ?? runtime.model,
+      reason: access?.ok ? undefined : access?.reason ?? "请先探测 DeepSeek Harness，验证凭据与模型" };
+  }
+
+  getRuntimeStatus(): DshBackendStatus {
     const profilePath = resolve(this.options.profilePath ?? DEFAULT_DSH_PROFILE_PATH);
     const profileCheck = validateRestrictedProfile(profilePath);
     const hasCustomArgs = Array.isArray(this.options.dshArgs) && this.options.dshArgs.length > 0;
@@ -597,8 +637,10 @@ export class DshBackend {
   }
 
   async runTurn(input: DshRunTurnInput): Promise<DshRunTurnResult> {
+    const conn = this.connection();
+    const checked = await this.check(false, conn);
     const requestedProvider = input.provider ?? this.options.provider ?? DEFAULT_DSH_PROVIDER;
-    const requestedModel = input.model ?? this.options.model ?? DEFAULT_DSH_MODEL;
+    const requestedModel = input.model ?? this.options.model ?? checked.sampleModels?.[0] ?? DEFAULT_DSH_MODEL;
     const requestedEffort =
       input.effort !== undefined
         ? input.effort
@@ -607,7 +649,8 @@ export class DshBackend {
           : DEFAULT_DSH_EFFORT;
 
     const status = this.getStatus();
-    if (!status.available) {
+    const missingModel = checked.ok && !this.options.dshArgs?.length && !checked.sampleModels?.includes(requestedModel);
+    if (!status.available || !checked.ok || missingModel) {
       return {
         status: "failed",
         sessionId: input.sessionId ?? null,
@@ -621,7 +664,8 @@ export class DshBackend {
         actualModel: "unknown",
         actualEffort: "unknown",
         visibleTools: [],
-        errorMessage: status.reason ?? "DSH backend is unavailable",
+        errorMessage: missingModel ? `DeepSeek 账号未列出模型 ${requestedModel}，请重新选择模型` :
+          checked.reason ?? status.reason ?? "DSH backend is unavailable",
       };
     }
     if (this.closed) {
@@ -655,11 +699,16 @@ export class DshBackend {
     const koffiBinding = hasCustomArgs ? null : probeDshRuntime(executable, binPath).koffiBinding;
     const spawnArgs = hasCustomArgs
       ? [...this.options.dshArgs!, "--profile", "sdk", "--patch", profilePath]
-      : ["-r", DEFAULT_DSH_NATIVE_BINDING, binPath, "--profile", "sdk", "--patch", profilePath];
+      // A 250ms family switch can discard a working IPv4 handshake on dual-stack
+      // networks where the IPv6 route stalls. Preserve fallback, scoped to this SDK.
+      : ["--dns-result-order=ipv4first", "--network-family-autoselection-attempt-timeout=3000",
+        "-r", DEFAULT_DSH_NATIVE_BINDING, binPath, "--profile", "sdk", "--patch", profilePath];
 
+    const childEnv = buildScrubbedDshEnv(roleHome, witnessPath, this.options.env, koffiBinding);
+    if (conn.apiKey && (!hasCustomArgs || this.options.connection)) childEnv.DEEPSEEK_API_KEY = conn.apiKey.trim();
     const child = spawn(executable, spawnArgs, {
       cwd: input.cwd,
-      env: buildScrubbedDshEnv(roleHome, witnessPath, this.options.env, koffiBinding),
+      env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.activeChild = child;
@@ -690,8 +739,9 @@ export class DshBackend {
       notifyWaiter?.();
     });
 
-    child.stdout?.on("data", (chunk: Buffer) => {
-      stdoutBuf += chunk.toString("utf8");
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdoutBuf += chunk;
       for (;;) {
         const nl = stdoutBuf.indexOf("\n");
         if (nl < 0) break;
@@ -769,7 +819,7 @@ export class DshBackend {
         provider: requestedProvider,
         model: requestedModel,
         ...(requestedEffort ? { reasoningEffort: requestedEffort } : {}),
-      });
+      }, this.options.requestTimeoutMs ?? DEFAULT_DSH_INITIALIZE_TIMEOUT_MS);
       if (Array.isArray(initRes.visibleTools)) {
         visibleTools = initRes.visibleTools.map(String);
       }
@@ -949,6 +999,10 @@ export class DshBackend {
               }
               const turnEndError = extractDshTurnEndError(reason, dataObj);
               if (turnEndError) {
+                if (/\(AUTH\)|authentication fails|\b(?:401|403)\b/i.test(turnEndError)) {
+                  const current = this.connection();
+                  if (current.apiKey === conn.apiKey && current.baseUrl === conn.baseUrl) this.access.reject(conn);
+                }
                 await this.terminateChild(child);
                 actualProvider = resolveObserved(observedProviders, "unknown")!;
                 actualModel = resolveObserved(observedModels, "unknown")!;
@@ -1054,7 +1108,7 @@ export class DshBackend {
         actualModel,
         actualEffort,
         visibleTools,
-        errorMessage: err instanceof Error ? err.message : String(err),
+        errorMessage: sanitizeDshErrorDiagnostic(err instanceof Error ? err.message : String(err)),
       };
     } finally {
       if (this.activeChild === child) {

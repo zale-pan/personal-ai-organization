@@ -307,6 +307,10 @@ function handleIncoming(msg: Record<string, unknown>): void {
     return;
   }
 
+  if (method === "thread/name/set") {
+    sendResult(id!, {});
+    return;
+  }
   if (method === "thread/start" || method === "thread/resume") {
     if (method === "thread/resume" && scenario === "resume-unavailable") {
       sendError(id!, -32002, "thread not found on native store");

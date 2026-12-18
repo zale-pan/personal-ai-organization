@@ -509,7 +509,11 @@ test("CO06-CO09: PlanVersion immutability, review gate, CAS decision, handoff no
       (err: unknown) => err instanceof CollaborationError && err.code === "invalid_input",
     );
 
-    const p1 = await collab.createPlan({
+    const chat = store.createConversation({ title: "Plan source", mode: "plan" });
+    const source = store.sendMessage({ roleId: "impl", author: "User", body: "Plan source", conversationId: chat.id });
+    const restricted = store.sendMessage({ roleId: "impl", author: "User", body: "Private source", audience: ["impl"] });
+    const planInput: Parameters<typeof collab.createPlan>[0] = {
+      sourceMessageId: source.id,
       requestId: "p-create-1",
       taskId: task.id,
       roundId: round.id,
@@ -519,7 +523,11 @@ test("CO06-CO09: PlanVersion immutability, review gate, CAS decision, handoff no
       paths: [{ path: "src.ts", operation: "modify" }],
       inputs: [{ path: "src.ts", hash: srcHash }],
       acceptance: [{ id: "A1", assertion: "Run tsc" }],
-    });
+    };
+    await assert.rejects(collab.createPlan({ ...planInput, sourceMessageId: restricted.id }), { code: "forbidden" });
+    await assert.rejects(collab.createPlan({ ...planInput, sourceMessageId: "missing" }), { code: "invalid_input" });
+    const p1 = await collab.createPlan(planInput);
+    assert.equal(p1.sourceMessageId, source.id);
     assert.equal(p1.version, 1);
     assert.equal(p1.state, "draft");
 
@@ -534,6 +542,16 @@ test("CO06-CO09: PlanVersion immutability, review gate, CAS decision, handoff no
       }),
       (err: unknown) => err instanceof CollaborationError && err.code === "not_reviewed",
     );
+
+    const discard = {
+      requestId: "dec-discard", version: 1, expectedRevision: p1.revision,
+      fingerprint: p1.fingerprint, decision: "reject" as const, reason: "已放弃草稿",
+    };
+    assert.throws(() => collab.decidePlan(p1.planId, { ...discard, viewerRoleId: "impl" }), { code: "forbidden" });
+    const retired = collab.decidePlan(p1.planId, discard);
+    assert.equal(retired.state, "rejected");
+    assert.equal(retired.revision, p1.revision + 1);
+    assert.equal(collab.decidePlan(p1.planId, discard).revision, retired.revision);
 
     // Create v2 immutably; v1 stays untouched
     const p2 = await collab.createPlanVersion(p1.planId, {
@@ -551,6 +569,7 @@ test("CO06-CO09: PlanVersion immutability, review gate, CAS decision, handoff no
         { id: "A2", assertion: "Pass tests" },
       ],
     });
+    assert.equal(p2.sourceMessageId, source.id);
     assert.equal(p2.version, 2);
     assert.notEqual(p2.fingerprint, p1.fingerprint);
     assert.equal(collab.getPlan(p1.planId, 1).body, "Original plan body");
@@ -573,6 +592,9 @@ test("CO06-CO09: PlanVersion immutability, review gate, CAS decision, handoff no
     }
     assert.equal(awaited.state, "awaiting_user");
     assert.ok(awaited.reviewResultMessageId);
+    assert.equal(store.getMessage(collab.getDiscussion(awaited.reviewDiscussionId!).triggerMessageId).conversationId, chat.id);
+    assert.ok(collab.listPlans().find(p => p.planId === p2.planId && p.version === 2)?.reviewBrief);
+    assert.equal(store.db.prepare("SELECT conversation_id FROM messages WHERE id = ?").get(awaited.reviewResultMessageId)?.conversation_id, chat.id);
 
     // P3-F04: Mutating candidate input file on disk after review MUST cause decidePlan to reject with conflict (409)
     const candSrcFile = join(cand.sourcePath, "src.ts");
@@ -1776,5 +1798,74 @@ test("P3-T03 round-004: CTX-F03 validates full authoritative delivery metadata s
   } finally {
     store.close();
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("task graph keeps identity across fan-out, merges, return handoffs and reopen", async () => {
+  const { buildProjection } = await import("../../packages/graph/projection.ts");
+  const root = mkdtempSync(join(resolveTestRoot(), "pa-linked-tasks-"));
+  let store = WorkspaceStore.initialize(root, "Linked tasks", [
+    { id: "impl", name: "Impl", kind: "implementation" },
+    { id: "review", name: "Review", kind: "review" },
+  ]);
+  try {
+    writeFileSync(join(root, "a.ts"), "v1");
+    const collab = new CollaborationStore(store);
+    const a = store.createConversation({ title: "A" });
+    const b = store.createConversation({ title: "B" });
+    const c = store.createConversation({ title: "C" });
+    const src = store.sendMessage({ author: "owner", conversationId: a.id, body: "shared" });
+    const ids: string[] = [];
+    for (const n of [1, 2]) {
+      const task = store.createDraftTask("Same title", "task-" + n);
+      const round = store.createDraftRound(task.id, "Round", "round-" + n);
+      ids.push(task.id);
+      const candidate = await createCandidate(store, {
+        projectId: store.projectId, taskId: task.id, roundId: round.id,
+        inputs: ["a.ts"], exclusions: [], operationId: "candidate-" + n,
+      });
+      await collab.createPlan({
+        requestId: "plan-" + n, taskId: task.id, roundId: round.id, sourceMessageId: src.id,
+        candidateId: candidate.candidateId, title: "Same title", body: "Change",
+        paths: [{path: "a.ts", operation: "modify"}],
+        inputs: [{ path: "a.ts", hash: sha256Text("v1") }],
+        acceptance: [{id: "A1", assertion: "ok"}], visibility: n === 1 ? ["review"] : [],
+      });
+    }
+    const before = buildProjection(store);
+    assert.equal(before.messageBindings[src.id], undefined);
+    const transfer = (fromConversationId: string, toConversationId: string, taskId?: string, message = src.id) =>
+      store.handoffConversation({ fromConversationId, toConversationId, taskId, content: "same", sourceMessageIds: [message] });
+    assert.throws(() => transfer(b.id, c.id, ids[0]), { code: "invalid_input" });
+    assert.throws(() => transfer(a.id, c.id, "bogus"), { code: "invalid_input" });
+    assert.throws(() => transfer(a.id, a.id, ids[0]), { code: "invalid_input" });
+    assert.equal(store.listConversationHandoffs().length, 0);
+    const textOnly = transfer(a.id, c.id);
+    assert.equal(buildProjection(store).messageBindings[textOnly.message.id], undefined);
+    const first = transfer(a.id, b.id, ids[0]);
+    const second = transfer(a.id, b.id, ids[1]);
+    assert.throws(() => transfer(b.id, c.id, ids[0], second.message.id), { code: "invalid_input" });
+    assert.throws(() => transfer(b.id, c.id, ids[0], src.id), { code: "invalid_input" });
+    transfer(b.id, c.id, ids[0], first.message.id);
+    transfer(b.id, a.id, ids[0], first.message.id);
+    const privateMsg = store.sendMessage({ author: "owner", conversationId: a.id, body: "private", audience: ["review"] });
+    const restricted = transfer(a.id, b.id, ids[0], privateMsg.id);
+    assert.equal(store.isMessageVisible(restricted.message.id, "impl"), false);
+    store.close();
+    store = WorkspaceStore.open(root);
+    const graph = buildProjection(store);
+    assert.deepEqual(graph.nodes, before.nodes);
+    assert.deepEqual(graph.edges, before.edges);
+    assert.notEqual(graph.revision, before.revision);
+    assert.deepEqual(new Set(graph.taskConversations[ids[0]]), new Set([a.id, b.id, c.id]));
+    assert.deepEqual(new Set(graph.taskConversations[ids[1]]), new Set([a.id, b.id]));
+    assert.equal(graph.messageBindings[first.message.id].taskId, ids[0]);
+    assert.equal(graph.messageBindings[second.message.id].taskId, ids[1]);
+    const filtered = buildProjection(store, { viewerRoleId: "impl" });
+    assert.equal(filtered.taskConversations[ids[0]], undefined);
+    assert.equal(filtered.messageBindings[first.message.id], undefined);
+  } finally {
+    store.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

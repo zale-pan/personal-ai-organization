@@ -1,3 +1,4 @@
+import type { RollbackHandler } from "./RollbackAction.tsx";
 import { MessageBody } from "./MessageBody.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -120,6 +121,18 @@ function parseHandoffMessage(body: string): { sourceTitle: string; content: stri
   };
 }
 
+function AgentReply({ body }: { body: string }) {
+  if (body.trimStart().startsWith("{")) {
+    try {
+      const files: unknown = JSON.parse(body)?.files;
+      if (Array.isArray(files) && files.length && files.every(f => typeof f?.path === "string" && typeof f.content === "string")) {
+        return <details><summary>提交文件 · {files.map(f => f.path).join("、")}</summary><pre>{body}</pre></details>;
+      }
+    } catch { /* Ordinary chat text. */ }
+  }
+  return <MessageBody body={body} />;
+}
+
 function parsePlanReviewMessage(body: string): { content: string } | null {
   const legacyMatch = body.match(LEGACY_PLAN_REVIEW_RE);
   if (legacyMatch) {
@@ -177,6 +190,7 @@ export function ChatTimeline({
   directBuilds = [],
   queueJobs,
   roles,
+  pair,
   messageBindings,
   viewer,
   readOnly,
@@ -201,9 +215,11 @@ export function ChatTimeline({
   onReviewPlan,
   onDecidePlan,
   onFreezeAndDispatchPlan,
+  onCancelJob,
   onDispatchRound,
   onVerifyRound,
   onRetryRound,
+  onRollback,
   onApplyRound,
   onCloseRound,
   onRecoverRoundClosure,
@@ -225,6 +241,7 @@ export function ChatTimeline({
   directBuilds?: DirectBuildItem[];
   queueJobs?: Array<{ id: string; state: string }>;
   roles: TimelineRole[];
+  pair?: { implementationRoleId: string | null; reviewRoleId: string | null };
   messageBindings?: Record<string, { taskId: string; roundId: string; source: string }>;
   viewer: string;
   readOnly: boolean;
@@ -249,9 +266,11 @@ export function ChatTimeline({
   onReviewPlan: (plan: PlanSummary) => Promise<void>;
   onDecidePlan: (plan: PlanSummary, decision: "approve" | "reject", reason?: string) => Promise<void>;
   onFreezeAndDispatchPlan: (plan: PlanSummary) => Promise<void>;
+  onCancelJob: (id: string) => Promise<void>;
   onDispatchRound: (round: DevelopmentRoundSummary) => Promise<void>;
   onVerifyRound: (round: DevelopmentRoundSummary) => Promise<void>;
   onRetryRound: (round: DevelopmentRoundSummary) => Promise<void>;
+  onRollback?: RollbackHandler;
   onApplyRound: (round: DevelopmentRoundSummary) => Promise<void>;
   onCloseRound: (round: DevelopmentRoundSummary) => Promise<void>;
   onRecoverRoundClosure: (round: DevelopmentRoundSummary) => Promise<void>;
@@ -260,7 +279,6 @@ export function ChatTimeline({
   onFetchCandidateDiff?: (candidateId: string) => Promise<CandidateDiffPreviewData>;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [proofingExpanded, setProofingExpanded] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [dismissedDiscussionIds, setDismissedDiscussionIds] = useState<Record<string, boolean>>({});
   const finishedDiscussions = discussions.filter(d => d.state === "completed" || d.state === "cancelled").length;
@@ -374,7 +392,6 @@ export function ChatTimeline({
     prevCountRef.current = 0;
     setHasUnseenUpdates(false);
     setAtBottom(true);
-    setProofingExpanded(false);
   }, [conversationId]);
 
   useEffect(() => {
@@ -393,7 +410,6 @@ export function ChatTimeline({
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    if (proofingExpanded) setProofingExpanded(false);
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
     setAtBottom(nearBottom);
     if (nearBottom) setHasUnseenUpdates(false);
@@ -407,10 +423,6 @@ export function ChatTimeline({
     }
   };
 
-  const latestPlan = plans.length > 0 ? plans[plans.length - 1]! : null;
-  const latestRound = developmentRounds.length > 0 ? developmentRounds[developmentRounds.length - 1]! : null;
-  const latestRoundStatus = latestRound ? resolveDevRoundDisplayStatus(latestRound, queueJobs) : null;
-  const readyDirectBuild = directBuilds.find((b) => b.state === "ready" && b.changedFilesCount > 0) ?? null;
   const latestMessageTime = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const formatted = formatMessageTime(messages[i]?.createdAt);
@@ -420,199 +432,36 @@ export function ChatTimeline({
   }, [messages]);
 
   const mastheadTitle = conversationTitle?.trim() || workspaceName;
-  const mastheadStamp = useMemo(() => {
-    if (latestRound) {
-      if (latestRound.state === "applied") {
-        return { label: "已采纳", cls: "stamp stamp-adopted" };
-      }
-      if (
-        latestRound.state === "failed" ||
-        latestRound.state === "apply_conflict" ||
-        latestRoundStatus?.isDispatchedTerminalFailure
-      ) {
-        return { label: "待修正", cls: "stamp stamp-review" };
-      }
-      if (
-        latestRound.state === "submitted" ||
-        latestRound.state === "verifying" ||
-        latestRound.state === "verified" ||
-        latestRoundStatus?.isDispatchedSucceeded
-      ) {
-        return { label: "待验收", cls: "stamp stamp-review" };
-      }
-      if (latestRound.state === "dispatched" || latestRound.state === "running" || latestRound.state === "applying") {
-        return { label: "实施", cls: "stamp stamp-build" };
-      }
-    }
-    if (readyDirectBuild) {
-      return { label: "待验收", cls: "stamp stamp-review" };
-    }
-    if (latestPlan) {
-      if (latestPlan.state === "approved") {
-        return { label: "已采纳", cls: "stamp stamp-adopted" };
-      }
-      if (latestPlan.state === "review_pending" || latestPlan.state === "awaiting_user") {
-        return { label: "待验收", cls: "stamp stamp-review" };
-      }
-      if (latestPlan.state === "rejected") {
-        return { label: "已驳回", cls: "stamp stamp-rejected" };
-      }
-    }
-    return workMode === "build"
-      ? { label: "实施", cls: "stamp stamp-build" }
-      : { label: "方案", cls: "stamp stamp-plan" };
-  }, [latestRound, latestRoundStatus, readyDirectBuild, latestPlan, workMode]);
-
-  const sheetTimeline = useMemo(() => {
-    if (latestRound && latestRoundStatus) {
-      const isFailed =
-        latestRound.state === "failed" ||
-        latestRound.state === "apply_conflict" ||
-        latestRoundStatus.isDispatchedTerminalFailure;
-      const isSuccess =
-        latestRound.state === "verified" ||
-        latestRound.state === "applied" ||
-        latestRoundStatus.isDispatchedSucceeded;
-      const signalKind: "ok" | "running" | "fail" | "unknown" | "queued" = isFailed
-        ? "fail"
-        : latestRoundStatus.isActivelyRunning
-          ? "running"
-          : isSuccess
-            ? "ok"
-            : latestRound.state === "unknown"
-              ? "unknown"
-              : "queued";
-      const implStamp =
-        latestRound.state === "frozen"
-          ? "stamp stamp-disabled"
-          : latestRoundStatus.isDispatchedTerminalFailure || latestRound.state === "unknown"
-            ? "stamp stamp-rejected"
-            : "stamp stamp-build";
-      const reviewStamp =
-        latestRound.state === "failed"
-          ? "stamp stamp-rejected"
-          : latestRound.state === "submitted" ||
-              latestRound.state === "verifying" ||
-              latestRoundStatus.isDispatchedSucceeded
-            ? "stamp stamp-review"
-            : latestRound.state === "verified" ||
-                latestRound.state === "applying" ||
-                latestRound.state === "apply_conflict" ||
-                latestRound.state === "applied"
-              ? "stamp stamp-build"
-              : "stamp stamp-disabled";
-      const adoptStamp =
-        latestRound.state === "applied"
-          ? "stamp stamp-adopted"
-          : latestRound.state === "apply_conflict"
-            ? "stamp stamp-rejected"
-            : latestRound.state === "verified"
-              ? "stamp stamp-review"
-              : latestRound.state === "applying"
-                ? "stamp stamp-build"
-                : "stamp stamp-disabled";
-      return {
-        gutter: `v${latestRound.version}`,
-        heading: `校次进度 · v${latestRound.version}`,
-        signalKind,
-        signalText: signalKind === "ok" ? `✓ ${latestRoundStatus.label}` : latestRoundStatus.label,
-        nodes: [
-          { label: "起草", stamp: "stamp stamp-plan", cap: `方案 v${latestRound.planVersion ?? latestRound.version}` },
-          { label: "实施", stamp: implStamp, cap: latestRoundStatus.implementationLabel },
-          {
-            label: "待验收",
-            stamp: reviewStamp,
-            cap:
-              latestRound.state === "verified" || latestRound.state === "applied" || latestRound.state === "applying"
-                ? "验收通过"
-                : latestRound.state === "failed"
-                  ? "未通过"
-                  : latestRound.state === "submitted" || latestRoundStatus.isDispatchedSucceeded
-                    ? "待验收"
-                    : "未裁决",
-          },
-          {
-            label: latestRound.state === "applied" ? "已采纳" : "采纳",
-            stamp: adoptStamp,
-            cap: latestRound.state === "applied" ? "已回写" : latestRound.state === "verified" ? "待确认" : "未采纳",
-          },
-        ],
-      };
-    }
-
-    if (readyDirectBuild) {
-      return {
-        gutter: "B1",
-        heading: "当前校次 · 直接实施",
-        signalKind: "ok" as const,
-        signalText: `✓ ${readyDirectBuild.changedFilesCount} 个文件待验收`,
-        nodes: [
-          { label: "起草", stamp: "stamp stamp-plan", cap: "已明确" },
-          { label: "实施", stamp: "stamp stamp-build", cap: readyDirectBuild.roleName },
-          { label: "待验收", stamp: "stamp stamp-review", cap: `${readyDirectBuild.changedFilesCount} 处改动` },
-          { label: "采纳", stamp: "stamp stamp-disabled", cap: "待应用" },
-        ],
-      };
-    }
-
-    if (latestPlan) {
-      const isApproved = latestPlan.state === "approved";
-      const isReview = latestPlan.state === "review_pending" || latestPlan.state === "awaiting_user";
-      const isRejected = latestPlan.state === "rejected";
-      return {
-        gutter: `v${latestPlan.version}`,
-        heading: `校次进度 · 方案 v${latestPlan.version}`,
-        signalKind: (isApproved ? "ok" : isReview ? "running" : isRejected ? "fail" : "queued") as
-          | "ok"
-          | "running"
-          | "fail"
-          | "unknown"
-          | "queued",
-        signalText: isApproved
-          ? "✓ 方案已批准"
-          : isReview
-            ? "方案评审中"
-            : isRejected
-              ? "方案已驳回"
-              : "方案起草中",
-        nodes: [
-          { label: "起草", stamp: isRejected ? "stamp stamp-rejected" : "stamp stamp-build", cap: `v${latestPlan.version}` },
-          { label: "实施", stamp: isApproved ? "stamp stamp-plan" : "stamp stamp-disabled", cap: isApproved ? "待下发" : "未开始" },
-          { label: "待验收", stamp: isReview ? "stamp stamp-review" : "stamp stamp-disabled", cap: isReview ? "评审中" : "未开始" },
-          { label: "采纳", stamp: "stamp stamp-disabled", cap: "未采纳" },
-        ],
-      };
-    }
-
-    return {
-      gutter: workMode === "build" ? "B0" : "P0",
-      heading: "当前校次",
-      signalKind: "queued" as const,
-      signalText: workMode === "build" ? "实施模式就绪" : "方案起草中",
-      nodes: [
-        { label: "起草", stamp: workMode === "plan" ? "stamp stamp-plan" : "stamp stamp-build", cap: workMode === "plan" ? "进行中" : "已就绪" },
-        { label: "实施", stamp: workMode === "build" ? "stamp stamp-build" : "stamp stamp-disabled", cap: workMode === "build" ? "待触发" : "未开始" },
-        { label: "待验收", stamp: "stamp stamp-disabled", cap: "未开始" },
-        { label: "采纳", stamp: "stamp stamp-disabled", cap: "未采纳" },
-      ],
-    };
-  }, [latestRound, latestRoundStatus, readyDirectBuild, latestPlan, workMode]);
-
-  const approvedPlanWithoutRound =
-    !latestRound && latestPlan && latestPlan.state === "approved" ? latestPlan : null;
-  const latestRoundHasChildRetry = Boolean(latestRound && parentIdsWithRetry.has(latestRound.id));
-  const canActOnTimeline = !readOnly && viewer === "owner";
-
-  const compactToggleLabel = hasActiveWork
-    ? (activityLabel || sheetTimeline.signalText)
-    : `${sheetTimeline.gutter} · ${mastheadStamp.label}`;
+  const implementation = roles.find(r => r.id === pair?.implementationRoleId);
+  const reviewer = roles.find(r => r.id === pair?.reviewRoleId);
+  const pairLabel = implementation && reviewer && implementation.id !== reviewer.id
+    ? `实施 · ${implementation.name}　独立审核 · ${reviewer.name}` : null;
+  // Focus the newest unresolved work item. Never let a past approval act on a later plan.
+  const newestFirst = [...entries].reverse();
+  const latestWork = newestFirst.find(e => e.kind === "plan" || e.kind === "round" || e.kind === "direct_build");
+  const focus = newestFirst.find(e => {
+    if (e.kind === "plan") return e.data.state !== "rejected" &&
+      !plans.some(p => p.planId === e.data.planId && p.version > e.data.version) &&
+      !developmentRounds.some(r => r.planId === e.data.planId && r.planVersion === e.data.version);
+    if (e.kind === "round") return e.data.applyHistory?.status !== "reverted" && !parentIdsWithRetry.has(e.data.id) && e.data.closure?.status !== "complete";
+    // A superseded error stays on its own card, not in the current-work header.
+    return e.kind === "direct_build" && e.data.applyHistory?.status !== "reverted" &&
+      (e.data.state === "running" || e.data.state === "ready" || (e.data.state === "failed" && e === latestWork));
+  });
+  const focusLabel = focus?.kind === "plan"
+    ? ({ draft: "待审核方案", review_pending: "方案审核中", awaiting_user: "待你批准", approved: "待开始实施", rejected: "已驳回" })[focus.data.state]
+    : focus?.kind === "round"
+      ? focus.data.state === "applied" ? "已采纳 · 待收尾" : resolveDevRoundDisplayStatus(focus.data, queueJobs).label
+      : focus?.kind === "direct_build"
+        ? focus.data.state === "ready" ? "快速修改 · 待确认" : focus.data.state === "running" ? "快速修改中" : "快速修改失败"
+        : null;
 
   return (
     <div className={`proofing-stage-col ${hasBanner ? "has-banner" : ""}`}>
       <div className="proofing-pinned-head">
         <div className="proofing-pinned-inner">
           {/* Compact Context Header (~54–60px) */}
-          <header className="proofing-masthead compact-context-header" aria-label="校样刊头">
+          <header className="proofing-masthead compact-context-header" aria-label="当前对话">
             <div className="folio-num masthead-folio" aria-hidden="true">
               {folioNumber}
             </div>
@@ -626,141 +475,16 @@ export function ChatTimeline({
               </p>
             </div>
             <div className="masthead-right-col">
-              <button
-                type="button"
-                className={`proofing-toggle-chip ${mastheadStamp.cls}${hasActiveWork ? " is-active-work" : ""}${proofingExpanded ? " is-expanded" : ""}`}
-                aria-expanded={proofingExpanded}
-                aria-label={proofingExpanded ? "收起当前校次进度" : "展开当前校次进度"}
-                onClick={() => setProofingExpanded((prev) => !prev)}
-              >
-                {hasActiveWork ? (
-                  <span className="sig-running" aria-hidden="true" />
-                ) : sheetTimeline.signalKind === "ok" ? (
-                  <span className="sig-ok" aria-hidden="true" />
-                ) : sheetTimeline.signalKind === "fail" ? (
-                  <span className="sig-fail" aria-hidden="true" />
-                ) : sheetTimeline.signalKind === "unknown" ? (
-                  <span className="sig-unknown" aria-hidden="true" />
-                ) : null}
-                <span
-                  className="proofing-toggle-text"
-                  role={hasActiveWork ? "status" : undefined}
-                  aria-live={hasActiveWork ? "polite" : undefined}
-                >
-                  {compactToggleLabel}
-                </span>
-                <span className="proofing-toggle-caret" aria-hidden="true">
-                  {proofingExpanded ? "▴" : "▾"}
-                </span>
-              </button>
+              {focus && focusLabel ? (
+                <button type="button" className="proofing-toggle-chip stamp stamp-plan"
+                  title="定位到当前任务" onClick={() => {
+                    const card = scrollRef.current?.querySelector<HTMLElement>('[data-current-work="true"]');
+                    card?.focus({ preventScroll: true });
+                    card?.scrollIntoView({ block: "center" });
+                  }}>{focusLabel} ↓</button>
+              ) : hasActiveWork ? <span role="status">{activityLabel || "正在处理"}</span> : null}
             </div>
           </header>
-
-          {/* Floating Lightweight Horizontal Proofing Strip (overlays content, zero layout shift) */}
-          {proofingExpanded && (
-            <section className="sheet-proofing-strip sheet-proofing-overlay" aria-label="当前校次进度">
-              <div className="sheet-proofing-overlay-inner">
-                <div className="folio-num sheet-proofing-gutter" aria-hidden="true">
-                  {sheetTimeline.gutter}
-                </div>
-                <div className="sheet-proofing-body">
-                  <div className="proof-timeline sheet-proof-timeline">
-                    {sheetTimeline.nodes.map((node) => (
-                      <div key={node.label} className="proof-node">
-                        <span className={node.stamp}>{node.label}</span>
-                        <span className="proof-cap">{node.cap}</span>
-                      </div>
-                    ))}
-                  </div>
-
-                  {canActOnTimeline &&
-                    (latestRound || approvedPlanWithoutRound || readyDirectBuild) && (
-                      <div className="sheet-proofing-actions">
-                      {approvedPlanWithoutRound && (
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-xs"
-                          disabled={busy}
-                          onClick={() => void onFreezeAndDispatchPlan(approvedPlanWithoutRound)}
-                        >
-                          下发实施
-                        </button>
-                      )}
-                      {latestRound?.state === "frozen" && (
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-xs"
-                          disabled={busy}
-                          onClick={() => void onDispatchRound(latestRound)}
-                        >
-                          下发实施
-                        </button>
-                      )}
-                      {latestRound &&
-                        (latestRoundStatus?.isDispatchedSucceeded || latestRound.state === "submitted") && (
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-xs"
-                            disabled={busy}
-                            onClick={() => void onVerifyRound(latestRound)}
-                          >
-                            {busy ? "验收中…" : "开始验收"}
-                          </button>
-                        )}
-                      {latestRound &&
-                        (latestRound.state === "verified" || latestRound.state === "apply_conflict") && (
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-xs"
-                            disabled={busy}
-                            onClick={() => void onApplyRound(latestRound)}
-                          >
-                            {latestRound.state === "apply_conflict" ? "重新采纳改动" : "采纳改动"}
-                          </button>
-                        )}
-                      {latestRound &&
-                        (latestRound.state === "failed" || latestRound.state === "unknown") &&
-                        !latestRoundHasChildRetry && (
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-xs"
-                            disabled={busy}
-                            onClick={() => void onRetryRound(latestRound)}
-                          >
-                            开启修正轮
-                          </button>
-                        )}
-                      {!latestRound && readyDirectBuild && onApplyDirectBuild && (
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-xs"
-                          disabled={busyDirectBuildId === readyDirectBuild.id}
-                          onClick={() => void onApplyDirectBuild(readyDirectBuild)}
-                        >
-                          {busyDirectBuildId === readyDirectBuild.id ? "采纳中…" : "采纳改动"}
-                        </button>
-                      )}
-                      {(latestRound?.taskId || approvedPlanWithoutRound?.taskId) && (
-                        <button
-                          type="button"
-                          className="btn-text-quiet sheet-taskflow-link"
-                          onClick={(e) => {
-                            setProofingExpanded(false);
-                            onOpenTaskFlow(e.currentTarget, {
-                              taskId: latestRound?.taskId ?? approvedPlanWithoutRound?.taskId ?? "",
-                              roundId: latestRound?.roundId ?? approvedPlanWithoutRound?.roundId,
-                            });
-                          }}
-                        >
-                          任务图 →
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </section>
-          )}
         </div>
       </div>
 
@@ -783,9 +507,9 @@ export function ChatTimeline({
                     <span className="proof-reg-cross">+</span>
                     <span className="proof-reg-line" />
                   </div>
-                  <h2 className="onboarding-title">这张校样还没有批注</h2>
+                  <h2 className="onboarding-title">想在这个项目里做什么？</h2>
                   <p className="onboarding-tagline">
-                    在下方批注台直接输入，或选取起草引子、点击右侧成员 @ 对话
+                    小改动选「快速修改」，需要独立验收时先讨论方案。
                   </p>
                 </div>
 
@@ -832,7 +556,7 @@ export function ChatTimeline({
                       );
                     })
                   ) : (
-                    <span className="onboarding-empty-members">暂未配置成员，可先添加角色与模型凭据</span>
+                    <span className="onboarding-empty-members">先添加一位成员，随时可以再邀请审核人。</span>
                   )}
                 </div>
 
@@ -868,7 +592,7 @@ export function ChatTimeline({
                       onClick={(e) => onOpenMembersSettings(e.currentTarget)}
                     >
                       <UsersIcon size={14} />
-                      <span>配置成员与模型凭据</span>
+                      <span>添加成员</span>
                     </button>
                   </div>
                 )}
@@ -1088,7 +812,7 @@ export function ChatTimeline({
                       )}
                     </div>
                     <div className="bubble msg-system-card">
-                      <MessageBody body={message.body} />
+                      <AgentReply body={message.body} />
                       {message.attachments.length > 0 && (
                         <div className="attach-row">
                           {message.attachments.map((attachment) => (
@@ -1198,7 +922,7 @@ export function ChatTimeline({
                     </div>
                   )}
                   <div className="bubble msg-agent-card msg-agent-body">
-                    <MessageBody body={message.body} />
+                    <AgentReply body={message.body} />
                     {message.attachments.length > 0 && (
                       <div className="attach-row">
                         {message.attachments.map((attachment) => (
@@ -1462,12 +1186,15 @@ export function ChatTimeline({
             const viewerRole = viewer === "owner" ? null : roles.find((r) => r.id === viewer);
             const viewerName = viewer === "owner" ? "群主" : (viewerRole?.name ?? viewer);
             return (
-              <div key={entry.id} className="proof-entry proof-entry-card">
+              <div key={entry.id} tabIndex={-1} data-current-work={entry === focus} className="proof-entry proof-entry-card">
                 <div className="folio-num proof-folio" aria-hidden="true">
                   {folioText}
                 </div>
                 <PlanCard
                   plan={plan}
+                  pairLabel={pairLabel}
+                  onConfigurePair={onOpenMembersSettings}
+                  superseded={plans.some(p => p.planId === plan.planId && p.version > plan.version)}
                   viewer={viewer}
                   viewerDisplayName={viewerName}
                   readOnly={readOnly}
@@ -1486,14 +1213,15 @@ export function ChatTimeline({
 
           if (entry.kind === "direct_build") {
             return (
-              <div key={entry.id} className="proof-entry proof-entry-card">
+              <div key={entry.id} tabIndex={-1} data-current-work={entry === focus} className="proof-entry proof-entry-card">
                 <div className="folio-num proof-folio" aria-hidden="true">
                   {folioText}
                 </div>
                 <DirectBuildCard
                   build={entry.data}
-                  readOnly={readOnly}
-                  busy={busyDirectBuildId === entry.data.id}
+                  readOnly={readOnly || viewer !== "owner"}
+                  busy={busy || busyDirectBuildId === entry.data.id}
+                  onRollback={onRollback}
                   onApply={onApplyDirectBuild}
                   onDiscard={onDiscardDirectBuild}
                   onFetchCandidateDiff={onFetchCandidateDiff}
@@ -1505,11 +1233,12 @@ export function ChatTimeline({
 
           const round = entry.data;
           return (
-            <div key={entry.id} className="proof-entry proof-entry-card">
+            <div key={entry.id} tabIndex={-1} data-current-work={entry === focus} className="proof-entry proof-entry-card">
               <div className="folio-num proof-folio" aria-hidden="true">
                 {folioText}
               </div>
               <DevelopmentRound
+                planTitle={plans.find(p => p.planId === round.planId)?.title}
                 round={round}
                 queueJobs={queueJobs}
                 viewer={viewer}
@@ -1517,9 +1246,11 @@ export function ChatTimeline({
                 busy={busy}
                 showTechnicalDetails={showTechnicalDetails}
                 hasChildRetry={parentIdsWithRetry.has(round.id)}
+                onCancelJob={onCancelJob}
                 onDispatch={onDispatchRound}
                 onVerify={onVerifyRound}
                 onRetry={onRetryRound}
+                onRollback={onRollback}
                 onApply={onApplyRound}
                 onClose={onCloseRound}
                 onRecoverClosure={onRecoverRoundClosure}

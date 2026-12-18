@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AtIcon, BuildIcon, PlanIcon, PlusIcon, SendIcon } from "./Icons.tsx";
 import {
   formatShortcut,
@@ -21,6 +21,7 @@ export interface ComposerRole {
 }
 
 export interface ComposerMessage {
+  workTaskId?: string;
   body: string;
   roleId: string | null;
   mentions: string[];
@@ -47,6 +48,8 @@ export function ChatComposer({
   workspaceRoot = "",
   projectId = "",
   conversationId = null,
+  tasks = [],
+  switching = false,
   overlayOpen = false,
   viewer = "owner",
   roles,
@@ -58,12 +61,13 @@ export function ChatComposer({
   onWorkModeChange,
   starterPrompt = null,
   mentionInsert = null,
-  buildActionStrip = null,
   onSend,
 }: {
   workspaceRoot?: string;
   projectId?: string;
   conversationId?: string | null;
+  tasks?: { id: string; label: string }[];
+  switching?: boolean;
   overlayOpen?: boolean;
   viewer?: string;
   roles: ComposerRole[];
@@ -75,9 +79,16 @@ export function ChatComposer({
   onWorkModeChange?: (mode: "plan" | "build") => void;
   starterPrompt?: { text: string; seq: number } | null;
   mentionInsert?: { roleId: string; roleName: string; seq: number } | null;
-  buildActionStrip?: ReactNode;
   onSend: (message: ComposerMessage, requestId: string) => Promise<boolean | { saved: boolean; notice: string }>;
 }) {
+  const [taskChoices, setTaskChoices] = useState<Record<string, string>>({});
+  const choiceKey = JSON.stringify([projectId, conversationId, viewer]);
+  const choice = taskChoices[choiceKey];
+  const workTaskId = choice === undefined && tasks.length === 1
+    ? tasks[0].id : tasks.find(t => t.id === choice)?.id;
+  const sendScope = JSON.stringify([choiceKey, workTaskId]);
+  const sendScopeRef = useRef(sendScope);
+  sendScopeRef.current = sendScope;
   const [body, setBody] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [menu, setMenu] = useState(false);
@@ -474,7 +485,7 @@ export function ChatComposer({
   }, [mentionInsert?.seq, mentionInsert?.roleId, mentionInsert?.roleName]);
 
   const submit = async () => {
-    if (readOnly || submitting.current || composing) return;
+    if (readOnly || switching || submitting.current || composing) return;
     if (!bodyRef.current.trim() && filesRef.current.length === 0) return;
     if (unbound) {
       setError("请先选择一个项目目录");
@@ -503,6 +514,7 @@ export function ChatComposer({
         }),
       );
       payload = {
+        workTaskId,
         body: snapshot.body,
         roleId: null,
         mentions: snapshot.selected,
@@ -514,6 +526,11 @@ export function ChatComposer({
       return;
     }
 
+    if (sendScopeRef.current !== sendScope || !isSameScope(submitScope.workspaceRoot, submitScope.projectId, submitScope.viewer)) {
+      submitting.current = false;
+      setError("已切换对话或任务，请确认内容后重新发送");
+      return;
+    }
     const requestId = crypto.randomUUID();
     if (
       scopeRef.current.workspaceRoot === submitScope.workspaceRoot &&
@@ -557,13 +574,12 @@ export function ChatComposer({
   const composerPlaceholder = readOnly
     ? "恢复副本（只读模式）：禁止发送或写入"
     : workMode === "build"
-      ? "Build 模式：描述开发任务或 @成员（允许修改代码）…"
-      : "Plan 模式：描述需求或 @成员 讨论方案…";
+      ? "描述小改动，查看差异后再决定是否应用…"
+      : "描述需求，或 @成员 讨论方案…";
 
   return (
     <section className="composer float-bottom-wrap" aria-label="composer">
       <div className="float-bottom-inner">
-      {buildActionStrip}
       <div className={`composer-pill${workMode === "build" ? " mode-build" : ""}`} ref={pillRef}>
         {menu && (
           <ul className="mention-menu float-popover" role="listbox" aria-label="mention-candidates">
@@ -599,6 +615,16 @@ export function ChatComposer({
           </ul>
         )}
 
+        {tasks.length > 0 && !switching && (
+          <label className="composer-task-choice">
+            <span>当前任务</span>
+            <select aria-label="当前任务" value={workTaskId ?? ""} disabled={readOnly}
+              onChange={event => setTaskChoices({ ...taskChoices, [choiceKey]: event.target.value })}>
+              <option value="">普通对话</option>
+              {tasks.map(task => <option key={task.id} value={task.id}>{task.label}</option>)}
+            </select>
+          </label>
+        )}
         {(selected.length > 0 || files.length > 0) && (
           <div className="composer-chips">
             {selected.map((id) => {
@@ -742,13 +768,13 @@ export function ChatComposer({
                 aria-checked={workMode === "build"}
                 className={`mode-seg-btn mode-build stamp ${workMode === "build" ? "active stamp-build" : "stamp-disabled"}`}
                 disabled={readOnly}
-                title={readOnly ? "只读恢复副本仅支持 Plan 模式" : `Build 模式：允许成员修改代码与推进实施 (${formatShortcut(".")})`}
+                title={readOnly ? "只读恢复副本仅支持 Plan 模式" : `快速修改：由一位成员在副本中实施，你确认后应用 (${formatShortcut(".")})`}
                 onClick={() => {
                   if (!readOnly) onWorkModeChange?.("build");
                 }}
               >
                 <BuildIcon size={12} />
-                <span>实施</span>
+                <span>快速修改</span>
               </button>
             </div>
           </div>

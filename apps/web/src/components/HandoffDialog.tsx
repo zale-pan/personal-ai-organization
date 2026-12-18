@@ -7,10 +7,14 @@ export interface HandoffSubmitPayload {
   targetTitle?: string;
   mode?: "plan" | "build";
   content: string;
+  taskId?: string;
   sourceMessageIds?: string[];
 }
 
 export function HandoffDialog({
+  tasks,
+  suggestedTaskId,
+  digestForTask,
   fromConversation,
   otherConversations,
   initialContent,
@@ -18,6 +22,9 @@ export function HandoffDialog({
   onClose,
   onSubmit,
 }: {
+  tasks: { id: string; label: string }[];
+  suggestedTaskId?: string;
+  digestForTask: (id: string) => { content: string; sourceMessageIds: string[] };
   fromConversation: ConversationItem;
   otherConversations: ConversationItem[];
   initialContent: string;
@@ -30,13 +37,23 @@ export function HandoffDialog({
   const [targetKind, setTargetKind] = useState<"new" | "existing">("new");
   const [targetTitle, setTargetTitle] = useState(() => defaultNewTitle);
   const [targetMode, setTargetMode] = useState<"plan" | "build">(
-    () => (fromConversation.mode === "plan" ? "build" : "plan"),
+    () => (suggestedTaskId || fromConversation.mode === "build" ? "plan" : "build"),
   );
   const [existingModeChoice, setExistingModeChoice] = useState<"keep" | "plan" | "build">("keep");
   const [selectedExistingId, setSelectedExistingId] = useState(
     () => otherConversations[0]?.id ?? "",
   );
-  const [content, setContent] = useState(initialContent);
+  const [taskId, setTaskId] = useState(() => tasks.find(t => t.id === suggestedTaskId)?.id ?? "");
+  const [drafts, setDrafts] = useState<Record<string, {content: string; sourceMessageIds?: string[]}>>(
+    () => ({ "": {content: initialContent, sourceMessageIds}, ...(taskId ? { [taskId]: digestForTask(taskId) } : {}) }),
+  );
+  const current = drafts[taskId];
+  const content = current.content;
+  const selectTask = (id: string) => {
+    if (!drafts[id]) setDrafts({ ...drafts, [id]: digestForTask(id) });
+    setTaskId(id);
+    if (id) setTargetMode("plan");
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -71,16 +88,16 @@ export function HandoffDialog({
               toConversationId: selectedExistingId,
               ...(existingModeChoice !== "keep" ? { mode: existingModeChoice } : {}),
               content: trimmedContent,
-              ...(sourceMessageIds?.length ? { sourceMessageIds } : {}),
+              sourceMessageIds: current.sourceMessageIds,
             }
           : {
               toConversationId: null,
               targetTitle: targetTitle.trim() || defaultNewTitle,
               mode: targetMode,
               content: trimmedContent,
-              ...(sourceMessageIds?.length ? { sourceMessageIds } : {}),
+              sourceMessageIds: current.sourceMessageIds,
             };
-      await onSubmit(payload);
+      await onSubmit(taskId ? { ...payload, taskId } : payload);
       onClose();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "会话流转失败");
@@ -114,7 +131,7 @@ export function HandoffDialog({
         <header className="plan-dialog-header">
           <div className="plan-dialog-head-text">
             <h2 id="handoff-dialog-title">会话流转</h2>
-            <p className="plan-dialog-subtitle">将当前定稿内容交接到目标对话，开启干净上下文</p>
+            <p className="plan-dialog-subtitle">选择要带到另一个对话的内容</p>
           </div>
           <button
             type="button"
@@ -130,6 +147,16 @@ export function HandoffDialog({
 
         <div className="plan-dialog-body">
           <fieldset className="plan-dialog-fieldset" disabled={busy}>
+            {tasks.length > 0 && (
+              <label className="plan-field-label">
+                <span>关联任务</span>
+                <select className="ctrl" value={taskId} onChange={e => selectTask(e.target.value)}>
+                  <option value="">只传递内容</option>
+                  {tasks.map(t => <option key={t.id} value={t.id}>继续任务 · {t.label}</option>)}
+                </select>
+                {taskId && <small>两个对话共享同一任务和进度。流转不会启动实施。</small>}
+              </label>
+            )}
             <section className="plan-dialog-section">
               <h3 className="plan-section-title">流转目标</h3>
               <div className="mode-segmented handoff-segmented" role="radiogroup" aria-label="流转目标方式">
@@ -180,7 +207,7 @@ export function HandoffDialog({
                         className={`mode-seg-btn ${targetMode === "plan" ? "active" : ""}`}
                         onClick={() => setTargetMode("plan")}
                       >
-                        Plan
+                        方案
                       </button>
                       <button
                         type="button"
@@ -189,7 +216,7 @@ export function HandoffDialog({
                         className={`mode-seg-btn mode-build ${targetMode === "build" ? "active" : ""}`}
                         onClick={() => setTargetMode("build")}
                       >
-                        Build
+                        快速修改
                       </button>
                     </div>
                   </div>
@@ -206,7 +233,7 @@ export function HandoffDialog({
                     >
                       {otherConversations.map((conv) => (
                         <option key={conv.id} value={conv.id}>
-                          {conv.title} [{conv.mode === "build" ? "Build" : "Plan"}] · {conv.messageCount} 条
+                          {conv.title} [{conv.mode === "build" ? "快速修改" : "方案"}] · {conv.messageCount} 条
                         </option>
                       ))}
                     </select>
@@ -230,7 +257,7 @@ export function HandoffDialog({
                         className={`mode-seg-btn ${existingModeChoice === "plan" ? "active" : ""}`}
                         onClick={() => setExistingModeChoice("plan")}
                       >
-                        切换为 Plan
+                        切换为方案
                       </button>
                       <button
                         type="button"
@@ -239,7 +266,7 @@ export function HandoffDialog({
                         className={`mode-seg-btn mode-build ${existingModeChoice === "build" ? "active" : ""}`}
                         onClick={() => setExistingModeChoice("build")}
                       >
-                        切换为 Build
+                        切换为快速修改
                       </button>
                     </div>
                   </div>
@@ -260,7 +287,7 @@ export function HandoffDialog({
                 className="ctrl handoff-content-input"
                 rows={8}
                 value={content}
-                onChange={(e) => setContent(e.target.value)}
+                onChange={e => setDrafts({ ...drafts, [taskId]: { ...current, content: e.target.value } })}
                 placeholder="整理需要交给目标对话的定稿结论、约束与下一步任务…"
               />
             </section>

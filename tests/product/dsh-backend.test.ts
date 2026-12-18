@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import {
+  DEFAULT_DSH_CAPABILITY_WITNESS_MODULE,
   DEFAULT_DSH_BIN,
   DEFAULT_DSH_NATIVE_BINDING,
   DEFAULT_DSH_PROFILE_PATH,
@@ -32,7 +34,7 @@ test("dsh-restricted.yml excludes audit-observer and enforces read-only", () => 
 });
 
 test("role-backends validates codex/dsh combinations and rejects agy or arbitrary models/efforts", () => {
-  const caps = getBackendCapabilities();
+  const caps = getBackendCapabilities({ dshAvailable: true, dshModels: ["deepseek-flash", "deepseek-v4-flash"] });
   assert.equal(caps.find((c) => c.id === "agy")?.available, false);
 
   const dshCfg = validateRoleBackendConfig({ backend: "deepseek-harness", model: "deepseek-v4-flash", effort: "high" }, caps);
@@ -47,8 +49,8 @@ test("role-backends validates codex/dsh combinations and rejects agy or arbitrar
 
   const dshCap = caps.find((c) => c.id === "deepseek-harness");
   const dshModels = dshCap?.providers[0]?.models ?? [];
-  assert.deepEqual(dshModels.map((m) => m.id), ["deepseek-v4-flash"]);
-  assert.deepEqual(dshModels[0]?.efforts, ["low", "high"]);
+  assert.deepEqual(dshModels.map((m) => m.id), ["deepseek-flash", "deepseek-v4-flash"]);
+  assert.deepEqual(dshModels[0]?.efforts, ["off", "low", "high", "max"]);
   assert.equal(dshModels[0]?.defaultEffort, "low");
 
   assert.equal(isRoleBackendConfigValid({ backend: "deepseek-harness", model: "deepseek-v4-flash", effort: "medium" }, caps).valid, false);
@@ -268,9 +270,9 @@ test("DSH-F01 round-003: readiness rejects plain-text and wrong-version dshBin a
     assert.match(swappedRes.stderr ?? "", /SHA-256 mismatch/i);
 
     if (existsSync(DEFAULT_DSH_BIN)) {
-      const prodStatus = new DshBackend().getStatus();
+      const prodStatus = new DshBackend().getRuntimeStatus();
       assert.equal(prodStatus.available, true, prodStatus.reason ?? "expected DSH backend available");
-      assert.equal(prodStatus.version, "0.2.1-rc.5");
+      assert.equal(prodStatus.version, "0.2.2-rc.5");
     }
   } finally {
     rmSync(base, { recursive: true, force: true });
@@ -486,6 +488,104 @@ test("DEL-F01: DshBackend fails on current turn/end native error with sanitized 
       await staleBackend.close();
     }
   } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("DSH does not report runtime presence as authentication and refreshes the account catalog", async () => {
+  let apiKey = "";
+  let status = 401;
+  let calls = 0;
+  let baseUrl = "";
+  const backend = new DshBackend({
+    dshArgs: [DSH_FIXTURE, "ready"],
+    connection: () => ({
+      apiKey, baseUrl,
+      fetchImpl: async (url, init) => {
+        calls++;
+        assert.equal(String(url), "https://api.deepseek.com/models");
+        assert.equal(init?.redirect, "error");
+        assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer " + apiKey);
+        return Response.json({ data: [{id: "deepseek-flash"}, {id: "other-new-model"}, {id: "other-new-model"}],
+          error: {message: apiKey} }, {status});
+      },
+    }),
+  });
+  assert.equal(backend.getRuntimeStatus().available, true);
+  assert.equal(backend.getStatus().available, false);
+  assert.equal((await backend.check()).status, "unconfigured");
+  apiKey = "fixture-rejected";
+  const denied = await backend.check();
+  assert.equal(denied.status, "auth_error");
+  assert.ok(!JSON.stringify(denied).includes(apiKey));
+  assert.equal(backend.getStatus().available, false);
+  status = 200;
+  apiKey = "fixture-updated";
+  const [one,two] = await Promise.all([backend.check(), backend.check()]);
+  assert.deepEqual(one.sampleModels, ["deepseek-flash", "other-new-model"]);
+  assert.equal(one, two);
+  assert.equal(backend.getStatus().available, true);
+  const caps = getBackendCapabilities({dshAvailable: true, dshModels: one.sampleModels});
+  assert.equal(validateRoleBackendConfig({backend: "deepseek-harness", model: "other-new-model", effort: "max"}, caps).model, "other-new-model");
+  assert.throws(() => validateRoleBackendConfig({backend: "deepseek-harness", model: "deepseek-v4-flash"}, caps), /重新选择/);
+  baseUrl = "https://other.invalid";
+  assert.equal((await backend.check(true)).ok, false);
+  assert.equal(calls, 2);
+});
+
+test("installed DSH SDK: restricted profile, streaming and resumed session over loopback", {
+  skip: !existsSync(DEFAULT_DSH_BIN), timeout: 150_000,
+}, async () => {
+  const base = makeTempDir("pa-dsh-sdk-");
+  const efforts: string[] = [];
+  const server = createServer(async (req, res) => {
+    if (req.method !== "POST" || req.url !== "/anthropic/v1/messages") {
+      res.writeHead(404).end();
+      return;
+    }
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const call = JSON.parse(raw);
+    efforts.push(call.thinking?.type === "disabled" ? "off" : call.output_config?.effort);
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const send = (type: string, fields: object) =>
+      res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
+    send("message_start", { message: { id: "test-msg", type: "message", role: "assistant",
+      model: call.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
+    send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+    send("content_block_delta", { index: 0, delta: { type: "text_delta", text: "loopback" } });
+    send("content_block_stop", { index: 0 });
+    send("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } });
+    send("message_stop", {});
+    res.end();
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+  const profilePath = join(base, "profile.yml");
+  writeFileSync(join(base, "dsh-session-capabilities.mjs"), readFileSync(DEFAULT_DSH_CAPABILITY_WITNESS_MODULE));
+  writeFileSync(profilePath, readFileSync(DEFAULT_DSH_PROFILE_PATH, "utf8") +
+    `\n- id: llm-deepseek\n  config:\n    baseURL: http://127.0.0.1:${addr.port}/anthropic\n`);
+  const backend = new DshBackend({ profilePath, dshHomeRoot: join(base, "homes"),
+    connection: () => ({ apiKey: "loopback-only", fetchImpl: async () => Response.json({ data: [{ id: "deepseek-flash" }] }) }) });
+  try {
+    let sessionId: string | null = null;
+    for (const effort of ["low", "max", "off", "high"]) {
+      const result = await backend.runTurn({ roleId: "test", roleKind: "implementation", cwd: base,
+        prompt: "local test", effort, sessionId, resume: !!sessionId, timeoutMs: 20_000 });
+      assert.equal(result.status, "succeeded", result.errorMessage ?? "expected SDK success");
+      assert.equal(result.actualModel, "deepseek-flash");
+      assert.equal(result.actualEffort, effort);
+      assert.deepEqual(result.visibleTools, []);
+      assert.equal(result.finalResponse, "loopback");
+      assert.ok(result.sessionId);
+      if (sessionId) assert.equal(result.sessionId, sessionId);
+      sessionId = result.sessionId;
+    }
+    assert.deepEqual(efforts, ["low", "max", "off", "high"]);
+  } finally {
+    await backend.close();
+    server.close();
     rmSync(base, { recursive: true, force: true });
   }
 });

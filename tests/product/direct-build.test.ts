@@ -200,6 +200,20 @@ test("applyDirectBuild copies added/modified files into project root, discardDir
     assert.equal(existsSync(join(dir, "src", "added.ts")), true);
     assert.equal(readFileSync(join(dir, "src", "added.ts"), "utf8"), "export const added = true;\n");
 
+    const state = await (await fetch(server.url + "/api/state", { headers })).json();
+    const receipt = state.directBuilds.find((b: DirectBuildRecord) => b.id === b1.dispatch.directBuildId).applyHistory;
+    assert.equal(receipt.status, "available");
+    const rollback = async (paths: string[]) => fetch(
+      `${server.url}/api/development/direct-builds/${b1.dispatch.directBuildId}/rollback`,
+      { method: "POST", headers, body: JSON.stringify({
+        workspaceBinding: state.workspaceBinding, viewerRoleId: "owner", confirmed: true, paths,
+      }) },
+    );
+    assert.equal((await rollback([])).status, 409);
+    assert.equal((await rollback(receipt.paths)).status, 200);
+    assert.equal(readFileSync(join(dir, "existing.txt"), "utf8"), "old content\n");
+    assert.equal(existsSync(join(dir, "src", "added.ts")), false);
+
     // 2. Trigger a second build and discard it via HTTP (after checking origin guard)
     const res2 = await fetch(`${server.url}/api/messages`, {
       method: "POST",
@@ -414,6 +428,140 @@ test("POST /api/messages with autoDispatch: true auto-targets a configured role 
     assert.equal(apiBody.dispatch?.code, "BACKEND_UNAVAILABLE");
   } finally {
     await server.close();
+    store.close();
+    cleanup(dir);
+  }
+});
+
+test("selected work task isolates build and discussion histories, replies and native sessions", async () => {
+  const { createCandidate } = await import("../../packages/workspace/candidates.ts");
+  const { createHash } = await import("node:crypto");
+  const { buildProjection } = await import("../../packages/graph/projection.ts");
+  const dir = createTempTestDir("chat-work-task-");
+  writeFileSync(join(dir, "x.ts"), "0");
+  const store = WorkspaceStore.initialize(dir, "Context", [
+    { id: "impl", name: "Impl", kind: "implementation", backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex" },
+    { id: "rev", name: "Rev", kind: "review" },
+  ]);
+  const token = "task-test";
+  const trace = join(dir, ".personal-agent", "rpc-trace.jsonl");
+  const config = codexCfg("ready");
+  config.appServerArgs.push(trace);
+  const host: WorkspaceHost = { store, codexConfig: config, autoDiscoverEnabled: false };
+  const server = await startServer(host, { token });
+  const send = async (body: string, workTaskId?: string, mode = "plan", conversationId = "default") => {
+    const res = await fetch(server.url + "/api/messages", {
+      method: "POST", headers: { origin: server.url, "x-pa-token": token, "content-type": "application/json" },
+      body: JSON.stringify({ body, author: "user", mentions: ["impl"], workTaskId, mode, conversationId }),
+    });
+    const result = await res.json() as {id: string; dispatch?: { status: string; discussionId?: string }};
+    assert.equal(res.status, 201, JSON.stringify(result));
+    assert.equal(result.dispatch?.status, "dispatched", JSON.stringify(result));
+    if (mode === "build") {
+      await waitForActiveDirectBuilds();
+      return String(store.db.prepare("SELECT prompt FROM agent_requests WHERE purpose='execute'").get()?.prompt);
+    }
+    const discussion = await waitFor(async () => collab.getDiscussion(result.dispatch!.discussionId!),
+      d => d.state === "completed" || d.state === "failed", 20_000);
+    assert.equal(discussion.state, "completed", JSON.stringify(discussion));
+    const step = discussion.steps![0];
+    if (workTaskId) assert.equal(buildProjection(store).messageBindings[step.resultMessageId!]?.taskId, workTaskId);
+    return String(store.db.prepare("SELECT prompt FROM agent_requests WHERE id = ?").get(step.agentRequestId!)?.prompt);
+  };
+  const collab = new CollaborationStore(store);
+  collab.setConfig({requestId: "cfg-task", expectedRevision: 0, implementationRoleId: "impl", reviewRoleId: "rev"});
+  const tasks: string[] = [];
+  try {
+    for (const name of ["ALPHA", "BRAVO", "PRIVATE"]) {
+      const task = store.createDraftTask(name);
+      tasks.push(task.id);
+      const round = store.createDraftRound(task.id, name);
+      const candidate = await createCandidate(store, { taskId: task.id, roundId: round.id, projectId: store.projectId,
+        inputs: ["x.ts"], exclusions: [], operationId: name });
+      const source = store.sendMessage({ author: "owner", body: name + "_SOURCE" });
+      await collab.createPlan({ taskId: task.id, roundId: round.id, candidateId: candidate.candidateId,
+        sourceMessageId: source.id, requestId: "plan-" + name, title: name, body: name,
+        visibility: name === "PRIVATE" ? ["rev"] : [], paths: [{ path: "x.ts", operation: "modify" }],
+        inputs: [{path: "x.ts", hash: createHash("sha256").update("0").digest("hex")}],
+        acceptance: [{id: "A1", assertion: "ok"}] });
+    }
+    const [alpha, bravo, restricted] = tasks;
+    const other = store.createConversation({ title: "Other" });
+    assert.throws(() => store.sendMessage({ author: "owner", body: "bad", conversationId: other.id,
+      workTaskId: alpha }), {code: "invalid_input"});
+    const privateMsg = store.sendMessage({ author: "owner", body: "private", workTaskId: restricted });
+    assert.equal(store.isMessageVisible(privateMsg.id, "impl"), false);
+    store.sendMessage({ author: "owner", body: "SECRET", workTaskId: alpha, audience: ["rev"] });
+    store.sendMessage({ author: "owner", body: "GENERAL" });
+    store.sendMessage({ author: "owner", body: "BRAVO_ONLY", workTaskId: bravo });
+    const a = await send("ALPHA_INIT", alpha);
+    assert.match(a, /ALPHA_SOURCE/);
+    assert.doesNotMatch(a, /GENERAL|SECRET|BRAVO|PRIVATE/);
+    const b = await send("BRAVO_NEXT", bravo);
+    assert.match(b, /BRAVO_ONLY/);
+    assert.doesNotMatch(b, /GENERAL|SECRET|ALPHA|PRIVATE/);
+    const plain = await send("ordinary");
+    assert.match(plain, /GENERAL/);
+    assert.doesNotMatch(plain, /ALPHA|BRAVO|PRIVATE|SECRET/);
+    const elsewhere = await send("elsewhere", undefined, "plan", other.id);
+    assert.doesNotMatch(elsewhere, /GENERAL|ordinary|ALPHA|BRAVO/);
+    assert.equal(store.db.prepare("SELECT COUNT(DISTINCT session_id) AS n FROM agent_attempts").get()?.n, 4);
+    const back = await send("ALPHA_RETURN", alpha);
+    assert.doesNotMatch(back, /GENERAL|SECRET|BRAVO|ordinary|elsewhere|PRIVATE/);
+    const sessions = store.db.prepare("SELECT session_id FROM agent_attempts ORDER BY rowid").all();
+    assert.equal(sessions[4].session_id, sessions[0].session_id);
+    const traceRows = readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    const names = traceRows.filter(x => x.method === "thread/name/set").map(x => x.params.name);
+    assert.equal(names.length, 4);
+    assert.ok(names[0].includes("ALPHA_INIT"));
+    assert.equal(traceRows.filter(x => x.method === "thread/resume").length, 1);
+    const build = await send("build", alpha, "build");
+    assert.match(build, /ALPHA_INIT/);
+    assert.doesNotMatch(build, /GENERAL|SECRET|BRAVO|ordinary|PRIVATE/);
+  } finally {
+    await server.close();
+    store.close();
+    cleanup(dir);
+  }
+});
+
+test("DSH quick changes write validated files only to the candidate and reject a traversal batch", async () => {
+  const dir = createTempTestDir("dsh-direct-");
+  writeFileSync(join(dir, "input.txt"), "initial");
+  const store = WorkspaceStore.initialize(dir, "DSH Direct", [
+    { id: "impl", name: "开发", kind: "implementation", backend: "deepseek-harness",
+      model: "deepseek-v4-flash", provider: "deepseek-official", effort: "low" },
+  ]);
+  writeFileSync(join(dir, "other.ts"), "UNRELATED_PRIVATE_SOURCE");
+  const token = "tok-dsh-quick";
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false, dshConfig: {
+    executable: process.execPath,
+    dshArgs: [resolve("tests/product/fixtures/dsh-runtime.ts"), "direct-files", join(dir, ".personal-agent", "trace.jsonl")],
+  }};
+  const server = await startServer(host, { token });
+  try {
+    const headers = { "x-pa-token": token, "content-type": "application/json", origin: server.url };
+    for (const safe of [true, false]) {
+      const res = await fetch(`${server.url}/api/messages`, { method: "POST", headers,
+        body: JSON.stringify({ author: "user", body: safe ? "edit input.txt" : "edit input.txt outside-probe", mode: "build" }) });
+      const { dispatch } = await res.json() as { dispatch: { candidateId: string; directBuildId: string } };
+      await waitForActiveDirectBuilds();
+      const { sourcePath } = await getCandidate(store, dispatch.candidateId);
+      const build = store.db.prepare("SELECT state, error_message FROM direct_builds WHERE id = ?").get(dispatch.directBuildId);
+      assert.equal(build?.state, safe ? "ready" : "failed", String(build?.error_message));
+      const req = store.db.prepare("SELECT prompt FROM agent_requests WHERE candidate_id = ?").get(dispatch.candidateId);
+      assert.match(String(req?.prompt), /"content":"initial"/);
+      assert.doesNotMatch(String(req?.prompt), /UNRELATED_PRIVATE_SOURCE/);
+      assert.equal(readFileSync(join(sourcePath, "input.txt"), "utf8"), safe ? "changed" : "initial");
+      if (safe) assert.equal(readFileSync(join(sourcePath, "new.txt"), "utf8"), "added");
+      assert.equal(existsSync(resolve(sourcePath, "../outside.txt")), false);
+      assert.equal(readFileSync(join(dir, "input.txt"), "utf8"), "initial");
+      assert.equal(existsSync(join(dir, "new.txt")), false);
+    }
+  } finally {
+    await waitForActiveDirectBuilds();
+    await server.close();
+    await host.dsh?.close();
     store.close();
     cleanup(dir);
   }

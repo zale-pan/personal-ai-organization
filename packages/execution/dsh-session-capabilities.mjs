@@ -21,7 +21,9 @@ export function apply(ctx) {
     const calls = Object.fromEntries(
       PROBED_TOOLS.map((key) => [
         key,
-        [false, true].map((nested) => Boolean(registry.resolveExecution(key, agent, nested))),
+        // rc.5 scopes step admission to the visible definitions. Reject even a
+        // conditional registration, as well as any directly executable definition.
+        [Boolean(registry.get(key, agent)), Boolean(registry.executable(key, agent))],
       ]),
     );
     const policy = ctx.sandboxPolicy.resolve({ session: agent.session });

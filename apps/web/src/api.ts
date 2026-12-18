@@ -148,6 +148,7 @@ export async function handoffConversation(
     mode?: "plan" | "build";
     content: string;
     sourceMessageIds?: string[];
+    taskId?: string;
   },
 ): Promise<{
   handoff: ConversationHandoffItem;
@@ -589,6 +590,7 @@ export function createApiClient(getToken: () => string) {
         mode?: "plan" | "build";
         content: string;
         sourceMessageIds?: string[];
+        taskId?: string;
       },
     ) => handoffConversation(getToken(), fromId, payload),
     fetchContextDeliveries: (

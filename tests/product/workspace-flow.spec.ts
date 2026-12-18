@@ -1,12 +1,128 @@
 import { expect, test } from "@playwright/test";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
 test.use({ launchOptions: executablePath ? { executablePath } : {} });
 const candidateTest = resolve(import.meta.dirname) === resolve("tests/product");
 test.skip(!candidateTest, "frozen package input copies are not product tests");
+
+test("Atelier handoff shares one task across two conversations, appends a round and retires drafts", async ({ page }) => {
+  const configured = process.env.PA_TEST_ROOT;
+  const build = process.env.PA_BUILD_DIR;
+  if (!configured || !build) throw new Error("PA_TEST_ROOT and PA_BUILD_DIR are required");
+  const project = mkdtempSync(join(resolve(configured), "browser-"));
+  const token = "browser-token";
+  const child = spawn(process.execPath, ["apps/local-server/main.ts"], {
+    cwd: process.cwd(),
+    env: { ...process.env, PA_SESSION_TOKEN: token, PA_BUILD_DIR: resolve(build) },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const url = await new Promise<string>((resolveUrl, reject) => {
+    let buffer = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      const line = buffer.split(/\r?\n/)[0];
+      try {
+        const value = JSON.parse(line) as { url?: string };
+        if (value.url) resolveUrl(value.url);
+      } catch { /* wait for full line */ }
+    });
+    child.on("error", reject);
+    setTimeout(() => reject(new Error("main did not announce its URL")), 10_000);
+  });
+  try {
+    writeFileSync(join(project, "src.ts"), "export const x = 1;");
+    const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
+    await page.goto(url);
+    await page.getByLabel("session-token").fill(token);
+    await click("连接");
+    await page.getByLabel("project-path").fill(project);
+    await page.getByLabel("workspace-name").fill("Atelier demo");
+    await click("初始化或打开工作区");
+    await page.getByRole("heading", { name: "Atelier demo" }).waitFor();
+    await click("新建");
+    await page.locator("textarea").first().fill("调整按钮颜色");
+    await click("发送");
+    await click("整理为方案");
+    await page.getByPlaceholder("项目内的相对文件路径").fill("src.ts");
+    await page.getByPlaceholder("每行一个可检查的结果").fill("符合设计稿");
+    await click("保存方案");
+    const card = page.getByTestId("plan-card");
+    await expect(card).toContainText("调整按钮颜色");
+    await click("设置实施人与审核人");
+    await expect(page.getByLabel("collab-impl-role")).toBeVisible();
+    await expect(page.getByLabel("collab-review-role")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByText("默认对话", { exact: true }).first().click();
+    await expect(card).toHaveCount(0);
+    await page.getByText("调整按钮颜色", { exact: true }).first().click();
+    await expect(card).toBeVisible();
+    await page.locator(".msg-action-bar").getByRole("button", { name: "流转", exact: true }).click();
+    const handoff = page.getByRole("dialog", { name: "会话流转" });
+    const taskId = await handoff.getByRole("combobox").inputValue();
+    expect(taskId).toBeTruthy();
+    await handoff.getByLabel("新对话标题").fill("按钮实施");
+    await click("确认流转并切换");
+    await expect(page.getByRole("heading", { name: "按钮实施" })).toBeVisible();
+    await expect(card).toHaveCount(1);
+    await click("查看任务");
+    const graph = page.locator(".task-flow");
+    await expect(graph.locator(".task-node-btn")).toHaveCount(1);
+    await expect(graph.locator(".task-node-btn")).toHaveAttribute("data-task-id", taskId);
+    await expect(graph.getByLabel("关联对话")).toContainText("按钮实施");
+    await click("整个项目");
+    await expect(graph.locator(".task-node-btn")).toHaveCount(1);
+    await click("当前对话");
+    await page.keyboard.press("Escape");
+    await click("整理为方案");
+    await expect(page.getByLabel("归属任务")).toHaveValue(taskId);
+    await page.getByPlaceholder("这次要完成什么？").fill("调整对比度");
+    await page.getByPlaceholder("项目内的相对文件路径").fill("src.ts");
+    await page.getByPlaceholder("每行一个可检查的结果").fill("文字清晰");
+    await click("保存方案");
+    await expect(card).toHaveCount(2);
+    await click("查看任务");
+    await expect(graph.locator(".task-node-btn")).toHaveCount(1);
+    await expect(graph.locator(".round-item")).toHaveCount(2);
+    await graph.getByLabel("关联对话").getByRole("button", { name: "调整按钮颜色", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "调整按钮颜色", exact: true })).toBeVisible();
+    await expect(card).toHaveCount(2);
+    await page.setViewportSize({ width: 375, height: 800 });
+    await card.first().getByRole("button", { name: "放弃草稿" }).click();
+    await click("确认放弃草稿");
+    await expect(card.first()).toContainText("已放弃");
+    await click("放弃草稿");
+    await click("确认放弃草稿");
+    await expect(card.last()).toContainText("已放弃");
+    await expect(page.locator('[data-current-work="true"]')).toHaveCount(0);
+    const taskPicker = page.getByLabel("当前任务", { exact: true });
+    await expect(taskPicker).toHaveValue(taskId);
+    await click("整理为方案");
+    await page.getByLabel("归属任务").selectOption("");
+    await page.getByPlaceholder("这次要完成什么？").fill("另一项任务");
+    await page.getByPlaceholder("项目内的相对文件路径").fill("src.ts");
+    await page.getByPlaceholder("每行一个可检查的结果").fill("正常显示");
+    await click("保存方案");
+    await expect(card).toHaveCount(3);
+    await expect(taskPicker).toHaveValue("");
+    await expect(taskPicker.locator("option")).toHaveCount(3);
+    const secondTask = await taskPicker.locator("option").last().getAttribute("value");
+    expect(secondTask).not.toBe(taskId);
+    for (const id of [taskId, secondTask!, ""]) {
+      await taskPicker.selectOption(id);
+      await page.getByLabel("输入消息", { exact: true }).fill("检查当前上下文");
+      const outgoing = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/api/messages"));
+      await click("发送");
+      expect((await outgoing).postDataJSON().workTaskId).toBe(id || undefined);
+    }
+  } finally {
+    child.kill();
+    if (child.exitCode === null) await new Promise(resolve => child.once("exit", resolve));
+    rmSync(project, { recursive: true, force: true });
+  }
+});
 
 test("first run rejects a wrong token, then binds and persists a project", async ({ page }) => {
   const configured = process.env.PA_TEST_ROOT;

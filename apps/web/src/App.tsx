@@ -1,6 +1,7 @@
+import { taskProgressGraph } from "./components/TaskFlow.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
-import { AtelierLogo, BuildIcon, FolderIcon, MenuIcon, MoonIcon, PanelRightIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
+import { AtelierLogo, FolderIcon, MenuIcon, MoonIcon, PanelRightIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
 import { StudioInspector } from "./components/StudioInspector.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
@@ -71,6 +72,7 @@ export type WorkMode = "plan" | "build";
 
 interface PendingMessage extends PendingTimelineMessage {
   payload: ComposerMessage;
+  workMode: WorkMode;
   requestId: string;
 }
 
@@ -291,6 +293,7 @@ export function App() {
   const [handoffDraft, setHandoffDraft] = useState<{
     content: string;
     sourceMessageIds?: string[];
+    single?: boolean;
   } | null>(null);
   const [starterPrompt, setStarterPrompt] = useState<{ text: string; seq: number } | null>(null);
   const [mentionInsert, setMentionInsert] = useState<{ roleId: string; roleName: string; seq: number } | null>(null);
@@ -363,6 +366,10 @@ export function App() {
       } else {
         activeConversationIdRef.current = undefined;
         setActiveConversationId(undefined);
+      }
+      // The unscoped initial HTTP response may contain messages from every chat.
+      if (payload.activeConversationId && payload.messages) {
+        payload.messages = payload.messages.filter(m => (m.conversationId ?? "default") === payload.activeConversationId);
       }
       setState(payload);
       setLoadedViewer(role);
@@ -831,8 +838,9 @@ export function App() {
         setBackendCapabilities(res.backends);
       }
       await refreshCapabilitiesAndCredentials(token);
+      if (input.backend === "deepseek-api") await probeBackendsAction("deepseek-harness");
       setCredentialsMessage(
-        `${input.backend === "openai-api" ? "OpenAI API" : "DeepSeek API"} 凭据已更新并立即生效${desktopNotice}`,
+        `${input.backend === "openai-api" ? "OpenAI API" : "DeepSeek API"} 凭据已保存${desktopNotice}`,
       );
       return true;
     } catch (err) {
@@ -891,13 +899,15 @@ export function App() {
   };
 
   useEffect(() => {
-    if (!token || sseConnected || !state?.workspaceBinding) return;
-    if (!hasActiveQueueJob && !hasActiveCollaboration) return;
+    // A queue event can arrive just before the final review/plan transaction commits.
+    // Keep refreshing until the collaboration itself leaves its in-flight state.
+    if (!token || !state?.workspaceBinding) return;
+    if (!hasActiveQueueJob && !hasActiveCollaboration && !collabBusy) return;
     const timer = setInterval(() => {
-      if (hasActiveQueueJob) {
+      if (hasActiveQueueJob && !sseConnected) {
         requestRefreshQueueRef.current();
       }
-      if (hasActiveCollaboration) {
+      if (hasActiveCollaboration || collabBusy) {
         requestLoadRef.current();
       }
     }, 2000);
@@ -905,6 +915,7 @@ export function App() {
   }, [
     token,
     sseConnected,
+    collabBusy,
     hasActiveQueueJob,
     hasActiveCollaboration,
     state?.workspaceBinding?.epoch,
@@ -1043,6 +1054,7 @@ export function App() {
       status: "sending",
       attachments: message.attachments.map(({ name, mime }) => ({ name, mime })),
       payload: message,
+      workMode,
       requestId,
     };
     setPendingMessages((prev) => [...prev, pendingItem]);
@@ -1052,6 +1064,7 @@ export function App() {
         roleId: message.roleId ?? null,
         author: "user",
         body: message.body,
+        workTaskId: message.workTaskId,
         mentions: message.mentions,
         requestId,
         attachments: message.attachments,
@@ -1087,7 +1100,6 @@ export function App() {
     setPendingMessages((prev) =>
       prev.map((item) => (item.tempId === tempId ? { ...item, status: "sending", error: undefined } : item)),
     );
-    const sendMode: WorkMode = state?.workspaceMode === "restored-read-only" ? "plan" : workMode;
     void post("/api/messages", {
       roleId: target.payload.roleId ?? null,
       author: "user",
@@ -1095,13 +1107,10 @@ export function App() {
       mentions: target.payload.mentions,
       requestId: target.requestId,
       attachments: target.payload.attachments,
-      mode: sendMode,
+      mode: target.workMode,
+      workTaskId: target.payload.workTaskId,
       autoDispatch: true,
-      ...(target.conversationId && target.conversationId !== "default"
-        ? { conversationId: target.conversationId }
-        : activeConversationIdRef.current
-          ? { conversationId: activeConversationIdRef.current }
-          : {}),
+      conversationId: target.conversationId,
     })
       .then(async () => {
         await load();
@@ -1397,7 +1406,8 @@ export function App() {
     }
     chatPlanTaskRef.current ??= { requestId: draft.requestId, title: draft.title };
     const taskInput = chatPlanTaskRef.current;
-    const task = await post("/api/tasks", { title: taskInput.title, requestId: `${taskInput.requestId}-task` }) as { id: string };
+    const task = draft.taskId ? { id: draft.taskId } :
+      await post("/api/tasks", { title: taskInput.title, requestId: `${taskInput.requestId}-task` }) as { id: string };
     const round = await post("/api/rounds", { taskId: task.id, title: taskInput.title, requestId: `${taskInput.requestId}-round` }) as { id: string };
     const inputs = [...new Set([...draft.paths.filter(p => p.operation !== "add").map(p => p.path), ...draft.references])];
     const candidate = await post("/api/candidates", {
@@ -1412,14 +1422,19 @@ export function App() {
     }
     const hashes = latest.candidates?.find(c => c.candidateId === candidate.candidateId)?.inputHashes;
     if (!hashes?.length) throw new Error("未找到可用参考文件，请检查文件范围");
-    await post("/api/collaboration/plans", {
+    const saved = await post("/api/collaboration/plans", {
       workspaceBinding: state.workspaceBinding, requestId: `${draft.requestId}-plan`,
       taskId: task.id, roundId: round.id, candidateId: candidate.candidateId,
       title: draft.title, body: draft.body, paths: draft.paths, inputs: hashes,
       acceptance: draft.acceptance.map((assertion, i) => ({ id: `A${i+1}`, assertion })),
-      visibility: draft.visibility,
-    });
-    await load();
+      visibility: draft.visibility, sourceMessageId: draftMessage?.id,
+    }) as PlanSummary;
+    if (draft.reviewNow && saved.state === "draft" && viewerRef.current === "owner" &&
+        bindingKey(bindingRef.current) === bindingKey(state.workspaceBinding)) {
+      await reviewPlanAction(saved);
+    } else {
+      await load();
+    }
   };
 
   const createPlanAction = (input: {
@@ -1461,7 +1476,7 @@ export function App() {
     });
 
   const decidePlanAction = (plan: PlanSummary, decision: "approve" | "reject", reason?: string) =>
-    runCollabAction(decision === "approve" ? "批准方案" : "驳回方案", async () => {
+    runCollabAction(decision === "approve" ? "批准并推进方案" : "驳回方案", async () => {
       await post(`/api/collaboration/plans/${encodeURIComponent(plan.planId)}/decision`, {
         workspaceBinding: state?.workspaceBinding,
         requestId: crypto.randomUUID(),
@@ -1472,6 +1487,7 @@ export function App() {
         ...(reason && reason.trim() ? { reason: reason.trim() } : {}),
         viewerRoleId: viewerRef.current,
       });
+      if (decision === "approve") await beginApprovedPlan(plan);
     });
 
   const createKnowledgeAction = (text: string) =>
@@ -1506,35 +1522,35 @@ export function App() {
       });
     });
 
-  const freezeAndDispatchPlanAction = (plan: PlanSummary) =>
-    runCollabAction("冻结并下发开发轮次", async () => {
-      const frozen = await post("/api/development/rounds", {
-        workspaceBinding: state?.workspaceBinding,
-        requestId: crypto.randomUUID(),
-        planId: plan.planId,
-        version: plan.version,
-        fingerprint: plan.fingerprint,
-        viewerRoleId: viewerRef.current,
-      }) as DevelopmentRoundSummary;
-      await post(`/api/development/rounds/${encodeURIComponent(frozen.id)}/dispatch`, {
-        workspaceBinding: state?.workspaceBinding,
-        requestId: crypto.randomUUID(),
-        expectedRevision: frozen.revision,
-        manifestHash: frozen.manifestHash,
-        viewerRoleId: viewerRef.current,
-      });
+  const executeFrozenRound = async (round: DevelopmentRoundSummary) => {
+    if (viewerRef.current !== "owner" || bindingKey(bindingRef.current) !== bindingKey(state?.workspaceBinding)) return;
+    await post(`/api/development/rounds/${encodeURIComponent(round.id)}/execute`, {
+      workspaceBinding: state?.workspaceBinding,
+      expectedRevision: round.revision,
+      manifestHash: round.manifestHash,
+      confirmed: true,
+      viewerRoleId: "owner",
     });
+  };
+
+  const beginApprovedPlan = async (plan: PlanSummary) => {
+    if (viewerRef.current !== "owner" || bindingKey(bindingRef.current) !== bindingKey(state?.workspaceBinding)) return;
+    const frozen = await post("/api/development/rounds", {
+      workspaceBinding: state?.workspaceBinding,
+      requestId: `atelier-freeze-${plan.planId}-${plan.version}`,
+      planId: plan.planId,
+      version: plan.version,
+      fingerprint: plan.fingerprint,
+      viewerRoleId: "owner",
+    }) as DevelopmentRoundSummary;
+    if (frozen.state === "frozen") await executeFrozenRound(frozen);
+  };
+
+  const freezeAndDispatchPlanAction = (plan: PlanSummary) =>
+    runCollabAction("实施与独立验收", () => beginApprovedPlan(plan));
 
   const dispatchDevelopmentRoundAction = (round: DevelopmentRoundSummary) =>
-    runCollabAction("下发实施", async () => {
-      await post(`/api/development/rounds/${encodeURIComponent(round.id)}/dispatch`, {
-        workspaceBinding: state?.workspaceBinding,
-        requestId: crypto.randomUUID(),
-        expectedRevision: round.revision,
-        manifestHash: round.manifestHash,
-        viewerRoleId: viewerRef.current,
-      });
-    });
+    runCollabAction("实施与独立验收", () => executeFrozenRound(round));
 
   const verifyDevelopmentRoundAction = (round: DevelopmentRoundSummary) =>
     runCollabAction("执行独立验收", async () => {
@@ -1560,24 +1576,35 @@ export function App() {
 
   const retryDevelopmentRoundAction = (round: DevelopmentRoundSummary) =>
     runCollabAction("开启修正轮", async () => {
-      await post(`/api/development/rounds/${encodeURIComponent(round.id)}/retry`, {
+      const retry = await post(`/api/development/rounds/${encodeURIComponent(round.id)}/retry`, {
         workspaceBinding: state?.workspaceBinding,
-        requestId: crypto.randomUUID(),
+        requestId: `atelier-retry-${round.id}`,
         expectedRevision: round.revision,
         manifestHash: round.manifestHash,
         viewerRoleId: viewerRef.current,
-      });
+      }) as DevelopmentRoundSummary;
+      if (retry.state === "frozen") await executeFrozenRound(retry);
     });
 
   const applyDevelopmentRoundAction = (round: DevelopmentRoundSummary) =>
     runCollabAction("确认回写", async () => {
-      await post(`/api/development/rounds/${encodeURIComponent(round.id)}/apply`, {
+      const result = await post(`/api/development/rounds/${encodeURIComponent(round.id)}/apply`, {
         workspaceBinding: state?.workspaceBinding,
         requestId: crypto.randomUUID(),
         expectedRevision: round.revision,
         manifestHash: round.manifestHash,
         confirmed: true,
+        closeAfterApply: true,
         viewerRoleId: viewerRef.current,
+      }) as { closureWarning?: string };
+      if (result.closureWarning) setError("改动已采纳，收尾未完成。" + result.closureWarning);
+    });
+
+  const rollbackAdoption = (kind: "round" | "direct", id: string, paths: string[]) =>
+    runCollabAction("回退采纳", async () => {
+      const resource = kind === "round" ? "rounds" : "direct-builds";
+      await post(`/api/development/${resource}/${encodeURIComponent(id)}/rollback`, {
+        workspaceBinding: state?.workspaceBinding, viewerRoleId: viewerRef.current, confirmed: true, paths,
       });
     });
 
@@ -2609,69 +2636,27 @@ export function App() {
   }
   const latestPlans = [...latestPlanById.values()];
   const developmentRounds = state.developmentRounds ?? state.collaboration?.developmentRounds ?? [];
-  const hasConversationMessages = (state.messages?.length ?? 0) > 0;
-  const activeMessageIds = new Set((state.messages ?? []).map((m) => m.id));
-  const messageBindings = state.graph?.messageBindings ?? {};
-  const activeTaskIds = new Set<string>();
-  const otherConversationTaskIds = new Set<string>();
-  for (const [msgId, binding] of Object.entries(messageBindings)) {
-    if (!binding?.taskId) continue;
-    if (activeMessageIds.has(msgId)) {
-      activeTaskIds.add(binding.taskId);
-    } else {
-      otherConversationTaskIds.add(binding.taskId);
-    }
+  const activeMessageIds = new Set((state.messages ?? []).map(m => m.id));
+  const links = state.graph?.taskConversations ?? {};
+  const activeTaskIds = new Set(Object.keys(links).filter(id => links[id].includes(currentConversationId ?? "default")));
+  // Keep legacy tasks accessible without guessing a cross-chat link from similar text.
+  for (const [id, binding] of Object.entries(state.graph?.messageBindings ?? {})) {
+    if (!links[binding.taskId] && activeMessageIds.has(id)) activeTaskIds.add(binding.taskId);
   }
-  const conversationPlans = !hasConversationMessages
-    ? []
-    : latestPlans.filter((plan) => {
-        if (plan.sourceMessageId && activeMessageIds.has(plan.sourceMessageId)) {
-          return true;
-        }
-        if (plan.taskId && activeTaskIds.has(plan.taskId)) {
-          return true;
-        }
-        if (
-          currentConversationId === "default" &&
-          !plan.sourceMessageId &&
-          (!plan.taskId || !otherConversationTaskIds.has(plan.taskId))
-        ) {
-          return true;
-        }
-        return false;
-      });
-  const conversationPlanIds = new Set(conversationPlans.map((p) => p.planId));
-  const conversationDevRounds = !hasConversationMessages
-    ? []
-    : developmentRounds.filter(
-        (dr) =>
-          conversationPlanIds.has(dr.planId) ||
-          Boolean(dr.taskId && activeTaskIds.has(dr.taskId)),
-      );
-  const discussions = !hasConversationMessages
-    ? []
-    : (state.collaboration?.discussions ?? []).filter(
-        (d) => !d.triggerMessageId || activeMessageIds.has(d.triggerMessageId),
-      );
+  const conversationPlans = latestPlans.filter(plan =>
+    activeTaskIds.has(plan.taskId) ||
+    (plan.sourceMessageId ? activeMessageIds.has(plan.sourceMessageId) :
+      !links[plan.taskId] && currentConversationId === "default" && activeMessageIds.size > 0),
+  );
+  for (const plan of conversationPlans) activeTaskIds.add(plan.taskId);
+  const progressGraph = taskProgressGraph(state.graph, latestPlans, developmentRounds);
+  const taskOptions = (progressGraph?.nodes ?? []).filter(n => n.kind === "task" &&
+    links[n.id]?.includes(currentConversationId ?? "default"));
+  const conversationDevRounds = developmentRounds.filter(dr => activeTaskIds.has(dr.taskId));
+  const discussions = (state.collaboration?.discussions ?? []).filter(d =>
+    d.triggerMessageId ? activeMessageIds.has(d.triggerMessageId) : activeTaskIds.has(d.taskId),
+  );
   const pendingApprovalsCount = (state.agentApprovals ?? []).filter((a) => a.state === "pending").length;
-  const activeDevelopmentRounds = conversationDevRounds.filter((dr) =>
-    dr.state === "frozen" ||
-    dr.state === "dispatched" ||
-    dr.state === "running" ||
-    dr.state === "submitted" ||
-    dr.state === "verifying" ||
-    dr.state === "verified" ||
-    dr.state === "applying",
-  );
-  const approvedPlanReady = conversationPlans.find(
-    (p) =>
-      p.state === "approved" &&
-      !conversationDevRounds.some((dr) => dr.planId === p.planId && dr.planVersion === p.version),
-  );
-  const activeBuildRound =
-    activeDevelopmentRounds[activeDevelopmentRounds.length - 1] ??
-    conversationDevRounds.find((dr) => dr.state === "failed" || dr.state === "apply_conflict") ??
-    null;
   const viewerRole = viewer === "owner" ? null : state.roles?.find((r) => r.id === viewer);
   const viewerDisplayName =
     viewer === "owner" ? "群主" : viewerRole?.name ?? `未知成员#${viewer.slice(0, 6)}`;
@@ -2681,12 +2666,6 @@ export function App() {
   const hasActiveWork = hasActiveQueueJob || hasActiveCollaboration || hasActiveDirectBuild;
   const sseTone = sseConnected ? "live" : hasActiveWork ? "reconnecting" : "idle";
   const sseTooltip = sseConnected ? "实时连接已就绪" : "正在重连…";
-  const activeBuildRoundStatus = activeBuildRound
-    ? resolveDevRoundDisplayStatus(activeBuildRound, state.queue)
-    : null;
-  const activeBuildRoundHasChildRetry = Boolean(
-    activeBuildRound && conversationDevRounds.some((dr) => dr.parentRoundId === activeBuildRound.id),
-  );
   const activeDiscussion = discussions.find((d) => d.state === "running");
   const reviewingPlan = conversationPlans.find((p) => p.state === "review_pending");
   const runningDevRound = conversationDevRounds.find(
@@ -2702,140 +2681,6 @@ export function App() {
       (state.runs ?? []).some((r) => r.state === "created" || r.state === "running"),
   );
 
-  const buildActionStrip =
-    effectiveWorkMode === "build" && !isRestoredReadOnly && (approvedPlanReady || activeBuildRound) ? (
-      <div className="build-action-strip" role="region" aria-label="Build 模式快捷操作">
-        <div className="build-action-strip-info">
-          <BuildIcon size={14} className="build-strip-icon" />
-          {approvedPlanReady ? (
-            <span>
-              <strong>Build 就绪</strong> · 方案「{approvedPlanReady.title}」已批准，可直接下发实施
-            </span>
-          ) : activeBuildRound && activeBuildRoundStatus ? (
-            activeBuildRoundStatus.isDispatchedSucceeded ? (
-              <span>
-                <strong>Build 待验收</strong> · 开发轮次 v{activeBuildRound.version}（实施已完成）
-              </span>
-            ) : activeBuildRoundStatus.isDispatchedTerminalFailure ? (
-              <span>
-                <strong>Build 未完成</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
-              </span>
-            ) : activeBuildRoundStatus.isActivelyRunning ? (
-              <span>
-                <strong>Build 进行中</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
-              </span>
-            ) : activeBuildRound.state === "submitted" ? (
-              <span>
-                <strong>Build 待验收</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
-              </span>
-            ) : activeBuildRound.state === "verified" ? (
-              <span>
-                <strong>Build 待回写</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
-              </span>
-            ) : activeBuildRound.state === "frozen" ? (
-              <span>
-                <strong>Build 待下发</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
-              </span>
-            ) : activeBuildRound.state === "failed" || activeBuildRound.state === "apply_conflict" ? (
-              <span>
-                <strong>Build 未完成</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
-              </span>
-            ) : (
-              <span>
-                <strong>Build 状态</strong> · 开发轮次 v{activeBuildRound.version}（{activeBuildRoundStatus.label}）
-              </span>
-            )
-          ) : null}
-        </div>
-        <div className="build-action-strip-actions">
-          {approvedPlanReady && viewer === "owner" && (
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              disabled={collabBusy}
-              onClick={() => void freezeAndDispatchPlanAction(approvedPlanReady)}
-            >
-              冻结并下发开发
-            </button>
-          )}
-          {!approvedPlanReady && activeBuildRound?.state === "frozen" && (
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              disabled={collabBusy}
-              onClick={() => void dispatchDevelopmentRoundAction(activeBuildRound)}
-            >
-              下发实施
-            </button>
-          )}
-          {!approvedPlanReady && activeBuildRound && activeBuildRoundStatus?.isDispatchedSucceeded && (
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              disabled={collabBusy || viewer !== "owner"}
-              onClick={() => void verifyDevelopmentRoundAction(activeBuildRound)}
-            >
-              {collabBusy ? "验收中…" : "开始验收"}
-            </button>
-          )}
-          {!approvedPlanReady && activeBuildRound?.state === "submitted" && (
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              disabled={collabBusy}
-              onClick={() => void verifyDevelopmentRoundAction(activeBuildRound)}
-            >
-              {collabBusy ? "验收中…" : "执行独立验收"}
-            </button>
-          )}
-          {!approvedPlanReady &&
-            activeBuildRound?.state === "failed" &&
-            viewer === "owner" &&
-            !activeBuildRoundHasChildRetry && (
-              <button
-                type="button"
-                className="btn btn-primary btn-xs"
-                disabled={collabBusy}
-                onClick={() => void retryDevelopmentRoundAction(activeBuildRound)}
-              >
-                开启修正轮
-              </button>
-            )}
-          {!approvedPlanReady && activeBuildRound?.state === "verified" && viewer === "owner" && (
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              disabled={collabBusy}
-              onClick={() => void applyDevelopmentRoundAction(activeBuildRound)}
-            >
-              确认回写
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-soft btn-xs"
-            onClick={(e) =>
-              openSettingsFrom(e.currentTarget, {
-                taskId: activeBuildRound?.taskId ?? approvedPlanReady?.taskId ?? "",
-                roundId: activeBuildRound?.roundId ?? approvedPlanReady?.roundId ?? "",
-                tab: "tasks",
-              })
-            }
-          >
-            查看任务
-          </button>
-        </div>
-      </div>
-    ) : null;
-
-  const isBuildStripShowingRunningRound = Boolean(
-    isBound &&
-      buildActionStrip &&
-      !approvedPlanReady &&
-      activeBuildRound &&
-      runningDevRound &&
-      activeBuildRound.id === runningDevRound.id,
-  );
   const runningDirectBuildJobIds = new Set(
     directBuilds
       .filter((b) => b.state === "running" && Boolean(b.jobId))
@@ -2859,12 +2704,11 @@ export function App() {
   );
   const suppressDuplicateActivityPill = Boolean(
     hasActiveDirectBuild ||
-      activeDiscussion ||
-      (isBuildStripShowingRunningRound && !reviewingPlan),
+      activeDiscussion,
   );
   const showTimelineActivity = hasConversationActiveWork && !suppressDuplicateActivityPill;
   const activityStatusText =
-    runningDevRound && runningDevRoundStatus && !isBuildStripShowingRunningRound
+    runningDevRound && runningDevRoundStatus
       ? `开发轮次进行中 · ${runningDevRoundStatus.label}`
       : activeDiscussion
         ? `成员讨论进行中（${activeDiscussion.completedTurns}/${activeDiscussion.maxTurns} 轮）`
@@ -3186,7 +3030,7 @@ export function App() {
               onMentionRole={handleMentionRole}
               onOpenMembersSettings={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
               onDraftPlan={message => { chatPlanTaskRef.current = null; setDraftMessage(message); }}
-              onHandoffMessage={message => setHandoffDraft({ content: message.body, sourceMessageIds: [message.id] })}
+              onHandoffMessage={message => setHandoffDraft({ content: message.body, sourceMessageIds: [message.id], single: true })}
               onRetryPendingMessage={retryPendingMessage}
               onDismissPendingMessage={dismissPendingMessage}
               onDownloadAttachment={download}
@@ -3195,11 +3039,14 @@ export function App() {
               onResumeDiscussion={resumeDiscussionAction}
               onCancelDiscussion={cancelDiscussionAction}
               onReviewPlan={reviewPlanAction}
+              pair={state.collaboration?.config}
               onDecidePlan={decidePlanAction}
               onFreezeAndDispatchPlan={freezeAndDispatchPlanAction}
+              onCancelJob={cancelQueueJob}
               onDispatchRound={dispatchDevelopmentRoundAction}
               onVerifyRound={verifyDevelopmentRoundAction}
               onRetryRound={retryDevelopmentRoundAction}
+              onRollback={rollbackAdoption}
               onApplyRound={applyDevelopmentRoundAction}
               onCloseRound={closeDevelopmentRoundAction}
               onRecoverRoundClosure={recoverDevelopmentRoundClosureAction}
@@ -3229,6 +3076,8 @@ export function App() {
         )}
 
         <ChatComposer
+          tasks={taskOptions}
+          switching={conversationSwitching}
           workspaceRoot={isBound ? (state.workspaceBinding?.root ?? "") : ""}
           projectId={isBound ? (state.workspace?.projectId ?? "") : ""}
           conversationId={isBound ? currentConversationId : null}
@@ -3242,7 +3091,6 @@ export function App() {
           onWorkModeChange={changeWorkMode}
           starterPrompt={isBound ? starterPrompt : null}
           mentionInsert={isBound ? mentionInsert : null}
-          buildActionStrip={isBound ? buildActionStrip : null}
           onSend={send}
         />
             </section>
@@ -3256,12 +3104,10 @@ export function App() {
                 plans={conversationPlans}
                 developmentRounds={conversationDevRounds}
                 directBuilds={directBuilds}
-                busyDirectBuildId={busyDirectBuildId}
                 onMentionRole={handleMentionRole}
                 onOpenMembers={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
                 onOpenTasks={(opener) => openSettingsFrom(opener, { taskId: "", tab: "tasks" })}
                 onHandoff={openHandoffDialog}
-                onApplyDirectBuild={applyDirectBuildAction}
               />
             )}
           </div>
@@ -3283,7 +3129,6 @@ export function App() {
                 plans={conversationPlans}
                 developmentRounds={conversationDevRounds}
                 directBuilds={directBuilds}
-                busyDirectBuildId={busyDirectBuildId}
                 onMentionRole={(role) => {
                   handleMentionRole(role);
                   setMobileInspectorOpen(false);
@@ -3300,19 +3145,35 @@ export function App() {
                   setMobileInspectorOpen(false);
                   openHandoffDialog();
                 }}
-                onApplyDirectBuild={applyDirectBuildAction}
               />
             </div>
           </>
         )}
       </div>
-      {isBound && draftMessage && <PlanDraftDialog message={draftMessage} onClose={() => setDraftMessage(null)} onSave={saveChatPlan} />}
+      {isBound && draftMessage && <PlanDraftDialog message={draftMessage} tasks={taskOptions}
+        canReview={Boolean(state.collaboration?.config?.implementationRoleId && state.collaboration?.config?.reviewRoleId)}
+        suggestedTaskId={state.graph?.messageBindings?.[draftMessage.id]?.taskId} onClose={() => setDraftMessage(null)} onSave={saveChatPlan} />}
       {isBound && handoffDraft && currentConversation && (
         <HandoffDialog
           fromConversation={currentConversation}
           otherConversations={conversations.filter((c) => c.id !== currentConversation.id)}
           initialContent={handoffDraft.content}
           sourceMessageIds={handoffDraft.sourceMessageIds}
+          tasks={taskOptions.filter(t => {
+            if (!handoffDraft.single) return true;
+            const bound = state.graph?.messageBindings?.[handoffDraft.sourceMessageIds?.[0] ?? ""]?.taskId;
+            return !bound || bound === t.id;
+          })}
+          digestForTask={id => {
+            const messages = state.messages ?? [];
+            return buildHandoffDigest(messages.filter(m => {
+              const binding = state.graph?.messageBindings?.[m.id];
+              return handoffDraft.single ? handoffDraft.sourceMessageIds?.includes(m.id) :
+                binding?.taskId === id || conversationPlans.some(p => p.sourceMessageId === m.id && p.taskId === id);
+            }), state.roles ?? []);
+          }}
+          suggestedTaskId={handoffDraft.sourceMessageIds?.length === 1
+            ? state.graph?.messageBindings?.[handoffDraft.sourceMessageIds[0]]?.taskId : undefined}
           onClose={() => setHandoffDraft(null)}
           onSubmit={submitHandoffAction}
         />
@@ -3327,11 +3188,13 @@ export function App() {
           onShowTechnicalDetails={setShowTechnicalDetails}
           themePreference={themePreference}
           onThemeChange={setTheme}
-          state={loadedViewer === viewer ? state : { ...state, graph: undefined }}
+          state={{ ...state, graph: loadedViewer === viewer ? progressGraph : undefined }}
           viewer={viewer}
           onViewer={changeViewer}
           roundTask={roundTask}
           onRoundTask={setRoundTask}
+          currentTaskIds={[...activeTaskIds]}
+          onJumpConversation={id => { closeSettings(); selectConversationAction(id); }}
           selectedTaskId={selectedTaskId}
           selectedRoundId={selectedRoundId}
           onSelectTask={setSelectedTaskId}

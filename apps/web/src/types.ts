@@ -44,6 +44,8 @@ export interface MessageSourceRef {
 }
 
 export interface Message {
+  conversationId?: string;
+  audience?: string[];
   id: string;
   author: string;
   body: string;
@@ -146,6 +148,8 @@ export interface ConversationHandoffItem {
   content: string;
   mode: "plan" | "build";
   sourceMessageIds: string[];
+  taskId?: string;
+  targetMessageId?: string;
   createdAt: string;
 }
 

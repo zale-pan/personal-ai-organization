@@ -469,6 +469,8 @@ export interface PlanBudget {
 }
 
 export interface PlanVersion {
+  reviewBrief?: string;
+  sourceMessageId?: string | null;
   id: string;
   planId: string;
   projectId: string;

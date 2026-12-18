@@ -29,6 +29,7 @@ export interface BackendProviderCapability {
 }
 
 export type BackendCapabilityStatusKind =
+  | "unchecked"
   | "ready"
   | "auth_required"
   | "not_installed"
@@ -53,7 +54,7 @@ export const DEFAULT_CODEX_MODEL = "gpt-5.3-codex";
 export const DEFAULT_CODEX_EFFORT = "medium";
 
 export const DEFAULT_DSH_PROVIDER = "deepseek-official";
-export const DEFAULT_DSH_MODEL = "deepseek-v4-flash";
+export const DEFAULT_DSH_MODEL = "deepseek-flash";
 export const DEFAULT_DSH_EFFORT = "low";
 
 export const AGY_DEFAULT_PROVIDER = "antigravity-local";
@@ -69,7 +70,7 @@ export const DEEPSEEK_API_PROVIDER = "deepseek-official";
 export const DEEPSEEK_API_DEFAULT_MODEL = "deepseek-flash";
 
 export const CODEX_SUPPORTED_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
-export const DSH_SUPPORTED_EFFORTS = ["low", "high"] as const;
+export const DSH_SUPPORTED_EFFORTS = ["off", "low", "high", "max"] as const;
 
 export function getBackendCapabilities(options?: {
   codexVersion?: string | null;
@@ -122,11 +123,11 @@ export function getBackendCapabilities(options?: {
           defaultEffort: DEFAULT_CODEX_EFFORT,
           verified: true,
         }));
-  const dshModels = (options?.dshModels?.length ? options.dshModels : [DEFAULT_DSH_MODEL]).map((m) => ({
+  const dshModels = (options?.dshModels ?? []).map((m) => ({
     id: m,
     efforts: [...DSH_SUPPORTED_EFFORTS],
     defaultEffort: DEFAULT_DSH_EFFORT,
-    verified: m === DEFAULT_DSH_MODEL,
+    verified: options?.dshModels?.includes(m) ?? false,
   }));
 
   return [
@@ -148,9 +149,9 @@ export function getBackendCapabilities(options?: {
     },
     {
       id: "deepseek-harness",
-      label: "DeepSeek Harness (Restricted)",
-      available: options?.dshAvailable ?? true,
-      entryVersion: options?.dshVersion ?? "0.2.1-rc.5",
+      label: "DeepSeek Harness（副本写入）",
+      available: options?.dshAvailable ?? false,
+      entryVersion: options?.dshVersion ?? "0.2.2-rc.5",
       ...(options?.dshReason ? { reason: options.dshReason } : {}),
       ...(options?.dshStatusKind !== undefined ? { statusKind: options.dshStatusKind } : {}),
       ...(options?.dshDetectedPath !== undefined ? { detectedPath: options.dshDetectedPath } : {}),
@@ -315,6 +316,7 @@ export function validateRoleBackendConfig(
   const modelId = (input.model ?? defaultModel?.id ?? "").trim();
   const modelCap = providerCap.models.find((m) => m.id === modelId);
   if (!modelCap) {
+    if (rawBackend === "deepseek-harness") throw new Error(`unsupported model: 账号未列出 ${modelId}，请重新选择 DeepSeek 模型`);
     throw new Error(`unsupported model '${modelId}' for backend '${rawBackend}' and provider '${providerId}'`);
   }
   if (!modelCap.verified) {

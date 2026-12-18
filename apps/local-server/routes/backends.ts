@@ -1,3 +1,4 @@
+import { DshAccess } from "../../../packages/execution/dsh-access.ts";
 import { execFile } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
@@ -130,13 +131,34 @@ export function ensureCodex(host: WorkspaceHost): CodexBackend | null {
   return host.codex;
 }
 
+const dshAccess = new WeakMap<WorkspaceHost, DshAccess>();
+
+function createDsh(host: WorkspaceHost): DshBackend {
+  let access = dshAccess.get(host);
+  if (!access) {
+    access = new DshAccess();
+    dshAccess.set(host, access);
+  }
+  return new DshBackend({
+    access,
+    ...(host.store ? { dshHomeRoot: join(host.store.dataPath, "dsh-homes") } : {}),
+    ...(!host.dshConfig?.dshArgs?.length ? { connection: () => {
+      const cfg = host.deepSeekApiConfig ?? { env: host.dshConfig?.env };
+      return {
+        apiKey: resolveModelApiKey(DEEPSEEK_API_BACKEND_ID, cfg),
+        baseUrl: resolveModelApiBaseUrl(DEEPSEEK_API_BACKEND_ID, cfg)
+          ?? (cfg.apiKey?.trim() ? null : (cfg.env ?? process.env).DEEPSEEK_BASE_URL),
+        fetchImpl: cfg.fetchImpl,
+      };
+    } } : {}),
+    ...host.dshConfig,
+  });
+}
+
 export function ensureDsh(host: WorkspaceHost): DshBackend {
   if (!host.store) throw new Error("bind a workspace first");
   if (host.dsh) return host.dsh;
-  host.dsh = new DshBackend({
-    dshHomeRoot: join(host.store.dataPath, "dsh-homes"),
-    ...host.dshConfig,
-  });
+  host.dsh = createDsh(host);
   syncHostBackendsToRuntime(host);
   return host.dsh;
 }
@@ -347,15 +369,7 @@ export async function probeSingleBackend(
     });
   }
   if (backendId === DSH_BACKEND_ID) {
-    const dshStatus = host.store ? ensureDsh(host).getStatus() : new DshBackend(host.dshConfig).getStatus();
-    const latencyMs = Math.max(0, Date.now() - startedAt);
-    return {
-      ok: dshStatus.available,
-      status: dshStatus.available ? "ready" : "unconfigured",
-      latencyMs,
-      ...(dshStatus.available ? { modelsCount: 1, sampleModels: ["deepseek-v4-flash"] } : {}),
-      ...(dshStatus.available ? {} : { reason: dshStatus.reason ?? "DeepSeek Harness 不可用" }),
-    };
+    return (host.store ? ensureDsh(host) : createDsh(host)).check(true);
   }
   if (backendId === AGY_BACKEND_ID) {
     try {
@@ -467,7 +481,7 @@ export async function probeSingleBackend(
 
 export function hostCapabilities(host: WorkspaceHost) {
   const codexStatus = deriveCodexStatus(host);
-  const dshStatus = host.store ? ensureDsh(host).getStatus() : new DshBackend(host.dshConfig).getStatus();
+  const dshStatus = host.store ? ensureDsh(host).getStatus() : createDsh(host).getStatus();
   const agyStatus = deriveAgyStatus(host);
   const discoveredCodexModels =
     codexStatus.status === "ready" ? (codexStatus.discoveredModels ?? []) : [];
@@ -494,9 +508,13 @@ export function hostCapabilities(host: WorkspaceHost) {
     codexActionHint = codexDetectedPath ? "codex login" : "npm i -g @openai/codex";
   }
 
-  const dshStatusKind: BackendCapabilityStatusKind = dshStatus.available ? "ready" : "not_installed";
+  const dshStatusKind: BackendCapabilityStatusKind = dshStatus.available ? "ready"
+    : !dshStatus.runtimeAvailable ? "not_installed"
+    : !dshStatus.access ? "unchecked"
+    : dshStatus.access.status === "auth_error" ? "auth_required"
+    : dshStatus.access.status === "unconfigured" ? "unconfigured" : "error";
   const dshDetectedPath = host.dshConfig?.dshBin ?? null;
-  const dshActionHint = dshStatus.available ? null : "在设置中配置 DeepSeek Harness";
+  const dshActionHint = dshStatus.available ? null : dshStatus.reason ?? "探测 DeepSeek Harness";
 
   const agyDetectedPath = agyStatus.executablePath;
   let agyStatusKind: BackendCapabilityStatusKind;
@@ -523,6 +541,7 @@ export function hostCapabilities(host: WorkspaceHost) {
     codexActionHint,
     codexDiscoveredModels: discoveredCodexModels,
     dshVersion: dshStatus.version,
+    dshModels: dshStatus.access?.sampleModels ?? [],
     dshAvailable: dshStatus.available,
     dshReason: dshStatus.available ? null : (dshStatus.reason ?? null),
     dshStatusKind,
@@ -593,7 +612,7 @@ export async function ensureBackendsReadyForIds(
   }
 
   if (needed.has(DSH_BACKEND_ID)) {
-    ensureDsh(host);
+    await ensureDsh(host).check();
     syncHostBackendsToRuntime(host);
   }
 }

@@ -1,3 +1,4 @@
+import { conversationTaskLinks } from "../graph/conversation-links.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync,
@@ -120,6 +121,8 @@ export interface ConversationHandoffRecord {
   content: string;
   mode: ConversationMode;
   sourceMessageIds: string[];
+  taskId?: string;
+  targetMessageId?: string;
   createdAt: string;
 }
 
@@ -130,9 +133,11 @@ export interface ConversationHandoffInput {
   mode?: ConversationMode;
   content: string;
   sourceMessageIds?: string[];
+  taskId?: string;
 }
 
 export interface MessageInput {
+  workTaskId?: string;
   roleId?: string | null;
   author: string;
   body: string;
@@ -720,12 +725,14 @@ export class WorkspaceStore {
       this.getConversation(DEFAULT_CONVERSATION_ID)?.id ??
       this.listConversations()[0]?.id ??
       DEFAULT_CONVERSATION_ID;
+    const workTaskId = input.workTaskId;
     const normalizedRoleId =
       typeof input.roleId === "string" && input.roleId.trim().length > 0
         ? input.roleId.trim()
         : null;
     const print = fingerprint({
       roleId: normalizedRoleId,
+      ...(workTaskId !== undefined ? { workTaskId } : {}),
       author: input.author,
       body: input.body,
       audience,
@@ -751,6 +758,19 @@ export class WorkspaceStore {
     if (explicitConversationId && !this.getConversation(explicitConversationId)) {
       throw new CollaborationError("not_found", `conversation '${explicitConversationId}' not found`);
     }
+    if (workTaskId !== undefined) {
+      if (typeof workTaskId !== "string" || !workTaskId || this.isSystemDiscussionTask(workTaskId) ||
+          !conversationTaskLinks(this).some(link => link.conversationId === resolvedConversationId && link.taskId === workTaskId)) {
+        throw new CollaborationError("invalid_input", "所选任务不属于当前对话");
+      }
+      const members = this.listRoles();
+      const allowed = members.filter(member => conversationTaskLinks(this, member.id).some(link =>
+        link.conversationId === resolvedConversationId && link.taskId === workTaskId)).map(member => member.id);
+      if ([...mentions, ...audience].some(id => !allowed.includes(id)) || (members.length && !allowed.length)) {
+        throw new CollaborationError("forbidden", "所选成员无权查看当前任务");
+      }
+      if (!audience.length && allowed.length < members.length) audience.push(...allowed);
+    }
     for (const mention of mentions) {
       if (!this.hasRole(mention)) {
         throw new CollaborationError("invalid_input", `mentioned role is not configured: ${mention}`);
@@ -768,7 +788,7 @@ export class WorkspaceStore {
     const createdAt = now();
     const hasConvCol = this.hasMessageConversationIdColumn();
     try {
-      this.db.exec("BEGIN IMMEDIATE");
+      this.db.exec("SAVEPOINT send_message");
       if (hasConvCol) {
         this.db.prepare(
           "INSERT INTO messages (id, role_id, conversation_id, author, body, audience, mentions, request_id, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at) " +
@@ -856,12 +876,15 @@ export class WorkspaceStore {
           }
         }
       }
+      if (workTaskId) {
+        this.db.prepare("INSERT INTO message_work_tasks (message_id, task_id) VALUES (?, ?)").run(messageId, workTaskId);
+      }
       const message = this.getMessage(messageId);
       this.remember(input.requestId, print, message);
-      this.db.exec("COMMIT");
+      this.db.exec("RELEASE send_message");
       return message;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      this.db.exec("ROLLBACK TO send_message; RELEASE send_message");
       throw error;
     }
   }
@@ -1153,6 +1176,18 @@ export class WorkspaceStore {
     message: Message;
   } {
     this.assertWritable("handoffConversation");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.writeHandoff(input);
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private writeHandoff(input: ConversationHandoffInput) {
     const fromConv = this.getConversation(input.fromConversationId);
     if (!fromConv) {
       throw new CollaborationError("not_found", `source conversation '${input.fromConversationId}' not found`);
@@ -1168,6 +1203,32 @@ export class WorkspaceStore {
       allowEmpty: true,
       unique: true,
     });
+
+    if (input.toConversationId?.trim() === fromConv.id) {
+      throw new CollaborationError("invalid_input", "请选择另一个对话");
+    }
+    let audience: string[] = [];
+    for (const id of sourceMessageIds) {
+      const row = this.db.prepare("SELECT conversation_id, audience FROM messages WHERE id = ?").get(id);
+      if (!row || (row.conversation_id ?? DEFAULT_CONVERSATION_ID) !== fromConv.id) {
+        throw new CollaborationError("invalid_input", "来源消息不属于当前对话");
+      }
+      if (row.audience) {
+        const allowed = String(row.audience).split(",");
+        audience = audience.length ? audience.filter(role => allowed.includes(role)) : allowed;
+        if (!audience.length) throw new CollaborationError("forbidden", "所选消息没有共同可见成员，请分开流转");
+      }
+    }
+    if (input.taskId !== undefined) {
+      const links = conversationTaskLinks(this).filter(link => link.conversationId === fromConv.id);
+      const selected = links.filter(link => link.taskId === input.taskId);
+      if (!selected.length) throw new CollaborationError("invalid_input", "所选任务不属于来源对话");
+      const other = new Set(links.map(link => link.messageId));
+      for (const link of selected) other.delete(link.messageId);
+      if (sourceMessageIds.some(id => other.has(id))) {
+        throw new CollaborationError("invalid_input", "交接内容包含其他任务的消息，请分开流转");
+      }
+    }
 
     let targetConv: ConversationRecord;
     let mode: ConversationMode;
@@ -1197,12 +1258,21 @@ export class WorkspaceStore {
       });
     }
 
+    const handoffBody = `【来自「${fromConv.title}」的会话流转】\n\n${trimmedContent}`;
+    const message = this.sendMessage({
+      roleId: null,
+      author: "owner",
+      audience,
+      body: handoffBody,
+      conversationId: targetConv.id,
+    });
+
     const handoffId = randomUUID();
     const ts = now();
     this.db
       .prepare(
-        "INSERT INTO conversation_handoffs (id, project_id, from_conversation_id, to_conversation_id, title, content, mode, source_message_ids_json, created_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO conversation_handoffs (id, project_id, from_conversation_id, to_conversation_id, title, content, mode, source_message_ids_json, task_id, target_message_id, created_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         handoffId,
@@ -1213,16 +1283,10 @@ export class WorkspaceStore {
         trimmedContent,
         mode,
         JSON.stringify(sourceMessageIds),
+        input.taskId ?? null,
+        message.id,
         ts,
       );
-
-    const handoffBody = `【来自「${fromConv.title}」的会话流转】\n\n${trimmedContent}`;
-    const message = this.sendMessage({
-      roleId: null,
-      author: "owner",
-      body: handoffBody,
-      conversationId: targetConv.id,
-    });
 
     const handoff: ConversationHandoffRecord = {
       id: handoffId,
@@ -1233,6 +1297,8 @@ export class WorkspaceStore {
       content: trimmedContent,
       mode,
       sourceMessageIds,
+      taskId: input.taskId,
+      targetMessageId: message.id,
       createdAt: ts,
     };
 
@@ -1251,14 +1317,14 @@ export class WorkspaceStore {
       conversationId
         ? this.db
             .prepare(
-              "SELECT id, project_id, from_conversation_id, to_conversation_id, title, content, mode, source_message_ids_json, created_at " +
+              "SELECT * " +
               "FROM conversation_handoffs WHERE project_id = ? AND (from_conversation_id = ? OR to_conversation_id = ?) " +
               "ORDER BY created_at DESC, id DESC",
             )
             .all(this.projectId, conversationId, conversationId)
         : this.db
             .prepare(
-              "SELECT id, project_id, from_conversation_id, to_conversation_id, title, content, mode, source_message_ids_json, created_at " +
+              "SELECT * " +
               "FROM conversation_handoffs WHERE project_id = ? ORDER BY created_at DESC, id DESC",
             )
             .all(this.projectId)
@@ -1285,6 +1351,8 @@ export class WorkspaceStore {
         content: String(row.content),
         mode: String(row.mode) === "plan" ? "plan" : "build",
         sourceMessageIds,
+        taskId: typeof row.task_id === "string" ? row.task_id : undefined,
+        targetMessageId: typeof row.target_message_id === "string" ? row.target_message_id : undefined,
         createdAt: String(row.created_at),
       };
     });

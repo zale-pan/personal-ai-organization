@@ -56,6 +56,11 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS message_work_tasks (
+  message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  task_id TEXT NOT NULL REFERENCES tasks(id)
+);
+
 CREATE TABLE IF NOT EXISTS task_dependencies (
   task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   depends_on_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -206,6 +211,7 @@ CREATE INDEX IF NOT EXISTS agent_requests_project_created
   ON agent_requests(project_id, created_at ASC, id ASC);
 
 CREATE TABLE IF NOT EXISTS agent_sessions (
+  binding_generation INTEGER,
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL,
   role_id TEXT NOT NULL REFERENCES roles(id),
@@ -370,6 +376,7 @@ CREATE INDEX IF NOT EXISTS collaboration_steps_discussion_idx
   ON collaboration_steps(discussion_id, step_index ASC);
 
 CREATE TABLE IF NOT EXISTS collaboration_plans (
+  source_message_id TEXT,
   plan_id TEXT NOT NULL,
   version INTEGER NOT NULL,
   project_id TEXT NOT NULL,
@@ -676,6 +683,8 @@ CREATE TABLE IF NOT EXISTS conversation_handoffs (
   content TEXT NOT NULL,
   mode TEXT NOT NULL DEFAULT 'build' CHECK (mode IN ('plan', 'build')),
   source_message_ids_json TEXT NOT NULL DEFAULT '[]',
+  task_id TEXT,
+  target_message_id TEXT,
   created_at TEXT NOT NULL
 );
 

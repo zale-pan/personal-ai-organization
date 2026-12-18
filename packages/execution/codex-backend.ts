@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ChildProcess, execFile, spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { acquireWriteLease, releaseWriteLease, type WriteLeaseRecord } from "../workspace/write-lease.ts";
 import type { WorkspaceStore } from "../workspace/project-store.ts";
@@ -55,6 +55,7 @@ import {
 import {
   ProviderStore,
   type AgentApprovalRecord,
+  type AgentRequestRecord,
   type AgentSessionRecord,
 } from "./provider-store.ts";
 import { DEFAULT_CODEX_MODEL } from "./role-backends.ts";
@@ -360,20 +361,20 @@ class StdioRpcClient {
   }
 
   sendNotification(method: string, params?: Record<string, unknown>): void {
-    if (this.closed || !this.child.stdin || this.child.stdin.destroyed) return;
+    if (this.closed || !this.child.stdin?.writable || this.child.stdin.destroyed) return;
     const msg = params === undefined ? { method } : { method, params };
     this.child.stdin.write(`${JSON.stringify(msg)}\n`);
   }
 
   sendReply(id: JsonRpcId, result: Record<string, unknown>): void {
-    if (this.closed || !this.child.stdin || this.child.stdin.destroyed) {
+    if (this.closed || !this.child.stdin?.writable || this.child.stdin.destroyed) {
       throw new Error("cannot reply to server request: process is closed");
     }
     this.child.stdin.write(`${JSON.stringify({ id, result })}\n`);
   }
 
   sendErrorReply(id: JsonRpcId, code: number, message: string): void {
-    if (this.closed || !this.child.stdin || this.child.stdin.destroyed) return;
+    if (this.closed || !this.child.stdin?.writable || this.child.stdin.destroyed) return;
     this.child.stdin.write(`${JSON.stringify({ id, error: { code, message } })}\n`);
   }
 
@@ -383,7 +384,7 @@ class StdioRpcClient {
     timeoutMs: number,
     onSyncResult?: (value: unknown) => void,
   ): Promise<unknown> {
-    if (this.closed || !this.child.stdin || this.child.stdin.destroyed) {
+    if (this.closed || !this.child.stdin?.writable || this.child.stdin.destroyed) {
       return Promise.reject(new Error(`cannot send '${method}': app-server process closed`));
     }
     const id = this.nextId++;
@@ -438,6 +439,30 @@ interface ActiveTurnController {
   sessionId: string;
   client: StdioRpcClient;
   approvalResponders: Map<string, (decision: CodexApprovalDecision) => void>;
+}
+
+function newThreadName(workspace: WorkspaceStore, request: AgentRequestRecord, role: string): string {
+  const task = workspace.db.prepare("SELECT title FROM tasks WHERE id = ?").get(request.taskId);
+  const trigger = workspace.db.prepare(
+    "SELECT m.body, p.title AS plan_title FROM collaboration_steps s " +
+    "JOIN collaboration_discussions d ON d.id = s.discussion_id " +
+    "JOIN messages m ON m.id = d.trigger_message_id " +
+    "LEFT JOIN collaboration_plans p ON p.review_discussion_id = d.id " +
+    "WHERE s.agent_request_id = ? AND s.project_id = ?",
+  ).get(request.id, workspace.projectId);
+  const stage = request.requestId.startsWith("direct-build-req:") ? "快速修改"
+    : request.purpose === "execute" ? "实施"
+    : request.prompt.startsWith("[Independent Read-Only Verification Review]") ? "验收"
+    : trigger?.plan_title ? "方案评审" : "讨论";
+  const project = basename(workspace.root);
+  let subject = String(trigger?.plan_title ?? trigger?.body ?? task?.title ?? "")
+    .replace(/^Direct Build:\s*/i, "").replace(/^@\S+\s+/, "").split(/\r?\n/)[0].trim();
+  if (subject.startsWith(project)) subject = subject.slice(project.length).replace(/^[ ·—-]+/, "");
+  subject = Array.from(subject.replace(/\s+/g, " ")).slice(0, 30).join("");
+  const ordinal = workspace.db.prepare(
+    "SELECT COUNT(*) AS n FROM agent_sessions WHERE project_id = ? AND role_id = ? AND purpose = ?",
+  ).get(workspace.projectId, request.roleId, request.purpose)?.n;
+  return [subject, `${stage} ${ordinal}`, role, project].filter(Boolean).join(" · ");
 }
 
 export function createCodexBackend(
@@ -1056,6 +1081,13 @@ export function createCodexBackend(
           );
           const startedTurn = validateTurnStartResponse(turnStartRaw);
           recordTurnEffort(turnStartRaw);
+          // Name only freshly materialized threads. Older servers may not support this optional RPC.
+          if (!existingSession) {
+            try {
+              const name = newThreadName(workspace, request, roleAuthor);
+              await client.request("thread/name/set", { threadId: boundThreadId, name }, Math.min(options.requestTimeoutMs, 1500));
+            } catch { /* A cosmetic RPC must never turn an accepted turn into a retry. */ }
+          }
           if (!turnStartReceiptReceived) {
             turnStartReceiptReceived = true;
             boundTurnId = startedTurn.turnId;

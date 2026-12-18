@@ -7,11 +7,11 @@ const require = createRequire(import.meta.url);
 const { createBuildConfig } = require("./build-config.cjs");
 
 const projectRoot = path.resolve(import.meta.dirname, "..", "..");
-const defaultScratch = "D:/AgentGovernance/personal-agent-upgrade/scratch/P4-T03/round-001";
-const toolsRoot = path.resolve(process.env.PA_DESKTOP_TOOLS_ROOT || path.join(defaultScratch, "toolchain"));
+const defaultScratch = path.join(projectRoot, ".agent-local");
+const toolsRoot = path.resolve(process.env.PA_DESKTOP_TOOLS_ROOT || projectRoot);
 const outputRoot = path.resolve(process.env.PA_DESKTOP_OUTPUT_ROOT || path.join(defaultScratch, "desktop-dist"));
-const webDistRoot = path.resolve(process.env.PA_WEB_DIST_ROOT || path.join(defaultScratch, "web-dist"));
-const nodeRuntimeRoot = path.resolve(process.env.PA_NODE_RUNTIME_ROOT || "D:/NodeJS/node-v24.21.0-win-x64");
+const webDistRoot = path.resolve(process.env.PA_WEB_DIST_ROOT || path.join(projectRoot, "dist"));
+const nodeRuntimeRoot = path.resolve(process.env.PA_NODE_RUNTIME_ROOT || path.dirname(process.execPath));
 const stagingRoot = path.join(outputRoot, "_staging");
 
 function sha256File(filePath) {
@@ -93,6 +93,18 @@ copyTreeFiltered(
   path.join(stagingRoot, "server", "packages"),
   (_src, name) => name.endsWith(".ts") || name.endsWith(".sql") || name.endsWith(".json") || name.endsWith(".mjs") || name.endsWith(".cjs"),
 );
+// Include only the isolated, locked SDK tree. The normal source copy skips node_modules.
+const dshDir = path.join("packages", "execution", "dsh-runtime");
+const sdkModules = path.join(projectRoot, dshDir, "node_modules");
+if (!fs.existsSync(path.join(sdkModules, "@deepseek-ai/dsh/lib/bin.js"))) {
+  throw new Error("Missing DSH runtime. Run npm run dsh:install before packaging.");
+}
+fs.cpSync(sdkModules, path.join(stagingRoot, "server", dshDir, "node_modules"), {
+  recursive: true,
+  filter: src => ![".bin", ".cache"].includes(path.basename(src)) && !fs.lstatSync(src).isSymbolicLink(),
+});
+copyFileChecked(path.join(projectRoot, "packages/execution/dsh-restricted.yml"),
+  path.join(stagingRoot, "server/packages/execution/dsh-restricted.yml"));
 // Minimal package.json for ESM type: module in resources/server
 const rootPkg = JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"));
 fs.writeFileSync(
@@ -110,6 +122,8 @@ const requiredPaths = [
   "runtime/node.exe",
   "server/apps/local-server/main.ts",
   "server/packages/memory/schema.sql",
+  "server/packages/execution/dsh-restricted.yml",
+  "server/packages/execution/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js",
   "web-dist/index.html",
 ];
 const requiredChecks = requiredPaths.map((rel) => {

@@ -3,6 +3,8 @@ import type { TimelineMessage } from "./ChatTimeline.tsx";
 import { CloseIcon, PlusIcon } from "./Icons.tsx";
 
 export interface ChatPlanDraft {
+  taskId?: string;
+  reviewNow?: boolean;
   requestId: string;
   title: string;
   body: string;
@@ -12,18 +14,26 @@ export interface ChatPlanDraft {
   visibility: string[];
 }
 
-export function PlanDraftDialog({ message, onClose, onSave }: {
+export function PlanDraftDialog({ message, tasks, suggestedTaskId, canReview = false, onClose, onSave }: {
+  canReview?: boolean;
+  tasks: {id: string; label: string}[];
+  suggestedTaskId?: string;
   message: TimelineMessage;
   onClose: () => void;
   onSave: (draft: ChatPlanDraft) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const submitted = useRef<ChatPlanDraft | null>(null);
-  const [title, setTitle] = useState("");
+  const [taskId, setTaskId] = useState(() => tasks.find(t => t.id === suggestedTaskId)?.id ?? "");
+  const [title, setTitle] = useState(() => message.body.trim().split(/\r?\n/)[0].slice(0, 60));
   const [body, setBody] = useState(message.body);
   const [paths, setPaths] = useState<ChatPlanDraft["paths"]>([{ path: "", operation: "modify" }]);
   const [references, setReferences] = useState("");
   const [acceptance, setAcceptance] = useState("");
+  const [checks, setChecks] = useState<Array<{ executable: string; args: string; cwd: string }>>([]);
+  const editCheck = (index: number, field: "executable" | "args" | "cwd", value: string) => {
+    setChecks(checks.map((check, i) => i === index ? { ...check, [field]: value } : check));
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -31,20 +41,38 @@ export function PlanDraftDialog({ message, onClose, onSave }: {
     dialog.current?.showModal();
     return () => { previous?.focus(); };
   }, []);
-  const save = async () => {
+  const save = async (reviewNow: boolean) => {
     if (busy) return;
     const lines = (value: string) => value.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
+    const criteria = lines(acceptance);
+    if (!criteria.length) {
+      setError("请填写可核对的验收条件");
+      return;
+    }
+    const automation: string[] = [];
+    for (const check of checks) {
+      const executable = check.executable.trim();
+      const cwd = check.cwd.trim().replaceAll("\\", "/") || ".";
+      if (!executable || (cwd !== "." && (/^[a-z]:/i.test(cwd) || /[*?]/.test(cwd) ||
+          cwd.split("/").some(s => !s || s === "." || s === "..")))) {
+        setError("请填写可执行程序和项目内的相对工作目录");
+        return;
+      }
+      automation.push(JSON.stringify({ argv: [executable, ...lines(check.args)], cwd }));
+    }
     const next: ChatPlanDraft = {
-      requestId: crypto.randomUUID(), title: title.trim(), body: body.trim(),
+      taskId: taskId || undefined, requestId: crypto.randomUUID(), title: title.trim(), body: body.trim(),
       paths: paths.map(p => ({ ...p, path: p.path.trim().replaceAll("\\", "/") })),
-      references: lines(references), acceptance: lines(acceptance), visibility: message.audience ?? [],
+      references: lines(references),
+      acceptance: [...criteria.map(text => "[独立审查] " + text), ...automation],
+      visibility: message.audience ?? [],
     };
     if (submitted.current && JSON.stringify({ ...submitted.current, requestId: "" }) === JSON.stringify({ ...next, requestId: "" })) {
       next.requestId = submitted.current.requestId;
     }
     submitted.current = next;
     setBusy(true); setError("");
-    try { await onSave(submitted.current); onClose(); }
+    try { await onSave({ ...submitted.current, reviewNow }); onClose(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "方案保存失败"); }
     finally { setBusy(false); }
   };
@@ -60,7 +88,11 @@ export function PlanDraftDialog({ message, onClose, onSave }: {
         }
       }}
     >
-      <form className="plan-dialog-form" onSubmit={event => { event.preventDefault(); void save(); }}>
+      <form className="plan-dialog-form" onSubmit={event => {
+        event.preventDefault();
+        const button = (event.nativeEvent as SubmitEvent).submitter;
+        void save(canReview && button?.getAttribute("value") === "review");
+      }}>
         <header className="plan-dialog-header">
           <div className="plan-dialog-head-text">
             <h2 id="plan-draft-title">整理为方案</h2>
@@ -82,6 +114,13 @@ export function PlanDraftDialog({ message, onClose, onSave }: {
           <fieldset className="plan-dialog-fieldset" disabled={busy}>
             <section className="plan-dialog-section">
               <h3 className="plan-section-title">基本信息</h3>
+              {tasks.length > 0 && <label className="plan-field-label">
+                <span>归属任务</span>
+                <select className="ctrl" value={taskId} onChange={e => setTaskId(e.target.value)}>
+                  <option value="">新建任务</option>
+                  {tasks.map(t => <option key={t.id} value={t.id}>追加轮次 · {t.label}</option>)}
+                </select>
+              </label>}
               <label className="plan-field-label">
                 <span>目标</span>
                 <input
@@ -136,7 +175,6 @@ export function PlanDraftDialog({ message, onClose, onSave }: {
                       >
                         <option value="modify">修改</option>
                         <option value="add">新增</option>
-                        <option value="delete">删除</option>
                       </select>
                       <input
                         required
@@ -188,6 +226,30 @@ export function PlanDraftDialog({ message, onClose, onSave }: {
                 value={acceptance}
                 onChange={e => setAcceptance(e.target.value)}
               />
+              <small className="meta">审核人将逐项审查提交的代码。需要运行测试时，请添加自动化检查。</small>
+              {checks.map((check, index) => (
+                <fieldset className="plan-dialog-fieldset" key={index}>
+                  <legend>自动化检查 {index + 1}</legend>
+                  <label className="plan-field-label">可执行程序
+                    <input className="ctrl" required placeholder="例如 node" value={check.executable}
+                      onChange={e => editCheck(index, "executable", e.target.value)} />
+                  </label>
+                  <label className="plan-field-label">参数（每行一个）
+                    <textarea className="ctrl" rows={2} placeholder="例如 --test" value={check.args}
+                      onChange={e => editCheck(index, "args", e.target.value)} />
+                  </label>
+                  <label className="plan-field-label">工作目录
+                    <input className="ctrl" placeholder="默认使用副本根目录" value={check.cwd}
+                      onChange={e => editCheck(index, "cwd", e.target.value)} />
+                  </label>
+                  <button type="button" className="btn btn-ghost"
+                    onClick={() => setChecks(checks.filter((_, i) => i !== index))}>移除检查</button>
+                </fieldset>
+              ))}
+              <button type="button" className="btn btn-soft"
+                onClick={() => setChecks([...checks, { executable: "", args: "", cwd: "" }])}>
+                添加自动化检查
+              </button>
             </section>
           </fieldset>
 
@@ -207,9 +269,12 @@ export function PlanDraftDialog({ message, onClose, onSave }: {
             <button type="button" className="btn btn-soft" disabled={busy} onClick={onClose}>
               取消
             </button>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
+            <button type="submit" className={canReview ? "btn btn-soft" : "btn btn-primary"} disabled={busy}>
               {busy ? "保存中…" : error ? "重试保存" : "保存方案"}
             </button>
+            {canReview && <button type="submit" value="review" className="btn btn-primary" disabled={busy}>
+              保存并送审
+            </button>}
           </div>
         </footer>
       </form>

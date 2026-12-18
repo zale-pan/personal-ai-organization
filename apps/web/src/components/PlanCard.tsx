@@ -42,6 +42,7 @@ export interface PlanSummary {
   reviewRequestId: string | null;
   reviewDiscussionId: string | null;
   reviewResultMessageId: string | null;
+  reviewBrief?: string;
   sourceMessageId?: string | null;
   decision: "approve" | "reject" | null;
   decisionReason: string | null;
@@ -55,11 +56,11 @@ export interface PlanSummary {
 export function planStateLabel(state: PlanSummary["state"]): string {
   switch (state) {
     case "draft":
-      return "草稿（未独立审核）";
+      return "方案草稿";
     case "review_pending":
       return "独立审核中";
     case "awaiting_user":
-      return "审核通过 · 待你决策";
+      return "审核结束 · 待你批准";
     case "approved":
       return "方案已批准";
     case "rejected":
@@ -69,8 +70,32 @@ export function planStateLabel(state: PlanSummary["state"]): string {
   }
 }
 
+const reviewPrefix = "[独立审查] ";
+
+function readCriterion({ id, assertion }: PlanAcceptanceItem) {
+  if (assertion.startsWith(reviewPrefix)) {
+    const text = assertion.slice(reviewPrefix.length).trim();
+    return { id, text, kind: text ? "review" : "invalid" };
+  }
+  if (assertion.trim().startsWith("{")) {
+    try {
+      const spec = JSON.parse(assertion);
+      if (spec && typeof spec === "object" && "argv" in spec) {
+        if (!Array.isArray(spec.argv) || !spec.argv.length ||
+          spec.argv.some((v: unknown) => typeof v !== "string" || !v || v.includes("\0"))) {
+          return { id, text: assertion, kind: "invalid" };
+        }
+        const command = spec.argv.map((arg: string) => JSON.stringify(arg)).join(" ");
+        return { id, text: command + " · 目录 " + JSON.stringify(spec.cwd ?? "."), kind: "command" };
+      }
+    } catch { /* Historical prose may include object literals. */ }
+  }
+  return { id, text: assertion, kind: "legacy" };
+}
+
 export function PlanCard({
   plan,
+  pairLabel, onConfigurePair, superseded,
   viewer,
   viewerDisplayName,
   readOnly,
@@ -82,6 +107,9 @@ export function PlanCard({
   onFreezeAndDispatch,
 }: {
   plan: PlanSummary;
+  pairLabel?: string | null;
+  onConfigurePair?: (opener: HTMLElement) => void;
+  superseded?: boolean;
   viewer: string;
   viewerDisplayName?: string;
   readOnly: boolean;
@@ -92,15 +120,22 @@ export function PlanCard({
   onDecide: (plan: PlanSummary, decision: "approve" | "reject", reason?: string) => Promise<void>;
   onFreezeAndDispatch?: (plan: PlanSummary) => Promise<void>;
 }) {
+  const [discarding, setDiscarding] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const isOwner = viewer === "owner";
-  const formattedPaths = plan.paths
-    .map((p) => (typeof p === "string" ? p : `${p.path} (${p.operation})`))
-    .join(", ");
-  const formattedAcceptance = plan.acceptance
-    .map((a) => (typeof a === "string" ? a : `${a.id}: ${a.assertion}`))
-    .join("；");
-
+  const criteria = plan.acceptance.map(readCriterion);
+  const commands = criteria.filter(c => c.kind === "command");
+  const unsupported = plan.paths.some(p => p.operation === "delete")
+    ? "暂不支持删除文件，请重新整理方案。"
+    : criteria.some(c => c.kind === "invalid") || (!commands.length && (!criteria.length || criteria.some(c => c.kind !== "review")))
+      ? "请从来源消息重新整理方案，选择独立审查或添加自动化检查。"
+      : "";
+  const approve = () => {
+    if (unsupported) return;
+    const commandList = commands.map(c => c.text).join("\n");
+    if (commands.length && !window.confirm("确认授权在本机副本中运行以下检查？\n\n" + commandList)) return;
+    void onDecide(plan, "approve");
+  };
   const toneClass =
     plan.state === "awaiting_user"
       ? "tone-warn"
@@ -128,50 +163,62 @@ export function PlanCard({
             涉及 {plan.paths.length} 个路径 · {plan.acceptance.length} 条验收条款
           </div>
         </div>
-        <span className={stampClass}>{planStateLabel(plan.state)}</span>
+        <span className={stampClass}>{plan.state === "rejected" && !plan.reviewResultMessageId ? "已放弃" : planStateLabel(plan.state)}</span>
       </div>
 
       <MessageBody body={plan.body} />
 
-      {showTechnicalDetails && (
-        <details className="sub-fold">
-          <summary>技术详情（范围、验收条款与指纹）</summary>
-          <div className="meta" style={{ marginTop: "6px" }}>
-            版本 v{plan.version} · 修订 rev {plan.revision} · 任务 {plan.taskId} · 轮次 {plan.roundId} · 指纹 {plan.fingerprint}
-          </div>
-          <div className="meta">
-            路径范围：{formattedPaths || "无"} · 验收：{formattedAcceptance || "无"}
-          </div>
-        </details>
-      )}
+      <details className="sub-fold" open={!superseded && plan.state === "awaiting_user"}>
+        <summary>修改范围与验收条件</summary>
+        <ul>{plan.paths.map(p => <li key={p.path}>{({add:"新增",delete:"删除",modify:"修改"})[p.operation]} <code>{p.path}</code></li>)}</ul>
+        <ol>{criteria.map(c => <li key={c.id}>
+          {c.kind === "command" ? <>自动化检查 · <code>{c.text}</code></> : c.text}
+        </li>)}</ol>
+        {!commands.length && !unsupported && <p className="meta">仅独立审查代码，未安排自动化检查。</p>}
+        {showTechnicalDetails && <div className="meta mono">v{plan.version} · {plan.fingerprint}</div>}
+      </details>
 
+      {superseded ? <div className="meta">已有更新版本</div> : <>
+      {unsupported && plan.state !== "rejected" && !hasDevelopmentRound &&
+        <p className="status-box" role="status">{unsupported}</p>}
       {plan.state === "draft" && (
-        <div className="button-row btn-row">
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={readOnly || busy || !isOwner}
-            onClick={() => void onReview(plan)}
-          >
-            提交独立审核
-          </button>
-        </div>
+        <>
+          {pairLabel && <p className="meta">{pairLabel}</p>}
+          <div className="button-row btn-row">
+            {discarding ? <>
+              <button type="button" className="btn btn-danger-soft" disabled={busy || readOnly || !isOwner}
+                onClick={() => void onDecide(plan, "reject", "已放弃草稿")}>确认放弃草稿</button>
+              <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setDiscarding(false)}>取消</button>
+            </> : <>
+              <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner || !!unsupported}
+                onClick={e => pairLabel ? void onReview(plan) : onConfigurePair?.(e.currentTarget)}>
+                {pairLabel ? "提交独立审核" : "设置实施人与审核人"}
+              </button>
+              <button type="button" className="btn btn-ghost" disabled={readOnly || busy || !isOwner} onClick={() => setDiscarding(true)}>放弃草稿</button>
+            </>}
+          </div>
+        </>
       )}
       {plan.state === "review_pending" && (
         <div className="status-box" role="status">
-          独立审核执行中（review 角色只读规划上下文），完成后开放“批准方案 / 驳回方案”。
+          审核人正在核对方案范围与验收条件。
         </div>
       )}
       {plan.state === "awaiting_user" && (
         <>
+          {plan.reviewBrief && <details className="sub-fold" open>
+            <summary>审核意见与实施交接</summary>
+            <MessageBody body={plan.reviewBrief} />
+          </details>}
+          {!unsupported && <p className="meta">实施完成后自动独立验收，采纳前由你确认。</p>}
           <div className="button-row btn-row">
             <button
               type="button"
               className="btn btn-primary"
-              disabled={readOnly || busy || !isOwner}
-              onClick={() => void onDecide(plan, "approve")}
+              disabled={readOnly || busy || !isOwner || !!unsupported}
+              onClick={approve}
             >
-              批准方案
+              批准并开始实施
             </button>
             <input
               className="ctrl"
@@ -198,28 +245,29 @@ export function PlanCard({
         <>
           <div className="status-box" role="status">
             {hasDevelopmentRound
-              ? "方案已批准 · 已冻结开发轮次"
-              : "方案已批准 · 待冻结派工至候选工作区"}
+              ? "已进入实施流程"
+              : "已批准范围，等待开始实施"}
           </div>
           {!hasDevelopmentRound && onFreezeAndDispatch && (
             <div className="button-row btn-row">
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={readOnly || busy || !isOwner}
+                disabled={readOnly || busy || !isOwner || !!unsupported}
                 onClick={() => void onFreezeAndDispatch(plan)}
               >
-                冻结派工
+                开始实施
               </button>
             </div>
           )}
         </>
       )}
-      {plan.state === "rejected" && (
+      {plan.state === "rejected" && plan.decisionReason && plan.reviewResultMessageId && (
         <div className="status-box" role="status">
-          方案已驳回{plan.decisionReason ? `：${plan.decisionReason}` : ""}
+          驳回原因 · {plan.decisionReason}
         </div>
       )}
+      </>}
     </article>
   );
 }

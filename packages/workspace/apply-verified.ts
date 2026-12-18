@@ -23,6 +23,7 @@ export interface ApplyVerifiedRequest {
   paths: Array<{ path: string; operation: "add" | "modify" }>;
   verifiedFiles: DevelopmentSubmittedFile[];
   committedPaths: string[];
+  beforeFileWrite?: (path: string, before: string | null, after: string) => void;
   onDurableFileCommit: (path: string, committedPaths: string[]) => void;
 }
 
@@ -303,6 +304,8 @@ export async function applyVerifiedCandidate(
       };
     }
 
+    request.beforeFileWrite?.(entry.path,
+      entry.operation === "add" ? null : baselineMap.get(entry.path)!.sha256, vf.sha256);
     if (entry.operation === "add") {
       try {
         fs.writeFileSync(targetAbs, payload, { flag: "wx" });
@@ -315,7 +318,7 @@ export async function applyVerifiedCandidate(
       }
     } else {
       const tmpPath = `${targetAbs}.pa-apply-${randomUUID()}.tmp`;
-      fs.writeFileSync(tmpPath, payload);
+      fs.writeFileSync(tmpPath, payload, { flag: "wx" });
       fs.renameSync(tmpPath, targetAbs);
     }
 

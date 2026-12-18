@@ -28,6 +28,7 @@ export function applySchema(db: DatabaseSync): void {
       ensureColumn(db, "model_api_calls", "authorization_id", "TEXT");
     }
     db.exec(schemaSql);
+    ensureColumn(db, "agent_sessions", "binding_generation", "INTEGER");
     ensureColumn(db, "runs", "acknowledged_by_run_id", "TEXT");
     ensureColumn(db, "runs", "owner_pid", "INTEGER");
     ensureColumn(db, "runs", "owner_started_at", "TEXT");
@@ -43,6 +44,9 @@ export function applySchema(db: DatabaseSync): void {
     ensureColumn(db, "agent_requests", "visibility_json", "TEXT NOT NULL DEFAULT '[]'");
     ensureColumn(db, "agent_sessions", "purpose", "TEXT NOT NULL DEFAULT 'execute'");
     ensureColumn(db, "agent_sessions", "visibility_json", "TEXT NOT NULL DEFAULT '[]'");
+    ensureColumn(db, "collaboration_plans", "source_message_id", "TEXT");
+    ensureColumn(db, "conversation_handoffs", "task_id", "TEXT");
+    ensureColumn(db, "conversation_handoffs", "target_message_id", "TEXT");
     ensureColumn(db, "collaboration_discussions", "elapsed_ms", "INTEGER NOT NULL DEFAULT 0");
     ensureColumn(db, "collaboration_discussions", "participant_configs_json", "TEXT NOT NULL DEFAULT '[]'");
     ensureColumn(db, "development_rounds", "review_job_id", "TEXT");

@@ -1,3 +1,4 @@
+import { RollbackAction, type ApplyHistory, type RollbackHandler } from "./RollbackAction.tsx";
 import { useState } from "react";
 import { formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
 import { CodeBlock } from "./MessageBody.tsx";
@@ -11,6 +12,7 @@ export interface DirectBuildFileStat {
 }
 
 export interface DirectBuildItem {
+  applyHistory?: ApplyHistory | null;
   id: string;
   projectId: string;
   conversationId: string;
@@ -40,6 +42,7 @@ export function DirectBuildCard({
   build,
   readOnly,
   busy,
+  onRollback,
   onApply,
   onDiscard,
   onFetchCandidateDiff,
@@ -48,6 +51,7 @@ export function DirectBuildCard({
   build: DirectBuildItem;
   readOnly: boolean;
   busy: boolean;
+  onRollback?: RollbackHandler;
   onApply?: (build: DirectBuildItem) => Promise<void>;
   onDiscard?: (build: DirectBuildItem) => Promise<void>;
   onFetchCandidateDiff?: (candidateId: string) => Promise<CandidateDiffPreviewData>;
@@ -73,9 +77,17 @@ export function DirectBuildCard({
         aria-live="polite"
       >
         <span className="sig-running" aria-hidden="true" />
-        <span className="direct-build-strip-text">Build · {build.roleName} 正在处理…</span>
+        <span className="direct-build-strip-text">快速修改 · {build.roleName} 正在处理…</span>
       </div>
     );
+  }
+
+  if (build.applyHistory && build.applyHistory.status !== "available") {
+    return <div className="direct-build-strip" data-testid="direct-build-card">
+      {build.applyHistory.status === "partial" && <span>快速修改仅写入部分文件</span>}
+      <RollbackAction kind="direct" id={build.id} history={build.applyHistory}
+        disabled={readOnly || busy} onRollback={onRollback} />
+    </div>;
   }
 
   if (build.state === "applied") {
@@ -91,6 +103,8 @@ export function DirectBuildCard({
             ✓ 已应用改动到项目（{build.changedFilesCount} 个文件）
           </span>
         </span>
+        {build.applyHistory && <RollbackAction kind="direct" id={build.id} history={build.applyHistory}
+          disabled={readOnly || busy} onRollback={onRollback} />}
       </div>
     );
   }
@@ -114,7 +128,7 @@ export function DirectBuildCard({
       >
         <div className="disc-inline-main">
           <span className="sig-fail" aria-hidden="true" />
-          <span className="disc-inline-badge err">Build 失败</span>
+          <span className="disc-inline-badge err">快速修改失败</span>
           <span className="disc-inline-who">{build.roleName}</span>
           <span className="disc-inline-sep" aria-hidden="true">·</span>
           <span className="disc-inline-msg">{friendlyError}</span>
@@ -165,7 +179,7 @@ export function DirectBuildCard({
   };
 
   const handleApply = async () => {
-    if (!onApply || actionBusy) return;
+    if (!onApply || actionBusy || !window.confirm("确认把这次快速修改写入项目？")) return;
     setActionBusy(true);
     try {
       await onApply(build);
@@ -189,11 +203,11 @@ export function DirectBuildCard({
     <section
       className="direct-build-card"
       data-testid="direct-build-card"
-      aria-label={`${build.roleName} Build 完成`}
+      aria-label={`${build.roleName} 快速修改完成`}
     >
       <header className="direct-build-head">
         <div className="direct-build-title-row">
-          <span className="direct-build-title">{build.roleName} · Build 完成</span>
+          <span className="direct-build-title">{build.roleName} · 快速修改完成</span>
           <span className="direct-build-badge stamp stamp-review">
             {build.changedFilesCount > 0 ? `${build.changedFilesCount} 个文件` : "无文件改动"}
           </span>
@@ -206,7 +220,7 @@ export function DirectBuildCard({
               disabled={diffLoading}
               onClick={() => void toggleDiff()}
             >
-              {diffOpen ? "收起 Diff" : "查看 Diff"}
+              {diffOpen ? "收起改动" : "查看改动"}
             </button>
           )}
           {onDiscard && !readOnly && (
@@ -240,7 +254,7 @@ export function DirectBuildCard({
               </button>
             )
           )}
-          {onApply && !readOnly && (
+          {onApply && !readOnly && !confirmDiscard && (
             <button
               type="button"
               className="btn btn-primary direct-build-btn"
