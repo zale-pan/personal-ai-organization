@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { expect } from "@playwright/test";
@@ -7,9 +8,51 @@ import { _electron, type ElectronApplication, type Page } from "playwright";
 import { createTempTestDir } from "./test-root.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 
+async function watchStatus(page: Page, endpoint?: string, resume?: { id: string; revision: number }) {
+  return page.evaluate(async ({ baseUrl, resume }) => {
+    const boot = await window.desktopAPI!.bootstrap();
+    if (!("sessionToken" in boot)) throw new Error("No desktop session");
+    const request = async (path: string, data?: object) => {
+      const result = await fetch(path, {
+        method: data ? "POST" : "GET", headers: { "x-pa-token": boot.sessionToken, "content-type": "application/json" },
+        body: data ? JSON.stringify(data) : undefined,
+      });
+      if (!result.ok) throw new Error(path + " " + result.status);
+      return result.json();
+    };
+    if (baseUrl) {
+      await request("/api/backends/credentials", { backend: "deepseek-api", apiKey: "synthetic", baseUrl });
+      const { workspaceBinding } = await request("/api/state?messages=active&limit=1");
+      const scope = { workspaceBinding, viewerRoleId: "owner", requestId: crypto.randomUUID() };
+      if (resume) {
+        await request("/api/delegations/watch/resume", { ...scope, id: resume.id, expectedRevision: resume.revision });
+      } else {
+        await request("/api/delegations/chat", { ...scope, backendId: "deepseek-api",
+          messages: [{ role: "user", content: "请持续留意这个项目的任务进度。" }] });
+      }
+    }
+    return (await request("/api/delegations")).watch;
+  }, { baseUrl: endpoint, resume });
+}
+
+async function closeWhileWatching(app: ElectronApplication, response: "cancel" | "minimize" | "keep-draft") {
+  return app.evaluate(({ dialog, BrowserWindow }, response) => new Promise<string[]>(resolve => {
+    const prompts: string[] = [];
+    dialog.showMessageBox = async (...args: unknown[]) => {
+      const options = args.at(-1) as Electron.MessageBoxOptions;
+      prompts.push(options.title ?? "");
+      const watch = options.title === "助手正在跟进";
+      const result = !watch ? 0 : response === "cancel" ? options.cancelId! : response === "minimize" ? 0 : 1;
+      if (!watch || response !== "keep-draft") setImmediate(() => resolve(prompts));
+      return { response: result, checkboxChecked: false };
+    };
+    BrowserWindow.getAllWindows()[0].close();
+  }), response);
+}
+
 // Windows smoke for both the built renderer + dev shell and an unpacked release.
 // All launches share only this test's temporary desktop profile and sample project.
-test("desktop exits before binding, flushes on close, restores appearance and drafts and keeps a conflicted draft open",
+test("desktop distinguishes watch minimize and exit, protects drafts and pending sends, and restores appearance and navigation",
     { skip: process.platform !== "win32", timeout: 100_000 }, async () => {
   const tmp = createTempTestDir("atelier-quit-");
   const profile = join(tmp, "profile");
@@ -27,7 +70,7 @@ test("desktop exits before binding, flushes on close, restores appearance and dr
     }),
   });
 
-  async function launch(run: (app: ElectronApplication, page: Page) => Promise<void>) {
+  async function launch(run: (app: ElectronApplication, page: Page) => Promise<void>, explicitQuit = false) {
     const app = await _electron.launch({
       executablePath: packaged || resolve("node_modules/electron/dist/electron.exe"),
       args: packaged ? [] : [resolve(".")], cwd: packaged ? dirname(packaged) : process.cwd(), env,
@@ -45,7 +88,10 @@ test("desktop exits before binding, flushes on close, restores appearance and dr
       // Install both listeners before asking the real native window to close.
       const closed = app.waitForEvent("close", { timeout: 12_000 });
       const exited = new Promise<number | null>(done => child.once("exit", done));
-      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+      await app.evaluate(({ app, BrowserWindow }, quit) => {
+        if (quit) app.quit();
+        else BrowserWindow.getAllWindows()[0].close();
+      }, explicitQuit);
       await closed;
       assert.equal(await exited, 0);
     } finally {
@@ -54,7 +100,22 @@ test("desktop exits before binding, flushes on close, restores appearance and dr
   }
 
   const open = (page: Page) => page.getByRole("button", { name: "打开项目目录", exact: true });
+  let mockCalls = 0;
+  const model = createServer((req, res) => {
+    mockCalls++;
+    req.resume();
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({
+      model: "deepseek-flash", choices: [{ finish_reason: "stop", message: { role: "assistant",
+        content: JSON.stringify({ reply: "已记录", watch: true, mode: "observe" }) } }],
+      usage: { prompt_tokens: 11, completion_tokens: 8 },
+    }));
+  });
   try {
+    await new Promise<void>(resolve => model.listen(0, "127.0.0.1", resolve));
+    const address = model.address();
+    assert(address && typeof address !== "string");
+    const endpoint = "http://127.0.0.1:" + address.port;
     await launch(async (_, page) => {
       await expect(open(page)).toBeVisible({ timeout: 12_000 });
       await expect(page.getByTestId("message-body")).toHaveCount(0);
@@ -84,12 +145,27 @@ test("desktop exits before binding, flushes on close, restores appearance and dr
       assert.match(pending.message ?? "", /1 条消息未确认保存/);
       await expect(input).toHaveValue("退出前刚输入的草稿");
       await expect(page.getByTestId("pending-message")).toContainText("还没有送达的消息");
+      assert.equal((await watchStatus(page, endpoint)).status, "watching");
+      await expect.poll(async () => (await watchStatus(page)).lastCheckedAt).toBeTruthy();
+      const minimized = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMinimized());
+      assert.deepEqual(await closeWhileWatching(app, "cancel"), ["助手正在跟进"]);
+      assert.equal(await minimized(), false);
+      assert.deepEqual(await closeWhileWatching(app, "minimize"), ["助手正在跟进"]);
+      await expect.poll(minimized).toBe(true);
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].restore());
+      await expect.poll(minimized).toBe(false);
+      assert.equal((await watchStatus(page)).status, "watching");
+      assert.deepEqual(await closeWhileWatching(app, "keep-draft"), ["助手正在跟进", "仍有消息未确认保存"]);
+      await expect(page.getByTestId("pending-message")).toContainText("还没有送达的消息");
+      assert.equal((await watchStatus(page)).status, "watching");
+      assert.equal(mockCalls, 1);
       await app.evaluate(({ dialog }) => {
         dialog.showMessageBox = async (...args: unknown[]) => {
           const options = args[args.length - 1] as Electron.MessageBoxOptions;
           const canDiscard = options.title === "仍有消息未确认保存" && options.defaultId === 0 &&
             options.cancelId === 0 && options.buttons?.[1] === "放弃未保存内容并退出";
-          return { response: canDiscard ? 1 : 0, checkboxChecked: false };
+          const pause = options.title === "助手正在跟进" && options.buttons?.[1] === "暂停跟进并退出";
+          return { response: canDiscard || pause ? 1 : 0, checkboxChecked: false };
         };
       });
       // Do not wait for a debounce, close the window immediately after the last click.
@@ -110,6 +186,10 @@ test("desktop exits before binding, flushes on close, restores appearance and dr
     await launch(async (app, page) => {
       const input = page.getByTestId("message-body");
       await expect(input).toHaveValue("退出前刚输入的草稿", { timeout: 15_000 });
+      const paused = await watchStatus(page);
+      assert.equal(paused.status, "paused");
+      assert.match(paused.summary, /重新打开项目后可继续/);
+      assert.equal((await watchStatus(page, endpoint, paused)).status, "watching");
       const first = page.locator(".nav-conv-row").first();
       await expect(first).toHaveAttribute("data-pinned", "true");
       await expect(first).toHaveAttribute("data-unread", "1");
@@ -168,8 +248,17 @@ test("desktop exits before binding, flushes on close, restores appearance and dr
           return { response: options.title === "草稿保存失败" ? 1 : 0, checkboxChecked: false };
         };
       });
+    }, true);
+    await launch(async (_, page) => {
+      await expect(page.getByTestId("message-body")).toBeEnabled({ timeout: 15_000 });
+      const afterQuit = await watchStatus(page);
+      assert.equal(afterQuit.status, "paused");
+      assert.match(afterQuit.summary, /重新打开项目后可继续/);
+      assert.equal(mockCalls, 1, "minimizing, pausing and resuming an idle watch must not trigger another model request");
     });
   } finally {
+    model.closeAllConnections();
+    model.close();
     rmSync(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
   }
 });

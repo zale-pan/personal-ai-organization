@@ -163,6 +163,38 @@ function validateMarksScope(payload, binding) {
   return { ...scope, marks: payload.marks };
 }
 
+function watchCloseOptions(activity) {
+  if (activity?.watching !== true || activity.unknown) return null;
+  return {
+    type: activity.busy ? "warning" : "question",
+    title: "助手正在跟进",
+    message: "关闭窗口后，要继续跟进这个项目吗？",
+    detail: activity.busy
+      ? "最小化后继续跟进。退出会暂停跟进，并尝试取消正在执行的任务。已发出的模型请求仍可能计费。"
+      : "最小化后按原设置继续，可能产生模型费用。退出会暂停跟进，下次打开项目后可继续。",
+    buttons: ["最小化继续跟进", "暂停跟进并退出", "返回窗口"],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+  };
+}
+
+function taskExitOptions(activity) {
+  const assistant = activity.reasons?.includes("active_delegation");
+  return {
+    type: "warning",
+    title: activity.unknown ? "任务状态未知" : "存在活动任务",
+    message: activity.unknown ? "暂时无法确认任务状态。继续退出可能取消正在执行的任务。"
+      : assistant ? "助手正在处理请求，确定要退出吗？" : "仍有任务正在执行，确定要退出吗？",
+    detail: (activity.watching ? "退出会暂停跟进，并尝试取消活动任务。" : "退出会尝试取消活动任务。") +
+      (assistant ? "已发出的模型请求仍可能计费。" : ""),
+    buttons: ["返回工作", "取消任务并退出"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  };
+}
+
 function startDesktopApp() {
   const { app, BrowserWindow, dialog, ipcMain, safeStorage } = require("electron");
 
@@ -276,8 +308,22 @@ function startDesktopApp() {
 
     shuttingDown = true;
     try {
-      // Step 1: Flush dirty draft in renderer before closing or stopping service
+      // Flush without discarding anything. A user who only wants to minimize
+      // must never have to consent to losing a draft or an unconfirmed send.
       const flushRes = await flushRendererDraftBeforeExit(5_000);
+      let shouldCancelActive = Boolean(cancelActive);
+      const initial = source === "window-close" ? await serviceHost.queryActivity() : null;
+      const watchOptions = watchCloseOptions(initial);
+      if (watchOptions) {
+        if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, code: "DESKTOP_EXIT_BLOCKED" };
+        const choice = await dialog.showMessageBox(mainWindow, watchOptions);
+        if (choice.response === 0) {
+          if (!mainWindow.isDestroyed()) mainWindow.minimize();
+          return { ok: true, status: "minimized" };
+        }
+        if (choice.response !== 1) return { ok: false, cancelledByUser: true, code: "DESKTOP_EXIT_CANCELLED" };
+        shouldCancelActive = initial.busy;
+      }
       if (!flushRes.ok) {
         if (source === "quit-ipc") {
           return {
@@ -309,23 +355,14 @@ function startDesktopApp() {
       }
 
       // Step 2: Check busy activity consistently for window close and before-quit
-      let shouldCancelActive = Boolean(cancelActive);
       if (source !== "quit-ipc") {
-        const activity = await serviceHost.queryActivity();
-        if (activity.busy) {
+        // A task may have started during the dialog or the draft flush. Prior
+        // consent never covers an unknown status.
+        const activity = initial && !watchOptions && (flushRes.ok || initial.unknown)
+          ? initial : await serviceHost.queryActivity();
+        if (activity.busy && (!shouldCancelActive || activity.unknown)) {
           if (mainWindow && !mainWindow.isDestroyed()) {
-            const choice = await dialog.showMessageBox(mainWindow, {
-              type: "warning",
-              title: activity.unknown ? "任务状态未知" : "存在活动任务",
-              message: activity.unknown
-                ? "暂时无法确认任务状态。继续退出可能取消正在执行的任务。"
-                : "当前仍有任务正在执行中。关闭将取消活动任务并释放资源，不会将其静默暂停。",
-              detail: activity.reasons.join(", "),
-              buttons: ["返回工作", "取消任务并退出"],
-              defaultId: 0,
-              cancelId: 0,
-              noLink: true,
-            });
+            const choice = await dialog.showMessageBox(mainWindow, taskExitOptions(activity));
             if (choice.response !== 1) {
               return { ok: false, cancelledByUser: true, code: "DESKTOP_EXIT_CANCELLED" };
             }
@@ -680,6 +717,8 @@ module.exports = {
   validateDraftScope,
   validateRecentRecordRequest,
   validateMarksScope,
+  watchCloseOptions,
+  taskExitOptions,
   validateCredentialSaveRequest,
   validateCredentialClearRequest,
 };

@@ -120,6 +120,44 @@ test("HTTP shutdown preserves the response to an already accepted request", asyn
   }
 });
 
+test("an idle watch offers an explicit window choice without turning the project busy or exposing diagnostics", async () => {
+  const { watchCloseOptions, taskExitOptions } = require("../../apps/desktop/main.cjs");
+  let watching = true;
+  let busy = false;
+  let unknown = false;
+  const host = {
+    store: { close() {} },
+    delegations: { get busy() { return busy; }, watch: { get watching() { return watching; } }, close() { watching = false; } },
+    queue: { list() {
+      if (unknown) throw new Error("private diagnostic");
+      return busy ? [{ state: "running" }] : [];
+    }, close() {} },
+    runs: { list: () => busy ? [{ state: "running" }] : [] },
+  } as unknown as WorkspaceHost;
+  const lifecycle = new HostLifecycle(host, async () => {});
+  const idle = lifecycle.getActivity();
+  assert.deepEqual(idle, { busy: false, watching: true, reasons: [] });
+  const choice = watchCloseOptions(idle);
+  assert.deepEqual(choice.buttons, ["最小化继续跟进", "暂停跟进并退出", "返回窗口"]);
+  assert.equal(choice.defaultId, 0);
+  assert.equal(choice.cancelId, 2);
+  assert.equal(watchCloseOptions({ busy: false, reasons: [] }), null);
+  busy = true;
+  const working = lifecycle.getActivity();
+  assert.equal(working.busy, true);
+  assert.match(watchCloseOptions(working).detail, /尝试取消/);
+  assert.doesNotMatch(JSON.stringify([watchCloseOptions(working), taskExitOptions(working)]), /active_|private/);
+  unknown = true;
+  const uncertain = lifecycle.getActivity();
+  assert.equal(uncertain.unknown, true);
+  assert.equal(watchCloseOptions(uncertain), null);
+  assert.equal(taskExitOptions(uncertain).cancelId, 0);
+  assert.equal(taskExitOptions(uncertain).title, "任务状态未知");
+  assert.equal((await lifecycle.shutdown()).ok, true);
+  assert.equal(watching, false);
+  assert.equal(lifecycle.getActivity().watching, undefined);
+});
+
 test("shutdown checks activity, keeps missing status uncertain and closes all execution adapters", async () => {
   const service = new DesktopServiceHost();
   service.status = "ready";

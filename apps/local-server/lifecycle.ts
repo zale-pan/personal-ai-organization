@@ -5,6 +5,8 @@ export type HostLifecyclePhase = "running" | "stopping" | "stopped" | "failed";
 export interface HostActivitySummary {
   busy: boolean;
   reasons: string[];
+  watching?: true;
+  unknown?: true;
 }
 
 export interface HostShutdownResult {
@@ -46,6 +48,7 @@ export class HostLifecycle {
 
   getActivity(): HostActivitySummary {
     const reasons: string[] = [];
+    let unknown = false;
     if (this.host.delegations?.busy) reasons.push("active_delegation");
     const store = this.host.store;
     if (store) {
@@ -56,7 +59,7 @@ export class HostLifecycle {
           reasons.push(`active_queue_jobs:${activeJobs.length}`);
         }
       } catch {
-        if (this.phase === "running") reasons.push("无法读取队列状态");
+        if (this.phase === "running") { unknown = true; reasons.push("无法读取队列状态"); }
       }
       try {
         const runs = this.host.runs?.list() ?? [];
@@ -65,10 +68,14 @@ export class HostLifecycle {
           reasons.push(`active_runs:${activeRuns.length}`);
         }
       } catch {
-        if (this.phase === "running") reasons.push("无法读取执行状态");
+        if (this.phase === "running") { unknown = true; reasons.push("无法读取执行状态"); }
       }
     }
-    return { busy: reasons.length > 0, reasons };
+    return {
+      busy: reasons.length > 0, reasons,
+      ...(this.phase === "running" && this.host.delegations?.watch?.watching ? { watching: true } : {}),
+      ...(unknown ? { unknown: true } : {}),
+    };
   }
 
   shutdown(options: { timeoutMs?: number; cancelActive?: boolean } = {}): Promise<HostShutdownResult> {

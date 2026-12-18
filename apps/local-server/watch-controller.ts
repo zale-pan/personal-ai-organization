@@ -123,6 +123,12 @@ export class WatchController {
 
   get busy() { return !!this.flight; }
   get acting() { return !!this.flight && this.record?.pending === "tool"; }
+  get watching() {
+    const state = this.record?.state;
+    // Only this process can pause its own live follow-up. A persisted record
+    // from a different window is not an indication to keep this window open.
+    return !this.closed && !!this.provider && state?.status === "watching" && Date.now() < Date.parse(state.expiresAt);
+  }
 
   credentialChanged(backend: DelegationBackend) {
     const state = this.record?.state;
