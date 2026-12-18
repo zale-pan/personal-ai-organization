@@ -7,6 +7,8 @@ import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
 import type { PlanSummary } from "./PlanCard.tsx";
 
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
+import { reviewFailureText } from "./reviewMessage.ts";
+import "./StudioInspector.css";
 
 export interface StudioInspectorProps {
   work: WorkSummary[];
@@ -102,7 +104,6 @@ export function StudioInspector({
   work, onWork, openReview, canReview,
   roles,
   workMode,
-  messageCount,
   readOnly,
   plans,
   developmentRounds,
@@ -115,8 +116,28 @@ export function StudioInspector({
   const focus = work[0];
   const direct = focus?.kind==="direct" ? directBuilds.find(b=>b.id===focus.id) : undefined;
   const round = focus?.kind==="round" ? developmentRounds.find(r=>r.id===focus.id) : undefined;
-  const plan = plans.find(p=>p.planId===(round?.planId ?? focus?.id));
+  const plan = round ? plans.find(p => p.planId === round.planId && p.version === round.planVersion)
+    : focus?.kind === "plan" ? plans.filter(p => p.planId === focus.id).sort((a, b) => b.version - a.version)[0] : undefined;
+  const conflicts = new Set(round?.conflicts?.map(file => file.path));
   const files = direct?.files ?? round?.submission?.files ?? [];
+  const paths = [...new Set([...conflicts, ...files.map(file => file.path)])];
+  const stats = new Map(direct?.files.map(file => [file.path, file]));
+  const partial = (round?.applyHistory ?? direct?.applyHistory)?.status === "partial";
+  const showDetail = focus?.group === "queued" || direct?.errorMessage || round?.failureReason || (!plan && !direct && !round);
+  const canLocate = !direct || (direct.state !== "discarded" && (direct.state !== "ready" || direct.changedFilesCount > 0));
+  const fileRow = (path: string) => {
+    const file = stats.get(path);
+    return (
+      <button key={path} type="button" disabled={!canReview || !focus.review}
+        onClick={() => openReview(direct ? "direct" : "round", focus.id, path)} title={path}>
+        <code>{path}</code>
+        {conflicts.has(path) ? <span className="inspector-conflict">有冲突</span>
+          : file?.unavailableReason ? <span>无法核对</span>
+          : file ? <span>+{file.additions} −{file.deletions}</span>
+          : canReview && focus.review ? <span aria-hidden="true">→</span> : null}
+      </button>
+    );
+  };
   return (
     <aside className="studio-inspector" aria-label="会话详情">
       {focus && <section className="inspector-card at-summary">
@@ -124,28 +145,29 @@ export function StudioInspector({
           <h2 className="inspector-card-title">当前进度</h2>
           <button type="button" className="inspector-link-btn" onClick={e=>onOpenTasks(e.currentTarget)}>全部任务</button>
         </header>
-        <div className="at-line"><i className={"at-signal "+focus.group}/><strong>{focus.label}</strong></div>
+        <div className="at-line">
+          <i className={"at-signal "+focus.group}/><strong>{focus.label}</strong>
+          {canLocate && <button type="button" className="inspector-link-btn inspector-locate"
+            onClick={() => onWork({ ...focus, review: false })}>
+            {focus.kind === "task" || focus.kind === "job" ? "查看任务关系" : "定位当前进度"}
+          </button>}
+        </div>
         <p>{focus.title}</p>
-        <p className="meta">{focus.detail}</p>
-        {files.length>0 && <div className="at-files">
-          <strong>文件改动 · {files.length}</strong>
-          {files.slice(0,5).map(file=><button key={file.path} type="button"
-            disabled={!canReview || !focus.review}
-            onClick={()=>openReview(direct?"direct":"round",focus.id,file.path)} title={file.path}>
-            <code>{file.path}</code>
-            {"additions" in file && (file.unavailableReason ? <span>无法核对</span> : <span>+{file.additions} −{file.deletions}</span>)}
-          </button>)}
+        {showDetail && focus.detail && <p className="meta">{reviewFailureText(focus.detail)}</p>}
+        {partial && <p className="at-warning">仅部分文件写入成功，请核对写入记录。</p>}
+        {paths.length>0 && <div className="at-files">
+          <strong>文件改动 · {paths.length}</strong>
+          {paths.slice(0, 5).map(fileRow)}
+          {paths.length > 5 && <details key={focus.id}>
+            <summary>其余 {paths.length - 5} 个文件</summary>
+            {paths.slice(5).map(fileRow)}
+          </details>}
         </div>}
-        {plan && <div className="at-criteria">
+        {!!plan?.acceptance.length && <div className="at-criteria">
           <strong>验收条件 · {plan.acceptance.length}</strong>
-          {plan.acceptance.slice(0,4).map(c=><p key={c.id}>{c.id}　{c.assertion.replace(/^\[独立审查\]\s*/, "")}</p>)}
+          {plan.acceptance.map(c=><p key={c.id}>{c.id}　{c.assertion.replace(/^\[独立审查\]\s*/, "")}</p>)}
           {!!round?.checks?.length && <p>自动检查通过 {round.checks.filter(c=>c.exitCode===0).length} / {round.checks.length}</p>}
         </div>}
-        {direct && <p className="at-warning">快速修改未经独立验收</p>}
-        {focus.group==="attention" && focus.review && <p className="meta">{round?.conflicts?.length || direct?.applyHistory?.status==="partial" ? "请先检查写入记录与冲突。" : "请核对改动，再决定是否写入项目。"}</p>}
-        <button type="button" className="btn btn-primary at-full" onClick={()=>onWork(focus)}>
-          {focus.review && canReview ? "打开审查" : "定位当前进度"} →
-        </button>
       </section>}
       <section className="inspector-card" aria-label="团队成员">
         <header className="inspector-card-head">
@@ -236,30 +258,9 @@ export function StudioInspector({
 
 
       <section className="inspector-card" aria-label="当前会话">
-        <header className="inspector-card-head">
-          <h2 className="inspector-card-title">当前会话</h2>
-          <span
-            className={`conv-mode-pill stamp ${workMode === "build" ? "build stamp-build" : "plan stamp-plan"}`}
-            title={workMode === "build" ? "快速修改" : "讨论"}
-          >
-            {workMode === "build" ? "快速修改" : "讨论"}
-          </span>
-        </header>
-
-        <dl className="inspector-meta-list">
-          <div className="inspector-meta-row">
-            <dt>权限</dt>
-            <dd>
-              {workMode === "build"
-                ? "只修改副本 · 采纳后写入项目"
-                : "只读讨论 · 不修改项目文件"}
-            </dd>
-          </div>
-          {!!messageCount && <div className="inspector-meta-row">
-            <dt>消息数</dt>
-            <dd className="tabular-nums">{messageCount} 条</dd>
-          </div>}
-        </dl>
+        <p className="inspector-next-mode">
+          {readOnly ? "恢复副本只读" : workMode === "build" ? "下一条消息将修改副本" : "下一条消息只讨论，不改文件"}
+        </p>
 
         <button
           type="button"
@@ -272,7 +273,6 @@ export function StudioInspector({
         </button>
       </section>
 
-      {/* Section 3: Artifacts & Tasks */}
     </aside>
   );
 }

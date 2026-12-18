@@ -1,0 +1,29 @@
+.studio-inspector .inspector-locate {
+  margin-inline-start: auto;
+}
+
+.studio-inspector .at-summary :is(p, strong) {
+  overflow-wrap: anywhere;
+}
+
+.studio-inspector .at-files .inspector-conflict {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.studio-inspector .at-files :is(summary, button:not(:disabled):hover code) {
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.studio-inspector .at-files summary {
+  padding: 6px 0;
+  color: var(--ink-secondary);
+}
+
+.studio-inspector .inspector-next-mode {
+  margin: 0;
+  color: var(--ink-secondary);
+  line-height: 1.6;
+}

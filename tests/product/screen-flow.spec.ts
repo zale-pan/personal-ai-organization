@@ -131,6 +131,16 @@ test("handoff is always available, even without AI members or a first message", 
     await submit.click();
     await expect(page.getByRole("heading", { name: "接手绘图" })).toBeVisible();
     await expect(page.locator(".messages")).toContainText("先核对图片比例");
+    const actions = page.locator(".message .msg-action-bar").first();
+    await page.mouse.move(4, 4);
+    await expect(actions).toHaveCSS("opacity", "0");
+    await page.locator(".message").first().hover();
+    await expect(actions).toHaveCSS("opacity", "1");
+    await page.mouse.move(4, 4);
+    await actions.getByRole("button", { name: "复制" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(actions.getByRole("button", { name: "整理为方案" })).toBeFocused();
+    await expect(actions).toHaveCSS("opacity", "1");
     await expectCentered(page, false);
     await page.getByRole("button", { name: "隐藏右侧栏" }).click();
     await expectCentered(page, false);
@@ -141,6 +151,19 @@ test("handoff is always available, even without AI members or a first message", 
     await submit.click();
     await expect(page.locator(".messages")).toContainText("已核对，继续下一步");
     expect(store.listMessages().length).toBe(2);
+  });
+});
+
+test.describe("touch message controls", () => {
+  test.use({ hasTouch: true });
+  test("message actions stay available without a hover gesture", async ({ page }) => {
+    await withProject(page, async store => {
+      store.sendMessage({ author: "owner", body: "请看一看" });
+      await page.reload();
+      await expect(page.locator(".message .msg-action-bar").first()).toHaveCSS("opacity", "1");
+      await page.getByRole("button", { name: "流转", exact: true }).tap();
+      await expect(page.getByRole("dialog", { name: "会话流转" })).toBeVisible();
+    });
   });
 });
 

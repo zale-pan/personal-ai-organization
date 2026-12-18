@@ -60,6 +60,112 @@ async function open(page: Page, data: ReviewSnapshot, params = "") {
   await expect(page.getByRole("heading", { name: data.title })).toBeVisible();
 }
 
+test("review focus keeps file marks local and explicit across files, return and reload, isolated by version", async ({ page }) => {
+  const data = snapshot();
+  data.files.push({ ...data.files[1], path: "src/latest/Reading.css" });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const writes: string[] = [];
+  page.on("request", request => { if (request.method() !== "GET") writes.push(request.url()); });
+  await open(page, data);
+  await expect(page.getByText(data.digest)).toBeHidden();
+  await expect(page.getByText(data.targetRoot)).toBeHidden();
+  await page.getByText("项目与版本详情").click();
+  await expect(page.getByText(data.digest)).toBeVisible();
+  await expect(page.getByText(data.targetRoot)).toBeVisible();
+  await button("专注审查").click();
+  const picker = page.getByLabel("选择审查文件");
+  await picker.selectOption(data.files[1].path);
+  await expect(picker).toBeFocused();
+  await expect(page.getByText("我已看 0 / 3")).toBeVisible();
+  await button("标为已看").click();
+  await expect(page.getByText("我已看 1 / 3")).toBeVisible();
+  await button("下一未看 →").click();
+  await expect(picker).toHaveValue(data.files[2].path);
+  await expect(page.getByRole("region", { name: "文件差异" })).toBeFocused();
+  await button("下一未看 →").click();
+  await expect(picker).toHaveValue(data.files[0].path);
+  await button("下一未看 →").click();
+  await expect(picker).toHaveValue(data.files[2].path);
+  await button("← 返回").click();
+  await button("重新进入").click();
+  await expect(button(data.files[2].path)).toHaveAttribute("aria-current", "true");
+  await expect(button(data.files[1].path + " · 已看")).toBeVisible();
+  await button("刷新审查").click();
+  await expect(page.getByText("我已看 1 / 3")).toBeVisible();
+  await page.reload();
+  await page.addStyleTag({ content: css });
+  await page.addScriptTag({ type: "module", content: js });
+  await expect(button(data.files[2].path)).toHaveAttribute("aria-current", "true");
+  await expect(button(data.files[1].path + " · 已看")).toBeVisible();
+  await button("标为已看").click();
+  await button("下一未看 →").click();
+  await button("标为已看").click();
+  await expect(button("下一未看 →")).toBeDisabled();
+  await button("已看").click();
+  await expect(page.getByText("我已看 2 / 3")).toBeVisible();
+  data.digest = "different-version";
+  await button("刷新审查").click();
+  await expect(page.getByText("我已看 0 / 3")).toBeVisible();
+  await expect(button("采纳改动")).toBeEnabled();
+  expect(writes).toEqual([]);
+});
+
+test("focus mode keeps the action bar visible, supports row and keyboard comments, and dismisses one layer at a time", async ({ page }) => {
+  const data = snapshot();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await open(page, data);
+  await button("专注审查").click();
+  await button("验收记录").click();
+  await expect(page.getByText("独立审查通过")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(button("验收记录")).toBeFocused();
+  await button("采纳改动").click();
+  await expect(page.getByRole("dialog")).toContainText(data.targetRoot);
+  for (const file of data.files) await expect(page.getByRole("dialog")).toContainText(file.path);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(button("退出专注")).toBeVisible();
+  await button("添加批注").click();
+  await expect(button("批注原文件第 10 行")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(button("添加批注")).toBeFocused();
+  await button("添加批注").click();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("行批注")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(button("批注新文件第 10 行")).toBeFocused();
+  await expect(button("退出专注")).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.evaluate(() => document.documentElement.dataset.theme = "dark");
+  await button("添加批注").click();
+  await page.getByText("const days = groupByDay", { exact: false }).click();
+  await page.getByLabel("行批注").fill("只核对日期分组。");
+  await expect(page.getByLabel("批注结束行")).toHaveValue("11");
+  await expect(button("完成批注")).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Escape");
+  await expect(button("批注新文件第 11 行")).toBeFocused();
+  await expect(button("采纳改动")).toBeDisabled();
+  await expect(button("提交返修 · 1")).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: test.info().outputPath("review-focus-dark-mobile.png") });
+  for (const width of [320, 375, 510, 710, 970, 1360]) {
+    await page.setViewportSize({ width, height: 640 });
+    const dimensions = await page.locator(".rv-page").evaluate(page => {
+      const area = page.querySelector(".rv-scroll")!.getBoundingClientRect();
+      const foot = page.querySelector(".rv-foot")!.getBoundingClientRect();
+      return { ratio: area.width / innerWidth, overlaps: area.bottom > foot.top,
+        overflow: page.scrollWidth - page.clientWidth, height: foot.bottom };
+    });
+    expect(dimensions.ratio).toBeGreaterThan(0.7);
+    expect(dimensions.overlaps).toBe(false);
+    expect(dimensions.height).toBeLessThanOrEqual(640);
+    expect(dimensions.overflow).toBeLessThanOrEqual(1);
+  }
+  await page.keyboard.press("Escape");
+  await expect(button("专注审查")).toBeFocused();
+  await expect(button("提交返修 · 1")).toBeVisible();
+});
+
 test("Atelier groups line feedback from two files, links evidence and preserves drafts by candidate", async ({ page }) => {
   const data = snapshot();
   const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -224,6 +330,11 @@ test("Atelier fast changes stay unverified, warn about partial previews and pres
   await page.getByRole("button", { name: "采纳改动" }).click();
   await expect(page.getByRole("dialog")).toContainText("预览已截断");
   await page.getByRole("button", { name: "确认采纳" }).click();
+  await page.getByRole("button", { name: "专注审查" }).click();
+  await page.getByRole("button", { name: "回退本次采纳" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "回退本次采纳" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "退出专注" })).toBeVisible();
   await page.getByRole("button", { name: "回退本次采纳" }).click();
   await page.route("**/api/development/direct-builds/round-1/rollback", async route => {
     expect(route.request().postDataJSON()).toMatchObject({ confirmed: true, paths: data.applyHistory!.paths });

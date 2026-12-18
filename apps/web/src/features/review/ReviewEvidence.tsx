@@ -59,7 +59,7 @@ function FollowUp({ review, onInspect }: { review: ReviewSnapshot; onInspect: (n
     <section aria-label="上轮批注">
       <h3>上轮批注 · {source.comments.length}</h3>
       <details className="rv-origin">
-        <summary>{source.kind === "round" ? "按方案实施" : "快速修改"} · <code>{source.digest.slice(0, 12)}</code></summary>
+        <summary>{source.kind === "round" ? "按方案实施" : "快速修改"} · 来源详情</summary>
         <div>源候选 <code>{source.candidateId}</code></div>
         <div>版本 <code>{source.digest}</code></div>
         <div>批次 <code>{source.requestId}</code></div>
@@ -103,7 +103,7 @@ export function ReviewEvidence({ review, onRevise, onInspect }: {
             {reviewVerdict === "approved" && <CheckIcon />} {verdictLabel}
           </strong>
         )}
-        <p className="rv-muted">{evidenceLimit(review)}</p>
+        {review.kind === "round" && <p className="rv-muted">{evidenceLimit(review)}</p>}
       </section>
       <FollowUp review={review} onInspect={onInspect} />
       {acceptance.length > 0 && (
@@ -129,7 +129,8 @@ export function ReviewEvidence({ review, onRevise, onInspect }: {
         <h3>返修记录 · {feedback.length}</h3>
         {feedback.map(item => (
           <details key={item.requestId} open={review.supersededByPlanId && feedback.length === 1 ? true : undefined}>
-            <summary>{item.comments.length} 条批注 · {item.digest === review.digest ? "当前版本" : item.digest.slice(0, 8)}</summary>
+            <summary>{item.comments.length} 条批注 · {item.digest === review.digest ? "当前版本" : "之前版本"}</summary>
+            {item.digest !== review.digest && <code>{item.digest}</code>}
             <time className="rv-muted" dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString("zh-CN")}</time>
             {item.comments.map((comment, index) =>
               <div key={index} className="rv-past-comment">
@@ -142,9 +143,12 @@ export function ReviewEvidence({ review, onRevise, onInspect }: {
         ))}
       </section>}
       <section>
-        <h3>目标项目</h3>
-        <code>{review.targetRoot}</code>
-        <p className="rv-muted">采纳仅更新本地文件，不会提交或推送 Git。</p>
+        <details className="rv-origin">
+          <summary>项目与版本详情</summary>
+          <div>目标项目 <code>{review.targetRoot}</code></div>
+          {review.digest && <div>版本 <code>{review.digest}</code></div>}
+          <p className="rv-muted">采纳仅更新本地文件，不会提交或推送 Git。</p>
+        </details>
       </section>
     </>
   );

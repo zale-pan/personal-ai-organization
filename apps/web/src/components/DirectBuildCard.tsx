@@ -1,5 +1,7 @@
 import { RollbackAction, type ApplyHistory, type RollbackHandler } from "./RollbackAction.tsx";
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
+import { ChevronDownIcon } from "./Icons.tsx";
+import "./DirectBuildCard.css";
 import { formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
 import { CodeBlock } from "./MessageBody.tsx";
 import type { CandidateDiffPreviewData } from "./DevelopmentRound.tsx";
@@ -65,6 +67,12 @@ export function DirectBuildCard({
   const [diffData, setDiffData] = useState<CandidateDiffPreviewData | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const previewId = useId();
+  const discard = useRef<HTMLButtonElement>(null);
+  const cancelDiscard = () => {
+    setConfirmDiscard(false);
+    discard.current?.focus();
+  };
 
   if (build.supersededByPlanId) {
     return <div className="direct-build-strip" data-testid="direct-build-card">
@@ -181,7 +189,7 @@ export function DirectBuildCard({
         const preview = await onFetchCandidateDiff(build.candidateId);
         setDiffData(preview);
       } catch (err) {
-        setDiffError(err instanceof Error ? err.message : "加载 Diff 失败");
+        setDiffError(err instanceof Error ? err.message : "无法加载预览");
       } finally {
         setDiffLoading(false);
       }
@@ -217,58 +225,33 @@ export function DirectBuildCard({
     >
       <header className="direct-build-head">
         <div className="direct-build-title-row">
-          <span className="direct-build-title">{build.roleName} · 快速修改完成 · 未经独立验收</span>
-          <span className="direct-build-badge stamp stamp-review">
-            {build.changedFilesCount > 0 ? `${build.changedFilesCount} 个文件` : "无文件改动"}
-          </span>
+          <span className="direct-build-title">{build.roleName} 修改了 {build.changedFilesCount} 个文件</span>
+          <span className="at-warning">未经独立验收</span>
         </div>
         <div className="direct-build-actions">
+          {onDiscard && !readOnly && (
+            <button ref={discard} type="button" className="btn btn-ghost direct-build-btn direct-discard"
+              disabled={busy || actionBusy} aria-expanded={confirmDiscard}
+              onClick={() => setConfirmDiscard(!confirmDiscard)}>
+              放弃
+            </button>
+          )}
           {onFetchCandidateDiff && build.changedFilesCount > 0 && (
             <button
               type="button"
-              className="btn btn-soft direct-build-btn"
-              disabled={diffLoading}
+              className="btn btn-ghost direct-build-btn direct-preview-toggle"
+              aria-expanded={diffOpen}
+              aria-controls={diffOpen ? previewId : undefined}
               onClick={() => void toggleDiff()}
             >
-              {diffOpen ? "收起改动" : "查看改动"}
+              <ChevronDownIcon size={14} />{diffOpen ? "收起预览" : "展开预览"}
             </button>
           )}
-          {onDiscard && !readOnly && (
-            confirmDiscard ? (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-danger-soft direct-build-btn"
-                  disabled={busy || actionBusy}
-                  onClick={() => void handleDiscard()}
-                >
-                  {actionBusy ? "放弃中…" : "确认放弃"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-soft direct-build-btn"
-                  disabled={busy || actionBusy}
-                  onClick={() => setConfirmDiscard(false)}
-                >
-                  取消
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-ghost direct-build-btn"
-                disabled={busy || actionBusy}
-                onClick={() => setConfirmDiscard(true)}
-              >
-                放弃
-              </button>
-            )
-          )}
-          {onApply && !readOnly && !confirmDiscard && (
+          {onApply && !readOnly && (
             <button
               type="button"
               className="btn btn-primary direct-build-btn"
-              disabled={busy || actionBusy}
+              disabled={busy || actionBusy || confirmDiscard}
               onClick={() => void handleApply()}
             >
               审查改动
@@ -277,7 +260,19 @@ export function DirectBuildCard({
         </div>
       </header>
 
-      {build.files.length > 0 && (
+      {confirmDiscard && onDiscard && !readOnly && (
+        <div className="direct-discard-confirm" role="group" aria-label="放弃这次修改"
+          onKeyDown={e => {
+            if (e.key === "Escape" && !actionBusy) { e.stopPropagation(); cancelDiscard(); }
+          }}>
+          <span>放弃这次修改？项目文件保持不变。</span>
+          <button type="button" autoFocus className="btn btn-soft" disabled={actionBusy} onClick={cancelDiscard}>取消</button>
+          <button type="button" className="btn btn-danger-soft" disabled={busy || actionBusy}
+            onClick={() => void handleDiscard()}>{actionBusy ? "放弃中…" : "确认放弃"}</button>
+        </div>
+      )}
+
+      {(!onFetchCandidateDiff || (diffOpen && diffError)) && build.files.length > 0 && (
         <ul className="direct-build-files">
           {build.files.map((file) => (
             <li key={file.path} className="direct-build-file-row">
@@ -297,8 +292,8 @@ export function DirectBuildCard({
       )}
 
       {diffOpen && (
-        <div className="direct-build-diff-panel">
-          {diffLoading && <div className="meta">正在加载改动 Diff…</div>}
+        <div id={previewId} className="direct-build-diff-panel" aria-busy={diffLoading}>
+          {diffLoading && <div className="meta">正在加载预览…</div>}
           {diffError && <div className="error" role="alert">{diffError}</div>}
           {!diffLoading && !diffError && diffData && (
             diffData.files.length === 0 ? (

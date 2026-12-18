@@ -60,7 +60,7 @@ test("recent window, anchored history, cross-page find, handoff and return to la
     await field.fill("保留我的草稿");
     await expect(items).toHaveCount(50);
     await expect(items.first()).toContainText("第301页");
-    await expect(page.locator(".studio-inspector")).toContainText("351 条");
+    await expect(page.locator(".masthead-title")).toHaveAttribute("title", "正文 · 351 条消息");
     expect(urls.filter(u => u.pathname === "/api/state").every(u => u.searchParams.get("limit") === "50")).toBe(true);
     const older = button(/加载更早的消息/);
     await scroll.evaluate(el => { el.scrollTop = 0; });
@@ -166,10 +166,12 @@ test("changing conversation aborts slow pages and switching viewer drops private
     await page.getByRole("button", { name: "关闭 (Esc)" }).click();
     await expect(page.getByRole("button", { name: "返回我的视角" })).toBeVisible();
     await expect(scroll).not.toContainText("私密采访");
-    await expect(page.locator(".studio-inspector")).toContainText("350 条");
+    await expect(page.locator(".masthead-title")).toHaveAttribute("title", "正文 · 350 条消息");
+    await expect(page.locator(".studio-inspector")).not.toContainText("消息数");
     await page.setViewportSize({ width: 390, height: 840 });
     await page.getByRole("button", { name: "显示右侧栏" }).click();
-    await expect(page.getByRole("dialog", { name: "右侧栏" })).toContainText("350 条");
+    await expect(page.getByRole("dialog", { name: "右侧栏" })).not.toContainText("消息数");
+    await expect(page.locator(".masthead-title")).toHaveAttribute("title", "正文 · 350 条消息");
     await page.keyboard.press("Escape");
     await page.keyboard.press("Control+f");
     const result = page.waitForResponse(r => r.url().includes("/messages?q="));

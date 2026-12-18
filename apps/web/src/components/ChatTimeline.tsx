@@ -134,7 +134,7 @@ function AgentReply({ body }: { body: string }) {
     try {
       const files: unknown = JSON.parse(body)?.files;
       if (Array.isArray(files) && files.length && files.every(f => typeof f?.path === "string" && typeof f.content === "string")) {
-        return <details><summary>提交文件 · {files.map(f => f.path).join("、")}</summary><pre>{body}</pre></details>;
+        return <details><summary>查看提交内容</summary><pre>{body}</pre></details>;
       }
     } catch { /* Ordinary chat text. */ }
   }
@@ -443,7 +443,7 @@ export function ChatTimeline({
     : focus?.kind === "round"
       ? focus.data.state === "applied" ? "已采纳 · 待收尾" : resolveDevRoundDisplayStatus(focus.data, queueJobs).label
       : focus?.kind === "direct_build"
-        ? focus.data.state === "ready" ? "快速修改 · 待确认" : focus.data.state === "running" ? "快速修改中" : "快速修改失败"
+        ? focus.data.state === "ready" ? "快速修改 · 待采纳" : focus.data.state === "running" ? "快速修改中" : "快速修改失败"
         : null;
 
   return (
@@ -456,7 +456,7 @@ export function ChatTimeline({
               {folioNumber}
             </div>
             <div className="masthead-main">
-              <h1 className="masthead-title" title={mastheadTitle}>
+              <h1 className="masthead-title" title={`${mastheadTitle} · ${messageTotal ?? messages.length} 条消息`}>
                 {mastheadTitle}
               </h1>
               <p className="masthead-sub tabular-nums">
@@ -731,7 +731,7 @@ export function ChatTimeline({
                           ))}
                         </div>
                       )}
-                      <div className={`msg-action-bar right${copyResult?.id === message.id || Boolean(binding) ? " is-visible" : ""}`}>
+                      <div className={`msg-action-bar right${copyResult?.id === message.id ? " is-visible" : ""}`}>
                         {copyAction(message)}
                         {viewer === "owner" && !readOnly && onDraftPlan && (
                           <button
@@ -828,7 +828,7 @@ export function ChatTimeline({
                         </div>
                       )}
                     </div>
-                    <div className={`msg-action-bar left${copyResult?.id === message.id || Boolean(binding) ? " is-visible" : ""}`}>
+                    <div className={`msg-action-bar left${copyResult?.id === message.id ? " is-visible" : ""}`}>
                       {copyAction(message)}
                       {binding && (
                         <button
@@ -931,7 +931,7 @@ export function ChatTimeline({
                       </div>
                     )}
                   </div>
-                  <div className={`msg-action-bar left${copyResult?.id === message.id || Boolean(binding) ? " is-visible" : ""}`}>
+                  <div className={`msg-action-bar left${copyResult?.id === message.id ? " is-visible" : ""}`}>
                     {copyAction(message)}
                     {viewer === "owner" && !readOnly && onDraftPlan && (
                       <button

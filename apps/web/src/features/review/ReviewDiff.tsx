@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ReviewComment, ReviewDiffLine, ReviewFile, ReviewFollowUpComment, ReviewSnapshot } from "../../../../../packages/contracts/review.ts";
 import { CheckIcon, TrashIcon } from "../../components/Icons.tsx";
 import { criterionLabel, PreviousComment } from "./ReviewEvidence.tsx";
@@ -46,7 +46,12 @@ function CommentEditor({ comment, lines, acceptance, disabled, onChange, onClose
     input.current?.parentElement?.scrollIntoView({ block: "nearest" });
   }, [hasText]);
   return (
-    <div className="rv-editor">
+    <div className="rv-editor" onKeyDown={event => {
+      if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }}>
       <div className="rv-row">
         {lastLine === comment.line ? <strong>{locationLabel(comment.side, comment.line)}</strong> :
           <select className="rv-range" aria-label="批注结束行" value={comment.endLine ?? comment.line}
@@ -67,7 +72,7 @@ function CommentEditor({ comment, lines, acceptance, disabled, onChange, onClose
         onChange={event => onChange({ ...comment, text: event.target.value })}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
-          if (event.key === "Escape" || ((event.metaKey || event.ctrlKey) && event.key === "Enter")) {
+          if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
             event.preventDefault();
             event.stopPropagation();
             onClose();
@@ -93,7 +98,8 @@ function CommentEditor({ comment, lines, acceptance, disabled, onChange, onClose
   );
 }
 
-export function ReviewDiff({ file, lines, comments, onComments, acceptance, enabled, locked, positions, previous }: {
+export function ReviewDiff({ file, lines, comments, onComments, acceptance, enabled, locked, positions, previous,
+  controls, choosing, onChoice }: {
   file: ReviewFile;
   lines: ReviewDiffLine[];
   comments: ReviewComment[];
@@ -103,6 +109,9 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
   locked: boolean;
   positions: Map<string, number>;
   previous?: ReviewFollowUpComment;
+  controls: ReactNode;
+  choosing: boolean;
+  onChoice: () => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const previousPanel = useRef<HTMLDetailsElement>(null);
@@ -123,7 +132,18 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
     if (previousPanel.current) previousPanel.current.open = true;
   }, [previous]);
 
+  useLayoutEffect(() => {
+    if (!choosing || !container.current) return;
+    setEditing("");
+    if (previousPanel.current) previousPanel.current.open = false;
+    const top = container.current.getBoundingClientRect().top;
+    const anchors = Array.from(container.current.querySelectorAll<HTMLButtonElement>(".rv-anchor:enabled"));
+    const anchor = anchors.find(button => button.getBoundingClientRect().top >= top) ?? anchors.at(-1);
+    anchor?.focus();
+  }, [choosing]);
+
   function start(side: Side, line: number) {
+    if (choosing) onChoice();
     if (previousPanel.current) previousPanel.current.open = false;
     const anchor = side + line;
     if (!byAnchor.has(anchor)) {
@@ -176,6 +196,7 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
     <div className="rv-diff">
       <div className="rv-row rv-file-head">
         <code>{file.path}</code>
+        {controls}
         {firstLine && <button type="button" className="btn btn-ghost" aria-pressed={wrap}
           onClick={() => setWrap(!wrap)}>自动换行</button>}
       </div>
@@ -187,12 +208,17 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
         {file.unavailableReason ? <p className="rv-hint">{file.unavailableReason}</p>
           : file.binary ? <p className="rv-hint">二进制文件，无法预览文本差异。</p>
           : !firstLine ? <p className="rv-hint">没有可预览的文本行。</p> : (
-          <div className={wrap ? "rv-lines" : "rv-lines rv-nowrap"}>
+          <div className={"rv-lines" + (wrap ? "" : " rv-nowrap") + (choosing ? " rv-picking" : "")}>
             {lines.map((line, index) => {
               if (line.kind === "header" || line.kind === "notice") return null;
               if (line.kind === "hunk") return <div className="rv-hunk" key={index}>{line.text}</div>;
               return <Fragment key={index}>
-                <div className={"rv-line rv-" + line.kind}>
+                <div className={"rv-line rv-" + line.kind} onClick={choosing ? event => {
+                  if ((event.target as HTMLElement).closest("button") || locked) return;
+                  const side = line.newLine != null ? "new" : "old";
+                  const number = line.newLine ?? line.oldLine;
+                  if (number) start(side, number);
+                } : undefined}>
                   {gutter("old", line.oldLine)}
                   {gutter("new", line.newLine)}
                   <span className="rv-sign">{line.text[0]}</span>

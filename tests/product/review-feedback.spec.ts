@@ -37,6 +37,7 @@ test("Atelier sends two file comments through local HTTP into a fresh revision p
   };
   try {
     const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await page.setViewportSize({ width: 1432, height: 900 });
     await page.addInitScript((value: string) => localStorage.setItem("pa_token", value), token);
     await page.goto(server.url);
     await page.getByRole("radio", { name: "快速修改" }).click();
@@ -44,6 +45,27 @@ test("Atelier sends two file comments through local HTTP into a fresh revision p
     await button("发送").click();
     const open = page.getByTestId("direct-build-card").getByRole("button", { name: "审查改动" });
     await expect(open).toBeVisible({ timeout: 15_000 });
+    const card = page.getByTestId("direct-build-card");
+    const inspector = page.getByRole("complementary", { name: "会话详情" });
+    await expect(inspector.locator(".at-files button")).toHaveCount(2);
+    await expect(inspector.locator(".at-summary .btn-primary")).toHaveCount(0);
+    await expect(card.locator(".btn-primary")).toHaveCount(1);
+    await expect(card.locator(".direct-build-files")).toHaveCount(0);
+    await page.getByRole("radio", { name: "讨论" }).click();
+    await expect(inspector).toContainText("下一条消息只讨论");
+    await expect(inspector).toContainText("待采纳");
+    await inspector.getByRole("button", { name: "定位当前进度" }).click();
+    await expect(page.locator('[data-entry-id^="direct-build:"]')).toBeFocused();
+    await button("展开预览").click();
+    await expect(card.locator(".direct-build-diff-panel")).toContainText("input.txt");
+    await button("收起预览").click();
+    await button("放弃").click();
+    await expect(card.getByRole("button", { name: "取消" })).toBeFocused();
+    await expect(open).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(button("放弃")).toBeFocused();
+    await expect(open).toBeEnabled();
+    originalIntact();
     const firstRead = page.waitForResponse(/\/api\/reviews\/direct\/[^/?]+\?viewerRoleId=owner/);
     await open.click();
     const response = await firstRead;
@@ -52,6 +74,17 @@ test("Atelier sends two file comments through local HTTP into a fresh revision p
     originalIntact();
     await expect(page.getByText("实施 · 开发", { exact: true })).toBeVisible();
     await expect(page.getByText("快速修改 · 未经独立验收")).toBeVisible();
+    await button("专注审查").click();
+    await expect(page.getByLabel("项目与工作区导航")).toBeHidden();
+    await expect(page.getByLabel("验收详情")).toBeHidden();
+    await expect(page.getByLabel("选择审查文件")).toBeVisible();
+    const diff = page.getByRole("region", { name: "文件差异" });
+    expect(await diff.evaluate(node => node.clientWidth / window.innerWidth)).toBeGreaterThan(0.7);
+    await expect(button("采纳改动")).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: test.info().outputPath("review-focus.png") });
+    await page.keyboard.press("Control+k");
+    await expect(page.getByLabel("搜索对话或项目")).toBeFocused();
+    await expect(button("专注审查")).toBeVisible();
     await button("input.txt").click();
     await button("批注原文件第 1 行").click();
     await page.getByLabel("行批注").fill("保留原文件第一行。");
@@ -180,7 +213,8 @@ test("formal feedback preserves automated checks, hides private successors and a
     await page.getByLabel("参数（每行一个）").fill(args);
     await button("保存并送审").click();
     page.once("dialog", dialog => {
-      expect(dialog.message()).toContain("确认授权在本机副本中运行以下检查");
+      expect(dialog.message()).toContain("允许在本机项目副本中运行以下检查吗？");
+      expect(dialog.message()).toContain("alpha-verified");
       void dialog.accept();
     });
     await button("批准并开始实施").click({ timeout: 15_000 });

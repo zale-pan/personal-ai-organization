@@ -1,0 +1,27 @@
+.direct-build-card .direct-build-head {
+  padding-bottom: 0;
+  border: none;
+}
+
+.direct-build-card :is(.direct-build-title-row, .direct-build-actions),
+.direct-build-card .direct-discard-confirm {
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.direct-build-card .direct-build-actions { margin-inline-start: auto; }
+.direct-build-card .direct-discard { color: var(--ink-muted); }
+.direct-build-card .direct-discard:hover:not(:disabled) { color: var(--danger); }
+.direct-build-card .direct-preview-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+
+.direct-build-card .direct-discard-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule-hair);
+}
+
+.direct-build-card .direct-discard-confirm span { margin-inline-end: auto; }
+.direct-build-card .direct-build-diff-file-head { overflow-wrap: anywhere; }
