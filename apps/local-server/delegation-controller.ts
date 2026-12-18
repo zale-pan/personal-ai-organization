@@ -65,7 +65,7 @@ function idle(store: WorkspaceStore) {
     UNION ALL SELECT 1 FROM direct_builds WHERE state='running'
     UNION ALL SELECT 1 FROM development_rounds WHERE state IN ('dispatched','running','verifying','applying')
     UNION ALL SELECT 1 FROM collaboration_discussions WHERE state='running' LIMIT 1
-  `).get()) throw new CollaborationError("busy", "项目中有未结束的工作，请先处理后再托管");
+  `).get()) throw new CollaborationError("busy", "项目中还有任务没结束，请完成后再交办。");
 }
 
 function sameFiles(a: HashList, b: HashList) {
@@ -78,29 +78,29 @@ function sameFiles(a: HashList, b: HashList) {
 function blockReason(error: unknown, active: Active) {
   const code = error instanceof Error ? error.message : "";
   if (Date.now() >= active.deadline || code === "调用已取消或超时。") {
-    return "请求超时或授权已到期。请核对用量后重新交办较小的任务。";
+    return "任务超时了。请核对用量，拆成小任务后再试。";
   }
-  if (code === "credential changed") return "模型配置已改变。请核对接口和密钥后重新授权。";
+  if (code === "credential changed") return "模型设置已更改，请核对后重新交办。";
   if (code === "授权文件已变动，请重新核对。" || code === "baseline") {
-    return "磁盘原文或副本在执行期间发生变化，已保留本地内容。请检查最新文件后重新交办。";
+    return "文件已被改动，本地内容已保留。请核对后重新交办。";
   }
   if (["scope", "invalid plan", "托管副本超出授权范围，已停止读取", "文件超出子任务范围。", "子任务访问了未授权的文件。",
     "子任务数超出授权范围。", "模型返回了未授权的字段。"].includes(code)) {
-    return "模型或副本超出授权范围，已拒绝采纳。请核对目标、文件清单和任务数后重新交办。";
+    return "改动超出了你指定的范围，未写入本地。请核对文件和任务数后重新交办。";
   }
   if (["candidate", "changed", "changed during review", "副本文件已删除。", "副本校验或写入失败，未采纳。"].includes(code)) {
-    return "隔离副本已变化或无法安全写入。请检查磁盘空间、文件权限及外部改动后重新交办。";
+    return "无法保存或核对副本。请检查文件和写入权限。";
   }
   if (["本次调用可能超过授权费用上限。", "请求次数已用完，或授权额度无效。", "模型缺少价格信息，无法核对费用。"].includes(code)) {
-    return "剩余调用次数或费用预算不足，已停止请求。请核对用量或减少子任务后重新交办。";
+    return "剩余次数或预算不足。请核对用量后重新交办。";
   }
-  if (/预算|大小限制/.test(code)) return "输入或改动超过单次请求预算。请减少文件或拆成更小的目标后重新交办。";
-  if (/凭据|密钥|UTF-8/.test(code)) return "文本或文件校验未通过。请移除敏感信息，检查文件格式、大小和路径后重新交办。";
+  if (/预算|大小限制/.test(code)) return "任务内容过多。请减少文件或拆成小任务。";
+  if (/凭据|密钥|UTF-8/.test(code)) return "请检查文件格式、大小和路径，并移除敏感信息。";
   if (["unchanged", "子任务没有提交有效改动。", "替换必须唯一匹配已提供的原文。",
     "文件内容无效或未发生变化。", "没有可复核的文件改动。"].includes(code)) {
-    return "模型未提交可验证的改动。请在目标中写明要修改的原文和期望结果后重新交办。";
+    return "没有可核对的改动。请写明要改的原文和期望结果。";
   }
-  return "未取得有效的模型结果或无法完成校验。请检查接口、网络及文件状态后重新交办。";
+  return "没能确认修改结果。请检查模型设置和项目文件。";
 }
 
 function checkCopy(record: DelegationRecord, candidate: CandidateRecord, expected: HashList) {
@@ -148,7 +148,7 @@ export class DelegationController {
     if (this.store.workspaceMode === "read-write") {
       for (const record of readDelegations(this.store)) {
         if (activeStatus(record.item) && !alive(record)) {
-          this.end(record, "blocked", "上次运行中断，可能已产生费用。已停止，不会自动重发或采纳。");
+          this.end(record, "blocked", "上次任务中断，可能已计费。不会自动重试或采纳。");
         }
       }
     }
@@ -160,7 +160,7 @@ export class DelegationController {
   credentialChanged(backend: DelegationBackend) {
     this.watch.credentialChanged(backend);
     if (this.current?.record.item.backendId === backend) {
-      this.stop(this.current, "blocked", "模型配置已改变，已停止托管。请核对用量和接口，重新授权后再交办。");
+      this.stop(this.current, "blocked", "模型设置已更改，任务已停止。请核对用量后重新交办。");
     }
   }
 
@@ -168,7 +168,7 @@ export class DelegationController {
     for (const record of readDelegations(this.store)) {
       const item = record.item;
       if (item.status === "paused" && Date.now() >= Date.parse(item.createdAt) + item.maxMinutes * 60_000) {
-        this.end(record, "blocked", "暂停期间授权已到期。请核对最新文件，再重新交办。");
+        this.end(record, "blocked", "暂停期间已到时限，请核对文件后重新交办。");
       }
     }
   }
@@ -177,7 +177,7 @@ export class DelegationController {
     this.closed = true;
     this.watch.close();
     this.chatAbort?.abort();
-    if (this.current) this.stop(this.current, "blocked", "服务关闭，本次托管已停止。未完成请求可能已计费，不会自动重发。");
+    if (this.current) this.stop(this.current, "blocked", "应用已关闭，任务已停止。未完成的请求可能已计费，不会自动重试。");
   }
 
   list() {
@@ -205,7 +205,7 @@ export class DelegationController {
     const key = sha256Hex(requestId);
     const payload = sha256Hex(JSON.stringify([backendId, messages]));
     const previous = this.watch.replay(key, payload);
-    if (previous) return { reply: "这次值守请求已记录，请查看最新进度。", watch: previous };
+    if (previous) return { reply: "我已收到这次安排，请查看跟进进度。", watch: previous };
     if (this.chatAbort) throw new CollaborationError("busy", "请等待助手回答");
     const provider = connection(this.host, backendId);
     if (this.chats.has(requestId)) throw new CollaborationError("conflict", "已提交该聊天请求，请勿重复发送");
@@ -232,7 +232,7 @@ export class DelegationController {
       }
       return response;
     } catch {
-      throw new CollaborationError("conflict", "本次助手请求未完成。请检查模型配置、输入长度和网络，不会自动重发。");
+      throw new CollaborationError("conflict", "我没能完成回复。请检查网络和模型设置，重试可能另行计费。");
     } finally {
       clearTimeout(timer);
       this.chatAbort = undefined;
@@ -242,7 +242,7 @@ export class DelegationController {
   private replay(key: string, fingerprint: string) {
     const record = readDelegations(this.store).find(r => Object.hasOwn(r.receipts, key));
     if (!record) return;
-    if (record.receipts[key] !== fingerprint) throw new CollaborationError("conflict", "本次授权已使用，内容不一致");
+    if (record.receipts[key] !== fingerprint) throw new CollaborationError("conflict", "这次交办已提交。要更改内容，请重新交办。");
     return projectDelegation(this.store, record);
   }
 
@@ -264,7 +264,7 @@ export class DelegationController {
     if (provider.apiKey.length >= 8 && JSON.stringify(input).includes(provider.apiKey)) {
       throw new CollaborationError("invalid_input", "请先从托管内容中移除密钥");
     }
-    if (provider.maxRequests < input.maxSteps + 2) throw new CollaborationError("conflict", "该后端请求上限不足，请减少子任务");
+    if (provider.maxRequests < input.maxSteps + 2) throw new CollaborationError("conflict", "模型调用次数不足，请减少任务数。");
     idle(this.store);
     let original: HashList;
     try {
@@ -292,28 +292,28 @@ export class DelegationController {
     if (expectedRevision !== item.revision) throw new CollaborationError("stale_revision", "托管状态已变，请刷新后重试");
     if (action === "resume") {
       if (active || this.watch.busy || item.status !== "paused" || Date.now() >= Date.parse(item.createdAt) + item.maxMinutes * 60_000) {
-        throw new CollaborationError("conflict", "任务未暂停或授权已过期");
+        throw new CollaborationError("conflict", "任务未暂停或已到时限。");
       }
       const provider = connection(this.host, item.backendId);
       idle(this.store);
       record.receipts[key] = fingerprint;
       item.status = item.steps.length ? item.completedSteps < item.steps.length ? "implementing" : "reviewing" : "planning";
       record.pid = process.pid;
-      audit(record, "owner", "继续未执行的步骤。复核后由我决定是否采纳。");
+      audit(record, "owner", "已继续执行，复核后由你决定是否采纳。");
       saveRecord(this.store, record);
       this.launch(record, provider);
     } else if (active && active.record === record && activeStatus(item)) {
       record.receipts[key] = fingerprint;
       record.revocations = true;
-      if (action === "cancel") this.stop(active, "cancelled", "已取消。此前请求可能已计费，未采纳候选。");
+      if (action === "cancel") this.stop(active, "cancelled", "已取消，未写入本地。此前的请求可能已计费。");
       else {
         active.pause = true;
-        audit(record, "owner", "将在本次调用结束后暂停，已撤销自动采纳。");
+        audit(record, "owner", item.autoApply ? "完成这一步后暂停。已撤销自动采纳。" : "完成这一步后暂停。");
         saveRecord(this.store, record);
       }
     } else if (action === "cancel" && item.status === "paused") {
       record.receipts[key] = fingerprint;
-      this.end(record, "cancelled", "已取消暂停中的托管。");
+      this.end(record, "cancelled", "任务已取消，未写入本地。");
     } else throw new CollaborationError("conflict", "当前任务状态不支持这个操作");
     this.notify();
     return projectDelegation(this.store, record);
@@ -326,12 +326,12 @@ export class DelegationController {
     };
     this.current = active;
     inProcess.add(record.item.id);
-    active.timer = setTimeout(() => this.stop(active, "blocked", "授权时间已到，停止继续调用和采纳。"), active.deadline - Date.now());
+    active.timer = setTimeout(() => this.stop(active, "blocked", "任务已到时限。不会继续调用模型或自动采纳。"), active.deadline - Date.now());
     active.timer.unref();
     this.notify();
     void this.drive(active).catch(error => {
       if (this.current === active) {
-        const usage = record.item.usage.requests > 0 ? "已发请求可能计费，不会自动重发。" : "未发出模型请求。";
+        const usage = record.item.usage.requests > 0 ? "已发出的请求可能计费，不会自动重试。" : "未调用模型。";
         try { this.stop(active, "blocked", blockReason(error, active) + usage); }
         catch { this.release(active); }
       }
@@ -422,7 +422,7 @@ export class DelegationController {
       check();
       if (active.pause) {
         item.status = "paused";
-        audit(record, "system", "已暂停。继续后仅执行剩余步骤，不会自动采纳。");
+        audit(record, "system", "已暂停。继续后仍需你确认采纳。");
       }
       saveRecord(store, record);
       this.notify();
@@ -439,7 +439,7 @@ export class DelegationController {
       checkCopy(record, candidate, record.last);
       ctx.steps = item.steps = steps;
       item.status = "implementing";
-      audit(record, "delegate", "依据授权确认分工：" + steps.map(step => step.role + " · " + step.title).join("，"));
+      audit(record, "delegate", steps.length === 1 ? "正在处理这项任务。" : "已分成 " + steps.length + " 项任务，先做第一项。");
       if (checkpoint()) return;
     }
     while (item.completedSteps < item.steps.length) {
@@ -454,7 +454,7 @@ export class DelegationController {
       step.summary = summary;
       item.completedSteps++;
       if (item.completedSteps === item.steps.length) item.status = "reviewing";
-      audit(record, "delegate", step.role + "完成：" + summary);
+      audit(record, "delegate", step.role + "已完成。" + summary);
       if (checkpoint()) return;
     }
     if (sameFiles(record.original, record.last)) throw new Error("unchanged");
@@ -466,10 +466,10 @@ export class DelegationController {
       throw new Error("changed during review");
     }
     if (!verdict.approved) {
-      this.end(record, "blocked", "复核未通过，未采纳。原因：" + verdict.summary);
+      this.end(record, "blocked", "复核未通过，未采纳。" + verdict.summary);
       return;
     }
-    audit(record, "delegate", "模型复核通过，等待审查。" + verdict.summary);
+    audit(record, "delegate", "复核通过。" + verdict.summary);
     publishReview(store, record, digest);
     if (!item.autoApply || record.revocations || active.pause) return;
 
@@ -486,11 +486,11 @@ export class DelegationController {
       guard();
       await applyDirectBuild(store, item.id, digest, guard);
       item.status = "applied";
-      audit(record, "delegate", "已按本次授权采纳到本地，可在审查记录中回退。");
+      audit(record, "delegate", "改动已自动写入本地，可在审查记录中回退。");
     } catch {
       if (this.current !== active) return;
       record.revocations = true;
-      audit(record, "system", "复核已通过。自动采纳未完成，请检查原文件变化及写入记录，转人工处理。");
+      audit(record, "system", "复核通过，但未能自动采纳。请检查原文件和写入记录。");
     }
     commit(store, () => {
       relatedMessage(store, record, "AI 托管 · " + item.summary);

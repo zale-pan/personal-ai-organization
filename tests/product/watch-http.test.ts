@@ -100,7 +100,8 @@ test("a project watch idles locally, wakes on actual changes, deduplicates start
   assert.equal((await env.chat(original, id)).watch.id, start.watch.id);
   await env.chat("different", id, 409);
   assert.equal(env.chatCalls.length, 1);
-  await env.until(state => !!state.lastCheckedAt);
+  const idle = await env.until(state => !!state.lastCheckedAt);
+  assert.equal(idle.summary, "目前没有待跟进的任务。");
   assert.equal(env.decisions.length, 0);
   env.store().createDraftTask("第一个任务");
   const waiting = await env.until(state => state.summary === "等待进展");

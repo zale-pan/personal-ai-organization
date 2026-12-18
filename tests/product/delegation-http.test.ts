@@ -192,7 +192,7 @@ test("source drift, out-of-scope model, rejection, invalid output and low budget
     assert.equal(done.directBuildId, undefined);
     return done.summary;
   };
-  assert.match(await attempt(), /授权范围/);
+  assert.match(await attempt(), /超出了你指定的范围，未写入本地/);
   assert(!existsSync(join(root, "other.txt")));
   stub.outside = false;
   stub.reject = true;
@@ -204,7 +204,7 @@ test("source drift, out-of-scope model, rejection, invalid output and low budget
   stub.invalid = false;
   assert.equal(read(), "old");
   stub.before = async phase => { if (phase === "review") writeFileSync(join(root, "note.txt"), "local"); };
-  assert.match(await attempt(), /磁盘原文/);
+  assert.match(await attempt(), /文件已被改动，本地内容已保留/);
   assert.equal(read(), "local");
   const prior = phases.length;
   host.deepSeekApiConfig!.maxCostUsd = 0.000001;
@@ -297,7 +297,7 @@ test("changing the configured credential during review immediately revokes this 
   gate.resolve();
   const blocked = await finish();
   assert.equal(blocked.status, "blocked");
-  assert.match(blocked.summary, /模型配置已改变/);
+  assert.match(blocked.summary, /模型设置已更改，任务已停止/);
   assert.equal(blocked.directBuildId, undefined);
   assert.deepEqual(phases, ["plan", "worker", "review"]);
   assert.equal(read(), "old");

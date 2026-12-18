@@ -6,14 +6,14 @@
   gap: 8px;
   min-width: 0;
   border-color: var(--rule-strong);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   background: var(--paper-elevated);
-  box-shadow: 0 3px 10px rgba(26, 59, 43, .04);
+  box-shadow: none;
   transition: border-color 140ms ease;
 }
 .composer .composer-editor:focus-within {
-  border-color: var(--seal-line);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  border-color: var(--ink-primary);
+  box-shadow: none;
 }
 .composer .composer-editor.is-dragging {
   outline: 2px dashed var(--seal-line);

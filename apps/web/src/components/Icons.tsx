@@ -328,7 +328,7 @@ export function AtelierLogo({ size = 22, ...props }: IconProps) {
         strokeWidth="1.9"
         strokeLinecap="round"
       />
-      <rect x="16" y="5" width="3.6" height="3.6" rx="0.8" fill="var(--atelier-mark-fg)" opacity=".76" />
+      <rect x="16" y="5" width="3.6" height="3.6" fill="#da715b" />
     </svg>
   );
 }

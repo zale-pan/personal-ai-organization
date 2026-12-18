@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -68,6 +68,61 @@ async function openAssistant(page: Page) {
   return dialog;
 }
 
+async function showDetails(dialog: Locator) {
+  await dialog.getByRole("button",{name:"助手详情", exact:true}).click();
+}
+async function returnToChat(dialog: Locator) {
+  await dialog.getByRole("button",{name:"返回", exact:true}).click();
+}
+async function selectProvider(dialog: Locator) {
+  await showDetails(dialog);
+  await dialog.getByLabel("助手模型").selectOption("deepseek-api");
+  await returnToChat(dialog);
+}
+
+test.describe("scaled desktop display", () => {
+  test.use({deviceScaleFactor:1.5,viewport:{width:320,height:568}});
+  test("details, project choices and closing the assistant leave the same unsent draft ready to type", async ({page}) => {
+    await withProject(page, async ({calls}) => {
+      const dialog = await openAssistant(page);
+      const input = dialog.getByLabel("告诉助手");
+      const project = dialog.getByRole("button",{name:"漫游手记"});
+      const example = dialog.getByRole("button",{name:/帮我盯着这个项目/});
+      const sample = (await example.textContent())!.replace("↘","");
+      await example.click();
+      await expect(input).toHaveValue(sample);
+      await input.fill("下次回来接着写");
+      await dialog.getByRole("button",{name:"查看详情"}).click();
+      await expect(dialog.getByText(/每条消息调用/)).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(input).toBeFocused();
+      await showDetails(dialog);
+      await project.click();
+      await expect(dialog.getByLabel("助手项目目录")).toBeVisible();
+      await expect(dialog.getByRole("button",{name:"打开并发送"})).toHaveCount(0);
+      expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await page.keyboard.press("Escape");
+      await expect(input).toBeFocused();
+      await expect(input).toHaveValue("下次回来接着写");
+      await dialog.getByRole("button",{name:"关闭助手",exact:true}).click();
+      await expect(dialog).toBeHidden();
+      await page.setViewportSize({width:960,height:640});
+      await openAssistant(page);
+      await expect(input).toBeFocused();
+      await page.keyboard.insertText("，封面先别改");
+      await expect(input).toHaveValue("下次回来接着写，封面先别改");
+      await input.press("Home");
+      await input.press("ArrowRight");
+      await showDetails(dialog);
+      await returnToChat(dialog);
+      await page.keyboard.insertText("一");
+      await expect(input).toHaveValue("下一次回来接着写，封面先别改");
+      await expect(dialog.getByRole("button",{name:"发送",exact:true})).toBeInViewport({ratio:0.99});
+      expect(calls).toHaveLength(0);
+    });
+  });
+});
+
 test("assistant keeps the request local until a project is confirmed, and makes no assumption about duplicate names", async ({ page }) => {
   const two = [{name:"游记",path:"/local/a"}, {name:"游记",path:"/local/b"}];
   expect(findProjects(two,"请把游记交给助手")).toEqual(two);
@@ -94,7 +149,7 @@ test("assistant keeps the request local until a project is confirmed, and makes 
 test("an unknown explicitly addressed project never sends a message to the current workspace", async ({page}) => {
   await withProject(page, async ({calls}) => {
     const dialog = await openAssistant(page);
-    await dialog.getByLabel("助手模型").selectOption("deepseek-api");
+    await selectProvider(dialog);
     const request = "托管 不存在的项目，我今天不在，帮我盯着这个项目，遇到风险找我。";
     await dialog.getByLabel("告诉助手").fill(request);
     await dialog.getByLabel("告诉助手").press("Enter");
@@ -114,7 +169,9 @@ test("selecting a folder manually only keeps unsent text, never starting work", 
     await dialog.getByLabel("助手项目目录").fill(root);
     await dialog.getByRole("button",{name:"确认打开",exact:true}).click();
     await expect(dialog.getByLabel("告诉助手")).toHaveValue(goal);
+    await showDetails(dialog);
     await expect(dialog.getByRole("button",{name:"手动交办"})).toBeVisible();
+    await returnToChat(dialog);
     expect(calls).toHaveLength(0);
     expect(readFileSync(join(root,paths[0]),"utf8")).toBe("旧标题");
   }, false);
@@ -125,16 +182,23 @@ test("one assistant message starts a project watch, survives the panel closing, 
     const request = "明天回来看成果，今天这边的活儿请持续推进，卡住了找我。";
     responses.push({reply:"会跟进项目。",watch:true,mode:"advance"});
     const dialog = await openAssistant(page);
-    await dialog.getByLabel("助手模型").selectOption("deepseek-api");
+    await selectProvider(dialog);
     await dialog.getByLabel("告诉助手").fill(request);
     await dialog.getByLabel("告诉助手").press("Enter");
     const card = dialog.getByRole("region",{name:"项目跟进"});
     await expect(card.getByRole("status")).toHaveText("跟进中");
-    await expect(card).toContainText("可推进任务");
-    await expect(card).toContainText("不会取消已派发的任务");
+    await expect(card.getByRole("button",{name:"暂停跟进"})).toBeVisible();
     await expect(dialog.getByRole("button",{name:/核对托管范围/})).toHaveCount(0);
-    await card.locator("summary").click();
-    await expect(card).toContainText(request);
+    await expect(dialog.getByText("模型设置")).toHaveCount(0);
+    await showDetails(dialog);
+    const tools = dialog.getByRole("region",{name:"跟进详情"});
+    await expect(tools).toContainText("可推进任务");
+    await expect(tools).toContainText("不会取消已派发的任务");
+    await tools.locator("summary").click();
+    await expect(tools).toContainText(request);
+    await expect(tools).toContainText("截止");
+    await page.keyboard.press("Escape");
+    await expect(dialog.getByLabel("告诉助手")).toBeFocused();
     await page.keyboard.press("Escape");
     const trigger = page.getByRole("button",{name:"助手",exact:true});
     await expect(trigger).toContainText("跟进中");
@@ -147,8 +211,10 @@ test("one assistant message starts a project watch, survives the panel closing, 
     await expect(card.getByRole("status")).toHaveText("跟进暂停");
     await card.getByRole("button",{name:"继续跟进"}).click();
     await expect(card.getByRole("status")).toHaveText("跟进中");
-    await card.getByRole("button",{name:"停止",exact:true}).click();
-    await card.getByRole("button",{name:"确认停止"}).click();
+    await showDetails(dialog);
+    expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await tools.getByRole("button",{name:"停止",exact:true}).click();
+    await tools.getByRole("button",{name:"确认停止"}).click();
     await expect(card.getByRole("status")).toHaveText("已停止");
     expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     expect(calls).toHaveLength(1);
@@ -160,7 +226,7 @@ test("a dropped watch reply reconciles once, with an attention badge and a direc
   await withProject(page, async ({calls,responses}) => {
     responses.push({reply:"会观察这个任务。",watch:true,mode:"observe",taskTitle:"开发第 2 章"});
     const dialog = await openAssistant(page);
-    await dialog.getByLabel("助手模型").selectOption("deepseek-api");
+    await selectProvider(dialog);
     let sent = 0;
     await page.route("**/api/delegations/chat", async route => {
       sent++;
@@ -175,7 +241,9 @@ test("a dropped watch reply reconciles once, with an attention badge and a direc
     await expect(trigger).toContainText("等你处理",{timeout:12000});
     await trigger.click();
     const card = dialog.getByRole("region",{name:"项目跟进"});
-    await expect(card).toContainText("仅观察");
+    await showDetails(dialog);
+    await expect(dialog.getByRole("region",{name:"跟进详情"})).toContainText("仅观察");
+    await returnToChat(dialog);
     await expect(card).toContainText("没有找到唯一匹配的任务");
     await expect(card.getByRole("button",{name:/查看待处理/})).toHaveCount(0);
     await card.getByRole("button",{name:/项目任务/}).click();
@@ -185,11 +253,34 @@ test("a dropped watch reply reconciles once, with an attention badge and a direc
   });
 });
 
+test("the watch answer is a single chat reply, with controls and cost information outside the chat history", async ({page}) => {
+  await withProject(page, async ({calls,responses}) => {
+    const dialog = await openAssistant(page);
+    await selectProvider(dialog);
+    const request = "跟进封面，只需要留意进展。";
+    responses.push({reply:"我会留意。",watch:true,mode:"observe",taskTitle:"封面"}, {reply:"还没找到叫「封面」的任务。"});
+    await dialog.getByLabel("告诉助手").fill(request);
+    await dialog.getByLabel("告诉助手").press("Enter");
+    const card = dialog.getByRole("region",{name:"项目跟进"});
+    await expect(card.getByRole("status")).toHaveText("等你处理");
+    await dialog.getByLabel("告诉助手").fill("现在怎么样了？");
+    await dialog.getByLabel("告诉助手").press("Enter");
+    await expect(dialog.getByText("还没找到叫「封面」的任务。",{exact:true})).toBeVisible();
+    await expect(dialog.locator(".da-turn.assistant")).toHaveCount(1);
+    await expect(dialog.locator(".da-turn.user")).toHaveCount(2);
+    await expect(card.getByRole("button",{name:/项目任务/})).toBeVisible();
+    await expect(dialog).not.toContainText("预算上限");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).not.toContain("查看待处理");
+    expect(calls[1]).not.toContain("模型按量计费");
+  });
+});
+
 test("assistant chats once, waits for a scope grant, stages a change and links to adoption and rollback", async ({ page }) => {
   await withProject(page, async ({root,calls,responses}) => {
     responses.push(chat, plan, patch, verdict);
     const dialog = await openAssistant(page);
-    await dialog.getByLabel("助手模型").selectOption("deepseek-api");
+    await selectProvider(dialog);
     await dialog.getByLabel("告诉助手").fill("可以帮我修改 index.html 的标题吗？");
     await dialog.getByRole("button",{name:"发送",exact:true}).click();
     await expect(dialog).toContainText(chat.reply);
@@ -227,7 +318,7 @@ test("assistant can be opened from my public message; optional auto apply is not
     await page.getByRole("button",{name:"交给助手",exact:true}).click();
     const dialog = page.getByRole("dialog",{name:"助手",exact:true});
     await expect(dialog.getByLabel("告诉助手")).toHaveValue(goal);
-    await dialog.getByLabel("助手模型").selectOption("deepseek-api");
+    await selectProvider(dialog);
     await page.setViewportSize({width:320,height:568});
     await dialog.getByRole("button",{name:"填写交办"}).click();
     await dialog.getByRole("checkbox").check();
@@ -238,8 +329,10 @@ test("assistant can be opened from my public message; optional auto apply is not
     await dialog.getByRole("button",{name:"确认托管并允许写回"}).click();
     await expect(dialog.getByRole("button",{name:"查看改动与回退"})).toBeVisible({timeout:15000});
     expect(readFileSync(join(root,paths[0]),"utf8")).toBe(patch.files[0].content);
+    await showDetails(dialog);
     await dialog.getByRole("button",{name:"新建助手对话"}).click();
     await dialog.getByLabel("告诉助手").fill("再次检查 index.html");
+    await showDetails(dialog);
     await dialog.getByRole("button",{name:"手动交办"}).click();
     await expect(dialog.getByRole("checkbox")).not.toBeChecked();
     expect(calls).toHaveLength(3);
@@ -254,7 +347,9 @@ test("missing API settings keep the draft; active work can pause before the next
       const list = await response.json();
       await route.fulfill({response,json:{...list,providers:list.providers.map((p: object)=>({...p,available:false}))}});
     });
+    await showDetails(dialog);
     await dialog.getByLabel("刷新托管记录").click();
+    await returnToChat(dialog);
     await dialog.getByLabel("告诉助手").fill(goal);
     await expect(dialog.getByRole("button",{name:"配置 API Key"})).toBeVisible();
     await dialog.getByLabel("告诉助手").press("Enter");
@@ -263,8 +358,11 @@ test("missing API settings keep the draft; active work can pause before the next
     await page.keyboard.press("Escape");
     await expect(dialog.getByLabel("告诉助手")).toHaveValue(goal);
     expect(calls).toHaveLength(0);
+    await showDetails(dialog);
     await expect(dialog.getByRole("button",{name:"手动交办"})).toBeVisible();
-    await dialog.getByLabel("助手模型").selectOption("deepseek-api");
+    await returnToChat(dialog);
+    await selectProvider(dialog);
+    await showDetails(dialog);
     await dialog.getByRole("button",{name:"手动交办"}).click();
     let finish!: () => void;
     responses.push(new Promise(resolve => { finish = () => resolve(plan); }));

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { MessageBody } from "./MessageBody.tsx";
+import { planReviewText } from "./reviewMessage.ts";
 
 export interface PlanPathItem {
   path: string;
@@ -133,7 +134,7 @@ export function PlanCard({
   const approve = () => {
     if (unsupported) return;
     const commandList = commands.map(c => c.text).join("\n");
-    if (commands.length && !window.confirm("确认授权在本机副本中运行以下检查？\n\n" + commandList)) return;
+    if (commands.length && !window.confirm("允许在本机项目副本中运行以下检查吗？\n\n" + commandList)) return;
     void onDecide(plan, "approve");
   };
   const toneClass =
@@ -160,7 +161,7 @@ export function PlanCard({
         <div>
           <strong className="flow-title">{plan.title}</strong>
           <div className="flow-sub">
-            涉及 {plan.paths.length} 个路径 · {plan.acceptance.length} 条验收条款
+            {plan.paths.length} 个文件 · {plan.acceptance.length} 项验收条件
           </div>
         </div>
         <span className={stampClass}>{plan.state === "rejected" && !plan.reviewResultMessageId ? "已放弃" : planStateLabel(plan.state)}</span>
@@ -174,7 +175,7 @@ export function PlanCard({
         <ol>{criteria.map(c => <li key={c.id}>
           {c.kind === "command" ? <>自动化检查 · <code>{c.text}</code></> : c.text}
         </li>)}</ol>
-        {!commands.length && !unsupported && <p className="meta">仅独立审查代码，未安排自动化检查。</p>}
+        {!commands.length && !unsupported && <p className="meta">由审核人验收，不运行自动化检查。</p>}
         {showTechnicalDetails && <div className="meta mono">v{plan.version} · {plan.fingerprint}</div>}
       </details>
 
@@ -207,10 +208,10 @@ export function PlanCard({
       {plan.state === "awaiting_user" && (
         <>
           {plan.reviewBrief && <details className="sub-fold" open>
-            <summary>审核意见与实施交接</summary>
-            <MessageBody body={plan.reviewBrief} />
+            <summary>审核意见</summary>
+            <MessageBody body={planReviewText(plan.reviewBrief)} />
           </details>}
-          {!unsupported && <p className="meta">实施完成后自动独立验收，采纳前由你确认。</p>}
+          {!unsupported && <p className="meta">修改完成后由审核人验收，是否采纳由你决定。</p>}
           <div className="button-row btn-row">
             <button
               type="button"
@@ -244,10 +245,8 @@ export function PlanCard({
       {plan.state === "approved" && (
         <>
           <div className="status-box" role="status">
-            {plan.decidedBy === "watch" && "值守助手已代为批准 · "}
-            {hasDevelopmentRound
-              ? "已进入实施流程"
-              : "已批准范围，等待开始实施"}
+            {plan.decidedBy === "watch" && "助手已代你批准。"}
+            {hasDevelopmentRound ? "已安排实施。" : "可以开始实施了。"}
           </div>
           {!hasDevelopmentRound && onFreezeAndDispatch && (
             <div className="button-row btn-row">

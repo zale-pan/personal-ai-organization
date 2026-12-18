@@ -153,13 +153,13 @@ export function projectDelegation(store: WorkspaceStore, record: DelegationRecor
       .get(item.directBuildId, store.projectId);
     if (getApplyHistory(store, "direct", item.directBuildId)?.status === "reverted") {
       item.status = "reverted";
-      item.summary = "已回退本次采纳。";
+      item.summary = "已撤销这次改动。";
     } else if (row?.state === "applied") {
       item.status = "applied";
-      if (record.item.status !== "applied") item.summary = "已由项目拥有者采纳到本地。";
+      if (record.item.status !== "applied") item.summary = "已采纳，改动已写入本地。";
     } else if (row?.state === "discarded") {
       item.status = "discarded";
-      item.summary = "已放弃本次候选。";
+      item.summary = "已放弃这次改动。";
     }
   }
   return item;
@@ -179,11 +179,11 @@ export function reserveDelegation(store: WorkspaceStore, input: DelegationReques
   };
   return commit(store, () => {
     if (readDelegations(store).some(r => activeStatus(r.item) || r.item.status === "paused")) {
-      throw new CollaborationError("busy", "已有托管任务，请等待完成或取消");
+      throw new CollaborationError("busy", "已有任务在进行。请等待完成或先取消。");
     }
     record.triggerId = relatedMessage(store, record, "AI 托管 · " + item.goal).id;
-    audit(record, "owner", `授权 ${item.paths.length} 个文件、至多 ${item.maxSteps} 步，` +
-      (item.autoApply ? "复核通过后自动采纳到本地。" : "复核后由我决定是否采纳。"));
+    audit(record, "owner", `仅可修改 ${item.paths.length} 个文件，最多 ${item.maxSteps} 步。` +
+      (item.autoApply ? "复核通过后自动写入本地。" : "复核后由你决定是否采纳。"));
     saveRecord(store, record);
     return record;
   });

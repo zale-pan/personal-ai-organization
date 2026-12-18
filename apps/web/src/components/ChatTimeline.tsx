@@ -3,7 +3,8 @@ import { useReadingPosition } from "./useReadingPosition.ts";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import type { RollbackHandler } from "./RollbackAction.tsx";
 import { copyText, MessageBody } from "./MessageBody.tsx";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { reviewFailureText, reviewMessageText } from "./reviewMessage.ts";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   BugIcon,
   CheckIcon,
@@ -30,24 +31,28 @@ const SCENARIO_STARTERS = [
   {
     id: "arch",
     label: "架构讨论",
+    summary: "梳理目录结构和核心模块",
     icon: SparklesIcon,
     prompt: "帮我梳理这个项目的目录结构和核心模块，并讨论架构改进方向",
   },
   {
     id: "feature",
     label: "功能实施",
+    summary: "拆解需求，确定要改的文件",
     icon: CodeIcon,
     prompt: "针对新需求先一起拆解实现方案与文件改动边界",
   },
   {
     id: "review",
     label: "代码审查",
+    summary: "检查边界条件和潜在风险",
     icon: ShieldIcon,
     prompt: "检查当前代码里的潜在风险与边界条件，给出改进清单",
   },
   {
     id: "debug",
     label: "问题排查",
+    summary: "定位异常原因，补充验证步骤",
     icon: BugIcon,
     prompt: "梳理最近改动的影响范围、定位异常原因并补充验证方案",
   },
@@ -293,6 +298,7 @@ export function ChatTimeline({
   onDiscardDirectBuild?: (build: DirectBuildItem) => Promise<void>;
   onFetchCandidateDiff?: (candidateId: string) => Promise<CandidateDiffPreviewData>;
 }) {
+  const starterId = useId();
   const [showHistory, setShowHistory] = useState(false);
   const [dismissedDiscussionIds, setDismissedDiscussionIds] = useState<Record<string, boolean>>({});
   const finishedDiscussions = discussions.filter(d => d.state === "completed" || d.state === "cancelled").length;
@@ -331,13 +337,16 @@ export function ChatTimeline({
 
   const entries = useMemo<TimelineEntry[]>(() => {
     const list: TimelineEntry[] = [];
+    const reviewMessages = new Set(plans.flatMap(p => p.reviewResultMessageId ? [p.reviewResultMessageId] : []));
+    const reviewSessions = new Set(developmentRounds.flatMap(r => r.reviewSessionId ? [r.reviewSessionId] : []));
     messages.forEach((m, idx) => {
+      const body = reviewMessageText(m, reviewMessages, reviewSessions);
       list.push({
         kind: "message",
         id: `msg:${m.id}`,
         sortKey: m.createdAt ?? `0000-00-00T00:00:00.${String(idx).padStart(6, "0")}Z`,
         order: 1,
-        data: m,
+        data: m.body === body ? m : { ...m, body },
       });
     });
     pendingMessages.forEach((pm) => {
@@ -373,7 +382,7 @@ export function ChatTimeline({
         id: `round:${dr.id}`,
         sortKey: dr.createdAt ?? "9999-01-02T00:00:00.000Z",
         order: 4,
-        data: dr,
+        data: dr.failureReason ? { ...dr, failureReason: reviewFailureText(dr.failureReason) } : dr,
       });
     });
     directBuilds.forEach((db) => {
@@ -499,18 +508,11 @@ export function ChatTimeline({
             <div className="empty center-blank proof-empty-sheet">
               <div className="onboarding-card studio-hero">
                 <div className="onboarding-head studio-hero-head">
-                  <svg className="studio-sketch" viewBox="0 0 88 72" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
-                    <rect x="20" y="13" width="37" height="48" rx="5" transform="rotate(-14 38 37)" fill="var(--accent-soft)" opacity=".7"/>
-                    <rect x="28" y="11" width="37" height="48" rx="5" transform="rotate(6 46 35)" fill="var(--paper-elevated)"/>
-                    <path d="m38 23 16 2m-17 5 10 1m-11 6 7 1" opacity=".62"/>
-                    <path d="M48 48l2-8 20-20q2-2 4 0l2 2q2 2 0 4L56 46z" fill="var(--paper-surface)"/>
-                    <path d="m50 40 6 6m10-22 6 6m-19 13 16-16" strokeWidth="2"/>
-                    <path d="M15 6v8m-4-4h8m51 39v6m-3-3h6" opacity=".64"/>
-                  </svg>
-                  <h2 className="onboarding-title">今天想做点什么？</h2>
+                  <div className="proof-reg-mark" aria-hidden="true">+</div>
+                  <h2 className="onboarding-title">想在这个项目里做什么？</h2>
                   <p className="onboarding-tagline">
-                    {readOnly ? "当前项目只读。" : roles.length ? "直接描述需求，或选择一个话题开始讨论。" :
-                      "在下方记录想法，添加 AI 成员后可以一起讨论和修改。"}
+                    {readOnly ? "当前项目只读。" : roles.length ? "选择一个起点，或直接写下你的想法。" :
+                      "可以先记下想法，添加 AI 成员后一起讨论。"}
                   </p>
                 </div>
 
@@ -578,6 +580,8 @@ export function ChatTimeline({
                         type="button"
                         className="onboarding-prompt-chip studio-scenario-card"
                         title={item.prompt}
+                        aria-label={item.label}
+                        aria-describedby={starterId + item.id}
                         disabled={readOnly}
                         onClick={() => onPickStarterPrompt?.(item.prompt)}
                       >
@@ -586,7 +590,9 @@ export function ChatTimeline({
                             <ScenarioIcon size={14} className="studio-scenario-icon" />
                             <span>{item.label}</span>
                           </span>
+                          <span className="onboarding-prompt-arrow" aria-hidden="true">→</span>
                         </span>
+                        <span id={starterId + item.id} className="studio-scenario-preview">{item.summary}</span>
                       </button>
                     );
                   })}

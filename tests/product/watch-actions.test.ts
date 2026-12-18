@@ -4,6 +4,28 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { collectWatchTargets, executeWatchAction, resolveWatchScope } from "../../packages/collaboration/watch-actions.ts";
 import { watchPlan } from "./fixtures/watch-plan.ts";
+import { planReviewText, reviewMessageText } from "../../apps/web/src/components/reviewMessage.ts";
+
+test("review labels are presented in Chinese only for bound replies and cannot turn ambiguous markers into approval", () => {
+  const pass = "文件范围清楚。\r\nUSER CONFIRMATION: NONE\r\nPLAN REVIEW APPROVED";
+  const blocked = "缺少验收条件。\nUSER CONFIRMATION: REQUIRED\nPLAN REVIEW BLOCKED";
+  const message = { id: "plan-reply", author: "reviewer", body: pass };
+  const plans = new Set([message.id]);
+  const sessions = new Set(["verify"]);
+  assert.equal(planReviewText(pass), "审核人建议批准方案。\n\n文件范围清楚。");
+  assert.equal(planReviewText(blocked), "请先确认审核人提出的问题。\n\n缺少验收条件。");
+  assert.match(planReviewText(pass.replace("NONE", "REQUIRED")), /不明确/);
+  assert.match(planReviewText(blocked + "\n" + pass), /不明确/);
+  assert.equal(reviewMessageText(message, plans, sessions), planReviewText(pass));
+  assert.equal(message.body, pass);
+  assert.equal(reviewMessageText({ ...message, author: "owner" }, plans, sessions), pass);
+  assert.equal(reviewMessageText({ ...message, id: "other" }, plans, sessions), pass);
+  const verify = { ...message, id: "result", source: { sessionId: "verify" }, body: "REVIEW APPROVED" };
+  assert.equal(reviewMessageText(verify, plans, sessions), "这次修改已通过审核。");
+  assert.equal(reviewMessageText({ ...verify, author: "user" }, plans, sessions), verify.body);
+  assert.equal(reviewMessageText({ ...verify, body: "REVIEW REJECTED: 缺少说明" }, plans, sessions),
+    "这次修改未通过审核。\n\n缺少说明");
+});
 
 test("supervisor advances a reviewed plan one step at a time and leaves the original untouched", { timeout: 60_000 }, async t => {
   const { root, store, loop, task, collab, plan } = await watchPlan(t);

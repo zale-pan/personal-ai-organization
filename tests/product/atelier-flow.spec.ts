@@ -29,7 +29,7 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
   const fixture = resolve("tests/product/fixtures/codex-app-server.ts");
   const host: WorkspaceHost = {
     store, autoDiscoverEnabled: false,
-    codexConfig: { executable: process.execPath, appServerArgs: [fixture, "ready", join(base, "trace.jsonl")],
+    codexConfig: { executable: process.execPath, appServerArgs: [fixture, "watch-approved", join(base, "trace.jsonl")],
       versionArgs: [fixture, "--version", "ready"], expectedVersion: "0.169.0-alpha.11.1", model: "gpt-5.3-codex" },
     dshConfig: { executable: process.execPath, dshArgs: [
       resolve("tests/product/fixtures/dsh-runtime.ts"), "proposal-json", join(base, "dsh.jsonl"),
@@ -45,6 +45,13 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     await page.getByPlaceholder("项目内的相对文件路径").fill("input.txt");
     await page.getByLabel("验收条件", {exact: true}).fill("内容为 alpha-verified");
     await button("保存并送审").click();
+    await expect(page.getByTestId("plan-card")).toContainText("审核人建议批准方案。", {timeout: 12000});
+    await expect(page.locator(".msg-agent-body").filter({ hasText: "审核人建议批准方案。" })).toHaveCount(1);
+    await expect(page.locator("body")).not.toContainText("USER CONFIRMATION");
+    await expect(page.locator("body")).not.toContainText("PLAN REVIEW APPROVED");
+    const brief = new CollaborationStore(store).listPlans()[0].reviewBrief;
+    expect(brief).toContain("USER CONFIRMATION: NONE");
+    expect(brief).toContain("PLAN REVIEW APPROVED");
     await button("批准并开始实施").click({timeout: 12000});
     await expect(page.getByTestId("development-round-card").getByRole("button", {name:"审查改动"})).toBeVisible({timeout: 18000});
     expect(readFileSync(file, "utf8")).toBe("alpha\n");

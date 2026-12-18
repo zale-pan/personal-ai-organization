@@ -42,7 +42,7 @@ async function expectCentered(page: Page, empty = true) {
     };
     const target = center(".chat");
     const parts = [".proofing-pinned-inner", ".stream-inner", ".composer-editor"];
-    if (checkEmpty) parts.push(".studio-hero");
+    if (checkEmpty) parts.push(".studio-hero", ".onboarding-title", ".onboarding-prompts");
     return Math.max(...parts.map(p => Math.abs(center(p) - target)));
   }, empty)).toBeLessThanOrEqual(1);
   await expect(page.getByRole("button", { name: "会话流转", exact: true })).toBeInViewport();
@@ -58,9 +58,21 @@ test("empty projects support attached and modal inspectors; header, messages and
     await expect(panel.getByRole("button", { name: "添加第一位 AI 成员" })).toBeVisible();
     await expect(page.locator(".studio-hero .btn-primary")).toHaveCount(1);
     await expect(page.locator(".at-count:visible")).toHaveCount(0);
-    await expect(page.locator(".studio-scenario-card")).toHaveCount(4);
+    const starters = page.locator(".studio-scenario-card");
+    await expect(starters).toHaveCount(4);
+    const positions = await starters.evaluateAll(buttons => buttons.map(button => {
+      const preview = button.querySelector(".studio-scenario-preview")!;
+      return { left: button.getBoundingClientRect().left, top: button.getBoundingClientRect().top,
+        lines: Math.round(preview.getBoundingClientRect().height / parseFloat(getComputedStyle(preview).lineHeight)) };
+    }));
+    expect(new Set(positions.map(p => p.left)).size).toBe(2);
+    expect(new Set(positions.map(p => p.top)).size).toBe(2);
+    expect(positions.every(p => p.lines === 1)).toBe(true);
+    await expect(starters.first()).toHaveAccessibleDescription(/核心模块/);
     await page.getByRole("button", { name: "架构讨论", exact: true }).click();
     await expect(input).toHaveValue(/目录结构/);
+    await page.getByRole("button", { name: "问题排查", exact: true }).press("Enter");
+    await expect(input).toHaveValue(/目录结构.*\n.*定位异常/);
     await input.clear();
     await expectCentered(page);
     await hide.click();

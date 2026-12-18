@@ -223,25 +223,25 @@ export async function executeWatchAction(loop: Loop, target: WatchTarget, operat
       requestId, version: plan.version, fingerprint: plan.fingerprint, expectedRevision: plan.revision,
       decision: "approve", reason: "由用户授权的项目助手批准已审核方案。",
     }, "watch");
-    return "已批准审核完成的方案。";
+    return "已代你批准方案。";
   }
   if (operation === "freeze") {
     await loop.freezeRound({ requestId, planId: plan.planId, version: plan.version, fingerprint: plan.fingerprint, commands: [] });
-    return "已固定实施范围和独立验收要求。";
+    return "已确认要改哪些文件、如何验收。";
   }
   if (!round) throw new Error("找不到执行轮次。");
   const action = { requestId, expectedRevision: round.revision, manifestHash: round.manifestHash };
   if (operation === "dispatch") {
     const updated = await loop.dispatchRound(round.id, action);
-    return updated.jobState === "succeeded" ? "实施成员已完成本次工作。" : "已派发实施，请核查执行状态。";
+    return updated.jobState === "succeeded" ? "修改已完成，准备提交验收。" : "任务已交给实施成员，请查看进度。";
   }
   if (operation === "submit") {
     const updated = await loop.submitRound(round.id, action);
-    return updated.state === "submitted" ? "已提交实施结果。" : "提交未完成，请核对执行结果。";
+    return updated.state === "submitted" ? "修改已提交，等待验收。" : "未能提交修改，请检查结果。";
   }
   if (operation === "verify") {
     const updated = await loop.verifyRound(round.id, action);
-    return updated.state === "verified" ? "独立验收通过，等待你检查并采纳。" : "验收未通过，请检查复核意见。";
+    return updated.state === "verified" ? "验收通过。请查看改动，决定是否采纳。" : "验收未通过，请查看审核意见。";
   }
   throw new Error("不支持此操作。");
 }

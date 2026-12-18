@@ -22,8 +22,8 @@
 .at-workspace .masthead-right-col > :is(.proofing-toggle-chip,[role=status]) {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .conversation-handoff-btn {
   display:inline-flex;align-items:center;gap:6px;flex:none;min-height:30px;
-  white-space:nowrap;color:var(--seal-text);font-size:13px;font-weight:550;
-  padding:2px 10px;background:var(--accent-soft);border:1px solid transparent;border-radius:6px
+  white-space:nowrap;color:var(--ink-primary);font-size:13px;font-weight:500;
+  padding:2px 10px;background:transparent;border:1px solid var(--rule-hair);border-radius:var(--radius-ctrl)
 }
 .conversation-handoff-btn:hover:enabled {background:var(--paper-ground);border-color:var(--rule-strong)}
 .at-workspace .atelier-topbar-title {font:700 17px/1.1 Georgia,serif;letter-spacing:.03em}
@@ -35,9 +35,8 @@
 .at-workspace .nav-section {min-width:0}
 .at-workspace .nav-section-head {font:550 12px/1.5 var(--font-sans);padding:6px 8px 0;letter-spacing:normal}
 .at-workspace .nav-conv-row {border:0;border-radius:5px;position:relative;margin:2px 0}
-.at-workspace .nav-conv-row.active,.at-nav button[aria-current] {background:var(--accent-soft);box-shadow:none;color:var(--seal-text)}
-.at-workspace .nav-conv-row.active .nav-conv-title {font-weight:600;color:var(--seal-text)}
-.at-workspace .nav-conv-row.active .at-signal.rest {background:var(--seal-line);border-color:var(--seal-line)}
+.at-workspace .nav-conv-row.active,.at-nav button[aria-current] {background:var(--bg-pane-active);box-shadow:inset 3px 0 var(--seal-line);color:var(--ink-primary)}
+.at-workspace .nav-conv-row.active .nav-conv-title {font-weight:600;color:var(--ink-primary)}
 .at-workspace .nav-conv-row.active::before {display:none}
 .at-workspace .nav-conv-row .nav-conv-main {display:flex;gap:9px;min-height:37px;align-items:center;min-width:0;padding:7px 9px;width:100%;border:0}
 .at-workspace .nav-conv-title {flex:1;text-align:left;font:500 13px/1.5 var(--font-sans);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -120,9 +119,9 @@
 .at-workspace .studio-inspector {background:color-mix(in srgb,var(--paper-ground) 56%,var(--paper-surface))}
 .at-workspace .studio-inspector .inspector-card-title {font:600 13px/1.55 var(--font-sans);letter-spacing:normal;color:var(--ink-primary)}
 .at-workspace .studio-inspector .inspector-meta-row dt {font:12px/1.5 var(--font-sans)}
-.at-workspace .inspector-empty-team .inspector-full-btn {border:0;background:transparent;color:var(--seal-text);justify-content:flex-start;padding:0 2px;font-size:13px}
+.at-workspace .inspector-empty-team .inspector-full-btn {border:0;background:transparent;color:var(--ink-primary);justify-content:flex-start;padding:0 2px;font-size:13px}
 .at-workspace .inspector-empty-team .inspector-full-btn:hover {text-decoration:underline}
-.at-workspace .inspector-handoff-link {color:var(--seal-text)}
+.at-workspace .inspector-handoff-link {color:var(--ink-secondary)}
 .handoff-dialog .plan-dialog-header,.handoff-dialog .plan-dialog-footer {padding-block:14px}
 .handoff-dialog .plan-dialog-body {padding-block:16px}
 .handoff-dialog .plan-dialog-fieldset,.handoff-dialog .plan-dialog-section {gap:10px}

@@ -12,8 +12,9 @@ function shortTime(value: string) {
   });
 }
 
-export function WatchCard({ item, disabled, available, hasInbox, onControl, onSettings, onOpen }: {
+export function WatchCard({ item, disabled, available, hasInbox, details, answered, onControl, onSettings, onOpen }: {
   item: WatchState; disabled: boolean; available: boolean; hasInbox: boolean;
+  details: boolean; answered: boolean;
   onControl: (action: WatchControl) => void;
   onSettings: (node: HTMLElement) => void;
   onOpen: (inbox: boolean) => void;
@@ -24,39 +25,44 @@ export function WatchCard({ item, disabled, available, hasInbox, onControl, onSe
   const inbox = attention && hasInbox;
   const resumable = item.status === "paused" || attention;
   const active = running || resumable;
-  return <section className={attention ? "da-watch attention" : "da-watch"} aria-label="项目跟进">
-    <header>
-      <strong role="status">{watchLabel[item.status]}</strong>
-      <span>{item.mode === "advance" ? "可推进任务" : "仅观察"}</span>
-      <button type="button" className="da-link" disabled={disabled} onClick={() => onOpen(inbox)}>
-        {inbox ? "查看待处理" : "项目任务"} →
-      </button>
-    </header>
-    {item.taskTitle && <strong className="da-watch-task">{item.taskTitle}</strong>}
-    <p>{item.summary || "等待项目任务更新。"}</p>
+  const openTask = <button type="button" className="da-action" disabled={disabled} onClick={() => onOpen(inbox)}>
+    {inbox ? "查看待处理" : "项目任务"} <span aria-hidden="true">→</span>
+  </button>;
+  const resume = available
+    ? <button type="button" className="da-action" disabled={disabled} onClick={() => onControl("resume")}>继续跟进</button>
+    : <button type="button" className="da-action" disabled={disabled} onClick={e => onSettings(e.currentTarget)}>配置 API Key</button>;
+  const pause = <button type="button" className="da-action" disabled={disabled} onClick={() => onControl("pause")}>
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+      <rect x="2" y="1.5" width="2.5" height="9" rx=".8"/><rect x="7.5" y="1.5" width="2.5" height="9" rx=".8"/>
+    </svg>暂停跟进
+  </button>;
+  if (!details) return <section className="da-current" aria-label="项目跟进">
+    <span role="status" className="da-sr">{watchLabel[item.status]}</span>
+    {!answered && <p className="da-turn assistant">{item.summary || "我会留意项目的进展。"}</p>}
+    {running ? pause : attention ? openTask : resumable ? resume : null}
+  </section>;
+  return <section className="da-watch" aria-label="跟进详情">
+    <h3><span role="status">{watchLabel[item.status]}</span> · {item.mode === "advance" ? "可推进任务" : "仅观察"}</h3>
+    {item.taskTitle && <p>{item.taskTitle}</p>}
+    <p>{item.summary}</p>
+    <div className="da-watch-controls">
+      {confirmStop ? <>
+        <button type="button" disabled={disabled} onClick={() => setConfirmStop(false)}>取消</button>
+        <button type="button" className="da-danger" disabled={disabled} onClick={() => onControl("stop")}>确认停止</button>
+      </> : <>
+        {openTask}
+        {running ? pause : resumable ? resume : null}
+        {active && <button type="button" className="da-danger" disabled={disabled} onClick={() => setConfirmStop(true)}>停止</button>}
+      </>}
+    </div>
+    {active && item.mode === "advance" && <p>暂停或停止跟进不会取消已派发的任务。</p>}
     <details>
-      <summary>跟进记录 · {item.usage.requests} / {WATCH_MAX_REQUESTS} 次决策</summary>
-      <p className="da-hint">你的要求 · {item.goal}</p>
-      <p className="da-hint">
-        {item.backendId === "openai-api" ? "OpenAI" : "DeepSeek"} · 跟进预算上限 ${WATCH_MAX_COST_USD.toFixed(2)}
-        {item.lastCheckedAt && " · 上次检查 " + shortTime(item.lastCheckedAt)}
-      </p>
+      <summary>跟进记录</summary>
+      <p>你的要求 · {item.goal}</p>
+      <p>{item.backendId === "openai-api" ? "OpenAI" : "DeepSeek"} · {item.usage.requests} / {WATCH_MAX_REQUESTS} 次决策 · 上限 ${WATCH_MAX_COST_USD.toFixed(2)}</p>
+      <p>{shortTime(item.expiresAt)} 截止{item.lastCheckedAt && " · 上次检查 " + shortTime(item.lastCheckedAt)}</p>
       <ol className="da-log">{item.events.slice().reverse().map(({ at, text }, i) =>
         <li key={i}><time dateTime={at}>{shortTime(at)}</time>{text}</li>)}</ol>
     </details>
-    {active && item.mode === "advance" && <p className="da-hint">暂停或停止跟进不会取消已派发的任务。</p>}
-    {active && <div className="da-watch-controls">
-      <small>{confirmStop ? "停止后需重新交办。" : shortTime(item.expiresAt) + " 截止"}</small>
-      {confirmStop ? <>
-        <button type="button" disabled={disabled} onClick={() => setConfirmStop(false)}>取消</button>
-        <button type="button" disabled={disabled} onClick={() => onControl("stop")}>确认停止</button>
-      </> : <>
-        {running && <button type="button" disabled={disabled} onClick={() => onControl("pause")}>暂停跟进</button>}
-        {resumable && (available
-          ? <button type="button" disabled={disabled} onClick={() => onControl("resume")}>继续跟进</button>
-          : <button type="button" disabled={disabled} onClick={e => onSettings(e.currentTarget)}>配置 API Key</button>)}
-        <button type="button" disabled={disabled} onClick={() => setConfirmStop(true)}>停止</button>
-      </>}
-    </div>}
   </section>;
 }

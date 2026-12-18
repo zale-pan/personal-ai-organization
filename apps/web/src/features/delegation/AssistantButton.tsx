@@ -3,7 +3,7 @@ import type { Delegation, DelegationBackend } from "../../../../../packages/cont
 import type { WatchState } from "../../../../../packages/contracts/watch.ts";
 import type { WorkspaceBinding } from "../../types.ts";
 import { isDesktopPlatform, pickNativeDirectory } from "../../platform.ts";
-import { ChevronDownIcon, CloseIcon, FolderIcon, PlusIcon, RefreshIcon, SendIcon } from "../../components/Icons.tsx";
+import { ChevronDownIcon, CloseIcon, PlusIcon, RefreshIcon, SendIcon } from "../../components/Icons.tsx";
 import { basename, chatWindow, findProjects, messageBytes, needsAttention, pathKey, projectAddress, running, scopeKey,
   statusLabel, suggestedPaths, useDelegations, type Api, type Destination, type Draft, type Turn } from "./assistant.ts";
 import { Authorization, Report, type Control } from "./DelegationCards.tsx";
@@ -37,6 +37,7 @@ interface Props {
 type Submit = "send" | "manual";
 type Transfer = { path: string; text: string; submit?: Submit; fromMessage: boolean };
 type Screen = "talk" | "authorize" | "history" | "report";
+const followExample = "帮我盯着这个项目，有问题告诉我。";
 
 export function AssistantButton(props: Props) {
   // A switch can carry only the explicitly submitted text for this target.
@@ -62,6 +63,9 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const watch = list?.watch;
   const watchStatus = watch && !["done","stopped"].includes(watch.status) ? watchLabel[watch.status] : "";
   const [screen, setScreen] = useState<Screen>("talk");
+  const [details, setDetails] = useState(false);
+  const [showFees, setShowFees] = useState(false);
+  const [answer, setAnswer] = useState<{ watchId: string; at: number }>();
   const [selectedId, setSelectedId] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [text, setText] = useState(carry?.text ?? "");
@@ -83,6 +87,17 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const source = useRef<{ id: string; conversationId: string } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const caret = useRef<{ value: string; start: number; end: number } | null>(null);
+  const rememberCaret = (node: HTMLTextAreaElement) => {
+    caret.current = { value: node.value, start: node.selectionStart, end: node.selectionEnd };
+  };
+  const focusComposer = () => {
+    const node = input.current;
+    if (!node || node.disabled) return;
+    const saved = caret.current?.value === node.value ? caret.current : undefined;
+    node.focus({ preventScroll: true });
+    node.setSelectionRange(saved?.start ?? node.value.length, saved?.end ?? node.value.length);
+  };
   const scroll = useRef<HTMLDivElement>(null);
   const lastEntry = useRef<AssistantEntry | null>(null);
   const live = useRef(true);
@@ -95,7 +110,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const highlight = records.find(running) ?? records.find(needsAttention) ?? records[0];
   const locked = !!active || projectBusy;
   const noModel = !provider?.available;
-  const inTalk = screen === "talk";
+  const inTalk = screen === "talk" && !details;
   const canUseMessage = source.current?.conversationId === conversationId;
   const working = pending || !!readError;
   const prompt = text.trim();
@@ -104,6 +119,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const other = matching.some(p => pathKey(p.path) !== pathKey(binding?.root ?? ""));
   const needsProject = !binding || other || !!unknown;
   const reviewDraft = (next: Draft) => {
+    setDetails(false);
     setDraft(next);
     setError("");
     setScreen("authorize");
@@ -115,6 +131,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     setScreen("report");
   };
   const fresh = () => {
+    setDetails(false); setAnswer(undefined);
     setText(""); setTurns([]); setReply(""); setDraft(null); setError("");
     setTargets(null); setRequestedText(""); setTransferText(false);
     setScreen("talk"); setConfirmedName(""); source.current = null;
@@ -135,25 +152,28 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
       setFromMessage(true);
       setConfirmedName(entry.message.body);
       source.current = { id: entry.message.id, conversationId };
-      setReply("已带入这条消息的文字。你可以修改目标或补充文件范围，附件不会被带入。");
+      setReply("已带入这条消息的文字，附件留在原对话。");
     }
   }, [entry, binding, conversationId]);
   useLayoutEffect(() => {
     if (!visible) return;
     const panel = dialog.current!;
     panel.showModal();
-    if (inTalk) input.current?.focus();
+    if (inTalk) focusComposer();
     return () => panel.close();
   }, [visible]);
   useEffect(() => {
     if (!visible || !scroll.current) return;
-    scroll.current.scrollTop = inTalk ? scroll.current.scrollHeight : 0;
-  }, [turns, reply, screen, targets, visible, watch?.id]);
+    scroll.current.scrollTop = inTalk && !targets ? scroll.current.scrollHeight : 0;
+    if (inTalk && !targets) focusComposer();
+  }, [turns, reply, screen, targets, visible, details]);
   useEffect(() => {
     if (!entry && screen === "authorize") setScreen("talk");
   }, [entry, screen]);
 
   const chooseTarget = (matches: Destination[], value = "", submit?: Submit) => {
+    setScreen("talk");
+    setDetails(false);
     setTargets(matches);
     setAfterPick(submit);
     setError("");
@@ -229,6 +249,9 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
       unconfirmed.current = null;
       const history: Turn[] = [...turns, {role:"user", content:value}];
       if (result.reply !== result.watch?.summary) history.push({role:"assistant", content:result.reply});
+      // Merge an adjacent progress answer with the controls for that exact update.
+      // Never put view state, summaries or control text into the outgoing chat.
+      setAnswer(watch && !result.watch ? { watchId: watch.id, at: Date.now() } : undefined);
       setTurns(history);
       setText(""); setReply("");
       const paths = result.paths?.length ? result.paths : suggestedPaths(value);
@@ -269,7 +292,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
         workspaceBinding: binding, viewerRoleId: "owner", requestId: crypto.randomUUID(),
         id: watch.id, expectedRevision: watch.revision,
       });
-      if (live.current) acceptWatch(update);
+      if (live.current) { acceptWatch(update); setDetails(false); }
     } catch {
       if (live.current) { setError("操作未确认，请先核对最新跟进状态。"); void refresh(); }
     } finally { posting.current = false; if (live.current) setPending(false); }
@@ -288,65 +311,106 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const label = watchStatus || (highlight && (running(highlight) || needsAttention(highlight)) ? statusLabel[highlight.status] : "");
   const sendOnPick = afterPick === "send" && !!requestedText && !fromMessage;
   const configure = !!binding && !!list && noModel && !fromMessage && !needsProject;
+  const update = watch?.events.at(-1);
+  const answered = !!watch && turns.at(-1)?.role === "assistant" && (
+    turns.at(-1)?.content === watch.summary ||
+    (answer?.watchId === watch.id && (!update || Date.parse(update.at) <= answer.at))
+  );
+  const showWatch = !!watch && (details || (!targets && !reply && !draft && (!!watchStatus || !turns.length || turns.at(-1)?.role === "user")));
+  const watchCard = showWatch && <WatchCard key={watch.id + watch.status} item={watch} disabled={working}
+    details={details} answered={answered} hasInbox={hasInbox}
+    available={!!list?.providers.find(p => p.backendId === watch.backendId)?.available}
+    onOpen={onOpenBoard} onControl={action => void controlWatch(action)} onSettings={onSettings}/>;
   return <>
     <button className="da-trigger" type="button" aria-label="助手" aria-haspopup="dialog" aria-expanded={visible}
       title={label ? "助手 · " + label : "打开助手，跟进项目任务"} disabled={pending && !entry}
       aria-description={label || undefined}
-      onClick={() => { if (watchStatus) { setScreen("talk"); setTargets(null); } onEntry({}); }}>
+      onClick={() => { setDetails(false); setTargets(null); if (watchStatus) setScreen("talk"); onEntry({}); }}>
       <span className="da-orbit" aria-hidden="true"/>助手
       {label && <span className={watch?.status === "watching" || !watchStatus && active ? "da-badge" : "da-badge attention"}>{label}</span>}
     </button>
     <dialog ref={dialog} className="da" aria-label="助手"
-      onCancel={event => { event.preventDefault(); if (!pending) onEntry(null); }}
+      onCancel={event => {
+        event.preventDefault();
+        if (pending) return;
+        if (details) setDetails(false);
+        else if (targets) setTargets(null);
+        else onEntry(null);
+      }}
       onClick={event => {
         if (event.target !== event.currentTarget || pending) return;
         const r = event.currentTarget.getBoundingClientRect();
         if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) onEntry(null);
       }}>
       <header className="da-top">
-        <h2><span className="da-orbit" aria-hidden="true"/>助手</h2>
-        <button type="button" className="da-link" disabled={!records.length || pending} onClick={() => {
-          setScreen("history"); setTargets(null); setError("");
-        }}>托管记录{records.length ? " · " + records.length : ""}</button>
-          <button type="button" className="da-icon" aria-label="新建助手对话" title="新建助手对话" disabled={pending} onClick={fresh}><PlusIcon/></button>
-        <button type="button" className="da-icon" aria-label="关闭助手" title="关闭助手 (Esc)"
-          disabled={pending} onClick={() => onEntry(null)}><CloseIcon/></button>
-      </header>
-      <div className="da-project">
-        <button type="button" className="da-link" disabled={pending} title={binding?.root ?? "选择项目"}
+        <h2>助手</h2><span className="da-divider" aria-hidden="true">/</span>
+        <button type="button" className="da-project" disabled={pending} title={binding?.root ?? "选择项目"}
           aria-expanded={!!targets} onClick={() => {
             if (targets) setTargets(null);
             else { setScreen("talk"); chooseTarget(allProjects, text.trim()); }
           }}>
-          <FolderIcon size={15}/><span>{current?.name || "选择项目"}</span><ChevronDownIcon size={13}/>
+          <span>{current?.name || "选择项目"}</span><ChevronDownIcon size={13}/>
         </button>
-        {binding && <button className="da-icon" type="button" aria-label="刷新托管记录" title="刷新托管记录"
-          disabled={pending} onClick={() => void refresh()}><RefreshIcon size={14}/></button>}
-      </div>
+        {screen !== "authorize" && <button type="button" className="da-icon"
+          title={details ? "返回" : "助手详情"} aria-label={details ? "返回" : "助手详情"}
+          aria-expanded={details} disabled={pending} onClick={() => { setShowFees(false); setDetails(!details); }}>
+          {details ? "←" : <svg width="19" height="18" viewBox="0 0 19 18" fill="currentColor" aria-hidden="true">
+            <circle cy="9" cx="3.5" r="1.45"/><circle cy="9" cx="9.5" r="1.45"/><circle cy="9" cx="15.5" r="1.45"/>
+          </svg>}
+        </button>}
+        <button type="button" className="da-icon" aria-label="关闭助手" title="关闭助手 (Esc)"
+          disabled={pending} onClick={() => onEntry(null)}><CloseIcon/></button>
+      </header>
       {(readError || error) && <p className="da-warn" role="alert">{readError || error}</p>}
       <div className={"da-body" + (screen === "authorize" ? " authorizing" : "")} ref={scroll}>
+        {details && <div className="da-tools">
+          {watchCard}
+          <div className="da-tools-row">
+            <button type="button" disabled={pending} onClick={fresh}><PlusIcon size={15}/>新建助手对话</button>
+            {binding && !fromMessage && <button type="button" disabled={working || !list} onClick={() => void send(true)}>手动交办</button>}
+          </div>
+          {binding && <div className="da-tools-row">
+            <button type="button" disabled={!records.length || pending} onClick={() => {
+              setDetails(false); setScreen("history"); setTargets(null); setError("");
+            }}>托管记录{records.length ? " · " + records.length : ""}</button>
+            <button className="da-icon" type="button" aria-label="刷新托管记录" title="刷新托管记录"
+              disabled={pending} onClick={() => void refresh()}><RefreshIcon size={15}/></button>
+          </div>}
+          {binding && <div className="da-tools-row">
+            <select aria-label="助手模型" disabled={pending || !list} value={provider?.backendId ?? ""}
+              onChange={e => { setProviderId(e.target.value as DelegationBackend); setTurns([]); setDraft(null); }}>
+              {list?.providers.map(p => <option key={p.backendId} value={p.backendId}>
+                {p.backendId === "openai-api" ? "OpenAI" : "DeepSeek"} · {p.available ? p.model : "未配置"}
+              </option>)}
+            </select>
+            <button type="button" disabled={pending} onClick={e => onSettings(e.currentTarget)}>模型设置</button>
+          </div>}
+          <details className="da-limits" open={showFees}>
+            <summary>权限与费用</summary>
+            <p>只观察时不操作任务。授权推进后，助手可批准已审核的方案、安排实施和验收。项目文件由你决定是否写回。</p>
+            <p>跟进最多 24 小时。请保持应用运行，切换项目或重启后需手动继续。</p>
+            <p>最近对话和跟进所需的任务摘要会发送给模型。每条消息调用 1 次，预算上限 $0.10。跟进最多 24 次决策，另有 $0.10 预算。成员执行费用另计。</p>
+          </details>
+        </div>}
         {inTalk && <>
-          {!turns.length && !watchStatus && <div className="da-intro">
-            <h3>想让我跟进什么？</h3>
-            <p>我可以盯着项目，遇到需要你决定的事就提醒你。也可以只聊聊。</p>
+          {!targets && !turns.length && !showWatch && !reply && <div className="da-intro">
+            <h3>有什么想交给我？</h3>
+            <p>我可以帮你看进度，也可以安排实施和验收。写回项目前会等你确认。</p>
+            {!text && <button type="button" className="da-example" disabled={pending} onClick={() => {
+              setText(followExample);
+              requestAnimationFrame(focusComposer);
+            }}>{followExample}<span aria-hidden="true">↘</span></button>}
           </div>}
-          {!targets && highlight && <button type="button" className="da-latest" disabled={pending} onClick={() => selectReport(highlight)}>
-            <strong>{statusLabel[highlight.status]}</strong><span>{highlight.goal}</span><span>→</span>
+          {!targets && !watchStatus && highlight && (running(highlight) || needsAttention(highlight)) &&
+            <button type="button" className="da-latest" disabled={pending} onClick={() => selectReport(highlight)}>
+              <strong>{statusLabel[highlight.status]}</strong><span>{highlight.goal}</span><span>→</span>
+            </button>}
+          {!targets && turns.map((turn,i) => <p key={i} className={"da-turn " + turn.role}>{turn.content}</p>)}
+          {!targets && reply && <p className="da-turn assistant">{reply}</p>}
+          {!targets && draft && <button type="button" disabled={pending} className="da-action" onClick={() => reviewDraft(draft)}>
+            核对托管范围 <span aria-hidden="true">→</span>
           </button>}
-          {turns.map((turn,i) => <p key={i} className={"da-turn " + turn.role}>{turn.content}</p>)}
-          {reply && <p className="da-turn assistant">{reply}</p>}
-          {!targets && !turns.length && !watchStatus && !reply && !text && <div className="da-samples">
-            <span>试试这样说</span>
-            {["帮我盯着这个项目，方案通过后安排实施，遇到风险再叫我。", "只观察进度，需要我决定时提醒我。"].map(sample =>
-              <button type="button" disabled={pending} key={sample} onClick={() => { setText(sample); input.current?.focus(); }}>{sample}</button>)}
-          </div>}
-          {!targets && draft && <button type="button" disabled={pending} className="da-suggestion" onClick={() => reviewDraft(draft)}>
-            <strong>核对托管范围 →</strong><span>{draft.goal}</span>
-            <small>{draft.paths.length ? draft.paths.join(" · ") : "待补充文件"}</small>
-          </button>}
-          {!targets && watch && <WatchCard key={watch.id + watch.status} item={watch} disabled={working} hasInbox={hasInbox}
-            available={!!list?.providers.find(p => p.backendId === watch.backendId)?.available}
-            onOpen={onOpenBoard} onControl={action => void controlWatch(action)} onSettings={onSettings}/>}
+          {watchCard}
           {targets && <div className="da-picker">
             <h3>{unknown && requestedText ? "未找到「" + unknown + "」，请选择项目" :
               targets.length > 1 ? "请选择项目" : targets.length ? "确认项目" : "先打开要处理的项目"}</h3>
@@ -383,51 +447,36 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
           onStart={item => { if (live.current) started(item); }}
           onBack={() => { setScreen("talk"); setError(""); }}
           onSettings={onSettings} reportError={message => { setError(message); void refresh(); }}/>}
-        {screen === "history" && <>
+        {!details && screen === "history" && <>
           <h3>托管记录</h3>
           {records.map(item => <button key={item.id} type="button" className="da-choice" onClick={() => selectReport(item)}>
             <span><strong>{item.goal}</strong><small>{new Date(item.updatedAt).toLocaleString()} · {item.model}</small></span>
             <span>{statusLabel[item.status]}</span></button>)}
           <button type="button" className="da-link" onClick={() => setScreen("talk")}>返回助手</button>
         </>}
-        {screen === "report" && (selected ? <Report item={selected} disabled={working} providerReady={!!list?.providers.find(p => p.backendId===selected.backendId)?.available}
+        {!details && screen === "report" && (selected ? <Report item={selected} disabled={working} providerReady={!!list?.providers.find(p => p.backendId===selected.backendId)?.available}
           onControl={action => void control(selected, action)} onSettings={onSettings} onReview={onReview}
           onRepeat={() => reviewDraft({ goal: selected.goal, paths: selected.paths })} onBack={() => setScreen("talk")}/> :
           <p>未找到该托管记录，请刷新后重试。</p>)}
       </div>
       {inTalk && !targets && <footer className="da-compose">
-        {binding && <div className="da-provider">
-          <select aria-label="助手模型" disabled={pending || !list} value={provider?.backendId ?? ""}
-            onChange={e => { setProviderId(e.target.value as DelegationBackend); setTurns([]); setDraft(null); }}>
-            {list?.providers.map(p => <option key={p.backendId} value={p.backendId}>
-              {p.backendId === "openai-api" ? "OpenAI" : "DeepSeek"} · {p.available ? p.model : "未配置"}
-            </option>)}
-          </select>
-          <button type="button" className="da-link" disabled={pending} onClick={e => onSettings(e.currentTarget)}>
-            {noModel ? "配置 API Key" : "模型设置"}
-          </button>
-        </div>}
-        <textarea rows={2} ref={input} value={text} aria-label="告诉助手" disabled={pending}
-          placeholder={binding ? "告诉我想跟进的任务，或直接提问…" : "告诉我项目名和想做的事…"}
-          onChange={e => setText(e.target.value)}
-          onKeyDown={e => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && text.trim()) {
-              e.preventDefault(); void send(false);
-            }
-          }}/>
-        {!configure && !fromMessage && <details className="da-limits">
-          <summary>明确交办会跟进 24 小时，写回项目仍需你确认</summary>
-          <p>经你授权推进时，模型可决定通过方案、安排实施与验收。只观察时不操作任务。请保持应用运行，切换项目或重启后需继续跟进。</p>
-          <p>项目任务摘要会发送给模型。跟进最多 24 次决策，预算上限 $0.10，成员执行费用另计。</p>
-        </details>}
-        <div className="da-compose-actions">
-          <span className="da-hint" title="实际费用由服务商收取。">
-            {configure ? "输入会保留，配置后再发送" : fromMessage ? "先核对范围" : "发送调用 1 次 · 预算上限 $0.10"}
-          </span>
-          {binding && !fromMessage && !noModel && <button type="button" className="da-link" disabled={pending} onClick={() => void send(true)}>手动交办</button>}
+        {!watch && !turns.length && !fromMessage && <p className="da-notice">
+          模型按量计费。<button type="button" onClick={() => { setShowFees(true); setDetails(true); }}>查看详情</button>
+        </p>}
+        <div className="da-input">
+          <textarea rows={2} ref={input} value={text} aria-label="告诉助手" disabled={pending}
+            placeholder={binding ? "给助手发消息…" : "告诉我项目名和想做的事…"}
+            onChange={e => { rememberCaret(e.currentTarget); setText(e.target.value); }}
+            onSelect={e => rememberCaret(e.currentTarget)}
+            onKeyDown={e => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && text.trim()) {
+                e.preventDefault(); void send(false);
+              }
+            }}/>
           <button type="button" className="da-primary" disabled={pending || (!!binding && (!list || (!noModel && (!text.trim() || working))))}
+            aria-label={needsProject ? "选项目" : fromMessage ? "填写交办" : configure ? "配置 API Key" : "发送"}
             onClick={() => void send(false)}>
-            {needsProject ? "选项目" : fromMessage ? "填写交办" : configure ? "去配置" : <><SendIcon size={14}/>发送</>}
+            {needsProject ? "选项目" : fromMessage ? "填写交办" : configure ? "配置模型" : <SendIcon size={17}/>}
           </button>
         </div>
       </footer>}
