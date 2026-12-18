@@ -326,6 +326,59 @@ test("work links reject changes in identity, version, ambiguity, completed work,
   expect(watchLinks({...watch,taskId:"other"},[row])).toEqual([]);
 });
 
+test("one-off progress opens a real plan and keeps its local answer out of subsequent messages and other projects", async ({page}) => {
+  await withProject(page, async ({responses,calls,newProject,root}) => {
+    await draftPlan(page);
+    await page.getByRole("button",{name:"新建",exact:true}).click();
+    await expect(page.getByTestId("plan-card")).toHaveCount(0);
+    const dialog = await openAssistant(page);
+    await selectProvider(dialog);
+    const input = dialog.getByLabel("告诉助手");
+    const progress = dialog.getByRole("region",{name:"项目进度"});
+    responses.push({reply:"我已开始跟进。",lookup:"progress"}, {reply:"不客气。"}, {lookup:"progress"});
+    await input.fill("只看看项目现在什么进度");
+    await input.press("Enter");
+    await expect(progress).toContainText("1 项待安排");
+    await expect(dialog).not.toContainText("已开始跟进");
+    await expect(dialog.getByLabel("项目跟进")).toHaveCount(0);
+    await expect(dialog.getByRole("button",{name:/核对托管范围/})).toHaveCount(0);
+    await progress.getByRole("button",{name:/方案草稿.*核对封面标题/}).click();
+    await expect(page.locator(".proof-entry-card:focus")).toContainText("核对封面标题");
+    expect(calls).toHaveLength(1);
+    await openAssistant(page);
+    await input.fill("谢谢");
+    await input.press("Enter");
+    await expect(dialog).toContainText("不客气。");
+    expect(JSON.parse(JSON.parse(calls[1]).messages.at(-1).content).messages).toEqual([{role:"user",content:"谢谢"}]);
+    await input.fill("项目有什么进展？");
+    await input.press("Enter");
+    await expect(progress).toContainText("核对封面标题");
+    await dialog.getByRole("button",{name:"漫游手记"}).click();
+    await dialog.getByLabel("助手项目目录").fill(newProject());
+    await dialog.getByRole("button",{name:"确认打开"}).click();
+    await expect(dialog.getByRole("button",{name:/assistant-switch-/})).toBeVisible();
+    await expect(progress).toHaveCount(0);
+    await expect(dialog).not.toContainText("核对封面标题");
+    expect(calls).toHaveLength(3);
+    expect(calls.join("")).not.toMatch(/核对封面标题|待安排|index\.html|旧标题/);
+    expect(readFileSync(join(root,"index.html"),"utf8")).toBe("旧标题");
+  });
+});
+
+test("one-off progress on an empty project shows no invented tasks or follow-up", async ({page}) => {
+  await withProject(page, async ({responses,calls}) => {
+    const dialog = await openAssistant(page);
+    await selectProvider(dialog);
+    responses.push({reply:"3 项执行中",lookup:"progress"});
+    await dialog.getByLabel("告诉助手").fill("项目还有什么事情要做？");
+    await dialog.getByLabel("告诉助手").press("Enter");
+    await expect(dialog.getByRole("region",{name:"项目进度"})).toContainText("还没有任务");
+    await expect(dialog).not.toContainText("3 项执行中");
+    await expect(dialog.getByLabel("项目跟进")).toHaveCount(0);
+    expect(calls).toHaveLength(1);
+  });
+});
+
 test("a real watch question links to the exact plan in another conversation and lets the owner resume", async ({page}) => {
   await withProject(page, async ({responses,calls,root}) => {
     await draftPlan(page);
@@ -341,10 +394,16 @@ test("a real watch question links to the exact plan in another conversation and 
     await expect(action).toBeVisible({timeout:12000});
     await expect(dialog.getByText(question,{exact:true})).toHaveCount(1);
     await expect(dialog.getByRole("button",{name:"继续跟进"})).toBeEnabled();
+    responses.push({lookup:"progress"});
+    await dialog.getByLabel("告诉助手").fill("只看当前项目进度");
+    await dialog.getByLabel("告诉助手").press("Enter");
+    await expect(dialog.getByRole("region",{name:"项目进度"})).toBeVisible();
+    await expect(dialog.getByRole("button",{name:/核对封面标题/})).toHaveCount(1);
+    await expect(dialog.getByText(question,{exact:true})).toHaveCount(1);
     await action.click();
     await expect(page.locator(".proof-entry-card:focus")).toContainText("核对封面标题");
     await expect(page.getByRole("button",{name:"放弃草稿"})).toBeVisible();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(readFileSync(join(root,"index.html"),"utf8")).toBe("旧标题");
     responses.push({action:"wait",reason:"等你完成核对。"});
     await openAssistant(page);

@@ -13,6 +13,7 @@ import { createTempTestDir } from "./test-root.ts";
 
 type Phase = "chat" | "plan" | "worker" | "review";
 type Stub = {
+  chat?: object;
   before?: (phase: Phase) => Promise<void>;
   outside?: boolean;
   reject?: boolean;
@@ -53,7 +54,7 @@ async function fixture(t: TestContext, stub: Stub = {}, withMember = false) {
         const steps = Array.from({ length: stub.steps ?? 1 }, (_, i) => ({
           title: "整理第 " + i + " 处", role: "编辑 " + i, acceptance: "存在指定文字", paths: [data.paths?.[i] ?? "note.txt"],
         }));
-        const value = phase === "chat" ? { reply: "请确认", goal, paths: ["note.txt", "personal.txt"] }
+        const value = phase === "chat" ? stub.chat ?? { reply: "请确认", goal, paths: ["note.txt", "personal.txt"] }
           : phase === "plan" ? { steps }
           : phase === "worker" ? { summary: "更新文字", files: [{
             path: stub.outside ? "other.txt" : data.step.paths[0], content: "new",
@@ -104,6 +105,33 @@ async function fixture(t: TestContext, stub: Stub = {}, withMember = false) {
     { ...owner, expectedRevision: item.revision, requestId: randomUUID() }, expected);
   return { host, root, store, server, phases, prompts, request, start, read, input, owner, list, until, finish, control };
 }
+
+test("one-off progress lookup is owner-only and cannot grant work or leak task details to the provider", async t => {
+  const stub: Stub = { chat: { lookup: "progress", reply: "我已开始跟进。" } };
+  const { store, request, input, owner, prompts, phases, list } = await fixture(t, stub, true);
+  const task = store.createDraftTask("PRIVATE_TASK_TITLE_73");
+  const chat = () => ({ ...owner, requestId: randomUUID(), backendId: input.backendId,
+    messages: [{ role: "user", content: "只看看这个项目的进度" }] });
+  await request(path + "/chat", { ...chat(), viewerRoleId: "bob" }, 403);
+  await request(path + "/chat", { ...chat(), workspaceBinding: { ...owner.workspaceBinding, epoch: -1 } }, 409);
+  assert.equal(prompts.length, 0);
+  const lookup = await request(path + "/chat", chat());
+  assert.deepEqual(lookup, { lookup: "progress", reply: "查看项目进度" });
+  assert.deepEqual(phases, ["chat"]);
+  assert(!prompts[0].includes(task.id));
+  assert.doesNotMatch(prompts[0], /PRIVATE_|personal\.txt|note\.txt/);
+  for (const extra of [{ watch: true }, { watch: false }, { goal: "修改" }, { paths: [] }, { mode: "advance" },
+    { taskTitle: "进度" }, { lookup: "files" }]) {
+    stub.chat = { lookup: "progress", reply: "查看进度", ...extra };
+    await request(path + "/chat", chat(), 409);
+  }
+  stub.chat = { lookup: "progress", projectName: "另一个项目" };
+  const other = await request(path + "/chat", { ...chat(), messages: [{ role: "user", content: "看看另一个项目的进度" }] });
+  assert.equal(other.lookup, undefined);
+  assert.match(other.reply, /目标项目/);
+  assert.equal((await request(path)).watch, undefined);
+  assert.deepEqual(await list(), []);
+});
 
 test("owner-only chat can suggest but cannot dispatch or use project content, unpaired keys or a stale binding", async t => {
   const { host, request, input, owner, prompts, phases, start, list, store } = await fixture(t, {}, true);

@@ -9,6 +9,7 @@ import { basename, chatWindow, findProjects, messageBytes, needsAttention, pathK
   statusLabel, suggestedPaths, useDelegations, watchLinks, type Api, type Destination, type Draft, type Turn } from "./assistant.ts";
 import { Authorization, Report, type Control } from "./DelegationCards.tsx";
 import { WatchCard, watchLabel, type WatchControl } from "./WatchCard.tsx";
+import { ProgressAnswer } from "./ProgressAnswer.tsx";
 import "./assistant.css";
 
 export interface AssistantEntry {
@@ -72,6 +73,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const [answer, setAnswer] = useState<{ watchId: string; at: number }>();
   const [selectedId, setSelectedId] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [progressQuestion, setProgressQuestion] = useState("");
   const [text, setText] = useState(carry?.text ?? "");
   const continuation = useRef(carry?.submit);
   const [fromMessage, setFromMessage] = useState(!!carry?.fromMessage);
@@ -136,6 +138,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   };
   const fresh = () => {
     setDetails(false); setAnswer(undefined);
+    setProgressQuestion("");
     setText(""); setTurns([]); setReply(""); setDraft(null); setError("");
     setTargets(null); setRequestedText(""); setTransferText(false);
     setScreen("talk"); setConfirmedName(""); source.current = null;
@@ -170,7 +173,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     if (!visible || !scroll.current) return;
     scroll.current.scrollTop = inTalk && !targets ? scroll.current.scrollHeight : 0;
     if (inTalk && !targets) focusComposer();
-  }, [turns, reply, screen, targets, visible, details]);
+  }, [turns, reply, progressQuestion, screen, targets, visible, details]);
   useEffect(() => {
     if (!entry && screen === "authorize") setScreen("talk");
   }, [entry, screen]);
@@ -213,6 +216,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   };
   const started = (item: Delegation) => {
     accept(item);
+    setProgressQuestion("");
     selectReport(item);
     setDraft(null); setText(""); setFromMessage(false); setReply("");
     source.current = null;
@@ -227,7 +231,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     if (!list || working) return;
     const sourceMessageId = canUseMessage ? source.current?.id : undefined;
     if (manual || fromMessage) {
-      const goal = value || draft?.goal || turns.filter(t => t.role === "user").at(-1)?.content || "";
+      const goal = value || draft?.goal || (!progressQuestion && turns.filter(t => t.role === "user").at(-1)?.content) || "";
       reviewDraft({ goal, paths: value ? suggestedPaths(value) : draft?.paths ?? suggestedPaths(goal), sourceMessageId });
       return;
     }
@@ -246,11 +250,17 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     const key = JSON.stringify(payload);
     const requestId = unconfirmed.current?.key === key ? unconfirmed.current.requestId : crypto.randomUUID();
     try {
-      const result = await api.postJson<{ reply: string; goal?: string; paths?: string[]; watch?: WatchState }>("/api/delegations/chat", {
+      const result = await api.postJson<{ reply: string; lookup?: "progress"; goal?: string; paths?: string[]; watch?: WatchState }>("/api/delegations/chat", {
         ...payload, requestId,
       });
       if (!live.current) return;
       unconfirmed.current = null;
+      if (result.lookup === "progress") {
+        setProgressQuestion(value);
+        setText(""); setReply(""); setDraft(null); setAnswer(undefined);
+        return;
+      }
+      setProgressQuestion("");
       const history: Turn[] = [...turns, {role:"user", content:value}, {role:"assistant", content:result.reply}];
       // Merge an adjacent progress answer with the controls for that exact update.
       // Never put view state, summaries or control text into the outgoing chat.
@@ -277,6 +287,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     if (attempt && watch && watch.id !== attempt.previous && watch.goal === attempt.value) {
       unconfirmed.current = null;
       if (prompt === attempt.value) setText("");
+      setProgressQuestion("");
       setTurns(current => [...current, { role: "user", content: attempt.value }]);
       setError(""); setDraft(null);
       return;
@@ -321,7 +332,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     (answer?.watchId === watch.id && (!update || Date.parse(update.at) <= answer.at))
   );
   const showWatch = !!watch && (details || (!targets && !reply && (!draft || !!links.length) &&
-    (!!watchStatus || !turns.length || turns.at(-1)?.role === "user" || watch.goal === turns.at(-2)?.content)));
+    (!!watchStatus || (!progressQuestion && (!turns.length || turns.at(-1)?.role === "user" || watch.goal === turns.at(-2)?.content)))));
   const watchCard = showWatch && <WatchCard key={watch.id + watch.status} item={watch} disabled={working}
     details={details} answered={answered} hasInbox={hasInbox} links={links} onOpenWork={onOpenWork}
     available={!!list?.providers.find(p => p.backendId === watch.backendId)?.available}
@@ -383,7 +394,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
           </div>}
           {binding && <div className="da-tools-row">
             <select aria-label="助手模型" disabled={pending || !list} value={provider?.backendId ?? ""}
-              onChange={e => { setProviderId(e.target.value as DelegationBackend); setTurns([]); setDraft(null); }}>
+              onChange={e => { setProviderId(e.target.value as DelegationBackend); setTurns([]); setDraft(null); setProgressQuestion(""); }}>
               {list?.providers.map(p => <option key={p.backendId} value={p.backendId}>
                 {p.backendId === "openai-api" ? "OpenAI" : "DeepSeek"} · {p.available ? p.model : "未配置"}
               </option>)}
@@ -398,7 +409,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
           </details>
         </div>}
         {inTalk && <>
-          {!targets && !turns.length && !showWatch && !reply && <div className="da-intro">
+          {!targets && !turns.length && !showWatch && !reply && !progressQuestion && <div className="da-intro">
             <h3>有什么想交给我？</h3>
             <p>我可以帮你看进度，也可以安排实施和验收。写回项目前会等你确认。</p>
             {!text && <button type="button" className="da-example" disabled={pending} onClick={() => {
@@ -407,10 +418,17 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
             }}>{followExample}<span aria-hidden="true">↘</span></button>}
           </div>}
           {!targets && !watchStatus && highlight && (running(highlight) || needsAttention(highlight)) &&
+            !(progressQuestion && work.some(row => row.kind === "direct" && row.id === highlight.directBuildId)) &&
             <button type="button" className="da-latest" disabled={pending} onClick={() => selectReport(highlight)}>
               <strong>{statusLabel[highlight.status]}</strong><span>{highlight.goal}</span><span>→</span>
             </button>}
           {!targets && turns.map((turn,i) => <p key={i} className={"da-turn " + turn.role}>{turn.content}</p>)}
+          {!targets && progressQuestion && <>
+            <p className="da-turn user">{progressQuestion}</p>
+            {binding && list && !readError && <ProgressAnswer work={work} linked={showWatch ? links : []}
+              disabled={working} hasInbox={hasInbox} onOpenWork={onOpenWork} onOpenBoard={onOpenBoard}
+              inboxVisible={!!showWatch && (watch?.status === "attention" || !!watch?.pendingItems?.length) && !links.length}/>}
+          </>}
           {!targets && reply && <p className="da-turn assistant">{reply}</p>}
           {!targets && draft && <button type="button" disabled={pending} className="da-action" onClick={() => reviewDraft(draft)}>
             核对托管范围 <span aria-hidden="true">→</span>
@@ -465,7 +483,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
           <p>未找到该托管记录，请刷新后重试。</p>)}
       </div>
       {inTalk && !targets && <footer className="da-compose">
-        {!watch && !turns.length && !fromMessage && <p className="da-notice">
+        {!watch && !turns.length && !fromMessage && !progressQuestion && <p className="da-notice">
           模型按量计费。<button type="button" onClick={() => { setShowFees(true); setDetails(true); }}>查看详情</button>
         </p>}
         <div className="da-input">
