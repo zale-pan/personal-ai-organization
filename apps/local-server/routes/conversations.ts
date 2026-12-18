@@ -25,7 +25,12 @@ export async function handleConversationsGet(
     json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" });
     return true;
   }
-  json(response, 200, { conversations: host.store.listConversations() });
+  const roleId = url.searchParams.get("roleId") ?? undefined;
+  if (roleId && !host.store.hasRole(roleId)) {
+    json(response, 403, { error: "unknown role" });
+    return true;
+  }
+  json(response, 200, { conversations: host.store.listConversations(roleId) });
   return true;
 }
 

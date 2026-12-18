@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import { sha256Hex } from "../collaboration/contracts.ts";
+import type { ReviewKind } from "../contracts/review.ts";
 import { join, resolve } from "node:path";
 import { assertContained, type WorkspaceStore } from "./project-store.ts";
 import {
@@ -9,6 +11,23 @@ import {
   type CandidateChange,
 } from "./candidates.ts";
 import { scanCandidateDirectoryFiles } from "./apply-verified.ts";
+import { candidateApplication } from "./apply-history.ts";
+
+// Hash the complete files, not the rendered (possibly truncated or binary) diff.
+// Binding the owner prevents a confirmation from one round authorizing another.
+export function reviewDigest(
+  kind: ReviewKind,
+  id: string,
+  candidate: { projectId: string; candidateId: string; baselinePath: string },
+  scanned: ReturnType<typeof scanCandidateDirectoryFiles>,
+  manifestHash?: string,
+): string {
+  return sha256Hex(JSON.stringify([
+    kind, id, candidate.projectId, candidate.candidateId, manifestHash,
+    sha256Hex(fs.readFileSync(candidate.baselinePath)),
+    [...scanned.files].map(([path, file]) => [path, file.sha256]), scanned.unsafePaths,
+  ]));
+}
 
 export type CandidateDiffStatus = "added" | "modified" | "deleted";
 
@@ -18,6 +37,7 @@ export interface CandidateDiffFile {
   binary: boolean;
   truncated: boolean;
   diff: string;
+  unavailableReason?: string;
 }
 
 export interface CandidateDiffPreview {
@@ -40,6 +60,7 @@ export interface CandidateDiffPreviewOptions {
   maxInputFileBytes?: number;
   contextLines?: number;
   includeUnscopedCandidateFiles?: boolean;
+  reviewOwner?: { kind: ReviewKind; id: string };
 }
 
 const DEFAULT_MAX_TOTAL_BYTES = 128 * 1024;
@@ -165,6 +186,15 @@ function readSafeWorkspaceFile(
     }
   }
   return { exists: false, binary: false, truncatedInput: false, text: "" };
+}
+
+function previewBytes(bytes: Uint8Array | null, limit: number): SafeFileReadResult {
+  if (bytes === null) return { exists: false, binary: false, truncatedInput: false, text: "" };
+  const binary = bytes.subarray(0, BINARY_PROBE_BYTES).includes(0);
+  return {
+    exists: true, binary, truncatedInput: !binary && bytes.length > limit,
+    text: binary ? "" : Buffer.from(bytes.subarray(0, limit)).toString("utf8"),
+  };
 }
 
 function splitLines(text: string): string[] {
@@ -412,11 +442,14 @@ export async function buildCandidateDiffPreview(
 
   const record = await getCandidate(store, candidateId);
   const comparison = await compareCandidate(store, candidateId);
+  const application = candidateApplication(store, record.candidateId, options.reviewOwner);
+  const baseline = JSON.parse(fs.readFileSync(record.baselinePath, "utf8")) as CandidateBaseline;
+  const baselineMap = new Map(baseline.entries.map(entry => [entry.path, entry]));
+  const sourceChanges = new Set(comparison.sourceChanges.map(change => change.path));
+  const scanned = options.includeUnscopedCandidateFiles || application
+    ? scanCandidateDirectoryFiles(record.sourcePath) : undefined;
   let effectiveCandidateChanges = comparison.candidateChanges;
-  if (options.includeUnscopedCandidateFiles && !record.materialsCleaned && fs.existsSync(record.baselinePath)) {
-    const baseline = JSON.parse(fs.readFileSync(record.baselinePath, "utf8")) as CandidateBaseline;
-    const baselineMap = new Map(baseline.entries.map((entry) => [entry.path, entry]));
-    const scanned = scanCandidateDirectoryFiles(record.sourcePath);
+  if (scanned && options.includeUnscopedCandidateFiles) {
     const allPaths = Array.from(new Set([...baselineMap.keys(), ...scanned.files.keys()])).sort();
     const merged: CandidateChange[] = [];
     for (const relPath of allPaths) {
@@ -432,6 +465,15 @@ export async function buildCandidateDiffPreview(
     }
     effectiveCandidateChanges = merged;
   }
+  if (application?.paths.size && scanned) {
+    // A changed (or deleted) candidate must not silently rewrite history.
+    // Partial writes also need previews of files not yet committed.
+    const byPath = new Map(effectiveCandidateChanges.map(change => [change.path, change]));
+    const paths = application.applied ? [...application.paths] : [...new Set([...byPath.keys(), ...application.paths])];
+    effectiveCandidateChanges = paths.sort().map(path => byPath.get(path) ?? ({
+      path, operation: !baselineMap.has(path) ? "add" : !scanned.files.has(path) ? "delete" : "modify",
+    }));
+  }
 
   const summary = { added: 0, modified: 0, deleted: 0 };
   const files: CandidateDiffFile[] = [];
@@ -439,13 +481,34 @@ export async function buildCandidateDiffPreview(
   let anyTruncated = false;
 
   for (const change of effectiveCandidateChanges) {
+    let before: SafeFileReadResult;
+    let unavailableReason: string | undefined;
+    if (application && (application.applied || application.paths.has(change.path))) {
+      try {
+        const prior = application.read(change.path, baselineMap.get(change.path)?.sha256 ?? null);
+        change.operation = prior.before === null ? "add" : prior.after === null ? "delete" : "modify";
+        if (prior.after !== (scanned?.files.get(change.path)?.sha256 ?? null) || scanned?.unsafePaths.includes(change.path)) {
+          unavailableReason = "候选文件与采纳时不同，无法还原历史差异。";
+        }
+        before = previewBytes(prior.before, maxInputFileBytes);
+      } catch {
+        unavailableReason = "采纳前快照缺失或校验失败，无法还原历史差异。";
+        before = previewBytes(null, maxInputFileBytes);
+      }
+    } else if (change.operation === "add") {
+      before = previewBytes(null, maxInputFileBytes);
+    } else if (sourceChanges.has(change.path)) {
+      unavailableReason = "项目中的原文件已变化，无法核对原始差异。";
+      before = previewBytes(null, maxInputFileBytes);
+    } else {
+      before = readSafeWorkspaceFile(store.root, change.path, maxInputFileBytes);
+    }
     const status = mapOperationToStatus(change.operation);
     summary[status] += 1;
-
-    const before =
-      status === "added"
-        ? { exists: false, binary: false, truncatedInput: false, text: "" }
-        : readSafeWorkspaceFile(store.root, change.path, maxInputFileBytes);
+    if (unavailableReason) {
+      files.push({ path: change.path, status, binary: false, truncated: false, diff: "", unavailableReason });
+      continue;
+    }
 
     const after =
       status === "deleted"

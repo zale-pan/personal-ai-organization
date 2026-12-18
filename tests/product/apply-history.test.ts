@@ -4,6 +4,7 @@ import { join } from "node:path";
 import fs from "node:fs";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { createSnapshotCandidate } from "../../packages/workspace/candidates.ts";
+import { buildCandidateDiffPreview } from "../../packages/workspace/candidate-diff.ts";
 import { applyDirectBuild } from "../../packages/collaboration/direct-build.ts";
 import { getApplyHistory, rollbackAppliedChanges } from "../../packages/workspace/apply-history.ts";
 import { createTempTestDir } from "./test-root.ts";
@@ -76,14 +77,20 @@ test("older rollback refuses newer adoption with identical bytes and fails close
       fs.writeFileSync(join(src, "x"), data);
       await applyDirectBuild(store, id);
     }
+    const priorId = String(store.db.prepare("SELECT candidate_id FROM direct_builds WHERE id='b1'").get()!.candidate_id);
+    const prior = async () => (await buildCandidateDiffPreview(store, priorId)).files[0];
+    assert.match((await prior()).diff, /-old\n\+new/);
     assert.throws(() => rollbackAppliedChanges(store, "direct", "b1"), /更新的采纳/);
     rollbackAppliedChanges(store, "direct", "b3");
     rollbackAppliedChanges(store, "direct", "b2");
     assert.equal(fs.readFileSync(file, "utf8"), "new");
     store.db.prepare("UPDATE apply_snapshots SET before_bytes=? WHERE owner='b1'").run(Buffer.from("corrupt"));
     assert.throws(() => rollbackAppliedChanges(store, "direct", "b1"), /校验失败/);
+    assert.match((await prior()).unavailableReason!, /快照缺失或校验失败/);
+    assert.equal((await prior()).diff, "");
     store.db.prepare("DELETE FROM apply_snapshots WHERE owner='b1'").run();
     assert.throws(() => rollbackAppliedChanges(store, "direct", "b1"), { code: "conflict" });
+    assert.match((await prior()).unavailableReason!, /快照缺失或校验失败/);
     assert.equal(fs.readFileSync(file, "utf8"), "new");
   } finally {
     store.close();

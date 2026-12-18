@@ -15,10 +15,11 @@ export function ShortcutHelpDialog({ onClose }: { onClose: () => void }) {
   }, []);
 
   const shortcuts: Array<{ label: string; keys: string[] }> = [
-    { label: "切换项目 / 对话", keys: [formatShortcut("K")] },
+    { label: "搜索对话与任务", keys: [formatShortcut("K")] },
+    { label: "查找当前对话", keys: [formatShortcut("F")] },
     { label: "新建对话", keys: [formatShortcut("N")] },
-    { label: "切换 Plan / Build 模式", keys: [formatShortcut(".")] },
-    { label: "打开工作台设置", keys: [formatShortcut(",")] },
+    { label: "切换讨论与快速修改", keys: [formatShortcut(".")] },
+    { label: "打开应用设置", keys: [formatShortcut(",")] },
     { label: "快捷键帮助", keys: [formatShortcut("/"), "?"] },
     { label: "发送消息 / 换行", keys: ["Enter", "Shift+Enter"] },
     { label: "提及指定成员", keys: ["@"] },
@@ -44,7 +45,7 @@ export function ShortcutHelpDialog({ onClose }: { onClose: () => void }) {
         <header className="plan-dialog-header">
           <div className="plan-dialog-head-text">
             <h2 id="shortcut-help-title">快捷键与模式说明</h2>
-            <p className="plan-dialog-subtitle">高效切换项目、对话与工作模式</p>
+            <p className="plan-dialog-subtitle">搜索对话、查看任务和选择工作方式</p>
           </div>
           <button
             type="button"
@@ -77,15 +78,19 @@ export function ShortcutHelpDialog({ onClose }: { onClose: () => void }) {
           </section>
 
           <section className="plan-dialog-section">
-            <h3 className="plan-section-title">Plan 与 Build 模式</h3>
+            <h3 className="plan-section-title">工作方式</h3>
             <div className="shortcut-modes-grid">
               <div className="shortcut-mode-card">
-                <strong>Plan 模式</strong>
-                <p>只读讨论需求、拆解设计并整理正式方案，不直接改动项目代码。</p>
+                <strong>讨论</strong>
+                <p>向成员提问或一起整理需求。讨论期间项目文件保持只读。</p>
               </div>
               <div className="shortcut-mode-card">
-                <strong>Build 模式</strong>
-                <p>允许成员在隔离候选区实施修改与验收，确认后再回写主工作区。</p>
+                <strong>快速修改</strong>
+                <p>一位成员修改项目副本。结果未经独立验收，由你审查后决定是否采纳。</p>
+              </div>
+              <div className="shortcut-mode-card">
+                <strong>双人协作</strong>
+                <p>先整理方案，由你批准实施。独立审核人逐项验收后，你再决定是否采纳。</p>
               </div>
             </div>
           </section>

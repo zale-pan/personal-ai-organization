@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { CodexBackend } from "../execution/codex-backend.ts";
+import { requirePhase, unsupportedReason } from "../execution/execution-preview.ts";
 import {
   CODEX_BACKEND_ID,
   CODEX_BACKEND_VERSION,
@@ -25,8 +26,9 @@ import {
 import { MAX_AGENT_PROMPT_UTF8_BYTES, ProviderStore } from "../execution/provider-store.ts";
 import type { RunQueue } from "../execution/run-queue.ts";
 import { truncateUtf8Safe } from "../memory/context.ts";
+import { requireCurrentReview } from "../memory/review-links.ts";
 import { scanCandidateDirectoryFiles } from "../workspace/apply-verified.ts";
-import { buildCandidateDiffPreview, type CandidateDiffStatus } from "../workspace/candidate-diff.ts";
+import { buildCandidateDiffPreview, reviewDigest, type CandidateDiffStatus } from "../workspace/candidate-diff.ts";
 import {
   createSnapshotCandidate,
   getCandidate,
@@ -50,6 +52,7 @@ export interface DirectBuildFileStat {
   status: CandidateDiffStatus;
   additions: number;
   deletions: number;
+  unavailableReason?: string;
 }
 
 export interface DirectBuildRecord {
@@ -119,26 +122,11 @@ function backendVersionFor(backendId: string): string {
 }
 
 export function selectDirectBuildRole(roles: Role[], mentions: string[] = []): Role | null {
-  const byId = new Map(roles.map((r) => [r.id, r]));
-  // 1. First mentioned role that exists and has backend !== "none"
-  for (const mentionId of mentions) {
-    const role = byId.get(mentionId);
-    if (role && effectiveRoleBackend(role) !== "none") {
-      return role;
-    }
-  }
-  // 2. First implementation role with backend !== "none" (preferring codex-app-server / agy)
-  const implRoles = roles.filter((r) => r.kind === "implementation" && effectiveRoleBackend(r) !== "none");
-  if (implRoles.length > 0) {
-    const preferredCodex = implRoles.find((r) => effectiveRoleBackend(r) === CODEX_BACKEND_ID);
-    if (preferredCodex) return preferredCodex;
-    const preferredAgy = implRoles.find((r) => effectiveRoleBackend(r) === AGY_BACKEND_ID);
-    if (preferredAgy) return preferredAgy;
-    return implRoles[0];
-  }
-  // 3. First role with backend !== "none"
-  const anyConfigured = roles.find((r) => effectiveRoleBackend(r) !== "none");
-  return anyConfigured ?? null;
+  // An explicit choice must fail visibly if it cannot write the candidate.
+  if (mentions.length) return roles.find(r => r.id === mentions[0]) ?? null;
+  const supported = roles.filter(r => !unsupportedReason(r, "direct"));
+  return supported.find(r => r.backend === CODEX_BACKEND_ID) ?? supported[0] ??
+    roles.find(r => r.kind === "implementation") ?? null;
 }
 
 export function recoverInterruptedDirectBuilds(store: WorkspaceStore): void {
@@ -280,9 +268,8 @@ function countDiffLineStats(diffText: string): { additions: number; deletions: n
   let additions = 0;
   let deletions = 0;
   if (!diffText) return { additions, deletions };
-  const lines = diffText.split("\n");
-  for (const line of lines) {
-    if (line.startsWith("+++") || line.startsWith("---")) continue;
+  // Only the first two lines are file headers. Content can also start with +++ or ---.
+  for (const line of diffText.split("\n").slice(2)) {
     if (line.startsWith("+")) additions += 1;
     else if (line.startsWith("-")) deletions += 1;
   }
@@ -307,6 +294,7 @@ async function computeDirectBuildFileStats(
         status: f.status,
         additions,
         deletions,
+        ...(f.unavailableReason ? { unavailableReason: f.unavailableReason } : {}),
       };
     });
     return {
@@ -469,6 +457,7 @@ async function driveDirectBuildJob(params: {
   buildId: string;
   jobId: string;
   conversationId: string;
+  audience: string[];
   role: Role;
   candidateSourcePath: string;
   proposal?: ReturnType<typeof prepareDirectProposal>;
@@ -520,6 +509,7 @@ async function driveDirectBuildJob(params: {
         const posted = store.sendMessage({
           roleId: role.id,
           conversationId,
+          audience: params.audience,
           author: role.name,
           body: "已完成代码修改，请查看下方改动预览。",
           requestId: `direct-build-summary:${buildId}`,
@@ -570,17 +560,54 @@ async function driveDirectBuildJob(params: {
   }
 }
 
+// Replaying the HTTP request reuses its message ID. Cover the gap while the
+// snapshot is still being created as well as retries after a process restart.
+const startingBuilds = new WeakMap<WorkspaceStore, Map<string, Promise<DirectBuildRecord>>>();
+
 export async function startDirectBuild(input: StartDirectBuildInput): Promise<DirectBuildRecord> {
-  const { store, queue, codexBackend, capabilities, message, role, onStateChanged } = input;
+  const { store, role, message } = input;
   store.assertWritable("startDirectBuild");
+  requirePhase(role, "direct");
   if (!canReceiveChat(store, message.id, role.id)) {
     throw new CollaborationError("forbidden", "当前成员不能读取这条消息或关联任务");
   }
+  let pending = startingBuilds.get(store);
+  if (!pending) {
+    pending = new Map();
+    startingBuilds.set(store, pending);
+  }
+  const active = pending.get(message.id);
+  if (active) {
+    const build = await active;
+    if (build.roleId !== role.id) throw new CollaborationError("stale_version", "这条消息已由其他成员执行");
+    return build;
+  }
+  const previous = store.db.prepare(
+    "SELECT id, role_id FROM direct_builds WHERE project_id = ? AND message_id = ? ORDER BY created_at DESC LIMIT 1",
+  ).get(store.projectId, message.id);
+  if (previous) {
+    if (previous.role_id !== role.id) throw new CollaborationError("stale_version", "这条消息已由其他成员执行");
+    const existing = await getDirectBuild(store, String(previous.id));
+    if (!existing) throw new CollaborationError("not_found", "找不到原快速修改记录");
+    return existing;
+  }
+  const starting = createDirectBuild(input);
+  pending.set(message.id, starting);
+  try { return await starting; }
+  finally { pending.delete(message.id); }
+}
+
+async function createDirectBuild(input: StartDirectBuildInput): Promise<DirectBuildRecord> {
+  const { store, queue, codexBackend, capabilities, message, role, onStateChanged } = input;
 
   const conversationId = message.conversationId || DEFAULT_CONVERSATION_ID;
   const buildId = randomUUID();
-  const shortTitle = message.body.trim().replace(/\s+/g, " ").slice(0, 60) || "Direct Build";
-  const task = draftTask(store, `Direct Build: ${shortTitle}`, `direct-build-task:${buildId}`);
+  // The task exists while the snapshot is being created, before the source
+  // message can be resolved through direct_builds. Never copy a private prompt.
+  const audience = store.getMessageAudience(message.id) ?? [role.id];
+  const title = audience.length ? "私密快速修改" :
+    `Direct Build: ${message.body.trim().replace(/\s+/g, " ").slice(0, 60) || "Direct Build"}`;
+  const task = draftTask(store, title, `direct-build-task:${buildId}`);
   const round = draftRound(store, task.id, "Direct Build Round", `direct-build-round:${buildId}`);
   const topLevelInputs = collectWorkspaceTopLevelInputs(store.root);
   const candidate = await createSnapshotCandidate(store, {
@@ -662,6 +689,7 @@ export async function startDirectBuild(input: StartDirectBuildInput): Promise<Di
       buildId,
       jobId: job.id,
       conversationId,
+      audience,
       role,
       candidateSourcePath: candidate.sourcePath,
       proposal,
@@ -755,6 +783,7 @@ function assertNoSymlinkAncestors(rootDir: string, segments: string[]): void {
 export async function applyDirectBuild(
   store: WorkspaceStore,
   buildId: string,
+  expectedDigest?: string,
 ): Promise<DirectBuildRecord> {
   store.assertWritable("applyDirectBuild");
   if (!store.hasTable("direct_builds")) {
@@ -781,6 +810,7 @@ export async function applyDirectBuild(
   // applied or discarded this build while the lookup was in flight.
   const live = store.db.prepare("SELECT state FROM direct_builds WHERE id=? AND project_id=?").get(buildId, store.projectId);
   if (live?.state !== "ready") throw new CollaborationError("conflict", "快速修改状态已变化");
+  requireCurrentReview(store, "direct", buildId);
   assertNotReverting(store, "direct", buildId);
   if (getApplyHistory(store, "direct", buildId)) {
     throw new CollaborationError("conflict", "该次写入未完成，请先回退已写入的文件");
@@ -789,6 +819,9 @@ export async function applyDirectBuild(
   const baseline = JSON.parse(fs.readFileSync(candidate.baselinePath, "utf8")) as CandidateBaseline;
   const baselineMap = new Map(baseline.entries.map((entry) => [entry.path, entry]));
   const scanned = scanCandidateDirectoryFiles(candidate.sourcePath);
+  if (expectedDigest !== undefined && expectedDigest !== reviewDigest("direct", buildId, candidate, scanned)) {
+    throw new CollaborationError("stale_version", "快速修改的内容已变化，请重新审查后再采纳");
+  }
   if (scanned.unsafePaths.length > 0) {
     throw new WorkspaceError("PATH_UNSAFE", `unsafe candidate paths detected: ${scanned.unsafePaths.join(", ")}`);
   }

@@ -7,15 +7,22 @@ import {
   type ServerResponse,
 } from "node:http";
 import { randomUUID } from "node:crypto";
+import type { Socket } from "node:net";
 import { existsSync, readFileSync } from "node:fs";
 import { join, normalize, resolve } from "node:path";
+import { summarizeWork } from "../../packages/graph/work-summary.ts";
+import { reviewSuccessors } from "../../packages/memory/review-links.ts";
 import {
   buildProjection,
+  isRoundVisibleToViewer,
   readSummaryLocatorMetadata,
   type ObservedSummaryFailure,
 } from "../../packages/graph/projection.ts";
 import { CollaborationStore, validateAllowedJsonBody } from "../../packages/collaboration/collaboration-store.ts";
 import { CollaborationError } from "../../packages/collaboration/contracts.ts";
+import { checkFeedbackSource } from "../../packages/collaboration/review-workflow.ts";
+import { unsupportedReason } from "../../packages/execution/execution-preview.ts";
+import { requireReviewOwner, reviewGet, reviewPost } from "./routes/reviews.ts";
 import {
   applyDirectBuild,
   discardDirectBuild,
@@ -298,6 +305,16 @@ function parseOptionalViewerRoleId(host: WorkspaceHost, url: URL): string | unde
   if (roleId === null) return undefined;
   if (!roleId.trim() || !host.store?.hasRole(roleId)) {
     throw new CollaborationError("forbidden", "unknown role");
+  }
+  return roleId;
+}
+
+function parseWorkspaceViewer(host: WorkspaceHost, url: URL): string | undefined {
+  const roles = [...url.searchParams.getAll("roleId"),
+    ...url.searchParams.getAll("viewerRoleId").map(id => id === "owner" ? undefined : id)];
+  const roleId = roles[0];
+  if (roles.some(id => id !== roleId) || (roleId !== undefined && !host.store?.hasRole(roleId))) {
+    throw new CollaborationError("forbidden", "unknown or conflicting viewer");
   }
   return roleId;
 }
@@ -755,9 +772,11 @@ async function handleCollaborationPost(
         "budget",
         "visibility",
         "sourceMessageId",
+        "reviewSource",
       ],
       "create plan",
     );
+    const reviewSource = body.reviewSource === undefined ? undefined : await checkFeedbackSource(ensureDevelopmentLoop(host), body);
     const created = await collabStore.createPlan({
       sourceMessageId: body.sourceMessageId as string | undefined,
       requestId: body.requestId as string,
@@ -771,7 +790,7 @@ async function handleCollaborationPost(
       acceptance: body.acceptance as string[],
       budget: body.budget,
       visibility: body.visibility as string[] | undefined,
-    });
+    }, reviewSource);
     json(response, 201, created);
     return true;
   }
@@ -1134,10 +1153,11 @@ async function handleDevelopmentPost(
     const id = decodePathParam(applyMatch[1], "developmentRoundId");
     const body = validateAllowedJsonBody(
       data,
-      ["workspaceBinding", "requestId", "expectedRevision", "manifestHash", "confirmed", "viewerRoleId", "closeAfterApply"],
+      ["workspaceBinding", "requestId", "expectedRevision", "manifestHash", "confirmed", "viewerRoleId", "closeAfterApply", "reviewDigest"],
       "apply development round",
     );
     const applied = await devLoop.applyRound(id, {
+      reviewDigest: body.reviewDigest as string | undefined,
       requestId: body.requestId as string,
       expectedRevision: body.expectedRevision as number,
       manifestHash: body.manifestHash as string,
@@ -1511,7 +1531,7 @@ async function dispatchChatMentions(
   }
 }
 
-function listWorkspaceCandidates(store: WorkspaceStore): Array<{
+function listWorkspaceCandidates(store: WorkspaceStore, viewerRounds?: ReturnType<typeof buildProjection>["roundDetails"]): Array<{
   candidateId: string;
   taskId: string;
   roundId: string;
@@ -1547,6 +1567,11 @@ function listWorkspaceCandidates(store: WorkspaceStore): Array<{
         typeof parsed.roundId === "string" &&
         typeof parsed.state === "string"
       ) {
+        // Exclude restricted candidates before opening their baseline files.
+        if (viewerRounds) {
+          const round = viewerRounds[parsed.roundId];
+          if (round?.taskId !== parsed.taskId || round.summaryRef.status === "unauthorized") continue;
+        }
         let inputHashes: Array<{ path: string; hash: string }> | undefined;
         if (!cleanedIds.has(parsed.candidateId)) {
           const basePath = join(store.dataPath, "workspaces", parsed.candidateId, "baseline.json");
@@ -1687,12 +1712,43 @@ interface TailscaleEnableResult {
   tailscale: TailscaleStatus;
 }
 
+// Chromium can connect speculatively and send the first request much later.
+// Node's idle keep-alive reaper misses these connections. Left open, the
+// renderer can even reuse them to reconnect its event stream during exit.
+function createWorkspaceServer(handle: (request: IncomingMessage, response: ServerResponse) => void) {
+  const pending = new Set<Socket>();
+  const server: Server = createHttpServer((request, response) => {
+    pending.delete(request.socket);
+    if (!server.listening) {
+      response.shouldKeepAlive = false;
+      json(response, 503, { error: "service is shutting down", code: "SERVICE_STOPPING" });
+      return;
+    }
+    // A request already in progress must finish before its connection is reaped.
+    response.once("finish", () => {
+      if (!server.listening) setImmediate(() => server.closeIdleConnections());
+    });
+    handle(request, response);
+  });
+  server.on("connection", socket => {
+    pending.add(socket);
+    socket.once("close", () => pending.delete(socket));
+  });
+  return Object.assign(server, {
+    stopListening: () => new Promise<void>(done => {
+      server.close(() => done());
+      for (const socket of pending) socket.destroy();
+      server.closeIdleConnections();
+    }),
+  });
+}
+
 interface RemoteAccessRuntime {
   trustedOrigins: Set<string>;
   tailscaleOrigins: Set<string>;
   pairingStore: OneTimePairingStore;
   remoteStore: RemoteAccessStore;
-  tailscaleServer: Server | null;
+  tailscaleServer: ReturnType<typeof createWorkspaceServer> | null;
   remoteUrl: string | null;
   magicDnsUrl: string | null;
   primaryOrigin: string | null;
@@ -1861,10 +1917,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
     }
     tailscaleOrigins.clear();
     if (activeTsServer) {
-      await new Promise<void>((done) => {
-        activeTsServer.close(() => done());
-        activeTsServer.closeIdleConnections?.();
-      });
+      await activeTsServer.stopListening();
     }
   };
   const remoteRuntime: RemoteAccessRuntime = {
@@ -1910,7 +1963,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           ? enableOptions.port
           : currentConfig.port;
       const bindIp = tailscale.selfIp;
-      const tsServer = createHttpServer(requestListener);
+      const tsServer = createWorkspaceServer(requestListener);
       const actualPort = await listenTailscale(tsServer, requestedPort, bindIp);
       remoteStore.setEnabled(true, actualPort);
       const remoteUrl = `http://${bindIp}:${actualPort}`;
@@ -2086,25 +2139,60 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           });
           return;
         }
-        const roleId = url.searchParams.get("roleId") ?? undefined;
-        if (roleId && !host.store.hasRole(roleId)) {
-          json(response, 403, { error: "unknown role" }); return;
-        }
+        const roleId = parseWorkspaceViewer(host, url);
         const requestedConvIdRaw = url.searchParams.get("conversationId");
         const requestedConvId =
           requestedConvIdRaw !== null && requestedConvIdRaw.trim().length > 0
             ? requestedConvIdRaw.trim()
             : undefined;
-        await ensureDevelopmentLoop(host).waitForShortMutations();
-        const conversations = host.store.listConversations();
-        const activeConversationId = requestedConvId ?? conversations[0]?.id ?? DEFAULT_CONVERSATION_ID;
-        const directBuilds = (await listDirectBuilds(host.store, activeConversationId)).map(build =>
-          roleId || !["applied", "ready"].includes(build.state) ? build :
-            { ...build, applyHistory: getApplyHistory(host.store!, "direct", build.id) },
-        );
+        // A second window may rebind and close this store at either await.
+        // Finish the async reads before assembling one synchronous snapshot.
+        const reading = host.store;
+        const readBinding = getWorkspaceBinding(host);
+        const changedDuringRead = () => {
+          if (reading === host.store && reading.db.isOpen && bindingsEqual(getWorkspaceBinding(host), readBinding)) {
+            return false;
+          }
+          json(response, 409, { code: "WORKSPACE_CHANGED", error: "项目已切换，请刷新后重试。" });
+          return true;
+        };
+        let rawBuilds: Awaited<ReturnType<typeof listDirectBuilds>>;
+        try {
+          await ensureDevelopmentLoop(host).waitForShortMutations();
+          if (changedDuringRead()) return;
+          rawBuilds = await listDirectBuilds(reading);
+        } catch (error) {
+          if (changedDuringRead()) return;
+          throw error;
+        }
+        if (changedDuringRead()) return;
+        if (roleId && !reading.hasRole(roleId)) {
+          json(response, 403, { error: "unknown role" }); return;
+        }
+        const conversations = reading.listConversations(roleId);
+        const activeOnly = url.searchParams.get("messages") === "active";
+        const validRequest = !activeOnly || conversations.some(c => c.id === requestedConvId);
+        const activeConversationId = (validRequest ? requestedConvId : undefined) ?? conversations[0]?.id ?? DEFAULT_CONVERSATION_ID;
+        const builds = rawBuilds.filter(build => !roleId || reading.isMessageVisible(build.messageId, roleId));
         const provider = new ProviderStore(host.store);
         const collabStore = new CollaborationStore(host.store);
+        const plans = collabStore.listPlans(roleId);
+        // Resolve links after the asynchronous file scans, against the same
+        // viewer-filtered plan snapshot used for cards and inbox summaries.
+        const successors = reviewSuccessors(host.store);
+        const visiblePlanIds = new Set(plans.map(plan => plan.planId));
+        const successor = (key: string) => {
+          const planId = successors.get(key);
+          return planId && visiblePlanIds.has(planId) ? planId : undefined;
+        };
+        const projectBuilds = builds.map(build => ({
+          ...build,
+          supersededByPlanId: successor("direct:" + build.id),
+          applyHistory: !roleId && ["applied", "ready"].includes(build.state)
+            ? getApplyHistory(host.store!, "direct", build.id) : undefined,
+        }));
         const codexStatus = deriveCodexStatus(host);
+        const directBuilds = projectBuilds.filter(build => build.conversationId === activeConversationId);
         const visibleAgentRequests = provider.listAgentRequests(roleId);
         const visibleReqIds = new Set(visibleAgentRequests.map((r) => r.id));
         const allQueueJobs = ensureQueue(host).list();
@@ -2118,6 +2206,9 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
               return true;
             })
           : allQueueJobs;
+        const queueAcknowledgedIds = visibleQueueJobs
+          .filter(job => job.state === "interrupted_unknown" && ensureQueue(host).isUnknownAcknowledged(job.id))
+          .map(job => job.id);
         const visibleRuns = roleId
           ? ensureRuns(host).runs.list().filter((r) => !hiddenRunIds.has(r.id))
           : ensureRuns(host).runs.list();
@@ -2137,6 +2228,10 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           }
         }
         const graph = buildProjection(host.store, { viewerRoleId: roleId, observedSummaryFailures });
+        const tasks = host.store.listTasks();
+        const taskLabels = roleId
+          ? new Map(graph.nodes.filter(node => node.kind === "task").map(node => [node.id, node.label]))
+          : undefined;
         const handoffs = host.store.listConversationHandoffs(activeConversationId).filter(h =>
           !roleId || (h.targetMessageId && host.store!.isMessageVisible(h.targetMessageId, roleId) &&
             (!h.taskId || graph.taskConversations[h.taskId]?.includes(h.toConversationId)) &&
@@ -2155,30 +2250,41 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           activeConversationId,
           handoffs,
           directBuilds,
-          messages: host.store.listMessages(roleId, requestedConvId),
-          tasks: host.store.listTasks(),
-          candidates: listWorkspaceCandidates(host.store),
+          messages: host.store.listMessages(roleId, activeOnly ? activeConversationId : requestedConvId),
+          tasks: taskLabels ? tasks.filter(task => taskLabels.has(task.id))
+            .map(task => ({ ...task, title: taskLabels.get(task.id)! })) : tasks,
+          candidates: listWorkspaceCandidates(host.store, roleId ? graph.roundDetails : undefined),
           graph,
           runs: visibleRuns,
           queue: visibleQueueJobs,
-          queueAcknowledgedIds: visibleQueueJobs
-            .filter((j) => j.state === "interrupted_unknown" && ensureQueue(host).isUnknownAcknowledged(j.id))
-            .map((j) => j.id),
+          queueAcknowledgedIds,
           codexStatus,
           agyStatus: deriveAgyStatus(host),
           agentRequests: visibleAgentRequests,
           agentSessions: provider.listSessions(undefined, roleId),
           agentApprovals: provider.listApprovals(undefined, roleId),
           ...(() => {
-            const developmentRounds = ensureDevelopmentLoop(host).listRounds(roleId).map(round =>
-              roleId || !["applied", "apply_conflict"].includes(round.state) ? round :
-                { ...round, applyHistory: getApplyHistory(host.store!, "round", round.id) },
-            );
+            const developmentRounds = ensureDevelopmentLoop(host).listRounds(roleId).map(round => ({
+              ...round,
+              supersededByPlanId: successor("round:" + round.id),
+              applyHistory: !roleId && ["applied", "apply_conflict"].includes(round.state)
+                ? getApplyHistory(host.store!, "round", round.id) : undefined,
+            }));
+            const discussions = collabStore.listDiscussions(roleId);
+            const messageConversations = new Map<string, string>();
+            const sources = [...plans.map(p => p.sourceMessageId), ...discussions.map(d => d.triggerMessageId)].filter(Boolean);
+            if (sources.length && host.store!.db.prepare("PRAGMA table_info(messages)").all().some(c => c.name === "conversation_id")) {
+              const rows = host.store!.db.prepare(
+                "SELECT id, conversation_id FROM messages WHERE id IN (SELECT value FROM json_each(?)) " +
+                "AND (? IS NULL OR audience = '' OR instr(',' || audience || ',', ',' || ? || ',') > 0)",
+              ).all(JSON.stringify(sources), roleId ?? null, roleId ?? null);
+              for (const row of rows) messageConversations.set(String(row.id), String(row.conversation_id ?? DEFAULT_CONVERSATION_ID));
+            }
             return {
+              workSummary: summarizeWork({ graph, plans, discussions, rounds: developmentRounds, jobs: visibleQueueJobs,
+                direct: projectBuilds, conversations, messageConversations, queueAcknowledgedIds, includeUnlinked: !roleId }),
               collaboration: {
-                config: collabStore.getConfig(),
-                discussions: collabStore.listDiscussions(roleId),
-                plans: collabStore.listPlans(roleId),
+                config: collabStore.getConfig(), discussions, plans,
                 knowledge: listKnowledge(host.store, roleId),
                 developmentRounds,
               },
@@ -2216,8 +2322,15 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       if (request.method === "GET" && (await handleStorageGet(storageCtx, url, response))) {
         return;
       }
+      if (request.method === "GET" && url.pathname.startsWith("/api/reviews/")) {
+        if (!checkOriginAndHost(request, effectiveOptions, response, trustedOrigins)) return;
+        if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
+        await reviewGet(ensureDevelopmentLoop(host), url, response);
+        return;
+      }
       const candidateDiffMatch = url.pathname.match(/^\/api\/candidates\/([^/]+)\/diff$/);
       if (request.method === "GET" && candidateDiffMatch) {
+        requireReviewOwner(url, url.searchParams.get("viewerRoleId") ?? "owner");
         if (!checkOriginAndHost(request, effectiveOptions, response, trustedOrigins)) {
           return;
         }
@@ -2246,7 +2359,13 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         } catch {
           throw new WorkspaceError("INVALID_INPUT", "malformed candidate id");
         }
-        json(response, 200, await getCandidate(host.store, decodedId));
+        const store = host.store;
+        const roleId = parseWorkspaceViewer(host, url);
+        const candidate = await getCandidate(store, decodedId);
+        if (roleId && !isRoundVisibleToViewer(store, candidate.roundId, roleId)) {
+          throw new CollaborationError("forbidden", "当前角色无权查看该候选副本");
+        }
+        json(response, 200, candidate);
         return;
       }
       const objectMatch = url.pathname.match(/^\/api\/objects\/([0-9a-f]{64})$/);
@@ -2468,6 +2587,11 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       ) {
         return;
       }
+      if (url.pathname.startsWith("/api/reviews/") || url.pathname === "/api/execution/preview") {
+        await reviewPost(host, ensureDevelopmentLoop(host), url, data, getWorkspaceBinding(host), response);
+        if (url.pathname.endsWith("/feedback") && response.statusCode === 200) sseHub.emitStateChanged("review_feedback");
+        return;
+      }
       if (await handleQueuePost(host, url.pathname, data, response)) {
         return;
       }
@@ -2488,11 +2612,19 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, 403, { error: "workspace is restored read-only", code: "READ_ONLY_RESTORE" });
         return;
       }
+      // A second window can rebind the host while a message or plan is in transit.
+      if (["/api/messages", "/api/tasks", "/api/rounds", "/api/candidates"].includes(url.pathname) &&
+          "workspaceBinding" in data && !bindingsEqual(getWorkspaceBinding(host), data.workspaceBinding)) {
+        json(response, 409, { error: "项目已切换，请重新打开原项目后再试。", code: "WORKSPACE_CHANGED" });
+        return;
+      }
       if (url.pathname === "/api/candidates") {
         if ("beforeCommit" in data || "afterReadyMetadata" in data || "options" in data) {
           throw new WorkspaceError("INVALID_INPUT", "test hooks are not accepted over HTTP");
         }
-        const candidate = await createCandidate(host.store, data as unknown as CandidateRequest);
+        // Binding is transport metadata, validated above. Keep candidate validation strict.
+        const { workspaceBinding: _binding, ...candidateRequest } = data;
+        const candidate = await createCandidate(host.store, candidateRequest as unknown as CandidateRequest);
         json(response, 201, candidate);
         return;
       }
@@ -2585,7 +2717,16 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       const directBuildApplyMatch = url.pathname.match(/^\/api\/direct-builds\/([^/]+)\/apply$/);
       if (directBuildApplyMatch) {
         const buildId = decodePathParam(directBuildApplyMatch[1], "directBuildId");
-        const updated = await applyDirectBuild(host.store, buildId);
+        const body = validateAllowedJsonBody(data, ["workspaceBinding", "viewerRoleId", "confirmed", "reviewDigest"], "采纳快速修改");
+        requireReviewOwner(url, body.viewerRoleId);
+        if (!bindingsEqual(getWorkspaceBinding(host), body.workspaceBinding)) {
+          json(response, 409, { error: "项目已切换，请刷新后重试", code: "WORKSPACE_CHANGED" });
+          return;
+        }
+        if (body.confirmed !== true || typeof body.reviewDigest !== "string" || !body.reviewDigest) {
+          throw new CollaborationError("invalid_input", "请确认本次审查版本和采纳范围");
+        }
+        const updated = await applyDirectBuild(host.store, buildId, body.reviewDigest);
         sseHub.emitStateChanged("direct_build_applied");
         json(response, 200, updated);
         return;
@@ -2607,6 +2748,22 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
             : null;
         const requestedMode = data.mode === "build" ? "build" : data.mode === "plan" ? "plan" : undefined;
         const autoDispatch = data.autoDispatch === true;
+        const authorLower = author.trim().toLowerCase();
+        const isUserAuthor = authorLower === "user" || authorLower === "owner";
+        const directStore = host.store;
+        const wantsDirect = requestedMode === "build" && isUserAuthor;
+        if (wantsDirect && Array.isArray(data.mentions) && data.mentions.length > 1) {
+          throw new CollaborationError("invalid_input", "快速修改只能指定一位实施成员");
+        }
+        // New clients pin the executor they have shown. Older clients can continue
+        // to rely on automatic selection, but never bypass the dispatch checks below.
+        if (wantsDirect && data.directExecution !== undefined) {
+          const expected = validateAllowedJsonBody(data.directExecution, ["roleId", "configVersion"], "快速修改执行人");
+          const chosen = selectDirectBuildRole(directStore.listRoles(), Array.isArray(data.mentions) ? data.mentions.map(String) : []);
+          if (!chosen || chosen.id !== expected.roleId || chosen.configVersion !== expected.configVersion) {
+            throw new CollaborationError("stale_version", "实施成员或配置已变化，请重新核对后再发送");
+          }
+        }
         const message = postMessage(host.store, {
           workTaskId: data.workTaskId as string | undefined,
           roleId: rawRoleId,
@@ -2621,9 +2778,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           requestId: typeof data.requestId === "string" ? data.requestId : undefined,
           attachments,
         });
-        const authorLower = author.trim().toLowerCase();
-        const isUserAuthor = authorLower === "user" || authorLower === "owner";
-        if (requestedMode === "build" && isUserAuthor) {
+        if (wantsDirect) {
           const allRoles = host.store.listRoles();
           const role = selectDirectBuildRole(allRoles, message.mentions);
           if (role && !canReceiveChat(host.store, message.id, role.id)) {
@@ -2644,6 +2799,12 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
             return;
           }
           const effBackend = effectiveRoleBackend(role);
+          const reason = unsupportedReason(role, "direct");
+          if (reason) {
+            json(response, 201, { ...message, dispatch: { status: "blocked", mode: "direct_build",
+              code: "UNSUPPORTED_BACKEND", reason } });
+            return;
+          }
           await ensureBackendsReadyForIds(host, [effBackend]);
           await ensureCodexCapabilitiesDiscovered(host);
           await ensureAgyCapabilitiesDiscovered(host);
@@ -2712,8 +2873,12 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
               return;
             }
           }
+          // Backend discovery yields to other requests, including project or role changes.
+          if (host.store !== directStore || directStore.getRole(role.id)?.configVersion !== role.configVersion) {
+            throw new CollaborationError("stale_version", "项目或实施成员配置已变化，请重新核对后再发送");
+          }
           const build = await startDirectBuild({
-            store: host.store,
+            store: directStore,
             queue: ensureQueue(host),
             codexBackend: ensureCodex(host),
             capabilities,
@@ -2818,7 +2983,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       sendDomainError(response, error);
     }
   };
-  const server = createHttpServer(requestListener);
+  const server = createWorkspaceServer(requestListener);
   serverSseHubMap.set(server, sseHub);
   serverRemoteRuntimeMap.set(server, remoteRuntime);
   server.on("close", () => {
@@ -2870,10 +3035,7 @@ export function startServer(host: WorkspaceHost | WorkspaceStore, options: Serve
           await effective.orchestrator?.close();
           effective.orchestrator = undefined;
           await effective.queue?.close();
-          await new Promise<void>((done) => {
-            server.close(() => done());
-            server.closeIdleConnections?.();
-          });
+          await server.stopListening();
         },
       });
     });

@@ -631,3 +631,100 @@ test("PATCH /api/conversations/:id updates mode (plan -> build -> plan), persist
     cleanup(path);
   }
 });
+
+test("batched conversations and messages retain ordering, source, attachments and viewer scope", async t => {
+  const path = root();
+  const store = WorkspaceStore.initialize(path, "Batched messages", [
+    { id: "dev", name: "Developer", kind: "implementation" },
+    { id: "review", name: "Reviewer", kind: "review" },
+  ]);
+  const token = "batch-reader";
+  const server = await startServer({ store, autoDiscoverEnabled: false }, { token });
+  const headers = { "x-pa-token": token };
+  try {
+    const second = store.createConversation({ title: "已有标题" });
+    const empty = store.createConversation({ title: "空对话" });
+    const hidden = store.sendMessage({
+      author: "owner", body: "  \n  私人项目首行  \n详情", audience: ["dev"], mentions: ["dev"],
+      attachments: [{ name: "隐藏.txt", mime: "text/plain", bytes: Buffer.from("secret") }],
+    });
+    const visible = store.sendMessage({
+      author: "owner", body: "公开", mentions: ["review", "dev"],
+      attachments: [
+        { name: "B.txt", mime: "text/plain", bytes: Buffer.from("second") },
+        { name: "A.txt", mime: "text/plain", bytes: Buffer.from("first") },
+      ],
+    });
+    store.sendMessage({
+      author: "开发", roleId: "dev", body: "回复", conversationId: second.id, audience: ["dev", "review"],
+      source: { sessionId: "session", turnId: "turn", itemId: "item", attempt: 2 },
+    });
+    store.sendMessage({ author: "owner", body: "另一个私密请求", audience: ["dev"], conversationId: second.id });
+    store.db.prepare("UPDATE messages SET conversation_id=NULL WHERE id=?").run(visible.id);
+    store.db.exec("UPDATE messages SET created_at='2026-12-18T00:00:00Z'");
+    const all = store.db.prepare("SELECT id FROM messages ORDER BY created_at, id").all()
+      .map(row => store.getMessage(String(row.id)));
+    assert.deepEqual(all.find(message => message.id === visible.id)?.attachments, visible.attachments);
+    assert.equal(all.find(message => message.id === hidden.id)?.audience?.[0], "dev");
+    for (const roleId of [undefined, "dev", "review"]) {
+      const expected = all.filter(message => !roleId || !message.audience?.length || message.audience.includes(roleId));
+      const conversations = store.listConversations(roleId);
+      assert.deepEqual(store.listMessages(roleId), expected);
+      for (const conversation of conversations) {
+        const messages = expected.filter(message => message.conversationId === conversation.id);
+        assert.equal(conversation.messageCount, messages.length);
+        assert.deepEqual(store.listMessages(roleId, conversation.id), messages);
+      }
+      assert.equal(conversations.find(c => c.id === empty.id)?.messageCount, 0);
+      assert.equal(conversations.find(c => c.id === second.id)?.title, "已有标题");
+      assert.equal(conversations.find(c => c.id === DEFAULT_CONVERSATION_ID)?.title,
+        roleId === "review" ? "默认对话" : "私人项目首行");
+    }
+    const list = await (await fetch(server.url + "/api/conversations?roleId=review", { headers })).json();
+    assert.deepEqual(list.conversations, store.listConversations("review"));
+    const state = await (await fetch(server.url + "/api/state?roleId=review&messages=active&conversationId=default", { headers })).json();
+    assert.deepEqual(state.conversations, list.conversations);
+    assert.deepEqual(state.messages, [store.getMessage(visible.id)]);
+    assert.doesNotMatch(JSON.stringify(state), /私人项目首行|隐藏\.txt|另一个私密请求/);
+    assert.equal((await fetch(server.url + "/api/conversations?roleId=unknown", { headers })).status, 403);
+
+    // Keep the number of queries independent of the conversation/message count.
+    const prepare = t.mock.method(store.db, "prepare");
+    store.listConversations("review");
+    assert.ok(prepare.mock.callCount() <= 5);
+    prepare.mock.resetCalls();
+    store.listMessages("review");
+    assert.equal(prepare.mock.callCount(), 2);
+    prepare.mock.restore();
+  } finally {
+    await server.close();
+    store.close();
+    cleanup(path);
+  }
+});
+
+test("read-only pre-conversation databases retain default-only messages and private counts without migration", () => {
+  const path = root();
+  let store = WorkspaceStore.initialize(path, "Legacy messages", [
+    { id: "one", name: "First", kind: "implementation" },
+    { id: "two", name: "Second", kind: "review" },
+  ]);
+  try {
+    store.sendMessage({ author: "owner", body: "私有", audience: ["one"] });
+    const visible = store.sendMessage({ author: "owner", body: "公开" });
+    store.db.exec("ALTER TABLE messages DROP COLUMN conversation_id; ALTER TABLE messages DROP COLUMN mentions;");
+    store.close();
+    const dbPath = join(path, ".personal-agent", "state.sqlite");
+    const beforeSha = createHash("sha256").update(readFileSync(dbPath)).digest("hex");
+    store = WorkspaceStore.open(path, { readOnly: true });
+    assert.deepEqual(store.listMessages("two", "default"), [visible]);
+    assert.deepEqual(store.listMessages("two", "other"), []);
+    assert.equal(store.listConversations()[0].messageCount, 2);
+    assert.equal(store.listConversations("two")[0].messageCount, 1);
+    assert.equal(store.listConversations("two")[0].title, "默认对话");
+    assert.equal(createHash("sha256").update(readFileSync(dbPath)).digest("hex"), beforeSha);
+  } finally {
+    if (store.db.isOpen) store.close();
+    cleanup(path);
+  }
+});

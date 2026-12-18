@@ -9,9 +9,11 @@ export interface DirectBuildFileStat {
   status: "added" | "modified" | "deleted";
   additions: number;
   deletions: number;
+  unavailableReason?: string;
 }
 
 export interface DirectBuildItem {
+  supersededByPlanId?: string;
   applyHistory?: ApplyHistory | null;
   id: string;
   projectId: string;
@@ -63,6 +65,14 @@ export function DirectBuildCard({
   const [diffData, setDiffData] = useState<CandidateDiffPreviewData | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+
+  if (build.supersededByPlanId) {
+    return <div className="direct-build-strip" data-testid="direct-build-card">
+      <span className="direct-build-strip-text">{build.roleName} · 快速修改已转返修，原版本未写入项目</span>
+      {onApply && !readOnly && <button type="button" className="btn btn-soft" disabled={busy}
+        onClick={() => void onApply(build)}>查看原审查</button>}
+    </div>;
+  }
 
   if (build.state === "discarded" || (build.state === "ready" && build.changedFilesCount === 0)) {
     return null;
@@ -179,7 +189,7 @@ export function DirectBuildCard({
   };
 
   const handleApply = async () => {
-    if (!onApply || actionBusy || !window.confirm("确认把这次快速修改写入项目？")) return;
+    if (!onApply || actionBusy) return;
     setActionBusy(true);
     try {
       await onApply(build);
@@ -207,7 +217,7 @@ export function DirectBuildCard({
     >
       <header className="direct-build-head">
         <div className="direct-build-title-row">
-          <span className="direct-build-title">{build.roleName} · 快速修改完成</span>
+          <span className="direct-build-title">{build.roleName} · 快速修改完成 · 未经独立验收</span>
           <span className="direct-build-badge stamp stamp-review">
             {build.changedFilesCount > 0 ? `${build.changedFilesCount} 个文件` : "无文件改动"}
           </span>
@@ -261,7 +271,7 @@ export function DirectBuildCard({
               disabled={busy || actionBusy}
               onClick={() => void handleApply()}
             >
-              {actionBusy ? "应用中…" : "应用到项目"}
+              审查改动
             </button>
           )}
         </div>
@@ -276,8 +286,10 @@ export function DirectBuildCard({
               </span>
               <span className="direct-build-file-path mono">{file.path}</span>
               <span className="direct-build-file-stats mono">
-                <span className="diff-stat-add">+{file.additions}</span>{" "}
-                <span className="diff-stat-del">-{file.deletions}</span>
+                {file.unavailableReason ? <span title={file.unavailableReason}>无法核对</span> : <>
+                  <span className="diff-stat-add">+{file.additions}</span>{" "}
+                  <span className="diff-stat-del">-{file.deletions}</span>
+                </>}
               </span>
             </li>
           ))}
@@ -303,6 +315,7 @@ export function DirectBuildCard({
                         {file.truncated ? " · 已截断" : ""}
                       </span>
                     </div>
+                    {file.unavailableReason && <p className="meta">{file.unavailableReason}</p>}
                     {!file.binary && file.diff && (
                       <CodeBlock language="diff" code={file.diff} />
                     )}

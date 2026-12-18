@@ -154,6 +154,7 @@ export interface ConversationHandoffItem {
 }
 
 export interface State {
+  workSummary?: import("../../../packages/graph/work-summary.ts").WorkSummary[];
   bound: boolean;
   workspace?: { projectId: string; name: string; dataPath: string };
   workspaceMode?: "read-write" | "restored-read-only" | null;

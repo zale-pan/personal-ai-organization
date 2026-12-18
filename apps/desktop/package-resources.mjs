@@ -140,12 +140,7 @@ const resourceManifest = {
   nodeVersion: "24.21.0",
   electronVersion: "45.5.0",
   electronBuilderVersion: "26.18.0",
-  resolvedRoots: {
-    toolsRoot,
-    outputRoot,
-    webDistRoot,
-    nodeRuntimeRoot,
-  },
+
   requiredChecks,
   files: allResources,
 };
@@ -179,15 +174,16 @@ fs.mkdirSync(path.join(appDir, "apps", "desktop"), { recursive: true });
 fs.writeFileSync(
   path.join(appDir, "package.json"),
   JSON.stringify({
-    name: rootPkg.name,
+    name: process.env.PA_TRIAL_BUILD === "1" ? "atelier-preview" : rootPkg.name,
+    productName: config.productName,
     version: rootPkg.version,
     private: true,
     main: "apps/desktop/main.cjs",
   }, null, 2),
   "utf8",
 );
-for (const file of ["main.cjs", "preload.cjs", "service-host.cjs", "state-store.cjs", "build-config.cjs"]) {
-  copyFileChecked(path.join(projectRoot, "apps", "desktop", file), path.join(appDir, "apps", "desktop", file));
+for (const file of config.files.filter(file => file.startsWith("apps/desktop/"))) {
+  copyFileChecked(path.join(projectRoot, file), path.join(appDir, file));
 }
 config.directories.app = appDir;
 
@@ -197,7 +193,7 @@ const builtArtifacts = await builder.build({
   projectDir: appDir,
 });
 
-const unpackedExe = path.join(outputRoot, "win-unpacked", "Personal AI Organization.exe");
+const unpackedExe = path.join(outputRoot, "win-unpacked", config.win.executableName + ".exe");
 if (!fs.existsSync(unpackedExe)) {
   throw new Error(`Expected unpacked executable not found: ${unpackedExe}`);
 }
@@ -211,7 +207,7 @@ const summary = {
   zipSha256: zipArtifact && fs.existsSync(zipArtifact) ? sha256File(zipArtifact) : null,
   resourceCount: allResources.length,
   requiredChecks,
-  resolvedRoots: resourceManifest.resolvedRoots,
+  resolvedRoots: { toolsRoot, outputRoot, webDistRoot, nodeRuntimeRoot },
 };
 
 fs.writeFileSync(path.join(outputRoot, "package-manifest.json"), JSON.stringify(summary, null, 2), "utf8");

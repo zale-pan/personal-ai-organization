@@ -128,7 +128,7 @@ export function assertNotReverting(store: WorkspaceStore, kind: ApplyKind, owner
   ).get(store.projectId, kind, owner)) conflict("该次采纳已回退或正在回退，不能再次写入");
 }
 
-function readRestoreFile(store: WorkspaceStore, kind: ApplyKind, owner: string, path: string) {
+function trustedSnapshot(store: WorkspaceStore, kind: ApplyKind, owner: string, path: string) {
   const row = store.db.prepare(
     "SELECT * FROM apply_snapshots WHERE project=? AND kind=? AND owner=? AND path=? AND phase!='prepared'",
   ).get(store.projectId, kind, owner, path);
@@ -139,6 +139,52 @@ function readRestoreFile(store: WorkspaceStore, kind: ApplyKind, owner: string, 
   if (row.fingerprint !== fingerprint(store.projectId, kind, owner, path, before, after, mode)) {
     conflict(`快照身份校验失败：${path}`);
   }
+  const bytes = row.before_bytes as Uint8Array | null;
+  if (row.phase !== "reverted" && (bytes === null ? null : sha256Hex(bytes)) !== before) {
+    conflict(`快照内容校验失败：${path}`);
+  }
+  return { row, before, after, bytes, mode };
+}
+
+// Find the receipt by its project and candidate. An old retry parent may
+// share a candidate with a later child, but it never inherits its receipt.
+export function candidateApplication(store: WorkspaceStore, candidateId: string,
+    requested?: { kind: ApplyKind; id: string }) {
+  const owners: { kind: ApplyKind; id: string; applied: boolean; history: ApplyHistory | null }[] = [];
+  for (const kind of ["round", "direct"] as const) {
+    if (requested && requested.kind !== kind) continue;
+    const table = kind === "round" ? "development_rounds" : "direct_builds";
+    if (!store.hasTable(table)) continue;
+    const entries = store.db.prepare(
+      "SELECT id, state FROM " + table + " WHERE project_id=? AND candidate_id=? AND state IN ('applied','apply_conflict','applying','ready')",
+    ).all(store.projectId, candidateId);
+    for (const entry of entries) {
+      const id = String(entry.id);
+      if (requested && requested.id !== id) continue;
+      const history = getApplyHistory(store, kind, id);
+      const applied = entry.state === "applied";
+      if (applied || history) owners.push({ kind, id, applied, history });
+    }
+  }
+  if (!owners.length) return;
+  if (owners.length !== 1) conflict("该候选关联多次采纳，请打开对应的审查记录");
+  const { kind, id, applied, history } = owners[0];
+  const paths = new Set(history?.paths);
+  return {
+    applied, paths,
+    read(path: string, baseline: string | null) {
+      if (!paths.has(path)) conflict("采纳快照缺失或不完整，无法还原历史差异。");
+      const { row, before, after, bytes } = trustedSnapshot(store, kind, id, path);
+      if (before !== baseline) conflict("采纳快照与原始基线不一致，无法还原历史差异。");
+      // Rollback deliberately removes the old bytes from the database. Only
+      // an exact match to the recorded preimage may then stand in for them.
+      return { before: row.phase === "reverted" ? checkApplyTarget(store, path, before).bytes : bytes, after };
+    },
+  };
+}
+
+function readRestoreFile(store: WorkspaceStore, kind: ApplyKind, owner: string, path: string) {
+  const { row, before, after, bytes, mode } = trustedSnapshot(store, kind, owner, path);
   if (store.db.prepare(
     "SELECT 1 FROM apply_snapshots WHERE project=? AND path=? COLLATE NOCASE AND seq>? AND phase!='reverted' LIMIT 1",
   ).get(store.projectId, path, row.seq)) conflict(`此文件还有更新的采纳，请先回退较新的改动：${path}`);
@@ -147,8 +193,6 @@ function readRestoreFile(store: WorkspaceStore, kind: ApplyKind, owner: string, 
     if (current.sha !== before) conflict(`已回退的文件发生变化：${path}`);
     return null;
   }
-  const bytes = row.before_bytes as Uint8Array | null;
-  if ((bytes === null ? null : sha256Hex(bytes)) !== before) conflict(`快照内容校验失败：${path}`);
   const restored = row.phase === "restoring" && current.sha === before;
   if (!restored && current.sha !== after) conflict(`采纳后文件已变化，未覆盖：${path}`);
   return { target: current.targetAbs, mode, bytes, restored, after };

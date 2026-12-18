@@ -321,7 +321,8 @@ class DesktopServiceHost {
     if (res && res.activity && typeof res.activity.busy === "boolean") {
       return res.activity;
     }
-    return { busy: false, reasons: [] };
+    // A delayed or missing status reply must not silently authorize cancellation.
+    return { busy: true, unknown: true, reasons: ["本地服务未能确认任务状态"] };
   }
 
   async queryWorkspaceBinding() {

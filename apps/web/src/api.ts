@@ -41,7 +41,7 @@ export async function postJson<T = unknown>(
 ): Promise<T> {
   const response = await fetch(path, {
     method: "POST",
-    keepalive: true,
+    keepalive: false,
     headers: authHeaders(token, true),
     body: JSON.stringify(payload),
   });
@@ -62,6 +62,7 @@ export async function fetchState(
 ): Promise<State> {
   const params = new URLSearchParams();
   if (role !== "owner") params.set("roleId", role);
+  params.set("messages", "active");
   if (conversationId) params.set("conversationId", conversationId);
   const query = params.toString() ? `?${params.toString()}` : "";
   const response = await fetch(`/api/state${query}`, { headers: authHeaders(token) });
@@ -573,6 +574,12 @@ export async function sendSupervisorTestNotify(
 
 export function createApiClient(getToken: () => string) {
   return {
+    fetchJson: async <T>(path: string, signal?: AbortSignal): Promise<T> => {
+      const response = await fetch(path, { headers: authHeaders(getToken()), signal });
+      const body = await response.json();
+      if (!response.ok) throw Object.assign(new Error(body.error ?? "请求失败"), { status: response.status, code: body.code });
+      return body as T;
+    },
     postJson: <T = unknown>(path: string, payload: unknown) => postJson<T>(getToken(), path, payload),
     fetchState: (role = "owner", activeToken = getToken(), conversationId?: string) =>
       fetchState(activeToken, role, conversationId),

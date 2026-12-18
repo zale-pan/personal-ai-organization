@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import { connect } from "node:net";
+import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -38,6 +40,7 @@ test("DesktopServiceHost starts over loopback IPC, serves authenticated state, a
     nodeExecutable: process.execPath,
     serverRoot: process.cwd(),
     webDistDir: webDist,
+    extraEnv: { PA_DESKTOP_DATA_ROOT: tmp, PA_AUTO_DISCOVER_BACKENDS: "0", PA_AUTO_ENABLE_TAILSCALE: "0" },
   });
 
   try {
@@ -60,8 +63,15 @@ test("DesktopServiceHost starts over loopback IPC, serves authenticated state, a
     assert.equal(lc.phase, "running");
     assert.equal(lc.activity.busy, false);
 
-    // Clean stop releases port and confirms shutdown-result + exit code 0
-    const stopped = await host.stop({ timeoutMs: 10_000 });
+    // A browser holds an event stream and can preconnect another socket that
+    // has never sent an HTTP request. Both must drain before the parent exits.
+    const eventStream = await fetch(started.localUrl + "/api/events", {
+      headers: { "x-pa-token": started.sessionToken },
+    });
+    assert.equal(eventStream.status, 200);
+    const idle = connect(Number(new URL(started.localUrl).port), "127.0.0.1");
+    await once(idle, "connect");
+    const stopped = await host.stop({ timeoutMs: 5_000 }).finally(() => idle.destroy());
     assert.equal(stopped.ok, true);
     assert.equal(stopped.status, "stopped");
     assert.equal(stopped.exitCode, 0);
@@ -79,6 +89,58 @@ test("DesktopServiceHost starts over loopback IPC, serves authenticated state, a
     await host.stop({ force: true, timeoutMs: 2_000 });
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("HTTP shutdown preserves the response to an already accepted request", async () => {
+  const running = await startServer({ store: null }, { token: "drain" });
+  const url = new URL(running.url);
+  const socket = connect(Number(url.port), url.hostname);
+  const timeout = setTimeout(() => socket.destroy(), 5_000);
+  try {
+    await once(socket, "connect");
+    // Expect: 100-continue establishes that the server has parsed the headers.
+    socket.write([
+      "POST /api/auth/pair HTTP/1.1", "Host: " + url.host, "Origin: " + url.origin,
+      "Content-Type: application/json", "Content-Length: 2", "Expect: 100-continue", "", "",
+    ].join("\r\n"));
+    const [header] = await once(socket, "data");
+    assert.match(header.toString(), /100 Continue/);
+    let response = "";
+    socket.on("data", data => { response += data.toString(); });
+    const ended = once(socket, "end");
+    const stopping = running.close();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    socket.write("{}");
+    await Promise.all([stopping, ended]);
+    assert.match(response, /HTTP\/1\.1 401/);
+  } finally {
+    clearTimeout(timeout);
+    socket.destroy();
+    await running.close();
+  }
+});
+
+test("shutdown checks activity, keeps missing status uncertain and closes all execution adapters", async () => {
+  const service = new DesktopServiceHost();
+  service.status = "ready";
+  service.child = { connected: true };
+  service.sendIpcRequest = async () => ({ ok: false, timedOut: true });
+  const unknown = await service.queryActivity();
+  assert.equal(unknown.busy, true);
+  assert.equal(unknown.unknown, true);
+  const closed: string[] = [];
+  const adapter = (label: string) => ({ close: async () => { closed.push(label); } });
+  const host = {
+    store: { close: () => closed.push("store") },
+    queue: { list: () => [{ state: "running" }], ...adapter("queue") },
+    runs: { list: () => [{ state: "created" }] },
+    codex: adapter("codex"), agy: adapter("agy"), dsh: adapter("dsh"),
+    openAiApi: adapter("openAiApi"), deepSeekApi: adapter("deepSeekApi"),
+  } as unknown as WorkspaceHost;
+  const lifecycle = new HostLifecycle(host, async () => {});
+  assert.deepEqual(lifecycle.getActivity(), { busy: true, reasons: ["active_queue_jobs:1", "active_runs:1"] });
+  assert.equal((await lifecycle.shutdown({ cancelActive: true })).ok, true);
+  assert.deepEqual(closed, ["queue", "codex", "agy", "dsh", "openAiApi", "deepSeekApi", "store"]);
 });
 
 test("DESK-F01: DesktopServiceHost.stop distinguishes cleanup failure, non-zero exit, missing result, disconnect, and forced timeout", async () => {
@@ -258,6 +320,45 @@ test("HostLifecycle rejects new mutations during shutdown and is idempotent", as
   assert.equal(r1.ok, true);
   assert.equal(r2.ok, true);
   assert.equal(lifecycle.getState().phase, "stopped");
+});
+
+test("desktop appearance allows only three settings, preserves old state and rolls back failed writes", () => {
+  const root = makeTempDir("pa-desktop-appearance-");
+  const file = path.join(root, STATE_FILENAME);
+  const defaults = { theme: "light", density: "compact", inspectorOpen: true };
+  const changed = { theme: "system", density: "comfortable", inspectorOpen: false };
+  const legacy = { version: 2, recentProjects: [], drafts: { example: { body: "existing draft" } } };
+  try {
+    for (const appearance of [undefined, { ...changed, body: "forbidden" }, { theme: "invalid" }]) {
+      fs.writeFileSync(file, JSON.stringify({ ...legacy, appearance }));
+      const store = new DesktopStateStore(root);
+      assert.equal(store.getStatus().corrupted, false);
+      assert.deepEqual(store.getAppearance(), defaults);
+      for (const invalid of [null, [], {}, { ...changed, body: "forbidden" }, { ...changed, theme: "custom" },
+        { ...changed, density: ["compact"] }, { ...changed, inspectorOpen: "yes" }]) {
+        assert.equal(store.saveAppearance(invalid).code, "DESKTOP_INVALID_INPUT");
+      }
+      assert.deepEqual(store.getAppearance(), defaults);
+      assert.equal(store.saveAppearance(changed).ok, true);
+      const persisted = JSON.parse(fs.readFileSync(file, "utf8"));
+      assert.deepEqual(persisted.drafts, legacy.drafts);
+      assert.deepEqual(persisted.appearance, changed);
+      assert.deepEqual(new DesktopStateStore(root).getAppearance(), changed);
+    }
+
+    // Replace the target with a directory to force a failed atomic rename.
+    const store = new DesktopStateStore(root);
+    fs.unlinkSync(file);
+    fs.mkdirSync(file);
+    assert.equal(store.saveAppearance(defaults).code, "DESKTOP_STATE_WRITE_FAILED");
+    assert.deepEqual(store.getAppearance(), changed);
+    fs.rmdirSync(file);
+    fs.writeFileSync(file, "{damaged");
+    assert.equal(new DesktopStateStore(root).saveAppearance(changed).code, "DESKTOP_STATE_CORRUPT");
+    assert.equal(fs.readFileSync(file, "utf8"), "{damaged");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("DESK-F02: DesktopStateStore binds drafts to canonical workspaceRoot, rejects invalid expectedRevision, and preserves legacy v1 & corrupt files", () => {

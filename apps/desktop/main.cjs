@@ -66,12 +66,17 @@ function validateDraftReadRequest(payload) {
   if (viewer.length > 128 || viewer.includes("..")) {
     return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid viewer" };
   }
+  const { conversationId = "default" } = payload;
+  if (typeof conversationId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(conversationId)) {
+    return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid conversationId" };
+  }
   return {
     ok: true,
     workspaceRoot: path.resolve(rawRoot),
     canonicalWorkspaceRoot: canonicalRoot,
     projectId,
     viewer,
+    conversationId,
   };
 }
 
@@ -268,16 +273,16 @@ function startDesktopApp() {
         if (source === "quit-ipc") {
           return {
             ok: false,
-            code: flushRes.code || "DESKTOP_DRAFT_SAVE_FAILED",
+            code: flushRes.pendingMessages ? "DESKTOP_UNCONFIRMED_MESSAGES" : flushRes.code || "DESKTOP_DRAFT_SAVE_FAILED",
             message: flushRes.error || "退出前保存草稿失败，已保留当前窗口。",
           };
         }
         if (mainWindow && !mainWindow.isDestroyed()) {
           const draftChoice = await dialog.showMessageBox(mainWindow, {
-            type: "error",
-            title: "草稿保存失败",
+            type: flushRes.pendingMessages ? "warning" : "error",
+            title: flushRes.pendingMessages ? "仍有消息未确认保存" : "草稿保存失败",
             message: flushRes.error || "退出前保存草稿失败，未保存的输入可能会丢失。",
-            buttons: ["返回窗口", "丢弃未保存草稿并退出"],
+            buttons: ["返回窗口", flushRes.pendingMessages ? "放弃未保存内容并退出" : "丢弃未保存草稿并退出"],
             defaultId: 0,
             cancelId: 0,
             noLink: true,
@@ -302,8 +307,10 @@ function startDesktopApp() {
           if (mainWindow && !mainWindow.isDestroyed()) {
             const choice = await dialog.showMessageBox(mainWindow, {
               type: "warning",
-              title: "存在活动任务",
-              message: "当前仍有任务正在执行中。关闭将取消活动任务并释放资源，不会将其静默暂停。",
+              title: activity.unknown ? "任务状态未知" : "存在活动任务",
+              message: activity.unknown
+                ? "暂时无法确认任务状态。继续退出可能取消正在执行的任务。"
+                : "当前仍有任务正在执行中。关闭将取消活动任务并释放资源，不会将其静默暂停。",
               detail: activity.reasons.join(", "),
               buttons: ["返回工作", "取消任务并退出"],
               defaultId: 0,
@@ -395,10 +402,12 @@ function startDesktopApp() {
         localUrl: serviceHost.localUrl,
         sessionToken: serviceHost.sessionToken,
         desktopVersion: app.getVersion(),
+        appearance: stateStore.getAppearance(),
       };
     });
 
     handleGuarded("desktop:state:status", async () => stateStore.getStatus());
+    handleGuarded("desktop:appearance:save", async (payload) => stateStore.saveAppearance(payload));
 
     handleGuarded("desktop:credentials:status", async () => credentialsStore.getStatus());
 
@@ -447,6 +456,7 @@ function startDesktopApp() {
         workspaceRoot: valid.workspaceRoot,
         projectId: valid.projectId,
         viewer: valid.viewer,
+        conversationId: valid.conversationId,
       });
     });
 
@@ -458,6 +468,7 @@ function startDesktopApp() {
         workspaceRoot: valid.workspaceRoot,
         projectId: valid.projectId,
         viewer: valid.viewer,
+        conversationId: valid.conversationId,
         expectedRevision: valid.expectedRevision,
         body: typeof payload.body === "string" ? payload.body : "",
         selectedRoleIds: Array.isArray(payload.selectedRoleIds) ? payload.selectedRoleIds : [],
@@ -479,6 +490,7 @@ function startDesktopApp() {
       pending.resolve({
         ok: Boolean(payload.ok),
         dirty: Boolean(payload.dirty),
+        pendingMessages: Boolean(payload.pendingMessages),
         saved: Boolean(payload.saved),
         error: typeof payload.error === "string" ? payload.error : undefined,
       });

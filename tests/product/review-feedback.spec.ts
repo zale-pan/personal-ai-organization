@@ -1,0 +1,256 @@
+import { expect, test } from "@playwright/test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { State } from "../../apps/web/src/types.ts";
+import type { WorkspaceHost } from "../../apps/local-server/http.ts";
+import type { ReviewFeedback, ReviewSnapshot } from "../../packages/contracts/review.ts";
+
+const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
+test.use({ launchOptions: executablePath ? { executablePath } : {} });
+
+test("Atelier sends two file comments through local HTTP into a fresh revision plan without applying either candidate", async ({ page }) => {
+  test.setTimeout(50_000);
+  if (!process.env.PA_TEST_ROOT || !process.env.PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
+  const { startServer } = await import(moduleURL("apps/local-server/http.ts"));
+  const { WorkspaceStore } = await import(moduleURL("packages/workspace/project-store.ts"));
+  const { waitForActiveDirectBuilds } = await import(moduleURL("packages/collaboration/direct-build.ts"));
+  const base = mkdtempSync(join(resolve(process.env.PA_TEST_ROOT), "atelier-feedback-"));
+  const root = join(base, "project");
+  mkdirSync(root);
+  const original = join(root, "input.txt");
+  writeFileSync(original, "initial");
+  const store = WorkspaceStore.initialize(root, "返修示例", [
+    { id: "impl", name: "开发", kind: "implementation", backend: "deepseek-harness",
+      model: "deepseek-v4-flash", provider: "deepseek-official", effort: "low" },
+  ]);
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false, dshConfig: {
+    executable: process.execPath,
+    dshArgs: [resolve("tests/product/fixtures/dsh-runtime.ts"), "direct-files", join(base, "trace.jsonl")],
+  } };
+  const token = "isolated-feedback-test";
+  const server = await startServer(host, { token, staticDir: resolve(process.env.PA_BUILD_DIR) });
+  const originalIntact = () => {
+    expect(readFileSync(original, "utf8")).toBe("initial");
+    expect(existsSync(join(root, "new.txt"))).toBe(false);
+  };
+  try {
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await page.addInitScript((value: string) => localStorage.setItem("pa_token", value), token);
+    await page.goto(server.url);
+    await page.getByRole("radio", { name: "快速修改" }).click();
+    await page.getByLabel("输入消息", { exact: true }).fill("请修改 input.txt 并新增 new.txt");
+    await button("发送").click();
+    const open = page.getByTestId("direct-build-card").getByRole("button", { name: "审查改动" });
+    await expect(open).toBeVisible({ timeout: 15_000 });
+    const firstRead = page.waitForResponse(/\/api\/reviews\/direct\/[^/?]+\?viewerRoleId=owner/);
+    await open.click();
+    const response = await firstRead;
+    const review: ReviewSnapshot = await response.json();
+    expect(review.files.map(file => file.path).sort()).toEqual(["input.txt", "new.txt"]);
+    originalIntact();
+    await expect(page.getByText("实施 · 开发", { exact: true })).toBeVisible();
+    await expect(page.getByText("快速修改 · 未经独立验收")).toBeVisible();
+    await button("input.txt").click();
+    await button("批注原文件第 1 行").click();
+    await page.getByLabel("行批注").fill("保留原文件第一行。");
+    await button("完成批注").click();
+    await button("new.txt").click();
+    await button("批注新文件第 1 行").click();
+    await page.getByLabel("行批注").fill("新文件末尾换行。");
+    await expect(button("采纳改动")).toBeDisabled();
+    const submitted = page.waitForResponse(/\/api\/reviews\/direct\/[^/?]+\/feedback$/);
+    await button("提交返修 · 2").click();
+    const feedback: ReviewFeedback = await (await submitted).json();
+    expect(feedback.digest).toBe(review.digest);
+    expect(feedback.comments).toMatchObject([
+      { path: "input.txt", side: "old", line: 1, text: "保留原文件第一行。" },
+      { path: "new.txt", side: "new", line: 1, text: "新文件末尾换行。" },
+    ]);
+    originalIntact();
+    const draft = page.getByRole("dialog", { name: "确认返修方案" });
+    await expect(draft.getByLabel("方案内容")).toHaveValue(feedback.draft.body);
+    await draft.getByRole("button", { name: "关闭", exact: true }).click();
+    await page.getByText("2 条批注 · 当前版本").click();
+    await button("打开返修草稿").click();
+    await expect(draft.getByLabel("方案内容")).toHaveValue(feedback.draft.body);
+    const task = draft.getByRole("combobox", { name: "归属任务" });
+    await expect(task).toBeDisabled();
+    await expect(task).toHaveValue(feedback.draft.taskId!);
+    await expect(task.locator("option")).toHaveCount(1);
+    const saved = page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/api/collaboration/plans"));
+    await draft.getByRole("button", { name: "保存方案", exact: true }).click();
+    const result = await saved;
+    expect(result.ok(), await result.text()).toBe(true);
+    const plan = await result.json();
+    expect(plan.state).toBe("draft");
+    expect(plan.taskId).toBe(feedback.draft.taskId);
+    expect(plan.candidateId).toBeTruthy();
+    expect(plan.candidateId).not.toEqual(review.candidateId);
+    expect(plan.paths).toMatchObject([{ path: "input.txt", operation: "modify" }, { path: "new.txt", operation: "add" }]);
+    expect(plan.body).toContain("保留原文件第一行。");
+    expect(plan.body).toContain("新文件末尾换行。");
+    await expect(page.getByTestId("plan-card")).toContainText(feedback.draft.title);
+    const originalCard = page.getByTestId("direct-build-card");
+    await expect(originalCard).toContainText("已转返修");
+    await expect(originalCard.getByRole("button", { name: "审查改动" })).toHaveCount(0);
+    await expect(originalCard.getByRole("button", { name: "放弃" })).toHaveCount(0);
+    const current: State = await (await page.request.get(server.url + "/api/state", { headers: { "x-pa-token": token } })).json();
+    expect(current.directBuilds?.[0]?.supersededByPlanId).toBe(plan.planId);
+    expect(current.workSummary?.filter(row => row.group === "attention")).toEqual([]);
+    expect(current.workSummary?.find(row => row.id === review.id)).toMatchObject({
+      group: "done", label: "已转返修", supersededByPlanId: plan.planId,
+    });
+    expect(current.workSummary?.find(row => row.id === plan.planId)).toMatchObject({ group: "planned" });
+    await originalCard.getByRole("button", { name: "查看原审查" }).click();
+    await expect(page.getByText("新方案已保存", { exact: false })).toBeVisible();
+    await expect(button("采纳改动")).toHaveCount(0);
+    await expect(button("打开返修草稿")).toHaveCount(0);
+    const history: ReviewSnapshot = await (await page.request.get(response.url(), { headers: { "x-pa-token": token } })).json();
+    expect(history.feedback).toEqual([feedback]);
+    expect(history.supersededByPlanId).toBe(plan.planId);
+    expect(history.canApply || history.canFeedback).toBe(false);
+    // A tab still displaying the old version must not be able to apply it after the plan is saved.
+    const stale = await page.request.post(server.url + "/api/direct-builds/" + review.id + "/apply", {
+      headers: { "x-pa-token": token, origin: server.url },
+      data: { workspaceBinding: result.request().postDataJSON().workspaceBinding,
+        viewerRoleId: "owner", confirmed: true, reviewDigest: review.digest },
+    });
+    expect(stale.status()).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: "stale_version" });
+    originalIntact();
+  } finally {
+    await waitForActiveDirectBuilds();
+    await server.close();
+    await host.developmentLoop?.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    await host.dsh?.close();
+    store.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("formal feedback preserves automated checks, hides private successors and allows safe closure", async ({ page }) => {
+  test.setTimeout(70_000);
+  if (!process.env.PA_TEST_ROOT || !process.env.PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
+  const { startServer } = await import(moduleURL("apps/local-server/http.ts"));
+  const { WorkspaceStore } = await import(moduleURL("packages/workspace/project-store.ts"));
+  const { CollaborationStore } = await import(moduleURL("packages/collaboration/collaboration-store.ts"));
+  const base = mkdtempSync(join(resolve(process.env.PA_TEST_ROOT), "atelier-formal-feedback-"));
+  const root = join(base, "project");
+  mkdirSync(root);
+  const file = join(root, "input.txt");
+  writeFileSync(file, "alpha\n");
+  const store = WorkspaceStore.initialize(root, "正式返修", [
+    { id: "impl", name: "实施人", kind: "implementation", backend: "deepseek-harness", agentConfig: "deepseek-harness" },
+    { id: "review", name: "审核人", kind: "review", backend: "codex-app-server", agentConfig: "codex-app-server" },
+    { id: "other", name: "其他成员", kind: "discussion", backend: "none" },
+  ]);
+  new CollaborationStore(store).setConfig({
+    expectedRevision: 0, requestId: "roles", implementationRoleId: "impl", reviewRoleId: "review", discussionRoleId: null,
+  });
+  store.sendMessage({ author: "owner", body: "把文件内容改成 alpha-verified" });
+  const fixture = resolve("tests/product/fixtures/codex-app-server.ts");
+  const host: WorkspaceHost = {
+    store, autoDiscoverEnabled: false,
+    codexConfig: { executable: process.execPath, appServerArgs: [fixture, "ready", join(base, "trace.jsonl")],
+      versionArgs: [fixture, "--version", "ready"], expectedVersion: "0.169.0-alpha.11.1", model: "gpt-5.3-codex" },
+    dshConfig: { executable: process.execPath, dshArgs: [
+      resolve("tests/product/fixtures/dsh-runtime.ts"), "proposal-json", join(base, "dsh.jsonl"),
+    ] },
+  };
+  const token = "isolated-formal-feedback";
+  const server = await startServer(host, { token, staticDir: resolve(process.env.PA_BUILD_DIR) });
+  const headers = { "x-pa-token": token, origin: server.url };
+  try {
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const state = async (viewer?: string): Promise<State> =>
+      (await page.request.get(server.url + "/api/state" + (viewer ? "?roleId=" + viewer : ""), { headers })).json();
+    await page.addInitScript((t: string) => localStorage.setItem("pa_token", t), token);
+    await page.goto(server.url);
+    await button("整理为方案").click();
+    await page.getByPlaceholder("项目内的相对文件路径").fill("input.txt");
+    await button("添加自动化检查").click();
+    const assertion = 'if (!process.getBuiltinModule("fs").readFileSync("input.txt", "utf8").startsWith("alpha-verified")) process.exit(1)';
+    const args = "-e\n" + assertion;
+    await page.getByLabel("可执行程序").fill(process.execPath);
+    await page.getByLabel("参数（每行一个）").fill(args);
+    await button("保存并送审").click();
+    page.once("dialog", dialog => {
+      expect(dialog.message()).toContain("确认授权在本机副本中运行以下检查");
+      void dialog.accept();
+    });
+    await button("批准并开始实施").click({ timeout: 15_000 });
+    const old = page.getByTestId("development-round-card");
+    await old.getByRole("button", { name: "审查改动" }).click({ timeout: 25_000 });
+    const before = await state();
+    const round = before.developmentRounds![0];
+    expect(round.checks[0].exitCode).toBe(0);
+    expect(before.workSummary?.filter(row => row.group === "attention")).toMatchObject([{ kind: "round", id: round.id }]);
+    await button("批注新文件第 1 行").click();
+    await page.getByLabel("行批注").fill("保留文件末尾换行。");
+    await button("提交返修 · 1").click();
+    const draft = page.getByRole("dialog", { name: "确认返修方案" });
+    await expect(draft.getByRole("combobox", { name: "归属任务" })).toBeDisabled();
+    await expect(draft.getByLabel("验收条件", { exact: true })).toHaveValue("");
+    await expect(draft.getByLabel("可执行程序")).toHaveValue(process.execPath);
+    await expect(draft.getByLabel("参数（每行一个）")).toHaveValue(args);
+    // The owner may narrow visibility. The original plan remains visible to other members.
+    await page.route("**/api/collaboration/plans", route => route.continue({
+      postData: JSON.stringify({ ...route.request().postDataJSON(), visibility: ["impl", "review"] }),
+    }), { times: 1 });
+    const saving = page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/api/collaboration/plans"));
+    await draft.getByRole("button", { name: "保存方案", exact: true }).click();
+    const saved = await saving;
+    expect(saved.ok(), await saved.text()).toBe(true);
+    const next = await saved.json();
+    expect(next.taskId).toBe(round.taskId);
+    expect(next.candidateId).not.toBe(round.candidateId);
+    expect(next.acceptance).toEqual(before.collaboration?.plans[0].acceptance);
+    await expect(old).toContainText("已转返修");
+    await expect(old).not.toContainText("待采纳");
+    await expect(old.getByRole("button", { name: "审查改动" })).toHaveCount(0);
+    const owner = await state();
+    expect(owner.developmentRounds![0].supersededByPlanId).toBe(next.planId);
+    expect(owner.workSummary?.filter(row => row.group === "attention")).toEqual([]);
+    expect(owner.workSummary?.find(row => row.id === round.id)).toMatchObject({
+      group: "done", label: "已转返修", supersededByPlanId: next.planId,
+    });
+    const visible = await state("review");
+    expect(visible.developmentRounds![0].supersededByPlanId).toBe(next.planId);
+    const restricted = await state("other");
+    expect(restricted.developmentRounds![0].id).toBe(round.id);
+    expect(restricted.developmentRounds![0].supersededByPlanId).toBeUndefined();
+    expect(JSON.stringify(restricted.workSummary)).not.toContain(next.planId);
+    expect(JSON.stringify(restricted.workSummary)).not.toContain("保留文件末尾换行");
+    const control = server.url + "/api/development/rounds/" + round.id;
+    const lifecycle = () => host.developmentLoop!.readLifecycleSnapshot({
+      projectId: round.projectId, roundId: round.id, taskId: round.taskId,
+    });
+    expect(lifecycle()?.adoption).toBe("pending");
+    const data = { viewerRoleId: "owner", workspaceBinding: before.workspaceBinding, expectedRevision: round.revision,
+      manifestHash: round.manifestHash, confirmed: true, requestId: "retire-original" };
+    const close = await page.request.post(control + "/close", { headers, data });
+    expect(close.ok(), await close.text()).toBe(true);
+    const closed = await close.json();
+    expect(closed.closure.status).toBe("complete");
+    expect(lifecycle()?.adoption).toBe("discarded");
+    const stale = await page.request.post(control + "/apply", {
+      headers, data: { ...data, requestId: "stale-adoption", expectedRevision: closed.revision },
+    });
+    expect(stale.status()).toBe(409);
+    expect(readFileSync(file, "utf8")).toBe("alpha\n");
+  } finally {
+    await server.close();
+    await host.developmentLoop?.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    await host.codex?.close();
+    await host.dsh?.close();
+    store.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});

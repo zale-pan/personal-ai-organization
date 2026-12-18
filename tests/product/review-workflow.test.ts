@@ -1,0 +1,364 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts";
+import { CollaborationStore } from "../../packages/collaboration/collaboration-store.ts";
+import { sha256Hex, type PlanVersion } from "../../packages/collaboration/contracts.ts";
+import { parseReviewDiff, type ReviewFeedback, type ReviewSnapshot } from "../../packages/contracts/review.ts";
+import { createBackup } from "../../packages/memory/workspace-backup.ts";
+import { reviewSuccessors } from "../../packages/memory/review-links.ts";
+import { restoreBackup } from "../../packages/memory/workspace-restore.ts";
+import { createSnapshotCandidate } from "../../packages/workspace/candidates.ts";
+import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createTempTestDir } from "./test-root.ts";
+
+async function serve(store: WorkspaceStore) {
+  const fixture = resolve("tests/product/fixtures/codex-app-server.ts");
+  const host: WorkspaceHost = {
+    store, autoDiscoverEnabled: false,
+    codexConfig: {
+      executable: process.execPath, appServerArgs: [fixture, "ready", join(store.dataPath, "trace.jsonl")],
+      versionArgs: [fixture, "--version", "ready"], expectedVersion: "0.169.0-alpha.11.1", model: "gpt-5.3-codex",
+    },
+    dshConfig: { executable: process.execPath, dshArgs: [
+      resolve("tests/product/fixtures/dsh-runtime.ts"), "proposal-json", join(store.dataPath, "dsh.jsonl"),
+    ] },
+  };
+  const token = "review-workflow-test";
+  const server = await startServer(host, { token });
+  const request = async (url: string, body?: object, expected = 200) => {
+    const response = await fetch(server.url + url, {
+      headers: { origin: server.url, "x-pa-token": token, "content-type": "application/json" },
+      method: body ? "POST" : "GET",
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const result = await response.json();
+    assert.equal(response.status, expected, JSON.stringify(result).slice(0, 700));
+    return result;
+  };
+  const { workspaceBinding } = await request("/api/state").catch(async reason => {
+    await server.close();
+    store.close();
+    throw reason;
+  });
+  return {
+    request, workspaceBinding, owner: { workspaceBinding, viewerRoleId: "owner" },
+    close: async () => {
+      await server.close();
+      await host.developmentLoop?.close();
+      await host.orchestrator?.close();
+      await host.queue?.close();
+      await host.codex?.close();
+      await host.dsh?.close();
+      store.close();
+    },
+  };
+}
+
+async function freeze(api: Awaited<ReturnType<typeof serve>>, collab: CollaborationStore, plan: PlanVersion) {
+  const { request, workspaceBinding } = api;
+  const selected = { workspaceBinding, version: plan.version, fingerprint: plan.fingerprint };
+  const base = "/api/collaboration/plans/" + plan.planId;
+  await request(base + "/review", { ...selected, requestId: "review-" + plan.planId });
+  for (let i = 0; i < 400 && collab.getPlan(plan.planId).state === "review_pending"; i++) await delay(50);
+  const reviewed = collab.getPlan(plan.planId);
+  assert.equal(reviewed.state, "awaiting_user");
+  await request(base + "/decision", { ...selected, requestId: "decision-" + plan.planId,
+    expectedRevision: reviewed.revision, decision: "approve" });
+  return request("/api/development/rounds", { ...selected, requestId: "freeze-" + plan.planId, planId: plan.planId }, 201);
+}
+
+async function fixture(store: WorkspaceStore, audience = ["dev", "review"]) {
+  const task = store.createDraftTask("排版");
+  const round = store.createDraftRound(task.id, "初版");
+  const message = store.sendMessage({ author: "owner", body: "整理阅读页", audience });
+  const candidate = await createSnapshotCandidate(store, {
+    projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: "review-test",
+    inputs: ["input.txt"], exclusions: [],
+  });
+  return { candidate, taskId: task.id, roundId: round.id, messageId: message.id };
+}
+
+function project(root: string) {
+  writeFileSync(join(root, "input.txt"), "alpha\n");
+  return WorkspaceStore.initialize(root, "Review", [
+    { id: "dev", name: "实施", kind: "implementation", backend: "deepseek-harness" },
+    { id: "review", name: "审核", kind: "review", backend: "codex-app-server" },
+    { id: "other", name: "其他", kind: "discussion", backend: "none" },
+  ]);
+}
+
+test("diff anchors use old/new line numbers for header-like text, context and separated hunks", () => {
+  const diff = "--- a/x\n+++ b/x\n@@ -3,2 +3,2 @@\n--- old\n+++ new\n same\n@@ -100,0 +101,1 @@\n+last\n... (diff truncated)";
+  assert.deepEqual(parseReviewDiff(diff).slice(3).map(row => [row.kind, row.oldLine, row.newLine]), [
+    ["delete", 3, undefined], ["add", undefined, 3], ["context", 4, 4],
+    ["hunk", undefined, undefined], ["add", undefined, 101], ["notice", undefined, undefined],
+  ]);
+});
+
+test("multi-file direct feedback is private, durable, idempotent and tied to complete candidate bytes", async t => {
+  const base = createTempTestDir("review-direct-");
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const root = join(base, "project");
+  const backups = join(base, "backups");
+  const targetRoot = join(base, "restored");
+  mkdirSync(root);
+  mkdirSync(backups);
+  const store = project(root);
+  const { candidate, taskId, roundId, messageId } = await fixture(store);
+  const url = "/api/reviews/direct/b";
+  const get = url + "?viewerRoleId=owner";
+  const apply = "/api/direct-builds/b/apply";
+  store.db.prepare(
+    "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+    " VALUES ('b',?,'default',?,'dev',?,?,?,'ready','2026-12-01','2026-12-01')",
+  ).run(store.projectId, messageId, candidate.candidateId, taskId, roundId);
+  mkdirSync(join(candidate.sourcePath, "src"));
+  writeFileSync(join(candidate.sourcePath, "input.txt"), "beta\n");
+  writeFileSync(join(candidate.sourcePath, "src/new.ts"), "a\nb\n");
+  const binary = join(candidate.sourcePath, "file.bin");
+  writeFileSync(binary, Buffer.from([0, 20]));
+  const api = await serve(store);
+  const { request, owner } = api;
+  try {
+    await request(url + "?roleId=other", undefined, 403);
+    await request(get + "&roleId=other", undefined, 403);
+    const review: ReviewSnapshot = await request(get);
+    assert.equal(review.canApply, true);
+    assert.equal(review.canFeedback, true);
+    assert.equal(review.files.length, 3);
+    assert.deepEqual(review.checks, []);
+    const comments = [
+      { path: "input.txt", side: "old", line: 1, text: "保留原始内容" },
+      { path: "src/new.ts", side: "new", line: 1, endLine: 2, text: "改为单栏" },
+    ];
+    const data = { ...owner, requestId: "batch", digest: review.digest, comments };
+    const submit = url + "/feedback";
+    await request(submit, { ...data, viewerRoleId: "dev" }, 403);
+    await request(submit, { ...data, workspaceBinding: null }, 409);
+    for (const invalid of [{ path: "../input.txt" }, { path: "file.bin" }, { line: 25 },
+        { side: "fake" }, { text: " " }, { acceptanceId: "unknown" }, { text: "a".repeat(1001) }]) {
+      await request(submit, { ...data, comments: [comments[1], { ...comments[0], ...invalid }] }, 400);
+    }
+    assert.equal(store.hasTable("review_feedback"), false);
+    const result: ReviewFeedback = await request(submit, data);
+    assert.equal(result.comments.length, 2);
+    assert.equal(result.draft.sourceMessageId, messageId);
+    assert.equal(result.draft.taskId, taskId);
+    assert.deepEqual(result.draft.visibility.sort(), ["dev", "review"]);
+    assert.ok(result.draft.body.includes("改为单栏") && result.draft.body.includes("保留原始内容"));
+    assert.deepEqual(await request(submit, data), result);
+    await request(submit, { ...data, comments: [comments[0]] }, 409);
+    const { reviewSource, sourceMessageId, visibility } = result.draft;
+    const plan = { workspaceBinding: owner.workspaceBinding, reviewSource, sourceMessageId, visibility, candidateId: "new" };
+    await request("/api/collaboration/plans", { ...plan, visibility: [] }, 403);
+    await request("/api/collaboration/plans", { ...plan, taskId, roundId }, 409);
+    const nextRound = store.createDraftRound(taskId, result.draft.title);
+    const next = await createSnapshotCandidate(store, {
+      projectId: store.projectId, taskId, roundId: nextRound.id, operationId: "rework",
+      inputs: ["input.txt"], exclusions: [],
+    });
+    const newPlan = {
+      ...plan, requestId: "next-plan", taskId, roundId: nextRound.id, candidateId: next.candidateId,
+      title: result.draft.title, body: result.draft.body, paths: result.draft.paths,
+      inputs: [{ path: "input.txt", hash: sha256Hex("alpha\n") }],
+      acceptance: result.draft.acceptance.map(assertion => ({ id: "A1", assertion })),
+    };
+    const adopt = { ...owner, reviewDigest: review.digest, confirmed: true };
+    await request(apply, { ...adopt, viewerRoleId: "dev" }, 403);
+    await request(apply, { ...adopt, confirmed: false }, 400);
+    await request(apply, { ...adopt, reviewDigest: undefined }, 400);
+    writeFileSync(binary, Buffer.from([0, 21]));
+    await request(submit, { ...data, requestId: "stale" }, 409);
+    await request(apply, adopt, 409);
+    await request("/api/collaboration/plans", plan, 409);
+    assert.equal(readFileSync(join(root, "input.txt"), "utf8"), "alpha\n");
+    const changed = await request(get);
+    assert.notEqual(changed.digest, review.digest);
+    assert.deepEqual(changed.feedback, [result]);
+    writeFileSync(join(root, "input.txt"), "manual\n");
+    assert.deepEqual((await request(get)).conflicts, ["input.txt"]);
+    await request(apply, { ...adopt, reviewDigest: changed.digest }, 409);
+    assert.equal(readFileSync(join(root, "input.txt"), "utf8"), "manual\n");
+    writeFileSync(join(root, "input.txt"), "alpha\n");
+    writeFileSync(binary, Buffer.from([0, 20]));
+    const saved = await request("/api/collaboration/plans", newPlan, 201);
+    assert.equal(saved.state, "draft");
+    assert.equal(saved.taskId, taskId);
+    assert.equal(saved.sourceMessageId, messageId);
+    assert.notEqual(saved.candidateId, candidate.candidateId);
+    assert.equal((await request("/api/collaboration/plans", newPlan, 201)).planId, saved.planId);
+    await request("/api/collaboration/plans", { ...newPlan, requestId: "next-plan-2" }, 409);
+    assert.equal(reviewSuccessors(store).get("direct:b"), saved.planId);
+    const oldReview = await request(get);
+    assert.equal(oldReview.supersededByPlanId, saved.planId);
+    assert.equal(oldReview.canApply, false);
+    assert.equal(oldReview.canFeedback, false);
+    await request(apply, adopt, 409);
+    await request(submit, { ...data, requestId: "another" }, 409);
+    assert.equal(readFileSync(join(root, "input.txt"), "utf8"), "alpha\n");
+    const collab = new CollaborationStore(store);
+    collab.setConfig({ expectedRevision: 0, requestId: "roles", implementationRoleId: "dev",
+      reviewRoleId: "review", discussionRoleId: null });
+    const frozen = await freeze(api, collab, saved);
+    const revised: ReviewSnapshot = await request("/api/reviews/round/" + frozen.id + "?viewerRoleId=owner");
+    assert.equal(revised.followUp?.candidateId, candidate.candidateId);
+    assert.equal(revised.followUp?.kind, "direct");
+    assert.equal(revised.followUp?.requestId, result.requestId);
+    assert.deepEqual(revised.followUp?.comments.map(c => c.text), comments.map(c => c.text));
+    assert.deepEqual(revised.feedback, []);
+    const backup = await createBackup(store, {
+      projectId: store.projectId, operationId: "review-backup", destinationRoot: backups, includeProjectPaths: ["input.txt"],
+    });
+    restoreBackup({
+      operationId: "review-restore", backupPath: backup.backupPath, expectedManifestHash: backup.manifestHash,
+      expectedProjectId: store.projectId, targetRoot,
+    });
+  } finally { await api.close(); }
+  const ro = await serve(WorkspaceStore.open(targetRoot));
+  try {
+    const reopened: ReviewSnapshot = await ro.request(get);
+    assert.equal(reopened.feedback.length, 1);
+    assert.ok(reopened.supersededByPlanId);
+    assert.equal(reopened.canFeedback, false);
+    await ro.request(url + "/feedback", ro.owner, 403);
+    await ro.request(apply, ro.owner, 403);
+  } finally { await ro.close(); }
+});
+
+for (const action of ["adopt", "revise"]) test("approved round rejects stale evidence before " + action, async () => {
+  const root = createTempTestDir("review-round-");
+  const store = project(root);
+  const { candidate, taskId, roundId, messageId } = await fixture(store, []);
+  const collab = new CollaborationStore(store);
+  collab.setConfig({ expectedRevision: 0, requestId: "roles", implementationRoleId: "dev",
+    reviewRoleId: "review", discussionRoleId: null });
+  const plan = await collab.createPlan({
+    requestId: "plan", taskId, roundId, candidateId: candidate.candidateId, title: "排版", body: "修改为 alpha-verified",
+    sourceMessageId: messageId, paths: [{ path: "input.txt", operation: "modify" }],
+    inputs: [{ path: "input.txt", hash: sha256Hex("alpha\n") }],
+    acceptance: [{ id: "A1", assertion: "[独立审查] 改为 alpha-verified" }], visibility: ["dev", "review"],
+  });
+  const api = await serve(store);
+  const { request, workspaceBinding, owner } = api;
+  try {
+    const frozen = await freeze(api, collab, plan);
+    const control = "/api/development/rounds/" + frozen.id;
+    const input = { ...owner, expectedRevision: frozen.revision, manifestHash: frozen.manifestHash, confirmed: true };
+    const run = await request(control + "/execute", input);
+    assert.equal(run.state, "verified", run.failureReason);
+    const reviewPath = "/api/reviews/round/" + frozen.id;
+    const get = reviewPath + "?viewerRoleId=owner";
+    const review: ReviewSnapshot = await request(get);
+    assert.equal(review.reviewVerdict, "approved");
+    assert.equal(review.implementationName, "实施");
+    assert.equal(review.reviewerName, "审核");
+    assert.deepEqual(review.acceptance, plan.acceptance);
+    assert.equal(review.canApply, true);
+    const feedback = { ...owner, digest: review.digest, requestId: "batch", comments: [
+      { path: "input.txt", side: "new", line: 1, text: "修订格式", acceptanceId: "A1" },
+    ] };
+    const record: ReviewFeedback = await request(reviewPath + "/feedback", feedback);
+    assert.equal(record.draft.taskId, taskId);
+    const adopt = { ...input, requestId: "apply", expectedRevision: review.revision, reviewDigest: review.digest };
+    const target = join(candidate.sourcePath, "input.txt");
+    const before = readFileSync(target);
+    writeFileSync(target, "stale\n");
+    await request(control + "/apply", adopt, 409);
+    await request(reviewPath + "/feedback", { ...feedback, requestId: "stale" }, 409);
+    const stale = await request(get);
+    assert.equal(stale.canApply, false);
+    assert.deepEqual(stale.conflicts, ["input.txt"]);
+    assert.equal(readFileSync(join(root, "input.txt"), "utf8"), "alpha\n");
+    writeFileSync(target, before);
+    if (action === "revise") {
+      const nextRound = store.createDraftRound(taskId, record.draft.title);
+      const next = await createSnapshotCandidate(store, {
+        projectId: store.projectId, taskId, roundId: nextRound.id, operationId: "rework",
+        inputs: ["input.txt"], exclusions: [],
+      });
+      // A newer unselected batch must not replace the linked one. Edited plan text
+      // and re-used criterion IDs do not change the source of truth either.
+      await request(reviewPath + "/feedback", { ...feedback, requestId: "other",
+        comments: [{ ...feedback.comments[0], text: "不应随该批次返回" }] });
+      const revisionInput = {
+        workspaceBinding, reviewSource: record.draft.reviewSource, requestId: "next",
+        taskId, roundId: nextRound.id, candidateId: next.candidateId,
+        sourceMessageId: messageId, visibility: record.draft.visibility, title: record.draft.title,
+        body: "请保留文件格式", paths: record.draft.paths, inputs: plan.inputs,
+        acceptance: [{ id: "A1", assertion: "[独立审查] 文件格式" }],
+      };
+      await request("/api/collaboration/plans", { ...revisionInput,
+        reviewSource: { ...record.draft.reviewSource, requestId: "forged" } }, 409);
+      const revision = await request("/api/collaboration/plans", revisionInput, 201);
+      assert.equal((await request(get)).supersededByPlanId, revision.planId);
+      await request(control + "/apply", adopt, 409);
+      await request(control + "/apply", { ...adopt, reviewDigest: undefined }, 409);
+      const versions = "/api/collaboration/plans/" + revision.planId + "/versions";
+      const { reviewSource, sourceMessageId, ...fields } = revisionInput;
+      const edit = { ...fields, requestId: "edit", expectedVersion: 1 };
+      await request(versions, { ...edit, visibility: [] }, 403);
+      await request(versions, { ...edit, visibility: ["other"] }, 403);
+      const otherTask = store.createDraftTask("另一个任务");
+      const unrelatedRound = store.createDraftRound(otherTask.id, "其他轮次");
+      const unrelated = await createSnapshotCandidate(store, {
+        projectId: store.projectId, taskId: otherTask.id, roundId: unrelatedRound.id, operationId: "unrelated",
+        inputs: ["input.txt"], exclusions: [],
+      });
+      await request(versions, { ...edit, taskId: otherTask.id, roundId: unrelatedRound.id, candidateId: unrelated.candidateId }, 409);
+      const edited = await request(versions, edit, 201);
+      const revised = await freeze(api, collab, edited);
+      const url = "/api/reviews/round/" + revised.id;
+      await request(url + "?viewerRoleId=other", undefined, 403);
+      const snapshot: ReviewSnapshot = await request(url + "?viewerRoleId=owner");
+      assert.equal(snapshot.planVersion, 2);
+      assert.deepEqual(snapshot.followUp, {
+        ...reviewSource, candidateId: candidate.candidateId, createdAt: record.createdAt,
+        comments: [{ ...feedback.comments[0], assertion: plan.acceptance[0].assertion, endLine: 1 }],
+      });
+      assert.deepEqual(snapshot.feedback, []);
+      assert.deepEqual(snapshot.acceptance, revisionInput.acceptance);
+      assert.equal((await request(get)).feedback.length, 2);
+      assert.equal(readFileSync(join(root, "input.txt"), "utf8"), "alpha\n");
+      return;
+    }
+    const applied = await request(control + "/apply", adopt);
+    assert.equal(applied.state, "applied");
+    assert.equal(readFileSync(join(root, "input.txt"), "utf8"), "alpha-verified\n");
+  } finally {
+    await api.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("execution preview checks phase, role and config version without dispatching or falling back to Codex", async () => {
+  const root = createTempTestDir("execution-preview-");
+  const store = project(root);
+  store.addRole({ id: "api", name: "API", kind: "review", backend: "openai-api" });
+  store.addRole({ id: "dsh", name: "DSH", kind: "review", backend: "deepseek-harness" });
+  const api = await serve(store);
+  const { request, owner } = api;
+  try {
+    const endpoint = "/api/execution/preview";
+    const body = { ...owner, phase: "direct", roleId: "dev", configVersion: 1 };
+    const allowed = await request(endpoint, body);
+    assert.equal(allowed.access, "patch");
+    assert.equal(allowed.available, true, allowed.reason);
+    await request(endpoint, { ...body, configVersion: 3 }, 409);
+    for (const [roleId, phase] of [["api", "plan_review"], ["dsh", "verification"], ["other", "direct"], ["review", "direct"]]) {
+      const blocked = await request(endpoint, { ...body, roleId, phase });
+      assert.equal(blocked.backend, store.getRole(roleId)?.backend);
+      assert.equal(blocked.available, false);
+      assert.ok(blocked.reason);
+    }
+    const message = await request("/api/messages", { body: "test", author: "owner", mentions: ["other"], mode: "build" }, 201);
+    assert.equal(message.dispatch.status, "blocked");
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS n FROM agent_requests").get()?.n, 0);
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS n FROM direct_builds").get()?.n, 0);
+  } finally {
+    await api.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

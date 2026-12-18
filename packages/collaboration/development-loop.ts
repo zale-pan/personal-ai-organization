@@ -40,6 +40,9 @@ import {
 } from "../memory/round-summary.ts";
 import type { LifecycleProvider, RoundLifecycleSnapshot } from "../memory/space-manager.ts";
 import { applyVerifiedCandidate, scanCandidateDirectoryFiles } from "../workspace/apply-verified.ts";
+import { reviewDigest } from "../workspace/candidate-diff.ts";
+import { DEV_ROUND_CLOSURE_PREFIX, requireCurrentReview, reviewSuccessor, reviewSuccessors } from "../memory/review-links.ts";
+import { requirePhase, unsupportedReason } from "../execution/execution-preview.ts";
 import {
   applyFrozenCandidatePatch,
   MAX_PATCH_FILE_BYTES,
@@ -99,6 +102,7 @@ export interface SubmitDevelopmentRoundInput extends DevelopmentRoundActionInput
 
 export interface ApplyDevelopmentRoundInput extends DevelopmentRoundActionInput {
   confirmed: unknown;
+  reviewDigest?: string;
 }
 
 function nowIso(): string {
@@ -523,7 +527,6 @@ export interface CloseDevelopmentRoundInput extends DevelopmentRoundActionInput 
   confirmed?: unknown;
 }
 
-const DEV_ROUND_CLOSURE_PREFIX = "dev_round_closure:";
 const DEV_ROUND_CLOSE_REQ_PREFIX = "dev_round_close_req:";
 
 function defaultRoundClosure(): DevelopmentRoundClosure {
@@ -1363,9 +1366,12 @@ export class DevelopmentLoopController {
 
       const implRoleSnap = this.store.getRole(config.implementationRoleId);
       const revRoleSnap = this.store.getRole(config.reviewRoleId);
+      if (!implRoleSnap || !revRoleSnap) throw new CollaborationError("conflict", "实施或审核成员不存在");
+      requirePhase(implRoleSnap, "implementation");
+      requirePhase(revRoleSnap, "verification");
       const makeSnapshot = (r: ReturnType<WorkspaceStore["getRole"]>) => {
         if (!r) return undefined;
-        const backend = r.backend && r.backend !== "none" ? r.backend : "codex-app-server";
+        const backend = r.backend;
         const provider =
           r.provider ??
           (backend === DSH_BACKEND_ID
@@ -1529,8 +1535,11 @@ export class DevelopmentLoopController {
           fingerprint: string;
         };
       }).implementationConfig;
-      const implBackendId =
-        frozenImplConfig?.backend ?? (implRole.backend && implRole.backend !== "none" ? implRole.backend : CODEX_BACKEND_ID);
+      requirePhase(implRole, "implementation");
+      const implBackendId = frozenImplConfig?.backend ?? implRole.backend;
+      if (implBackendId !== implRole.backend || (frozenImplConfig && frozenImplConfig.configVersion !== implRole.configVersion)) {
+        throw new CollaborationError("stale_version", "实施成员配置已变化，请重新审核方案");
+      }
       const useDshImpl = implBackendId === DSH_BACKEND_ID;
       const useAgyImpl = implBackendId === AGY_BACKEND_ID;
       const useOpenAiApiImpl = implBackendId === OPENAI_API_BACKEND_ID;
@@ -2670,9 +2679,7 @@ export class DevelopmentLoopController {
           fingerprint: string;
         };
       }).reviewConfig;
-      const reviewBackendId =
-        frozenReviewConfig?.backend ??
-        (reviewRole?.backend && reviewRole.backend !== "none" ? reviewRole.backend : CODEX_BACKEND_ID);
+      const reviewBackendId = frozenReviewConfig?.backend ?? reviewRole?.backend;
       const useAgyReview = reviewBackendId === AGY_BACKEND_ID;
       const useOpenAiApiReview = reviewBackendId === OPENAI_API_BACKEND_ID;
       const useDeepSeekApiReview = reviewBackendId === DEEPSEEK_API_BACKEND_ID;
@@ -2683,6 +2690,11 @@ export class DevelopmentLoopController {
         if (!firstFailureReason) {
           firstFailureReason = "configured review role is missing or invalid";
         }
+      } else if (reviewBackendId !== reviewRole.backend ||
+          (frozenReviewConfig && frozenReviewConfig.configVersion !== reviewRole.configVersion)) {
+        firstFailureReason ??= "审核成员配置已变化，请重新审核方案";
+      } else if (unsupportedReason(reviewRole, "verification")) {
+        firstFailureReason ??= unsupportedReason(reviewRole, "verification");
       } else if (useAgyReview && (!this.agyBackend || !this.agyBackend.getStatus().available)) {
         if (!firstFailureReason) {
           firstFailureReason = this.agyBackend?.getStatus().reason ?? "agy review backend is not configured or unavailable";
@@ -3045,6 +3057,12 @@ export class DevelopmentLoopController {
       if (parentRound.state !== "failed") {
         throw new CollaborationError("conflict", "only a failed development round can open a retry round");
       }
+      if (parentRound.closure.operationId || this.store.db.prepare(
+        "SELECT 1 FROM development_rounds WHERE project_id=? AND parent_round_id=?",
+      ).get(this.store.projectId, parentId)) {
+        throw new CollaborationError("stale_version", "本轮已收尾或已有修正轮次，请查看最新记录");
+      }
+      requireCurrentReview(this.store, "round", parentId);
 
       const currentConfig = this.collabStore.getConfig();
       if (currentConfig.revision !== parentRound.manifest.configRevision) {
@@ -3055,6 +3073,8 @@ export class DevelopmentLoopController {
       }
 
       const candidate = await getCandidate(this.store, parentRound.candidateId);
+      // A feedback plan may have claimed this version during candidate lookup.
+      requireCurrentReview(this.store, "round", parentId);
       const patchBaseline = this.buildChildPatchBaseline(parentRound, candidate);
 
       const nextId = randomUUID();
@@ -3228,6 +3248,9 @@ export class DevelopmentLoopController {
         return round;
       }
 
+      if (round.closure.status === "complete") {
+        throw new CollaborationError("stale_version", "本轮已经收尾，无法继续采纳");
+      }
       const isResumingInterruptedApply =
         round.state === "applying" || (row.apply_request_id === requestId && round.state === "verified");
       const isRecoveringApplyConflict = round.state === "apply_conflict";
@@ -3253,6 +3276,14 @@ export class DevelopmentLoopController {
         );
       }
       const verifiedSubmission = await this.assertVerifiedApplyBindings(round);
+      if (input.reviewDigest !== undefined) {
+        const candidate = await getCandidate(this.store, round.candidateId);
+        const scan = scanCandidateDirectoryFiles(candidate.sourcePath);
+        if (input.reviewDigest !== reviewDigest("round", round.id, candidate, scan, round.manifestHash)) {
+          throw new CollaborationError("stale_version", "候选内容已变化，请重新审查后再采纳");
+        }
+      }
+      requireCurrentReview(this.store, "round", round.id);
       assertNotReverting(this.store, "round", round.id);
 
       const initialCommittedPaths =
@@ -3505,7 +3536,10 @@ export class DevelopmentLoopController {
         }
         const blockedResources: DevelopmentClosureBlockedResource[] = [];
 
-        const isUnappliedCandidate = round.state === "verified" || round.state === "apply_conflict";
+        // Explicit closure retires only the candidate replaced by a saved
+        // revision. Other consumers retain their own leases and investigation pins.
+        const isUnappliedCandidate = round.state === "apply_conflict" ||
+          (round.state === "verified" && !reviewSuccessor(this.store, "round", round.id));
         const isTerminalFailureOrUnknown = round.state === "failed" || round.state === "unknown";
 
         for (const res of allResources) {
@@ -3788,8 +3822,11 @@ export class DevelopmentLoopController {
         : round.state === "failed"
           ? "failed"
           : "unknown";
+    const successors = reviewSuccessors(this.store);
+    const retired = (r: DevelopmentRoundRecord) => r.closure.status === "complete" &&
+      (r.state === "verified" || r.state === "failed") && successors.has("round:" + r.id);
     const adoption: RoundLifecycleSnapshot["adoption"] =
-      round.state === "applied"
+      retired(round) ? "discarded" : round.state === "applied"
         ? "applied"
         : round.state === "failed" || round.state === "unknown"
           ? "not_applicable"
@@ -3811,7 +3848,7 @@ export class DevelopmentLoopController {
         r.state === "running" ||
         r.state === "submitted" ||
         r.state === "verifying" ||
-        r.state === "verified" ||
+        (r.state === "verified" && !retired(r)) ||
         r.state === "apply_conflict" ||
         r.state === "applying"
       ) {
@@ -3831,7 +3868,7 @@ export class DevelopmentLoopController {
       ...(round.reviewSessionId ? [`agent-session:${round.reviewSessionId}`] : []),
     ];
     if (permission === "closed") {
-      if (adoption === "applied") {
+      if (adoption === "applied" || adoption === "discarded") {
         releasableConsumerIds.push(...releasableList);
       } else if (adoption === "not_applicable") {
         if (round.closure.status === "complete") {

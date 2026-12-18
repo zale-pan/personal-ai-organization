@@ -1,0 +1,151 @@
+import type { ReviewFollowUpComment, ReviewSnapshot } from "../../../../../packages/contracts/review.ts";
+import { CheckIcon, CloseIcon, ShieldIcon } from "../../components/Icons.tsx";
+
+type Criterion = ReviewSnapshot["acceptance"][number];
+
+export function criterionLabel({ assertion }: Criterion) {
+  if (assertion.trim().startsWith("{")) {
+    try {
+      const command = JSON.parse(assertion);
+      if (Array.isArray(command?.argv) && command.argv.every((arg: unknown) => typeof arg === "string")) {
+        return command.argv.join(" ");
+      }
+    } catch { /* Preserve the original text of older criteria. */ }
+  }
+  return assertion.replace(/^\[独立审查\]\s*/, "");
+}
+
+export function evidenceLimit(review: ReviewSnapshot): string {
+  if (review.kind === "direct") return "快速修改未经独立验收，请自行检查效果。";
+  if (!review.checks.length) return "未运行自动化检查，也没有界面实测记录。";
+  if (review.checks.some(check => check.exitCode !== 0)) return "有自动化检查未通过。";
+  return "仅列出实际执行的检查。界面效果请另行确认。";
+}
+
+function CheckResult({ check }: { check: ReviewSnapshot["checks"][number] }) {
+  const ok = check.exitCode === 0;
+  return (
+    <details className="rv-check">
+      <summary>
+        <span className={ok ? "rv-positive" : "rv-negative"}>
+          {ok ? <CheckIcon /> : <CloseIcon />} {ok ? "通过" : "未通过"}
+        </span>{" "}
+        <code>{check.argv.join(" ")}</code>
+      </summary>
+      <div>工作目录 <code>{check.cwd}</code></div>
+      <div>退出码 <code>{check.exitCode}</code></div>
+      <time dateTime={check.completedAt}>{new Date(check.completedAt).toLocaleString("zh-CN")}</time>
+    </details>
+  );
+}
+
+export function PreviousComment({ note }: { note: ReviewFollowUpComment }) {
+  return (
+    <div className="rv-past-comment">
+      <code>上轮{note.side === "old" ? "原文件" : "新文件"}第 {note.line}{note.endLine && note.endLine !== note.line ? "–" + note.endLine : ""} 行</code>
+      <p>{note.text}</p>
+      {note.acceptanceId && <div className="rv-muted">上轮验收 · {note.acceptanceId}
+        {note.assertion && " · " + criterionLabel({ id: note.acceptanceId, assertion: note.assertion })}
+      </div>}
+    </div>
+  );
+}
+
+function FollowUp({ review, onInspect }: { review: ReviewSnapshot; onInspect: (note: ReviewFollowUpComment) => void }) {
+  const source = review.followUp;
+  if (!source) return null;
+  const paths = new Set(review.files.map(file => file.path));
+  return (
+    <section aria-label="上轮批注">
+      <h3>上轮批注 · {source.comments.length}</h3>
+      <details className="rv-origin">
+        <summary>{source.kind === "round" ? "双人协作" : "快速修改"} · <code>{source.digest.slice(0, 12)}</code></summary>
+        <div>源候选 <code>{source.candidateId}</code></div>
+        <div>版本 <code>{source.digest}</code></div>
+        <div>批次 <code>{source.requestId}</code></div>
+        <time dateTime={source.createdAt}>{new Date(source.createdAt).toLocaleString("zh-CN")}</time>
+      </details>
+      <p className="rv-muted">行号来自上一版，请对照本轮文件逐条复核。</p>
+      {source.comments.map((note, index) => (
+        <div key={index} className="rv-follow-up">
+          <strong>{index + 1}. <code>{note.path}</code></strong>
+          <PreviousComment note={note} />
+          {paths.has(note.path)
+            ? <button type="button" className="btn btn-line" onClick={() => onInspect(note)}
+              aria-label={"查看本轮差异 · 批注 " + (index + 1) + " · " + note.path}>查看本轮差异</button>
+            : <span className="rv-unmatched">本轮差异未包含此文件</span>}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+export function ReviewEvidence({ review, onRevise, onInspect }: {
+  review: ReviewSnapshot;
+  onRevise?: (draft: ReviewSnapshot["feedback"][number]["draft"]) => void;
+  onInspect: (note: ReviewFollowUpComment) => void;
+}) {
+  const { acceptance, checks, reviewVerdict, feedback } = review;
+  const verdictLabel = reviewVerdict === "approved" ? "独立审查通过"
+    : reviewVerdict === "rejected" ? "独立审查未通过"
+    : reviewVerdict === "ambiguous" ? "独立审查结论不明确" : "暂无独立审查结论";
+  const extraChecks = checks.filter(check => !acceptance.some(entry => entry.id === check.id));
+  return (
+    <>
+      <section>
+        <h3><ShieldIcon /> 验收记录</h3>
+        {(review.implementationName || review.reviewerName) && <div className="rv-members">
+          {review.implementationName && <span>实施 · {review.implementationName}</span>}
+          {review.reviewerName && <span>审核 · {review.reviewerName}</span>}
+        </div>}
+        {review.kind === "round" && (
+          <strong className={reviewVerdict === "approved" ? "rv-positive" : reviewVerdict === "rejected" ? "rv-negative" : ""}>
+            {reviewVerdict === "approved" && <CheckIcon />} {verdictLabel}
+          </strong>
+        )}
+        <p className="rv-muted">{evidenceLimit(review)}</p>
+      </section>
+      <FollowUp review={review} onInspect={onInspect} />
+      {acceptance.length > 0 && (
+        <section>
+          <h3>验收条件 · {acceptance.length}</h3>
+          {acceptance.map(entry => {
+            const check = checks.find(item => item.id === entry.id);
+            return <div className="rv-criterion" key={entry.id}>
+              <code>{entry.id}</code>
+              {check ? <CheckResult check={check} /> : <div>{criterionLabel(entry)}
+                <p className="rv-muted">{entry.assertion.startsWith("[独立审查] ")
+                  ? "依据整体验收结论" : "没有单独的检查记录"}</p>
+              </div>}
+            </div>;
+          })}
+        </section>
+      )}
+      {extraChecks.length > 0 && <section>
+        <h3>自动化检查</h3>
+        {extraChecks.map(check => <CheckResult key={check.id} check={check} />)}
+      </section>}
+      {feedback.length > 0 && <section>
+        <h3>返修记录 · {feedback.length}</h3>
+        {feedback.map(item => (
+          <details key={item.requestId} open={review.supersededByPlanId && feedback.length === 1 ? true : undefined}>
+            <summary>{item.comments.length} 条批注 · {item.digest === review.digest ? "当前版本" : item.digest.slice(0, 8)}</summary>
+            <time className="rv-muted" dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString("zh-CN")}</time>
+            {item.comments.map((comment, index) =>
+              <div key={index} className="rv-past-comment">
+                <code>{comment.path} · {comment.side === "old" ? "原" : "新"} {comment.line}{comment.endLine && comment.endLine !== comment.line ? "–" + comment.endLine : ""}{comment.acceptanceId && " · " + comment.acceptanceId}</code>
+                <p>{comment.text}</p>
+              </div>)}
+            {onRevise && item.digest === review.digest &&
+              <button className="btn btn-line" type="button" onClick={() => onRevise(item.draft)}>打开返修草稿</button>}
+          </details>
+        ))}
+      </section>}
+      <section>
+        <h3>目标项目</h3>
+        <code>{review.targetRoot}</code>
+        <p className="rv-muted">采纳仅更新本地文件，不会提交或推送 Git。</p>
+      </section>
+    </>
+  );
+}

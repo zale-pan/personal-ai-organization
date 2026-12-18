@@ -6,6 +6,7 @@ const ALLOWED_PURPOSES = new Set(["project", "backup", "restore"]);
 
 const desktopAPI = Object.freeze({
   bootstrap: () => ipcRenderer.invoke("desktop:bootstrap"),
+  saveAppearance: (appearance) => ipcRenderer.invoke("desktop:appearance:save", appearance),
 
   pickDirectory: (purpose) => {
     if (!ALLOWED_PURPOSES.has(purpose)) {
@@ -35,6 +36,7 @@ const desktopAPI = Object.freeze({
               requestId,
               ok: Boolean(res && res.ok !== false),
               dirty: Boolean(res && res.dirty),
+              pendingMessages: Boolean(res && res.pendingMessages),
               saved: Boolean(res && res.saved),
               error: res && typeof res.error === "string" ? res.error : undefined,
             }),

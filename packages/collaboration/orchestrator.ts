@@ -11,6 +11,7 @@ import { type CodexBackend } from "../execution/codex-backend.ts";
 import { CODEX_BACKEND_ID, CODEX_BACKEND_VERSION } from "../execution/codex-protocol.ts";
 import { DSH_BACKEND_ID, DSH_BACKEND_VERSION, type DshBackend } from "../execution/dsh-backend.ts";
 import { AGY_DEFAULT_PROVIDER, computeMemberConfigFingerprint } from "../execution/role-backends.ts";
+import { requirePhase } from "../execution/execution-preview.ts";
 import { QueueError } from "../execution/backend.ts";
 import {
   MAX_AGENT_PROMPT_UTF8_BYTES,
@@ -464,6 +465,7 @@ export class CollaborationOrchestrator {
     if (!reviewRole) {
       throw new CollaborationError("conflict", "configured review role no longer exists");
     }
+    requirePhase(reviewRole, "plan_review");
 
     const pathsSummary = plan.paths.map((p) => `${p.path} (${p.operation})`).join(", ");
     const acceptanceSummary = plan.acceptance.map((a) => `${a.id}: ${a.assertion.replace(/^\[独立审查\] /, "")}`).join("\n- ");
@@ -754,6 +756,14 @@ export class CollaborationOrchestrator {
           }> }).participantConfigs;
           const frozenCfg = frozenConfigs?.find((c) => c.roleId === roleId);
           const effectiveBackend = frozenCfg?.backend ?? role.backend;
+          // A discussion keeps the member configuration frozen at submission,
+          // including its model and effort if the member is edited mid-turn.
+          if (![DSH_BACKEND_ID, AGY_BACKEND_ID, CODEX_BACKEND_ID].includes(effectiveBackend)) {
+            this.store.db.prepare(
+              "UPDATE collaboration_discussions SET state='failed', active_step_id=NULL, last_error=?, updated_at=? WHERE id=?",
+            ).run("此成员后端不支持当前协作方式，请重新选择成员", nowIso(), discussionId);
+            break;
+          }
           const useDsh = effectiveBackend === DSH_BACKEND_ID;
           const useAgy = effectiveBackend === AGY_BACKEND_ID;
           if (useDsh) {

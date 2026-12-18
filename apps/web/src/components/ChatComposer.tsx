@@ -1,13 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { AtIcon, BuildIcon, PlanIcon, PlusIcon, SendIcon } from "./Icons.tsx";
-import {
-  formatShortcut,
-  readPlatformDraft,
-  registerDraftFlushHandler,
-  writePlatformDraft,
-  type DesktopAttachmentDesc,
-  type DraftWriteResult,
-} from "../platform.ts";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AtIcon, BuildIcon, CloseIcon, PaperclipIcon, PlanIcon, SendIcon, TasksIcon, UsersIcon } from "./Icons.tsx";
+import { formatShortcut } from "../platform.ts";
+import { emptyContent, type DraftContent } from "./composer-draft.ts";
+import { useComposerDraft } from "./useComposerDraft.ts";
+import type { WorkspaceBinding } from "../types.ts";
+import { DirectExecutionLine, useDirectExecution, type PreviewPost } from "../features/workbench/ExecutionPreview.tsx";
+import "./ChatComposer.css";
 
 export interface ComposerRole {
   id: string;
@@ -18,9 +16,12 @@ export interface ComposerRole {
   model?: string | null;
   effort?: string | null;
   providerStatus?: string;
+  configVersion?: number;
+  configValid?: boolean;
 }
 
 export interface ComposerMessage {
+  directExecution?: { roleId: string; configVersion: number };
   workTaskId?: string;
   body: string;
   roleId: string | null;
@@ -28,24 +29,57 @@ export interface ComposerMessage {
   attachments: Array<{ name: string; mime: string; data: string }>;
 }
 
-function labelFor(role: ComposerRole, roles: ComposerRole[]): string {
-  const same = roles.filter((item) => item.name === role.name);
-  if (same.length === 1) return role.name;
-  for (let length = 4; length <= role.id.length; length += 1) {
-    const label = `${role.name}#${role.id.slice(0, length)}`;
-    if (same.filter((item) => `${item.name}#${item.id.slice(0, length)}` === label).length === 1) {
-      return label;
-    }
-  }
-  return `${role.name}#${role.id}`;
+// Shared by the size check, the original submission and all transport retries.
+export function messageRequest(message: ComposerMessage, requestId: string, mode: "plan" | "build",
+    conversationId: string, workspaceBinding?: WorkspaceBinding | null) {
+  return { ...message, requestId, mode, conversationId, workspaceBinding, author: "user", autoDispatch: true };
 }
 
-function present(body: string, label: string): boolean {
-  return new RegExp(`(^|\\s)@${label.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}(?=\\s|$)`).test(body);
+function labelFor(role: ComposerRole, roles: ComposerRole[]): string {
+  const same = roles.filter(item => item.name === role.name);
+  if (same.length === 1) return role.name;
+  for (let length = 4; length <= role.id.length; length += 1) {
+    const prefix = role.id.slice(0, length);
+    if (same.filter(item => item.id.startsWith(prefix)).length === 1) return role.name + "#" + prefix;
+  }
+  return role.name + "#" + role.id;
+}
+
+function mentionPattern(label: string) {
+  const escaped = label.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
+  return new RegExp("(^|\\s)@" + escaped + "(?=\\s|$|[，。；！？、：,.!?;:])", "g");
+}
+
+interface MentionRange { start: number; end: number; query: string }
+
+function mentionAt(value: string, cursor: number): MentionRange | null {
+  // Ignore email addresses and pasted URLs. Accept both input method variants.
+  const match = /(?:^|[\s，。！？、：；\u3400-\u9fff])([@＠])([^\s@＠，。！？、：；]*)$/u.exec(value.slice(0, cursor));
+  return match ? { start: cursor - match[2].length - 1, end: cursor, query: match[2] } : null;
+}
+
+function fileSize(bytes: number) {
+  return bytes < 1024 ? bytes + " B" : bytes < 1024 * 1024
+    ? Math.ceil(bytes / 1024) + " KB" : (bytes / 1024 / 1024).toFixed(1) + " MB";
+}
+
+async function encodeFile(file: File) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  // Encode in multiples of three to keep padding at the end of the payload.
+  const chunk = 3 * 8192;
+  let data = "";
+  for (let i = 0; i < bytes.length; i += chunk) {
+    data += btoa(String.fromCharCode(...bytes.subarray(i, i + chunk)));
+  }
+  return { name: file.name, mime: file.type || "application/octet-stream", data };
 }
 
 export function ChatComposer({
   workspaceRoot = "",
+  workspaceBinding,
+  previewPost,
+  onMembers,
+  onReady,
   projectId = "",
   conversationId = null,
   tasks = [],
@@ -53,17 +87,21 @@ export function ChatComposer({
   overlayOpen = false,
   viewer = "owner",
   roles,
-  sending: _sending = false,
   readOnly = false,
   unbound = false,
   onUnboundSend,
   workMode = "plan",
   onWorkModeChange,
+  onCreatePlan,
   starterPrompt = null,
   mentionInsert = null,
   onSend,
 }: {
   workspaceRoot?: string;
+  workspaceBinding?: WorkspaceBinding | null;
+  previewPost?: PreviewPost;
+  onMembers?: (opener: HTMLElement) => void;
+  onReady?: () => void;
   projectId?: string;
   conversationId?: string | null;
   tasks?: { id: string; label: string }[];
@@ -77,750 +115,442 @@ export function ChatComposer({
   onUnboundSend?: () => void;
   workMode?: "plan" | "build";
   onWorkModeChange?: (mode: "plan" | "build") => void;
+  onCreatePlan?: (text: string, taskId?: string) => void;
   starterPrompt?: { text: string; seq: number } | null;
   mentionInsert?: { roleId: string; roleName: string; seq: number } | null;
   onSend: (message: ComposerMessage, requestId: string) => Promise<boolean | { saved: boolean; notice: string }>;
 }) {
+  const { draft, content, warning, loading } =
+    useComposerDraft(workspaceRoot, projectId, viewer, conversationId ?? "default", readOnly);
+  const { body, files, missing } = content;
   const [taskChoices, setTaskChoices] = useState<Record<string, string>>({});
-  const choiceKey = JSON.stringify([projectId, conversationId, viewer]);
+  const choiceKey = JSON.stringify([workspaceRoot, projectId, conversationId, viewer]);
   const choice = taskChoices[choiceKey];
   const workTaskId = choice === undefined && tasks.length === 1
     ? tasks[0].id : tasks.find(t => t.id === choice)?.id;
-  const sendScope = JSON.stringify([choiceKey, workTaskId]);
-  const sendScopeRef = useRef(sendScope);
-  sendScopeRef.current = sendScope;
-  const [body, setBody] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
-  const [menu, setMenu] = useState(false);
-  const [showAll, setShowAll] = useState(false);
+  const disabled = readOnly || switching || loading;
+  // A fresh identity cancels a pending attachment read even after A → B → A.
+  const sendScope = useMemo(() => ({ draft, workTaskId, workMode, disabled }), [draft, workTaskId, workMode, disabled]);
+  const sendScopeRef = useRef<typeof sendScope | null>(sendScope);
+  useLayoutEffect(() => {
+    sendScopeRef.current = sendScope;
+    return () => { sendScopeRef.current = null; };
+  }, [sendScope]);
+
+  const [menu, setMenu] = useState<MentionRange | null>(null);
   const [active, setActive] = useState(0);
-  const [files, setFiles] = useState<File[]>([]);
-  const [attachmentNotice, setAttachmentNotice] = useState(false);
-  const [savedAttachmentNames, setSavedAttachmentNames] = useState<string[]>([]);
-  const [composing, setComposing] = useState(false);
   const [error, setError] = useState("");
-  const [draftWarning, setDraftWarning] = useState("");
-  const [deliveryNotice, setDeliveryNotice] = useState("");
+  const [notice, setNotice] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const composing = useRef(false);
+  const area = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const listId = useId();
+  const nextCaret = useRef<number | null>(null);
 
-  const submitting = useRef(false);
-  const version = useRef(0);
-  const draftRevisionRef = useRef<number>(0);
-  const loadSeqRef = useRef(0);
-  const writeSeqRef = useRef(0);
-  const loadPromiseRef = useRef<Promise<void> | null>(null);
-  const inFlightWriteRef = useRef<Promise<DraftWriteResult> | null>(null);
-  const readOnlyRef = useRef(readOnly);
-  readOnlyRef.current = readOnly;
-  const scopeRef = useRef<{ workspaceRoot: string; projectId: string; viewer: string }>({
-    workspaceRoot,
-    projectId,
-    viewer,
+  const members = useMemo(() => roles.map(role => ({ ...role, label: labelFor(role, roles) })), [roles]);
+  const validMentions = (text: string) => content.selected.filter(id => {
+    const member = members.find(item => item.id === id);
+    return member && mentionPattern(member.label).test(text);
   });
-  const bodyRef = useRef("");
-  const selectedRef = useRef<string[]>([]);
-  const filesRef = useRef<File[]>([]);
-  const attachmentNoticeRef = useRef(false);
-  const savedAttachmentDescsRef = useRef<DesktopAttachmentDesc[]>([]);
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dirtyRef = useRef(false);
-  const area = useRef<HTMLTextAreaElement | null>(null);
-  const fileInput = useRef<HTMLInputElement | null>(null);
-  const pillRef = useRef<HTMLDivElement | null>(null);
+  const selected = validMentions(body);
+  const direct = workMode === "build";
+  const limit = direct ? 1 : 2;
+  const mentionLimitText = direct ? "快速修改只能指定一位实施成员" : "每条消息最多提及 2 位成员";
+  const invalidMention = direct && (content.selected.length !== selected.length ||
+    members.some(m => !selected.includes(m.id) && mentionPattern(m.label).test(body)));
+  const preflight = useDirectExecution({
+    enabled: direct && !disabled && !overlayOpen, owner: viewer === "owner", binding: workspaceBinding,
+    conversationId, workTaskId, selected, members, invalidMention, post: previewPost,
+  });
+  const { directExecution } = preflight;
+  const blocked = direct && !directExecution;
+  const pin = JSON.stringify(directExecution);
+  const pinRef = useRef(pin);
+  useLayoutEffect(() => { pinRef.current = pin; }, [pin]);
+  const candidates = selected.length >= limit ? [] : members.filter(member => !selected.includes(member.id) &&
+    (!menu?.query || [member.label, member.model, member.agentConfig, member.kind].join(" ")
+      .toLowerCase().includes(menu.query.toLowerCase())));
+  const current = active < candidates.length ? active : 0;
 
-  const isSameScope = (targetRoot: string, targetProjectId: string, targetViewer: string) =>
-    scopeRef.current.workspaceRoot === targetRoot &&
-    scopeRef.current.projectId === targetProjectId &&
-    scopeRef.current.viewer === targetViewer;
-
-  const flushDraftNow = async (
-    targetRoot = scopeRef.current.workspaceRoot,
-    targetProjectId = scopeRef.current.projectId,
-    targetViewer = scopeRef.current.viewer,
-  ): Promise<DraftWriteResult> => {
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
-    if (!targetProjectId.trim() || readOnlyRef.current) {
-      dirtyRef.current = false;
-      return { ok: true };
-    }
-    // Wait for any initial load on the same scope so expectedRevision is accurate
-    if (loadPromiseRef.current && isSameScope(targetRoot, targetProjectId, targetViewer)) {
-      await loadPromiseRef.current;
-    }
-    if (inFlightWriteRef.current && isSameScope(targetRoot, targetProjectId, targetViewer)) {
-      await inFlightWriteRef.current;
-    }
-    if (!isSameScope(targetRoot, targetProjectId, targetViewer)) {
-      return { ok: true };
-    }
-
-    const writeSeq = ++writeSeqRef.current;
-    dirtyRef.current = false;
-    const attachmentDescriptions: DesktopAttachmentDesc[] =
-      filesRef.current.length > 0
-        ? filesRef.current.map((f) => ({ name: f.name, size: f.size, mime: f.type || "application/octet-stream" }))
-        : savedAttachmentDescsRef.current;
-
-    const writePromise = writePlatformDraft({
-      workspaceRoot: targetRoot,
-      projectId: targetProjectId,
-      viewer: targetViewer,
-      expectedRevision: draftRevisionRef.current,
-      body: bodyRef.current,
-      selectedRoleIds: selectedRef.current,
-      hadAttachments: filesRef.current.length > 0 || attachmentNoticeRef.current,
-      attachmentDescriptions,
-    });
-    inFlightWriteRef.current = writePromise;
-    let result: DraftWriteResult;
-    try {
-      result = await writePromise;
-    } finally {
-      if (inFlightWriteRef.current === writePromise) {
-        inFlightWriteRef.current = null;
-      }
-    }
-
-    // Guard against stale async completion after switching projects or newer writes
-    if (!isSameScope(targetRoot, targetProjectId, targetViewer) || writeSeqRef.current !== writeSeq) {
-      return result;
-    }
-    if (result.ok && result.data) {
-      draftRevisionRef.current = result.data.revision;
-      setDraftWarning("");
-    } else if (!result.ok) {
-      dirtyRef.current = true;
-      if (result.code === "DESKTOP_STATE_CONFLICT" && result.data) {
-        draftRevisionRef.current = result.data.revision;
-      }
-      setDraftWarning(result.message || "草稿保存失败，已保留当前输入。");
-    }
-    return result;
-  };
-
-  const scheduleDraftSave = () => {
-    if (readOnlyRef.current) return;
-    dirtyRef.current = true;
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
-    }
-    const snapRoot = scopeRef.current.workspaceRoot;
-    const snapPid = scopeRef.current.projectId;
-    const snapViewer = scopeRef.current.viewer;
-    debounceTimerRef.current = setTimeout(() => {
-      debounceTimerRef.current = null;
-      void flushDraftNow(snapRoot, snapPid, snapViewer);
-    }, 150);
-  };
-
-  // Load draft whenever workspaceRoot, projectId, or viewer changes (strictly guarded against stale async reads/writes)
-  useEffect(() => {
-    const prev = scopeRef.current;
-    if (
-      dirtyRef.current &&
-      prev.projectId &&
-      !readOnlyRef.current &&
-      (prev.workspaceRoot !== workspaceRoot || prev.projectId !== projectId || prev.viewer !== viewer)
-    ) {
-      void flushDraftNow(prev.workspaceRoot, prev.projectId, prev.viewer);
-    }
-    scopeRef.current = { workspaceRoot, projectId, viewer };
-    const seq = ++loadSeqRef.current;
-    writeSeqRef.current += 1;
-    version.current += 1;
-    draftRevisionRef.current = 0;
-    dirtyRef.current = false;
-
-    if (!projectId.trim()) {
-      loadPromiseRef.current = null;
-      bodyRef.current = "";
-      selectedRef.current = [];
-      filesRef.current = [];
-      attachmentNoticeRef.current = false;
-      savedAttachmentDescsRef.current = [];
-      setBody("");
-      setSelected([]);
-      setFiles([]);
-      setAttachmentNotice(false);
-      setSavedAttachmentNames([]);
-      setDraftWarning("");
-      return;
-    }
-
-    let activeRead = true;
-    const readPromise = readPlatformDraft(workspaceRoot, projectId, viewer).then((res) => {
-      if (!activeRead || loadSeqRef.current !== seq) return;
-      if (!isSameScope(workspaceRoot, projectId, viewer)) return;
-      if (!res.ok) {
-        setDraftWarning(res.message || "桌面草稿状态不可用，已保留原文件未覆盖。");
-        return;
-      }
-      const data = res.data;
-      const nextBody = data?.body ?? "";
-      const rawSelected = data?.selectedRoleIds ?? [];
-      const validSelected =
-        roles.length > 0
-          ? rawSelected.filter((id) => {
-              const role = roles.find((item) => item.id === id);
-              return role ? present(nextBody, labelFor(role, roles)) : false;
-            })
-          : rawSelected;
-      const descs = data?.attachmentDescriptions ?? [];
-      draftRevisionRef.current = data?.revision ?? 0;
-      bodyRef.current = nextBody;
-      selectedRef.current = validSelected;
-      filesRef.current = [];
-      attachmentNoticeRef.current = Boolean(data?.hadAttachments);
-      savedAttachmentDescsRef.current = descs;
-
-      setBody(nextBody);
-      setSelected(validSelected);
-      setFiles([]);
-      setAttachmentNotice(Boolean(data?.hadAttachments));
-      setSavedAttachmentNames(descs.map((d) => d.name));
-      setMenu(false);
-      setShowAll(false);
-      setActive(0);
-      setError("");
-      setDraftWarning(res.legacyRecoveryNotice || "");
-      setDeliveryNotice("");
-      if (fileInput.current) fileInput.current.value = "";
-    });
-    loadPromiseRef.current = readPromise;
-
-    return () => {
-      activeRead = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceRoot, projectId, viewer]);
-
-  useEffect(() => {
-    const unregisterFlush = registerDraftFlushHandler(async () => {
-      if (readOnlyRef.current) {
-        return { ok: true, dirty: false, saved: false };
-      }
-      if (!dirtyRef.current && !inFlightWriteRef.current && !debounceTimerRef.current) {
-        return { ok: true, dirty: false, saved: false };
-      }
-      const res = await flushDraftNow();
-      return {
-        ok: res.ok,
-        dirty: true,
-        saved: res.ok,
-        error: res.ok ? undefined : res.message || "草稿保存失败，已保留当前输入。",
-      };
-    });
-    const onBeforeUnload = () => {
-      if (dirtyRef.current && !readOnlyRef.current) {
-        void flushDraftNow();
-      }
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => {
-      unregisterFlush();
-      window.removeEventListener("beforeunload", onBeforeUnload);
-      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    setMenu(false);
-    setShowAll(false);
-    setActive(0);
-  }, [conversationId, projectId]);
-
-  useEffect(() => {
-    if (overlayOpen) {
-      setMenu(false);
-      setShowAll(false);
-    }
-  }, [overlayOpen]);
-
-  useEffect(() => {
-    if (!menu) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (pillRef.current && !pillRef.current.contains(event.target as Node)) {
-        setMenu(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setMenu(false);
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [menu]);
-
-  const candidates = useMemo(() => {
-    if (showAll) return roles;
-    return roles.filter((role) => {
-      const query = body.slice(body.lastIndexOf("@") + 1).toLowerCase();
-      return !query || `${role.name} ${role.agentConfig} ${role.kind}`.toLowerCase().includes(query);
-    });
-  }, [roles, body, showAll]);
-
-  const addMention = (role: ComposerRole) => {
-    if (selectedRef.current.includes(role.id)) {
-      setMenu(false);
-      return;
-    }
-    if (selectedRef.current.length >= 2) {
-      setMenu(false);
-      setError("每条消息最多 @ 提及 2 个不同角色");
-      return;
-    }
-    const label = labelFor(role, roles);
-    version.current += 1;
-    bodyRef.current = `${bodyRef.current}${bodyRef.current && !bodyRef.current.endsWith(" ") ? " " : ""}@${label} `;
-    selectedRef.current = [...selectedRef.current, role.id];
+  useLayoutEffect(() => {
+    setMenu(null);
     setError("");
-    setDeliveryNotice("");
-    setBody(bodyRef.current);
-    setSelected(selectedRef.current);
-    setMenu(false);
-    setShowAll(false);
-    setActive(0);
-    scheduleDraftSave();
-    area.current?.focus();
-  };
-
-  const removeMention = (roleId: string) => {
-    selectedRef.current = selectedRef.current.filter((id) => id !== roleId);
-    setSelected(selectedRef.current);
-    scheduleDraftSave();
-  };
-
-  const removeFile = (targetIndex: number) => {
-    version.current += 1;
-    const nextFiles = filesRef.current.filter((_, idx) => idx !== targetIndex);
-    filesRef.current = nextFiles;
-    savedAttachmentDescsRef.current = nextFiles.map((f) => ({
-      name: f.name,
-      size: f.size,
-      mime: f.type || "application/octet-stream",
-    }));
-    if (nextFiles.length === 0) {
-      attachmentNoticeRef.current = false;
-      setAttachmentNotice(false);
-      if (fileInput.current) fileInput.current.value = "";
-    }
-    setFiles(nextFiles);
-    setSavedAttachmentNames(nextFiles.map((f) => f.name));
-    scheduleDraftSave();
-  };
-
-  const change = (value: string) => {
-    version.current += 1;
-    bodyRef.current = value;
-    const nextSelected = selectedRef.current.filter((id) => {
-      const role = roles.find((item) => item.id === id);
-      return role ? present(value, labelFor(role, roles)) : false;
-    });
-    selectedRef.current = nextSelected;
-    if (!value && filesRef.current.length === 0) {
-      attachmentNoticeRef.current = false;
-      savedAttachmentDescsRef.current = [];
-      setAttachmentNotice(false);
-      setSavedAttachmentNames([]);
-    }
-    setBody(value);
-    setSelected(nextSelected);
-    if (deliveryNotice) setDeliveryNotice("");
-    scheduleDraftSave();
-    if (value.endsWith("@")) {
-      setShowAll(false);
-      setMenu(true);
-    }
-    if (!value.includes("@")) setMenu(false);
-  };
+    setNotice("");
+    setDragging(false);
+    composing.current = false;
+    nextCaret.current = null;
+    if (fileInput.current) fileInput.current.value = "";
+  }, [draft]);
 
   useEffect(() => {
+    if (overlayOpen || disabled) setMenu(null);
+    else onReady?.();
+  }, [overlayOpen, disabled, draft, onReady]);
+
+  useLayoutEffect(() => {
+    if (menu) document.getElementById(listId + "-" + current)?.scrollIntoView({ block: "nearest" });
+  }, [menu, listId, current]);
+
+  useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
-    el.style.height = "auto";
-    const nextHeight = Math.min(el.scrollHeight, 200);
-    el.style.height = `${nextHeight}px`;
-    el.style.overflowY = el.scrollHeight > 200 ? "auto" : "hidden";
+    const resize = () => {
+      el.style.height = "auto";
+      el.style.height = el.scrollHeight + "px";
+      el.style.overflowY = el.scrollHeight > el.clientHeight ? "auto" : "hidden";
+    };
+    resize();
+    if (nextCaret.current !== null) {
+      el.setSelectionRange(nextCaret.current, nextCaret.current);
+      nextCaret.current = null;
+    }
+    // A side panel, viewport change or wrapping title can change line breaks.
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (width === el.clientWidth) return;
+      width = el.clientWidth;
+      resize();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [body]);
 
-  const lastStarterSeqRef = useRef(0);
-  useEffect(() => {
-    if (!starterPrompt || starterPrompt.seq === lastStarterSeqRef.current) return;
-    lastStarterSeqRef.current = starterPrompt.seq;
-    if (readOnlyRef.current) return;
-    change(starterPrompt.text);
-    area.current?.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [starterPrompt?.seq, starterPrompt?.text]);
+  const edit = (partial: Partial<DraftContent>) => {
+    draft.update({ ...content, selected, ...partial });
+    setError("");
+    setNotice("");
+  };
 
-  const lastMentionSeqRef = useRef(0);
-  useEffect(() => {
-    if (!mentionInsert || mentionInsert.seq === lastMentionSeqRef.current) return;
-    lastMentionSeqRef.current = mentionInsert.seq;
-    if (readOnlyRef.current) return;
-    const role = roles.find((item) => item.id === mentionInsert.roleId);
-    if (role) {
-      if (selectedRef.current.includes(role.id)) {
-        area.current?.focus();
-        return;
-      }
-      addMention(role);
+  const change = (value: string, cursor: number) => {
+    edit({ body: value, selected: validMentions(value) });
+    setMenu(mentionAt(value, cursor));
+    setActive(0);
+  };
+
+  const addMention = (member: typeof members[number], range: MentionRange | null) => {
+    setMenu(null);
+    area.current?.focus();
+    if (selected.includes(member.id)) return;
+    if (selected.length >= limit) {
+      setError(mentionLimitText + "。请先移除一位。");
       return;
     }
-    version.current += 1;
-    bodyRef.current = `${bodyRef.current}${bodyRef.current && !bodyRef.current.endsWith(" ") ? " " : ""}@${mentionInsert.roleName} `;
-    setBody(bodyRef.current);
-    scheduleDraftSave();
+    const before = body.slice(0, range?.start ?? body.length);
+    const after = body.slice(range?.end ?? body.length);
+    const prefix = before + (before && !/\s$/.test(before) ? " " : "") + "@" + member.label + " ";
+    const nextBody = prefix + after.replace(/^ /, "");
+    nextCaret.current = prefix.length;
+    edit({ body: nextBody, selected: [...validMentions(nextBody), member.id] });
+  };
+
+  const removeMention = (member: typeof members[number]) => {
+    const value = body.replace(mentionPattern(member.label), "$1");
+    edit({ body: body.startsWith("@") ? value.replace(/^ /, "") : value, selected: selected.filter(id => id !== member.id) });
     area.current?.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mentionInsert?.seq, mentionInsert?.roleId, mentionInsert?.roleName]);
+  };
+
+  const lastStarter = useRef(0);
+  useEffect(() => {
+    if (loading || !starterPrompt || starterPrompt.seq === lastStarter.current) return;
+    lastStarter.current = starterPrompt.seq;
+    if (disabled) return;
+    const value = (body.trim() ? body + "\n" : "") + starterPrompt.text;
+    change(value, value.length);
+    area.current?.focus();
+  }, [starterPrompt?.seq, loading]);
+
+  const lastMention = useRef(0);
+  useEffect(() => {
+    if (loading || !mentionInsert || mentionInsert.seq === lastMention.current) return;
+    lastMention.current = mentionInsert.seq;
+    if (disabled) return;
+    const member = members.find(item => item.id === mentionInsert.roleId);
+    if (member) addMention(member, null);
+  }, [mentionInsert?.seq, loading]);
+
+  const addFiles = (incoming: FileList | null) => {
+    if (disabled || !incoming?.length) return;
+    const additions = Array.from(incoming);
+    const outstanding = [...(missing ?? [])];
+    for (const file of additions) {
+      const index = outstanding.findIndex(desc => desc.name === file.name);
+      if (index !== -1) outstanding.splice(index, 1);
+    }
+    edit({ files: [...files, ...additions], missing: outstanding.length ? outstanding : null });
+    setMenu(null);
+  };
+
+  // The local HTTP endpoint accepts up to 4,000,000 bytes including JSON,
+  // metadata and Base64. Check before reading large files into memory.
+  const tooLarge = useMemo(() => {
+    const encodedBytes = files.reduce((size, f) => size + 4 * Math.ceil(f.size / 3), 0);
+    if (encodedBytes >= 4_000_000) return true;
+    const envelope = messageRequest({
+      roleId: null, body, workTaskId, mentions: selected, directExecution,
+      attachments: files.map(f => ({ name: f.name, mime: f.type || "application/octet-stream", data: "" })),
+    }, "0".repeat(36), workMode, conversationId ?? "default", workspaceBinding);
+    return encodedBytes + new TextEncoder().encode(JSON.stringify(envelope)).length > 4_000_000;
+  }, [body, files, content.selected, workTaskId, workMode, conversationId, workspaceBinding, pin, members]);
 
   const submit = async () => {
-    if (readOnly || switching || submitting.current || composing) return;
-    if (!bodyRef.current.trim() && filesRef.current.length === 0) return;
+    if (disabled || blocked || preparing || composing.current || tooLarge || (!body.trim() && !files.length)) return;
     if (unbound) {
       setError("请先选择一个项目目录");
       onUnboundSend?.();
       return;
     }
-    submitting.current = true;
-    const submitScope = { ...scopeRef.current };
-    const snapshot = {
-      body: bodyRef.current,
-      selected: [...selectedRef.current],
-      files: [...filesRef.current],
-    };
-    let payload: ComposerMessage;
+    setPreparing(true);
+    setMenu(null);
+    let attachments: ComposerMessage["attachments"];
     try {
-      const attachments = await Promise.all(
-        snapshot.files.map(async (file) => {
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          let binary = "";
-          for (const byte of bytes) binary += String.fromCharCode(byte);
-          return {
-            name: file.name,
-            mime: file.type || "application/octet-stream",
-            data: btoa(binary),
-          };
-        }),
-      );
-      payload = {
-        workTaskId,
-        body: snapshot.body,
-        roleId: null,
-        mentions: snapshot.selected,
-        attachments,
-      };
+      attachments = await Promise.all(files.map(encodeFile));
     } catch {
-      setError("附件读取失败，草稿和附件已保留");
-      submitting.current = false;
+      if (sendScopeRef.current === sendScope) setError("附件读取失败，草稿和附件已保留。");
+      return;
+    } finally {
+      setPreparing(false);
+    }
+    if (sendScopeRef.current !== sendScope || pin !== pinRef.current) {
+      if (sendScopeRef.current) setError("发送位置或模式已变化，原消息未发送，请返回原对话核对。");
       return;
     }
-
-    if (sendScopeRef.current !== sendScope || !isSameScope(submitScope.workspaceRoot, submitScope.projectId, submitScope.viewer)) {
-      submitting.current = false;
-      setError("已切换对话或任务，请确认内容后重新发送");
-      return;
-    }
-    const requestId = crypto.randomUUID();
-    if (
-      scopeRef.current.workspaceRoot === submitScope.workspaceRoot &&
-      scopeRef.current.projectId === submitScope.projectId &&
-      scopeRef.current.viewer === submitScope.viewer
-    ) {
-      version.current += 1;
-      bodyRef.current = "";
-      selectedRef.current = [];
-      filesRef.current = [];
-      attachmentNoticeRef.current = false;
-      savedAttachmentDescsRef.current = [];
-      setBody("");
-      setSelected([]);
-      setFiles([]);
-      setAttachmentNotice(false);
-      setSavedAttachmentNames([]);
+    // Do not erase typing, new files, or changed recipients while encoding.
+    const latest = draft.getSnapshot().content;
+    if (latest === content) {
+      draft.update(emptyContent());
       setError("");
-      setDeliveryNotice("");
-      setMenu(false);
-      setShowAll(false);
-      if (area.current) {
-        area.current.style.height = "auto";
-        area.current.style.overflowY = "hidden";
-      }
-      if (fileInput.current) fileInput.current.value = "";
-      void flushDraftNow(submitScope.workspaceRoot, submitScope.projectId, submitScope.viewer);
+      setNotice("");
+      void draft.flush();
+    } else if (files.length) {
+      // Keep new attachments but never silently re-send one from the snapshot.
+      draft.update({ ...latest, files: latest.files.filter(file => !files.includes(file)) });
     }
-    submitting.current = false;
-
-    try {
-      const ok = await onSend(payload, requestId);
-      if (typeof ok === "object" && ok.saved && ok.notice) {
-        setDeliveryNotice(ok.notice);
-      }
-    } catch {
-      // Send failures are surfaced directly on the optimistic message bubble
+    const result = await onSend({ workTaskId, body, roleId: null, mentions: selected, attachments, directExecution }, crypto.randomUUID());
+    // Transport errors and idempotent retries belong to the pending bubble.
+    if (sendScopeRef.current === sendScope && !draft.getSnapshot().content.body &&
+        typeof result === "object" && result.saved && result.notice) {
+      setNotice(result.notice);
     }
   };
 
-  const composerPlaceholder = readOnly
-    ? "恢复副本（只读模式）：禁止发送或写入"
-    : workMode === "build"
-      ? "描述小改动，查看差异后再决定是否应用…"
-      : "描述需求，或 @成员 讨论方案…";
+  const openPlan = () => {
+    if (files.length || selected.length || missing !== null) {
+      setError("这条消息包含附件或指定成员。请先" + (workMode === "build" ? "切换至「讨论」并" : "") +
+        "发送，再点击消息下方的「整理为方案」。");
+      return;
+    }
+    onCreatePlan?.(body, workTaskId);
+  };
+
+  const placeholder = readOnly ? "只读恢复副本" : loading ? "正在读取草稿…"
+    : workMode === "build" ? "描述要修改的内容，确认差异后再应用…"
+      : "描述需求，或 @成员 一起讨论…";
+  const empty = !body.trim() && files.length === 0;
+  const canPlan = onCreatePlan && viewer === "owner" && !readOnly && !unbound;
 
   return (
     <section className="composer float-bottom-wrap" aria-label="composer">
       <div className="float-bottom-inner">
-      <div className={`composer-pill${workMode === "build" ? " mode-build" : ""}`} ref={pillRef}>
-        {menu && (
-          <ul className="mention-menu float-popover" role="listbox" aria-label="mention-candidates">
-            {candidates.length === 0 && <li className="popover-head">没有可选角色</li>}
-            {candidates.map((role, index) => {
-              const rawBackend =
-                role.model ||
-                (role.backend && role.backend !== "none" ? role.backend : "") ||
-                (role.agentConfig && role.agentConfig !== "none" ? role.agentConfig : "");
-              return (
-                <li
-                  key={role.id}
-                  role="option"
-                  aria-selected={index === active}
-                  className={`popover-item ${index === active ? "active" : ""}`}
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    addMention(role);
-                  }}
-                >
-                  <div className="popover-item-top">
-                    <span>@{labelFor(role, roles)}</span>
-                    <span className="role-kind-pill">
-                      {role.kind === "implementation" ? "实施" : role.kind === "review" ? "审核" : role.kind === "discussion" ? "讨论" : role.kind}
+        <div className={"composer-pill composer-editor" + (workMode === "build" ? " mode-build" : "") + (dragging ? " is-dragging" : "")}
+          onDragOver={event => {
+            if (!event.dataTransfer.types.includes("Files")) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = disabled ? "none" : "copy";
+            setDragging(!disabled);
+          }}
+          onDragLeave={event => {
+            if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDragging(false);
+          }}
+          onDrop={event => {
+            setDragging(false);
+            if (!event.dataTransfer.types.includes("Files")) return;
+            event.preventDefault();
+            addFiles(event.dataTransfer.files);
+          }}
+        >
+          {menu && (
+            <ul id={listId} className="mention-menu float-popover" role="listbox" aria-label="mention-candidates">
+              {candidates.length === 0 && <li className="popover-head" role="presentation">
+                {selected.length >= limit ? mentionLimitText : roles.length ? "没有匹配的其他成员" : "暂时没有成员，请先在设置中添加"}
+              </li>}
+              {candidates.map((member, index) => {
+                const backend = member.model || [member.backend, member.agentConfig].find(value => value && value !== "none");
+                return (
+                  <li key={member.id} id={listId + "-" + index} role="option" aria-selected={index === current}
+                    className={"popover-item" + (index === current ? " active" : "")}
+                    onMouseDown={event => event.preventDefault()}
+                    onClick={() => addMention(member, menu)}
+                  >
+                    <span className="mention-name">@{member.label}</span>
+                    <span className="mention-kind">
+                      {member.kind === "implementation" ? "实施" : member.kind === "review" ? "审核" : member.kind === "discussion" ? "讨论" : member.kind}
                     </span>
-                  </div>
-                  <div className="popover-item-sub">
-                    {rawBackend ? `${rawBackend}${role.effort ? ` / ${role.effort}` : ""}` : "未配置模型"}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+                    <span className="mention-model">{backend ? [backend, member.effort].filter(Boolean).join(" · ") : "未配置模型"}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
 
-        {tasks.length > 0 && !switching && (
-          <label className="composer-task-choice">
-            <span>当前任务</span>
-            <select aria-label="当前任务" value={workTaskId ?? ""} disabled={readOnly}
-              onChange={event => setTaskChoices({ ...taskChoices, [choiceKey]: event.target.value })}>
-              <option value="">普通对话</option>
-              {tasks.map(task => <option key={task.id} value={task.id}>{task.label}</option>)}
-            </select>
-          </label>
-        )}
-        {(selected.length > 0 || files.length > 0) && (
-          <div className="composer-chips">
-            {selected.map((id) => {
-              const role = roles.find((r) => r.id === id);
-              if (!role) return null;
-              return (
-                <span key={id} className="inline-chip">
-                  @{labelFor(role, roles)}
-                  {role.model ? ` · ${role.model}` : ""}
-                  <button type="button" aria-label={`移除 ${role.name}`} onClick={() => removeMention(id)}>
-                    ×
+          {tasks.length > 0 && !switching && (
+            <label className="composer-task-choice">
+              <TasksIcon size={14} />
+              <span>当前任务</span>
+              <select aria-label="当前任务" value={workTaskId ?? ""} disabled={disabled}
+                title={tasks.find(task => task.id === workTaskId)?.label ?? "普通对话"}
+                onChange={event => setTaskChoices({ ...taskChoices, [choiceKey]: event.target.value })}>
+                <option value="">普通对话</option>
+                {tasks.map(task => <option key={task.id} value={task.id}>{task.label}</option>)}
+              </select>
+            </label>
+          )}
+
+          {direct && !readOnly && !switching && <DirectExecutionLine status={preflight} onSettings={onMembers} />}
+
+          {(selected.length > 0 || files.length > 0) && (
+            <div className="composer-chips">
+              {selected.map(id => {
+                const member = members.find(item => item.id === id)!;
+                return (
+                  <span key={id} className="composer-chip" title={[member.label, member.model].filter(Boolean).join(" · ")}>
+                    <span>@{member.label}</span>
+                    <button type="button" disabled={disabled} aria-label={"移除 " + member.name} onClick={() => removeMention(member)}>
+                      <CloseIcon size={14} />
+                    </button>
+                  </span>
+                );
+              })}
+              {files.map((file, index) => (
+                <span key={file.name + index} className="composer-chip attach-pill" title={file.name}>
+                  <PaperclipIcon size={14} />
+                  <span>附件：{file.name}</span>
+                  <small>{fileSize(file.size)}</small>
+                  <button type="button" disabled={disabled} aria-label={"移除附件 " + file.name}
+                    onClick={() => edit({ files: files.filter((_, i) => i !== index) })}>
+                    <CloseIcon size={14} />
                   </button>
                 </span>
-              );
-            })}
-            {files.map((file, idx) => (
-              <span key={`${file.name}-${idx}`} className="attach-pill">
-                <span>附件：{file.name}</span>
-                <button
-                  type="button"
-                  className="attach-pill-remove"
-                  aria-label={`移除附件 ${file.name}`}
-                  onClick={() => removeFile(idx)}
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
 
-        <div className="composer-input-row">
-          <textarea
-            ref={area}
-            className="composer-input"
-            rows={1}
-            aria-label="输入消息"
-            data-testid="message-body"
-            value={body}
-            disabled={readOnly}
-            placeholder={composerPlaceholder}
-            onChange={(event) => change(event.target.value)}
-            onBlur={() => {
-              if (dirtyRef.current) {
-                void flushDraftNow();
-              }
-            }}
-            onCompositionStart={() => setComposing(true)}
-            onCompositionEnd={() => setComposing(false)}
-            onKeyDown={(event) => {
-              if (readOnly) return;
-              if (event.key === "ArrowDown" && menu) {
+          <div className="composer-input-row">
+            <textarea
+              ref={area} className="composer-input" rows={1}
+              aria-label="输入消息" data-testid="message-body" value={body} disabled={disabled}
+              placeholder={placeholder} aria-autocomplete="list"
+              aria-controls={menu ? listId : undefined}
+              aria-activedescendant={menu && candidates[current] ? listId + "-" + current : undefined}
+              onChange={event => change(event.target.value, event.target.selectionStart)}
+              onPaste={event => {
+                if (!event.clipboardData.files.length) return;
                 event.preventDefault();
-                setActive((value) => (candidates.length > 0 ? (value + 1) % candidates.length : 0));
-              } else if (event.key === "ArrowUp" && menu) {
-                event.preventDefault();
-                setActive((value) => (candidates.length > 0 ? (value - 1 + candidates.length) % candidates.length : 0));
-              } else if ((event.key === "Enter" || event.key === "Tab") && menu) {
-                event.preventDefault();
-                const role = candidates[active] ?? candidates[0];
-                if (role) addMention(role);
-              } else if (event.key === "Escape" && menu) {
-                event.preventDefault();
-                setMenu(false);
-              } else if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                if (!composing && !event.nativeEvent.isComposing) {
-                  void submit();
+                addFiles(event.clipboardData.files);
+              }}
+              onBlur={() => { setMenu(null); void draft.flush(); }}
+              onClick={() => setMenu(null)}
+              onCompositionStart={() => { composing.current = true; }}
+              onCompositionEnd={() => { composing.current = false; }}
+              onKeyDown={event => {
+                if (disabled || composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                if (menu && !event.shiftKey && candidates.length > 0 && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+                  event.preventDefault();
+                  setActive((current + (event.key === "ArrowDown" ? 1 : -1) + candidates.length) % candidates.length);
+                } else if (menu && !event.shiftKey && candidates[current] && (event.key === "Enter" || event.key === "Tab")) {
+                  event.preventDefault();
+                  addMention(candidates[current], menu);
+                } else if (menu && event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setMenu(null);
+                } else if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  if (menu) setMenu(null);
+                  else void submit();
+                } else if (menu && ["Home", "End", "ArrowLeft", "ArrowRight", "Tab"].includes(event.key)) {
+                  setMenu(null);
                 }
-              }
-            }}
-          />
-        </div>
-
-        <div className="composer-toolbar">
-          <div className="composer-toolbar-left">
-            <input
-              ref={fileInput}
-              aria-label="attachment"
-              type="file"
-              multiple
-              hidden
-              disabled={readOnly}
-              onChange={(event) => {
-                version.current += 1;
-                filesRef.current = Array.from(event.target.files ?? []);
-                attachmentNoticeRef.current = false;
-                savedAttachmentDescsRef.current = filesRef.current.map((f) => ({
-                  name: f.name,
-                  size: f.size,
-                  mime: f.type || "application/octet-stream",
-                }));
-                setFiles(filesRef.current);
-                setAttachmentNotice(false);
-                setSavedAttachmentNames(filesRef.current.map((f) => f.name));
-                setDeliveryNotice("");
-                scheduleDraftSave();
               }}
             />
-            <button
-              type="button"
-              className="composer-tool-btn file-button"
-              disabled={readOnly}
-              title="添加附件"
-              aria-label="添加附件"
-              onClick={() => fileInput.current?.click()}
-            >
-              <PlusIcon size={15} />
-              <span className="hide-xs">附件</span>
-            </button>
-            <button
-              type="button"
-              className="composer-tool-btn"
-              disabled={readOnly}
-              title="@ 提及成员"
-              aria-label="@ 提及"
-              onClick={() => {
-                setShowAll(true);
-                setMenu((prev) => !prev);
-                area.current?.focus();
-              }}
-            >
-              <AtIcon size={14} />
-              <span className="hide-xs">成员</span>
-            </button>
-            <div className="mode-segmented" role="radiogroup" aria-label="工作模式切换">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={workMode === "plan"}
-                className={`mode-seg-btn stamp ${workMode === "plan" ? "active stamp-plan" : "stamp-disabled"}`}
-                title={`Plan 模式：只读讨论与方案整理 (${formatShortcut(".")})`}
-                onClick={() => onWorkModeChange?.("plan")}
-              >
-                <PlanIcon size={12} />
-                <span>方案</span>
+          </div>
+
+          <div className="composer-toolbar">
+            <div className="composer-toolbar-left">
+              <input ref={fileInput} aria-label="attachment" type="file" multiple hidden disabled={disabled}
+                onChange={event => { addFiles(event.target.files); event.target.value = ""; }} />
+              <button type="button" className="composer-tool-btn file-button" disabled={disabled}
+                title="添加附件，也可粘贴或拖入文件" aria-label="添加附件" onClick={() => fileInput.current?.click()}>
+                <PaperclipIcon size={17} /><span>附件</span>
               </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={workMode === "build"}
-                className={`mode-seg-btn mode-build stamp ${workMode === "build" ? "active stamp-build" : "stamp-disabled"}`}
-                disabled={readOnly}
-                title={readOnly ? "只读恢复副本仅支持 Plan 模式" : `快速修改：由一位成员在副本中实施，你确认后应用 (${formatShortcut(".")})`}
+              <button type="button" className="composer-tool-btn" disabled={disabled}
+                title={direct ? "指定一位实施成员" : "提及成员，最多 2 位"} aria-label="@ 提及" aria-expanded={Boolean(menu)} aria-haspopup="listbox"
+                onMouseDown={event => event.preventDefault()}
                 onClick={() => {
-                  if (!readOnly) onWorkModeChange?.("build");
-                }}
-              >
-                <BuildIcon size={12} />
-                <span>快速修改</span>
+                  const el = area.current;
+                  if (!el) return;
+                  setActive(0);
+                  setMenu(menu ? null : mentionAt(body, el.selectionStart) ?? { start: el.selectionStart, end: el.selectionStart, query: "" });
+                  el.focus();
+                }}>
+                <AtIcon size={16} /><span>成员</span>
+              </button>
+              <div className="composer-modes" role="radiogroup" aria-label="工作模式切换"
+                onKeyDown={event => {
+                  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key) || disabled) return;
+                  event.preventDefault();
+                  const next = workMode === "plan" ? "build" : "plan";
+                  onWorkModeChange?.(next);
+                  event.currentTarget.querySelector<HTMLButtonElement>("[data-mode=" + next + "]")?.focus();
+                }}>
+                <button type="button" role="radio" data-mode="plan" disabled={disabled} aria-checked={workMode === "plan"}
+                  tabIndex={workMode === "plan" ? 0 : -1}
+                  title={"讨论需求、整理方案，不修改文件 (" + formatShortcut(".") + ")"}
+                  onClick={() => onWorkModeChange?.("plan")}>
+                  <PlanIcon size={14} />讨论
+                </button>
+                <button type="button" role="radio" data-mode="build" disabled={disabled} aria-checked={workMode === "build"}
+                  tabIndex={workMode === "build" ? 0 : -1}
+                  title={"一位成员在副本中修改，你确认后应用 (" + formatShortcut(".") + ")"}
+                  onClick={() => onWorkModeChange?.("build")}>
+                  <BuildIcon size={14} />快速修改
+                </button>
+              </div>
+              {canPlan && (
+                <button type="button" className="composer-plan" disabled={disabled}
+                  title="整理方案，交由实施人和审核人协作" onClick={openPlan}>
+                  <UsersIcon size={15} />双人协作
+                </button>
+              )}
+            </div>
+            <div className="composer-toolbar-right">
+              <span className="composer-enter-hint">Shift + Enter 换行</span>
+              <button type="button" className={"send-circle btn-ink" + (empty ? " is-empty" : "")}
+                disabled={disabled || empty || preparing || tooLarge || blocked}
+                aria-label="发送" title="发送 (Enter)" onClick={() => void submit()}>
+                <SendIcon size={16} /><span>{preparing ? "读取中" : "发送"}</span>
               </button>
             </div>
           </div>
 
-          <div className="composer-toolbar-right">
-            <span className="composer-enter-hint hide-xs">Enter 发送</span>
-            <button
-              type="button"
-              className={`send-circle btn-ink${!body.trim() && files.length === 0 ? " is-empty" : ""}`}
-              disabled={readOnly}
-              aria-label="发送"
-              title="发送"
-              onClick={() => void submit()}
-            >
-              <SendIcon size={14} />
-              <span>发送</span>
-            </button>
-          </div>
+          {(readOnly || missing || warning || error || notice || tooLarge) && (
+            <div className="composer-status-row">
+              {readOnly && <p className="hint">恢复副本为只读模式，无法发送消息或修改项目。</p>}
+              {missing && (
+                <p className="hint" role="status">
+                  草稿已恢复，原选附件未持久化{missing.length ? "（" + missing.map(d => d.name).join("、") + "）" : ""}。
+                  <button type="button" disabled={disabled} onClick={() => fileInput.current?.click()}>重新选择附件</button>
+                  <button type="button" disabled={disabled} onClick={() => edit({ missing: null })}>忽略</button>
+                </p>
+              )}
+              {tooLarge && <p role="alert" className="error">消息超过 4 MB 请求上限，请缩短正文或分批发送附件（编码前合计约 3 MB）。</p>}
+              {warning && <p role="alert" className="error">{warning}</p>}
+              {error && <p role="alert" className="error">{error}</p>}
+              {notice && <p className="hint" role="status">{notice}</p>}
+            </div>
+          )}
         </div>
-
-        {(readOnly || attachmentNotice || draftWarning || error || deliveryNotice) && (
-          <div className="composer-status-row">
-            {readOnly && <p className="hint">恢复副本为只读模式，不允许写入或启动本地诊断。</p>}
-            {attachmentNotice && files.length === 0 && (
-              <p className="hint" role="status">
-                草稿已恢复；原选附件未持久化{savedAttachmentNames.length > 0 ? `（${savedAttachmentNames.join("、")}）` : ""}，如需发送请重新选择附件。
-              </p>
-            )}
-            {draftWarning && (
-              <p role="alert" className="error">
-                {draftWarning}
-              </p>
-            )}
-            {error && (
-              <p role="alert" className="error">
-                {error}
-              </p>
-            )}
-            {deliveryNotice && (
-              <p className="hint" role="status">
-                {deliveryNotice}
-              </p>
-            )}
-          </div>
-        )}
-      </div>
       </div>
     </section>
   );

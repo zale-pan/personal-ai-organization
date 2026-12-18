@@ -1,0 +1,99 @@
+.proofing-stage-col > .new-msg-pill {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  min-height: 34px;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.proofing-stage-col > .new-msg-pill:focus-visible {
+  outline: 2px solid var(--seal-line);
+  outline-offset: 2px;
+}
+
+.timeline-invite {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  line-height: 1.65;
+  text-align: center;
+  color: var(--ink-secondary);
+  font-size: 14px;
+}
+
+.timeline-invite .onboarding-config-btn {
+  min-height: 38px;
+  padding-inline: 14px;
+  font-size: 14px;
+}
+
+.shortcut-help-dialog .shortcut-modes-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+}
+
+@media (max-width: 679px) {
+  .proof-empty-sheet .studio-hero {
+    gap: 14px;
+  }
+  .proof-empty-sheet .studio-hero-head {
+    gap: 6px;
+  }
+  .proof-empty-sheet .proof-reg-mark {
+    display: none;
+  }
+  .proof-empty-sheet .timeline-invite {
+    gap: 8px;
+  }
+  .proof-empty-sheet .timeline-invite .onboarding-config-btn {
+    min-height: 42px;
+  }
+  /* Keep the final switch on one line, without increasing every tab's height. */
+  .settings-panel .settings-layout.has-rail > .settings-rail.settings-tabs {
+    align-items: center;
+    padding: 2px 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--rule-hair);
+    scrollbar-width: thin;
+  }
+  .settings-panel .settings-layout.has-rail > .settings-rail.settings-tabs .stab {
+    padding: 6px 10px;
+    min-height: 40px;
+  }
+  .settings-panel .settings-rail .settings-rail-footer {
+    flex: none;
+    padding: 0 8px 0 12px;
+    white-space: nowrap;
+  }
+}
+
+.timeline-outline {
+  margin-bottom: 14px;
+  padding: 4px 12px;
+  border-left: 2px solid var(--rule-strong);
+  color: var(--ink-secondary);
+  font-size: 13px;
+}
+
+.timeline-outline summary { cursor: pointer; }
+.timeline-outline button {
+  display: block;
+  padding: 6px 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  border: none;
+  border-radius: var(--radius-ctrl);
+  text-align: left;
+  overflow-wrap: anywhere;
+  width: 100%;
+}
+.timeline-outline button:hover, .timeline-outline button:focus-visible {
+  background: var(--paper-ground);
+  color: var(--ink-primary);
+}
+.timeline-outline ~ :is(h1,h2,h3,h4,h5,h6) { scroll-margin-top: 16px; }

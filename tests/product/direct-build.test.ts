@@ -129,6 +129,78 @@ test("POST /api/messages with mode: 'build' (without @mentions) creates a direct
   }
 });
 
+test("role views exclude private direct tasks, including legacy titles, from state and graph", async () => {
+  const dir = createTempTestDir("private-direct-");
+  writeFileSync(join(dir, "private-input.txt"), "private baseline\n");
+  const store = WorkspaceStore.initialize(dir, "PrivateDirect", [
+    { id: "impl", name: "开发", kind: "implementation", backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex" },
+    { id: "other", name: "旁观", kind: "review" },
+  ]);
+  const token = "private-direct";
+  const server = await startServer({ store, codexConfig: codexCfg(), autoDiscoverEnabled: false }, { token });
+  const headers = { "x-pa-token": token, origin: server.url, "content-type": "application/json" };
+  const state = async (role = "") => {
+    const res = await fetch(server.url + "/api/state" + (role ? "?roleId=" + role : ""), { headers });
+    assert.equal(res.status, 200);
+    return await res.json() as {
+      tasks: { id: string; title: string }[];
+      candidates: { candidateId: string }[];
+      graph: { nodes: { id: string }[]; roundDetails: Record<string, unknown> };
+      directBuilds: DirectBuildRecord[];
+    };
+  };
+  try {
+    const ordinary = store.createDraftTask("Manual task");
+    const secret = "PRIVATE_DIRECT_REQUEST";
+    const res = await fetch(server.url + "/api/messages", {
+      method: "POST", headers,
+      body: JSON.stringify({ author: "user", body: secret, mode: "build", audience: ["impl"],
+        mentions: ["impl"], autoDispatch: true }),
+    });
+    assert.equal(res.status, 201);
+    await waitForActiveDirectBuilds();
+    const owner = await state();
+    const [build] = owner.directBuilds;
+    assert.ok(build);
+    assert.deepEqual(owner.tasks, store.listTasks());
+    const candidateUrl = server.url + "/api/candidates/" + build.candidateId;
+    for (const key of ["roleId", "viewerRoleId"]) {
+      assert.equal((await fetch(candidateUrl + "?" + key + "=other", { headers })).status, 403);
+      assert.equal((await fetch(candidateUrl + "?" + key + "=impl", { headers })).status, 200);
+    }
+    assert.equal((await fetch(candidateUrl, { headers })).status, 200);
+    assert.equal((await fetch(candidateUrl + "?roleId=other&viewerRoleId=owner", { headers })).status, 403);
+    const hidden = async () => {
+      const outsider = await state("other");
+      assert.ok(outsider.tasks.some(task => task.id === ordinary.id));
+      assert.ok(outsider.graph.nodes.some(node => node.id === ordinary.id));
+      const serialized = JSON.stringify(outsider);
+      for (const value of [secret, build.taskId, build.roundId, build.candidateId, "private-input.txt"]) {
+        assert.ok(!serialized.includes(value), "leaked " + value);
+      }
+      const summary = await fetch(server.url + "/api/rounds/" + build.roundId + "/summary?roleId=other", { headers });
+      assert.equal(summary.status, 403);
+    };
+    await hidden();
+    assert.ok(!owner.tasks.find(task => task.id === build.taskId)!.title.includes(secret));
+    // Simulate an older workspace which copied the prompt into a task title.
+    store.db.prepare("UPDATE tasks SET title = ? WHERE id = ?").run("Direct Build: " + secret, build.taskId);
+    store.db.prepare("UPDATE direct_builds SET state = 'failed' WHERE id = ?").run(build.id);
+    await hidden();
+    for (const view of [await state(), await state("impl")]) {
+      assert.ok(view.tasks.find(task => task.id === build.taskId)?.title.includes(secret));
+      assert.ok(view.candidates.some(c => c.candidateId === build.candidateId));
+      assert.ok(view.graph.roundDetails[build.roundId]);
+      assert.equal(view.directBuilds[0]?.id, build.id);
+    }
+  } finally {
+    await waitForActiveDirectBuilds();
+    await server.close();
+    store.close();
+    cleanup(dir);
+  }
+});
+
 test("applyDirectBuild copies added/modified files into project root, discardDirectBuild marks discarded, and HTTP endpoints enforce auth/origin guards", async () => {
   const dir = createTempTestDir("direct-build-apply-");
   writeFileSync(join(dir, "existing.txt"), "old content\n", "utf8");
@@ -186,14 +258,35 @@ test("applyDirectBuild copies added/modified files into project root, discardDir
     assert.ok(diffBody.files.some((f) => f.path === "src/added.ts" && f.status === "added"));
 
     // Valid apply via HTTP
+    const { workspaceBinding } = await (await fetch(server.url + "/api/state", { headers })).json();
+    const snapshot = await (await fetch(server.url + "/api/reviews/direct/" + b1.dispatch.directBuildId +
+      "?viewerRoleId=owner", { headers })).json();
     const applyRes = await fetch(`${server.url}/api/direct-builds/${b1.dispatch.directBuildId}/apply`, {
       method: "POST",
       headers,
-      body: "{}",
+      body: JSON.stringify({ workspaceBinding, viewerRoleId: "owner", confirmed: true, reviewDigest: snapshot.digest }),
     });
     assert.equal(applyRes.status, 200);
     const applied = (await applyRes.json()) as DirectBuildRecord;
     assert.equal(applied.state, "applied");
+    const reviewHistory = async () => (await fetch(server.url + "/api/reviews/direct/" +
+      b1.dispatch.directBuildId + "?viewerRoleId=owner", { headers })).json();
+    const history = await reviewHistory();
+    assert.deepEqual(history.files, snapshot.files, "historical diff must use the pre-apply bytes");
+    assert.deepEqual(applied.files.find(f => f.path === "existing.txt"), {
+      path: "existing.txt", status: "modified", additions: 1, deletions: 1,
+    });
+
+    // Neither subsequent project edits nor a changed candidate are historical evidence.
+    writeFileSync(join(dir, "existing.txt"), "private newer bytes\n");
+    assert.deepEqual((await reviewHistory()).files, snapshot.files);
+    writeFileSync(join(dir, "existing.txt"), "new content\n");
+    writeFileSync(join(cand1.sourcePath, "existing.txt"), "unreviewed new bytes\n");
+    const changed = await reviewHistory();
+    assert.deepEqual(changed.conflicts, ["existing.txt"]);
+    assert.equal(changed.files[0].diff, "");
+    assert.match(changed.files[0].unavailableReason, /候选文件与采纳时不同/);
+    writeFileSync(join(cand1.sourcePath, "existing.txt"), "new content\n");
 
     // Verify files were written to project root
     assert.equal(readFileSync(join(dir, "existing.txt"), "utf8"), "new content\n");
@@ -213,6 +306,13 @@ test("applyDirectBuild copies added/modified files into project root, discardDir
     assert.equal((await rollback(receipt.paths)).status, 200);
     assert.equal(readFileSync(join(dir, "existing.txt"), "utf8"), "old content\n");
     assert.equal(existsSync(join(dir, "src", "added.ts")), false);
+
+    assert.deepEqual((await reviewHistory()).files, snapshot.files);
+    writeFileSync(join(dir, "existing.txt"), "after rollback\n");
+    const afterRollback = await reviewHistory();
+    assert.equal(afterRollback.files[0].diff, "");
+    assert.match(afterRollback.files[0].unavailableReason, /快照缺失或校验失败/);
+    writeFileSync(join(dir, "existing.txt"), "old content\n");
 
     // 2. Trigger a second build and discard it via HTTP (after checking origin guard)
     const res2 = await fetch(`${server.url}/api/messages`, {

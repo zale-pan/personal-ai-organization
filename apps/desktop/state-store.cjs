@@ -10,6 +10,17 @@ const LEGACY_STATE_FILENAME = "desktop-state.v1.json";
 const MAX_RECENT_PROJECTS = 20;
 const MAX_DRAFT_BODY_BYTES = 512 * 1024;
 
+const DEFAULT_APPEARANCE = Object.freeze({ theme: "light", density: "compact", inspectorOpen: true });
+
+// Keep the desktop preference boundary narrow. No free text or renderer storage.
+function validAppearance(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).length === 3
+    && Object.hasOwn(value, "theme") && ["light", "dark", "system"].includes(value.theme)
+    && Object.hasOwn(value, "density") && ["compact", "comfortable"].includes(value.density)
+    && Object.hasOwn(value, "inspectorOpen") && typeof value.inspectorOpen === "boolean";
+}
+
 function defaultState() {
   return {
     version: STATE_SCHEMA_VERSION,
@@ -40,13 +51,16 @@ function canonicalizePath(inputPath) {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-function makeDraftKey(workspaceRoot, projectId, viewer) {
+function makeDraftKey(workspaceRoot, projectId, viewer, conversationId = "default") {
   const canonicalRoot = canonicalizePath(workspaceRoot);
   const pid = typeof projectId === "string" ? projectId.trim() : "";
   const v = typeof viewer === "string" && viewer.trim() ? viewer.trim() : "owner";
   if (!canonicalRoot || !pid) return null;
-  // Collision-free structured JSON tuple key (immune to delimiter injection)
-  return JSON.stringify([canonicalRoot, pid, v]);
+  // The default conversation retains the original v2 key and its revision.
+  if (typeof conversationId !== "string" || !conversationId.trim()) return null;
+  const parts = [canonicalRoot, pid, v];
+  if (conversationId !== "default") parts.push(conversationId);
+  return JSON.stringify(parts);
 }
 
 function isValidExpectedRevision(value) {
@@ -150,6 +164,7 @@ class DesktopStateStore {
               ? parsed.windowBounds
               : { width: 1440, height: 900 },
           drafts: { ...parsed.drafts },
+          appearance: validAppearance(parsed.appearance) ? parsed.appearance : DEFAULT_APPEARANCE,
         };
         return;
       } catch (reason) {
@@ -205,13 +220,13 @@ class DesktopStateStore {
         message: `桌面状态文件已损坏（${this.corruptReason || "格式错误"}），已保留原文件未覆盖。`,
       };
     }
-    fs.mkdirSync(this.dataRoot, { recursive: true });
     const tmpPath = path.join(
       this.dataRoot,
       `${STATE_FILENAME}.tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`,
     );
     const payload = JSON.stringify(this.state, null, 2);
     try {
+      fs.mkdirSync(this.dataRoot, { recursive: true });
       fs.writeFileSync(tmpPath, payload, "utf8");
       fs.renameSync(tmpPath, this.filePath);
       return { ok: true };
@@ -227,6 +242,21 @@ class DesktopStateStore {
         message: err instanceof Error ? err.message : "atomic write failed",
       };
     }
+  }
+
+  getAppearance() {
+    return { ...(this.state.appearance ?? DEFAULT_APPEARANCE) };
+  }
+
+  saveAppearance(value) {
+    if (!validAppearance(value)) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid appearance preferences" };
+    }
+    const previous = this.state.appearance;
+    this.state.appearance = { theme: value.theme, density: value.density, inspectorOpen: value.inspectorOpen };
+    const saved = this.persistAtomic();
+    if (!saved.ok) this.state.appearance = previous;
+    return saved;
   }
 
   getWindowBounds() {
@@ -309,7 +339,8 @@ class DesktopStateStore {
     if (!canonicalRoot) {
       return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "workspaceRoot must be a valid absolute path" };
     }
-    const key = makeDraftKey(workspaceRoot, projectId, viewer);
+    const conversationId = typeof arg1 === "object" ? arg1.conversationId : undefined;
+    const key = makeDraftKey(workspaceRoot, projectId, viewer, conversationId);
     if (!key) {
       return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "workspaceRoot and projectId are required" };
     }
@@ -369,7 +400,7 @@ class DesktopStateStore {
     if (!canonicalRoot) {
       return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "workspaceRoot must be a valid absolute path" };
     }
-    const key = makeDraftKey(input.workspaceRoot, input.projectId, input.viewer);
+    const key = makeDraftKey(input.workspaceRoot, input.projectId, input.viewer, input.conversationId);
     if (!key) {
       return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "workspaceRoot and projectId are required" };
     }

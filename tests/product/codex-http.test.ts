@@ -78,7 +78,7 @@ test("new Codex HTTP endpoints enforce 403/401/403 origin/token auth and support
     assert.equal(wsRes.status, 201);
     const binding = wsRes.body.workspaceBinding;
     const store = host.store!;
-    const implRole = store.listRoles().find((r) => r.kind === "implementation")!;
+    const implRole = store.addRole({ name: "Offline", kind: "implementation", agentConfig: "none" });
     store.addRole({ name: "Coder", kind: "implementation", agentConfig: CODEX_BACKEND_ID });
     const codexRole = store.listRoles().find((r) => r.agentConfig === CODEX_BACKEND_ID)!;
     const task = draftTask(store, "HTTP Task", "req-http-task");
@@ -171,7 +171,7 @@ test("new Codex HTTP endpoints enforce 403/401/403 origin/token auth and support
     assert.equal(arConflict.status, 409);
 
     // Non-codex role still exists untouched
-    assert.ok(implRole.id);
+    assert.equal(store.getRole(implRole.id)?.agentConfig, "none");
 
     // Queue + startNext + approval decision + completion
     const qSubmit = await call(

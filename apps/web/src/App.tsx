@@ -1,7 +1,14 @@
+import { TaskBoard, type Board } from "./features/tasks/TaskBoard.tsx";
+import type { ReviewDraft, ReviewKind } from "../../../packages/contracts/review.ts";
+import type { WorkSummary } from "../../../packages/graph/work-summary.ts";
+import { ReviewPage, type ReviewSession } from "./features/review/DeferredReview.tsx";
+import { ExecutionPreview } from "./features/workbench/ExecutionPreview.tsx";
+import { ConversationSearch } from "./features/workbench/ConversationSearch.tsx";
+import "./features/workbench/workbench.css";
 import { taskProgressGraph } from "./components/TaskFlow.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChatComposer, type ComposerMessage } from "./components/ChatComposer.tsx";
-import { AtelierLogo, FolderIcon, MenuIcon, MoonIcon, PanelRightIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
+import { ChatComposer, messageRequest, type ComposerMessage } from "./components/ChatComposer.tsx";
+import { AtelierLogo, FolderIcon, MenuIcon, SearchIcon, MoonIcon, PanelRightIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
 import { StudioInspector } from "./components/StudioInspector.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
@@ -20,7 +27,10 @@ import {
   clearDesktopCredential,
   formatShortcut,
   getDesktopCredentialsStatus,
+  flushActiveDrafts,
   installDesktopDraftFlushBridge,
+  pendingWarning,
+  registerPendingCount,
   isDesktopPlatform,
   listDesktopRecentProjects,
   pickNativeDirectory,
@@ -31,7 +41,7 @@ import {
 } from "./platform.ts";
 import { connectSse } from "./sse.ts";
 import { createApiClient } from "./api.ts";
-import { useTheme } from "./theme.ts";
+import { restoreDesktopAppearance, toggleDesktopInspector, useAppearanceWarning, useTheme } from "./theme.ts";
 import type {
   Attachment,
   BackendProbeTarget,
@@ -71,25 +81,13 @@ export type { ContextDeliveryProjectionItem } from "./types.ts";
 export type WorkMode = "plan" | "build";
 
 interface PendingMessage extends PendingTimelineMessage {
-  payload: ComposerMessage;
-  workMode: WorkMode;
-  requestId: string;
+  viewer: string;
+  payload: ReturnType<typeof messageRequest>;
 }
 
 const tokenKey = "pa_token";
 const locatorKey = "pa_backup_restore_locator";
 const workModeKey = "pa_work_mode";
-const inspectorOpenKey = "pao-inspector-open-v2";
-
-function loadInitialInspectorOpen(): boolean {
-  try {
-    const saved = localStorage.getItem(inspectorOpenKey);
-    if (saved === "1" || saved === "true") return true;
-  } catch {
-    // ignore storage errors
-  }
-  return false;
-}
 
 function loadInitialWorkMode(): WorkMode {
   try {
@@ -152,6 +150,23 @@ function loadInitialLocator(): BackupRestoreLocator {
   }
 }
 
+function requestError(reason: unknown, fallback: string) {
+  if (reason instanceof TypeError && /failed to fetch|network|load failed/i.test(reason.message)) {
+    return "暂时无法连接本地服务，请检查连接后重试。";
+  }
+  return reason instanceof Error ? reason.message : fallback;
+}
+
+function dispatchNotice(result: {dispatch?: {status?: string; reason?: string}}) {
+  return result.dispatch?.status === "blocked"
+    ? "消息已保存，暂未投递。" + (result.dispatch.reason || "请检查成员连接与协作配置。")
+    : "";
+}
+
+function focusComposer() {
+  document.querySelector<HTMLTextAreaElement>(".composer-input")?.focus({ preventScroll: true });
+}
+
 function bindingKey(binding?: WorkspaceBinding | null): string {
   if (!binding) return "";
   return `${binding.epoch}:${binding.instanceId}:${binding.projectId}:${binding.workspaceMode}`;
@@ -184,11 +199,19 @@ function buildHandoffDigest(
 }
 
 export function App() {
-  const { preference: themePreference, resolved: theme, setTheme, toggleTheme } = useTheme();
+  const { preference: themePreference, resolved: theme, setTheme, toggleTheme, inspectorOpen } = useTheme();
+  const appearanceWarning = useAppearanceWarning();
   const desktopMode = isDesktopPlatform();
   const [token, setToken] = useState(() => (desktopMode ? "" : localStorage.getItem(tokenKey) ?? ""));
   const [tokenInput, setTokenInput] = useState(token);
   const [desktopBootstrapping, setDesktopBootstrapping] = useState(desktopMode);
+  const [board, setBoard] = useState<Board | null>(null);
+  const [review, setReview] = useState<{ kind: ReviewKind; id: string; initialPath?: string } | null>(null);
+  const reviewSession = useRef(new Map<string, ReviewSession>());
+  const [findOpen, setFindOpen] = useState(false);
+  const [revision, setRevision] = useState<ReviewDraft>();
+  const [draftTaskId, setDraftTaskId] = useState<string>();
+  const [anchor, setAnchor] = useState<{ kind: string; id: string } | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   const [navSearchFocusSeq, setNavSearchFocusSeq] = useState(0);
   const [isDesktopViewport, setIsDesktopViewport] = useState(() =>
@@ -197,19 +220,10 @@ export function App() {
   const [isWideViewport, setIsWideViewport] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1280 : true,
   );
-  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => loadInitialInspectorOpen());
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const toggleInspector = useCallback(() => {
     if (isWideViewport) {
-      setInspectorOpen((prev) => {
-        const next = !prev;
-        try {
-          localStorage.setItem(inspectorOpenKey, next ? "1" : "0");
-        } catch {
-          // ignore storage errors
-        }
-        return next;
-      });
+      toggleDesktopInspector();
     } else {
       setMobileInspectorOpen((prev) => !prev);
     }
@@ -222,12 +236,34 @@ export function App() {
   const [recentProjects, setRecentProjects] = useState<RecentProjectItem[]>([]);
   const [desktopCorruptWarning, setDesktopCorruptWarning] = useState<string | null>(null);
   const [state, setState] = useState<State | null>(null);
-  const [error, setError] = useState("");
+  const [actionError, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const error = actionError || loadError;
+  const clearErrors = () => { setError(""); setLoadError(""); };
   const [settings, setSettings] = useState(false);
   const [viewer, setViewer] = useState("owner");
   const [projectPath, setProjectPath] = useState("");
-  const [projectName, setProjectName] = useState("我的个人项目");
-  const [pendingMessages, setPendingMessages] = useState<PendingMessage[]>([]);
+  const [projectName, setProjectName] = useState("");
+  const [pendingMessages, renderPendingMessages] = useState<PendingMessage[]>([]);
+  const pendingRef = useRef(pendingMessages);
+  const setPendingMessages = (change: PendingMessage[] | ((list: PendingMessage[]) => PendingMessage[])) => {
+    const next = typeof change === "function" ? change(pendingRef.current) : change;
+    pendingRef.current = next;
+    renderPendingMessages(next);
+  };
+  useLayoutEffect(() => registerPendingCount(() => pendingRef.current.length), []);
+  useLayoutEffect(() => {
+    // Electron already negotiates close via the main process. A second
+    // beforeunload there would make an explicit discard impossible.
+    if (desktopMode || !pendingMessages.length) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!pendingRef.current.length) return;
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [desktopMode, pendingMessages.length]);
   const [conversationSwitching, setConversationSwitching] = useState(false);
   const [busyDirectBuildId, setBusyDirectBuildId] = useState<string | null>(null);
   const [selectedRun, setSelectedRun] = useState("");
@@ -304,6 +340,46 @@ export function App() {
       seq: (prev?.seq ?? 0) + 1,
     }));
   }, []);
+  const focusAfterSwitch = useRef(false);
+  const onComposerReady = useCallback(() => {
+    if (!focusAfterSwitch.current) return;
+    focusAfterSwitch.current = false;
+    focusComposer();
+  }, []);
+  function resetNavigation() {
+    focusAfterSwitch.current = false;
+    setBoard(null);
+    setReview(null);
+    setFindOpen(false);
+    setAnchor(null);
+    setRevision(undefined);
+    setDraftMessage(null);
+    setDraftTaskId(undefined);
+    setMobileInspectorOpen(false);
+    setRoundTask("");
+    setSelectedRun("");
+    setRunLogs("");
+    selectedRef.current = "";
+    ++runSeq.current;
+    setHandoffDraft(null);
+    setError("");
+    reviewSession.current.clear();
+    setStarterPrompt(null);
+    setMentionInsert(null);
+  }
+  useEffect(() => {
+    if (!anchor || conversationSwitching || board || review || !state) return;
+    const target = anchor.kind + ":" + anchor.id;
+    const frame = requestAnimationFrame(() => {
+      const card = document.querySelector<HTMLElement>('[data-entry-id="'+CSS.escape(target)+'"],[data-entry-id^="'+CSS.escape(target)+':v"]');
+      if (card) {
+        card.scrollIntoView({ block: "center" });
+        card.focus({preventScroll:true});
+      }
+      setAnchor(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [anchor, conversationSwitching, board, review, state]);
   const chatPlanTaskRef = useRef<{ requestId: string; title: string } | null>(null);
   const [draftMessage, setDraftMessage] = useState<TimelineMessage | null>(null);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
@@ -333,6 +409,7 @@ export function App() {
       const nextKey = bindingKey(payload.workspaceBinding ?? null);
       bindingRef.current = payload.workspaceBinding ?? null;
       if (prevKey !== nextKey) {
+        resetNavigation();
         spaceSeq.current += 1;
         queueSeq.current += 1;
         setSpaceSnapshot(null);
@@ -359,6 +436,8 @@ export function App() {
       }
       if (payload.bound) {
         const resolvedConvId = payload.activeConversationId ?? payload.conversations?.[0]?.id ?? undefined;
+        const mode = payload.conversations?.find(c => c.id === resolvedConvId)?.mode;
+        if (mode && (prevKey !== nextKey || resolvedConvId !== activeConversationIdRef.current)) setWorkMode(mode);
         if (resolvedConvId !== activeConversationIdRef.current) {
           activeConversationIdRef.current = resolvedConvId;
           setActiveConversationId(resolvedConvId);
@@ -372,6 +451,7 @@ export function App() {
         payload.messages = payload.messages.filter(m => (m.conversationId ?? "default") === payload.activeConversationId);
       }
       setState(payload);
+      setConversationSwitching(false);
       setLoadedViewer(role);
       if (payload.bound) {
         void api.fetchContextDeliveries(role, payload.workspaceBinding, activeToken).then((delData) => {
@@ -395,7 +475,7 @@ export function App() {
         setContextDeliveries({ available: true, items: [] });
         setMemberRuntime(null);
       }
-      if (payload.bound) {
+      if (payload.bound && prevKey !== nextKey) {
         if (payload.workspaceMode === "read-write" && payload.workspaceBinding?.root) {
           updateLocator({ originalRoot: payload.workspaceBinding.root });
           if (desktopMode) {
@@ -405,10 +485,13 @@ export function App() {
               name: payload.workspace?.name,
             }).then(() =>
               listDesktopRecentProjects().then((r) => {
+                if (bindingKey(bindingRef.current) !== nextKey) return;
                 setRecentProjects(r.items);
                 if (r.corrupted) setDesktopCorruptWarning(`桌面状态文件已损坏（${r.corruptReason ?? "格式错误"}），已保留原文件。`);
               }),
-            );
+            ).catch(() => {
+              if (bindingKey(bindingRef.current) === nextKey) setDesktopCorruptWarning("最近项目列表保存失败，仍可手动打开项目。");
+            });
           }
         } else if (payload.workspaceMode === "restored-read-only" && payload.restoreInfo) {
           updateLocator({
@@ -417,10 +500,10 @@ export function App() {
           });
         }
       }
-      setError("");
+      setLoadError("");
     } catch (reason) {
       if (seq !== loadSeq.current || viewerRef.current !== role || tokenRef.current !== activeToken) return;
-      setError(reason instanceof Error ? reason.message : "加载失败");
+      setLoadError(requestError(reason, "加载失败"));
     }
   };
 
@@ -459,6 +542,8 @@ export function App() {
       void (async () => {
         try {
           const boot = await bootstrapDesktop();
+          if (!active) return;
+          if (boot?.appearance) restoreDesktopAppearance(boot.appearance);
           const recent = await listDesktopRecentProjects();
           if (!active) return;
           setRecentProjects(recent.items);
@@ -573,6 +658,7 @@ export function App() {
     settingsOpen: boolean;
     canEditWorkspace: boolean;
     canCreateConversation: boolean;
+    find: () => void;
     toggleNav: () => void;
     toggleSettings: () => void;
     toggleWorkMode: () => void;
@@ -615,6 +701,11 @@ export function App() {
         return;
       }
 
+      if (!event.shiftKey && key === "f" && !handlers.navOpen && !handlers.settingsOpen) {
+        event.preventDefault();
+        handlers.find();
+        return;
+      }
       if (!event.shiftKey && key === "k") {
         event.preventDefault();
         handlers.toggleNav();
@@ -1015,23 +1106,45 @@ export function App() {
     await load(tokenInput);
   };
 
-  const post = (path: string, payload: unknown) => api.postJson(path, payload);
+  const post = (path: string, payload: unknown) => {
+    if (["/api/messages", "/api/tasks", "/api/rounds", "/api/candidates"].includes(path) && state?.workspaceBinding) {
+      return api.postJson(path, { ...payload as object, workspaceBinding: state.workspaceBinding });
+    }
+    return api.postJson(path, payload);
+  };
+
+  const changeWorkspace = async (target: { path: string; name?: string }) => {
+    // The desktop bridge rejects draft writes from a previous workspace. Drain
+    // the debounced writes while it still accepts the current binding.
+    const binding = bindingKey(bindingRef.current);
+    const saved = await flushActiveDrafts({ confirmPendingSeparately: true });
+    if (!saved.ok) throw new Error("未切换项目。" + (saved.error || "请先保存或复制当前草稿。"));
+    if (binding !== bindingKey(bindingRef.current)) throw new Error("当前项目已更改，请重新选择。");
+    const count = pendingRef.current.length;
+    if (count && !window.confirm(pendingWarning(count) + "\n仍要放弃重试并切换项目吗？")) {
+      throw new Error("已保留当前项目，请返回原对话重试或删除未发送的消息。");
+    }
+    await post("/api/workspace", target);
+  };
 
   const bind = async (overridePath?: string, overrideName?: string) => {
     setBindingBusy(true);
     try {
-      const targetPath = overridePath ?? projectPath;
-      const derivedName = overridePath
-        ? (overrideName?.trim() || targetPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || projectName)
-        : (overrideName ?? projectName);
-      await post("/api/workspace", {
+      const targetPath = (overridePath ?? projectPath).trim();
+      if (!targetPath) throw new Error("请输入项目目录");
+      const derivedName = (overridePath ? overrideName : projectName)?.trim() ||
+        targetPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "我的项目";
+      clearErrors();
+      await changeWorkspace({
         path: targetPath,
         name: derivedName,
       });
       activeConversationIdRef.current = undefined;
       setActiveConversationId(undefined);
       setHandoffDraft(null);
-      await load(tokenRef.current, viewerRef.current, undefined);
+      viewerRef.current = "owner";
+      setViewer("owner");
+      await load(tokenRef.current, "owner", undefined);
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "绑定失败";
       setError(message);
@@ -1053,40 +1166,20 @@ export function App() {
       createdAt,
       status: "sending",
       attachments: message.attachments.map(({ name, mime }) => ({ name, mime })),
-      payload: message,
-      workMode,
-      requestId,
+      viewer,
+      payload: messageRequest(message, requestId, workMode, targetConversationId, state?.workspaceBinding),
     };
     setPendingMessages((prev) => [...prev, pendingItem]);
     try {
-      const sendMode: WorkMode = state?.workspaceMode === "restored-read-only" ? "plan" : workMode;
-      const result = await post("/api/messages", {
-        roleId: message.roleId ?? null,
-        author: "user",
-        body: message.body,
-        workTaskId: message.workTaskId,
-        mentions: message.mentions,
-        requestId,
-        attachments: message.attachments,
-        mode: sendMode,
-        autoDispatch: true,
-        ...(targetConversationId && targetConversationId !== "default"
-          ? { conversationId: targetConversationId }
-          : activeConversationIdRef.current
-            ? { conversationId: activeConversationIdRef.current }
-            : {}),
-      }) as { dispatch?: { status?: string; mode?: string; reason?: string } };
+      const result = await api.postJson<Parameters<typeof dispatchNotice>[0]>("/api/messages", pendingItem.payload);
       await load();
       setPendingMessages((prev) => prev.filter((item) => item.tempId !== tempId));
       return {
         saved: true,
-        notice:
-          result.dispatch?.status === "blocked"
-            ? `消息已保存，暂未投递：${result.dispatch.reason ?? "请检查成员连接与协作配置"}`
-            : "",
+        notice: dispatchNotice(result),
       };
     } catch (reason) {
-      const errMsg = reason instanceof Error ? reason.message : "发送失败";
+      const errMsg = requestError(reason, "发送失败");
       setPendingMessages((prev) =>
         prev.map((item) => (item.tempId === tempId ? { ...item, status: "failed", error: errMsg } : item)),
       );
@@ -1096,28 +1189,21 @@ export function App() {
 
   const retryPendingMessage = (tempId: string) => {
     const target = pendingMessages.find((item) => item.tempId === tempId);
-    if (!target || target.status === "sending") return;
+    if (!target || target.status === "sending" || target.viewer !== viewerRef.current ||
+        bindingKey(target.payload.workspaceBinding) !== bindingKey(bindingRef.current)) return;
     setPendingMessages((prev) =>
       prev.map((item) => (item.tempId === tempId ? { ...item, status: "sending", error: undefined } : item)),
     );
-    void post("/api/messages", {
-      roleId: target.payload.roleId ?? null,
-      author: "user",
-      body: target.payload.body,
-      mentions: target.payload.mentions,
-      requestId: target.requestId,
-      attachments: target.payload.attachments,
-      mode: target.workMode,
-      workTaskId: target.payload.workTaskId,
-      autoDispatch: true,
-      conversationId: target.conversationId,
-    })
-      .then(async () => {
+    void api.postJson<Parameters<typeof dispatchNotice>[0]>("/api/messages", target.payload)
+      .then(async result => {
         await load();
+        const notice = dispatchNotice(result);
+        if (notice && viewerRef.current === viewer && bindingKey(state?.workspaceBinding) === bindingKey(bindingRef.current)
+          && activeConversationIdRef.current === target.conversationId) setError(notice);
         setPendingMessages((prev) => prev.filter((item) => item.tempId !== tempId));
       })
       .catch((reason) => {
-        const errMsg = reason instanceof Error ? reason.message : "发送失败";
+        const errMsg = requestError(reason, "发送失败");
         setPendingMessages((prev) =>
           prev.map((item) => (item.tempId === tempId ? { ...item, status: "failed", error: errMsg } : item)),
         );
@@ -1126,19 +1212,6 @@ export function App() {
 
   const dismissPendingMessage = (tempId: string) => {
     setPendingMessages((prev) => prev.filter((item) => item.tempId !== tempId));
-  };
-
-  const applyDirectBuildAction = async (build: { id: string }) => {
-    setBusyDirectBuildId(build.id);
-    setError("");
-    try {
-      await post(`/api/direct-builds/${encodeURIComponent(build.id)}/apply`, {});
-      await load();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "应用改动失败");
-    } finally {
-      setBusyDirectBuildId((current) => (current === build.id ? null : current));
-    }
   };
 
   const discardDirectBuildAction = async (build: { id: string }) => {
@@ -1193,16 +1266,9 @@ export function App() {
     }
   };
   const createTask = async (title: string, dependsOnTaskIds?: string[]) => {
-    try {
-      const payload: Record<string, unknown> = { title, requestId: crypto.randomUUID() };
-      if (dependsOnTaskIds && dependsOnTaskIds.length > 0) {
-        payload.dependsOnTaskIds = dependsOnTaskIds;
-      }
-      await post("/api/tasks", payload);
-      await load();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "创建任务失败");
-    }
+    const payload = { title, requestId: crypto.randomUUID(), dependsOnTaskIds };
+    await post("/api/tasks", payload);
+    await load();
   };
   const fetchCandidateDiff = (candidateId: string): Promise<CandidateDiffPreviewData> =>
     api.fetchCandidateDiff(candidateId);
@@ -1224,8 +1290,8 @@ export function App() {
     };
   };
   const createRound = async (taskId: string, title: string) => {
-    try { await post("/api/rounds", { taskId, title, requestId: crypto.randomUUID() }); await load(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "创建 round 失败"); }
+    await post("/api/rounds", { taskId, title, requestId: crypto.randomUUID() });
+    await load();
   };
   const startRun = async (taskId: string, roundId: string, acknowledgeUnknownRunId?: string) => {
     try {
@@ -1280,8 +1346,8 @@ export function App() {
       if (bindingKey(bindingRef.current) !== expectedKey) return;
       const msg = reason instanceof Error ? reason.message : `${label}失败`;
       setCollabStatusMessage(msg);
-      setError(msg);
       await load();
+      setError(msg);
     } finally {
       if (bindingKey(bindingRef.current) === expectedKey) {
         setCollabBusy(false);
@@ -1404,11 +1470,27 @@ export function App() {
     if (!state?.workspace || !state.workspaceBinding || viewer !== "owner" || isRestoredReadOnly) {
       throw new Error("请在项目拥有者视角中创建方案");
     }
-    chatPlanTaskRef.current ??= { requestId: draft.requestId, title: draft.title };
+    // Tasks and rounds exist before the plan and its visibility are saved.
+    chatPlanTaskRef.current ??= { requestId: draft.requestId, title: draft.visibility?.length ? "私密方案" : draft.title };
     const taskInput = chatPlanTaskRef.current;
+    const originalBinding = bindingKey(state.workspaceBinding);
+    const assertActive = () => {
+      if (originalBinding !== bindingKey(bindingRef.current) || viewerRef.current !== "owner") throw new Error("工作区已切换，请重新打开方案。");
+    };
+    let sourceMessageId = draftMessage?.id || undefined;
+    if (!sourceMessageId && !revision) {
+      const source = await post("/api/messages", {
+        conversationId: currentConversationId, author: "owner", body: draft.body, autoDispatch: false,
+        audience: draft.visibility, workTaskId: draft.taskId, requestId: draft.requestId+"-message",
+      }) as Message;
+      sourceMessageId = source.id;
+      assertActive();
+    }
     const task = draft.taskId ? { id: draft.taskId } :
       await post("/api/tasks", { title: taskInput.title, requestId: `${taskInput.requestId}-task` }) as { id: string };
+    assertActive();
     const round = await post("/api/rounds", { taskId: task.id, title: taskInput.title, requestId: `${taskInput.requestId}-round` }) as { id: string };
+    assertActive();
     const inputs = [...new Set([...draft.paths.filter(p => p.operation !== "add").map(p => p.path), ...draft.references])];
     const candidate = await post("/api/candidates", {
       projectId: state.workspace.projectId, taskId: task.id, roundId: round.id,
@@ -1420,6 +1502,7 @@ export function App() {
     } catch {
       throw new Error("读取方案文件信息失败，请重试");
     }
+    assertActive();
     const hashes = latest.candidates?.find(c => c.candidateId === candidate.candidateId)?.inputHashes;
     if (!hashes?.length) throw new Error("未找到可用参考文件，请检查文件范围");
     const saved = await post("/api/collaboration/plans", {
@@ -1427,8 +1510,16 @@ export function App() {
       taskId: task.id, roundId: round.id, candidateId: candidate.candidateId,
       title: draft.title, body: draft.body, paths: draft.paths, inputs: hashes,
       acceptance: draft.acceptance.map((assertion, i) => ({ id: `A${i+1}`, assertion })),
-      visibility: draft.visibility, sourceMessageId: draftMessage?.id,
+      visibility: draft.visibility, sourceMessageId, reviewSource: revision?.reviewSource,
     }) as PlanSummary;
+    assertActive();
+    if (review) {
+      const origin = state.workSummary?.find(w=>w.kind===review.kind && w.id===review.id)?.conversations[0];
+      if (origin && origin!==currentConversationId) selectConversationAction(origin);
+      setReview(null);
+      setBoard(null);
+    }
+    setAnchor({kind:"plan",id:saved.planId});
     if (draft.reviewNow && saved.state === "draft" && viewerRef.current === "owner" &&
         bindingKey(bindingRef.current) === bindingKey(state.workspaceBinding)) {
       await reviewPlanAction(saved);
@@ -1584,20 +1675,6 @@ export function App() {
         viewerRoleId: viewerRef.current,
       }) as DevelopmentRoundSummary;
       if (retry.state === "frozen") await executeFrozenRound(retry);
-    });
-
-  const applyDevelopmentRoundAction = (round: DevelopmentRoundSummary) =>
-    runCollabAction("确认回写", async () => {
-      const result = await post(`/api/development/rounds/${encodeURIComponent(round.id)}/apply`, {
-        workspaceBinding: state?.workspaceBinding,
-        requestId: crypto.randomUUID(),
-        expectedRevision: round.revision,
-        manifestHash: round.manifestHash,
-        confirmed: true,
-        closeAfterApply: true,
-        viewerRoleId: viewerRef.current,
-      }) as { closureWarning?: string };
-      if (result.closureWarning) setError("改动已采纳，收尾未完成。" + result.closureWarning);
     });
 
   const rollbackAdoption = (kind: "round" | "direct", id: string, paths: string[]) =>
@@ -2043,7 +2120,7 @@ export function App() {
     setError("");
     spaceSeq.current += 1;
     try {
-      await post("/api/workspace", { path: target });
+      await changeWorkspace({ path: target });
       setSelectedRun("");
       setRunLogs("");
       activeConversationIdRef.current = undefined;
@@ -2065,7 +2142,7 @@ export function App() {
     setError("");
     spaceSeq.current += 1;
     try {
-      await post("/api/workspace", { path: original });
+      await changeWorkspace({ path: original });
       setSelectedRun("");
       setRunLogs("");
       activeConversationIdRef.current = undefined;
@@ -2081,6 +2158,11 @@ export function App() {
   };
 
   const changeViewer = (value: string) => {
+    if (viewerRef.current === value) return;
+    resetNavigation();
+    setLoadError("");
+    setContextDeliveries({ available: true, items: [] });
+    setMemberRuntime(null);
     viewerRef.current = value;
     setViewer(value);
     void load(token, value);
@@ -2495,6 +2577,14 @@ export function App() {
     );
   }
   const isBound = Boolean(state.bound);
+  if (loadedViewer !== viewer) {
+    shortcutHandlersRef.current = null;
+    return <main className="login">
+      <p role="status">{loadError || "正在切换视角…"}</p>
+      {loadError && <button type="button" onClick={() => void load()}>重新加载</button>}
+      {viewer !== "owner" && <button type="button" onClick={() => changeViewer("owner")}>返回我的视角</button>}
+    </main>;
+  }
   const validRecentProjects = recentProjects.filter(
     (item) => Boolean(item && typeof item.path === "string" && item.path.trim()),
   );
@@ -2524,6 +2614,7 @@ export function App() {
   const syncedConversations: ConversationItem[] = conversations.map((c) =>
     c.id === currentConversationId ? { ...c, messageCount: activeMessageCount } : c,
   );
+  const waitingForConversation = conversationSwitching || (!!state.activeConversationId && state.activeConversationId !== currentConversationId);
   const effectiveWorkMode: WorkMode = isRestoredReadOnly ? "plan" : workMode;
   const syncLocalWorkMode = (nextMode: WorkMode) => {
     if (isRestoredReadOnly) return;
@@ -2552,8 +2643,16 @@ export function App() {
     }
   };
 
-  const selectConversationAction = (conversationId: string) => {
-    if (conversationId === activeConversationIdRef.current) return;
+  const selectConversationAction = (conversationId: string, fromKeyboard = false) => {
+    if (fromKeyboard) focusAfterSwitch.current = true;
+    setBoard(null); setReview(null); setMobileInspectorOpen(false); setFindOpen(false); setAnchor(null);
+    if (conversationId === activeConversationIdRef.current) {
+      if (waitingForConversation) void load();
+      else if (fromKeyboard) { focusAfterSwitch.current = false; requestAnimationFrame(focusComposer); }
+      return;
+    }
+    setStarterPrompt(null);
+    setMentionInsert(null);
     activeConversationIdRef.current = conversationId;
     setActiveConversationId(conversationId);
     const target = conversations.find((c) => c.id === conversationId);
@@ -2561,15 +2660,15 @@ export function App() {
       syncLocalWorkMode(target.mode);
     }
     setConversationSwitching(true);
-    void load(tokenRef.current, viewerRef.current, conversationId).finally(() => {
-      if (activeConversationIdRef.current === conversationId) {
-        setConversationSwitching(false);
-      }
-    });
+    void load(tokenRef.current, viewerRef.current, conversationId);
   };
 
   const createConversationAction = async () => {
+    const expected = bindingKey(bindingRef.current);
     const res = await api.createConversation({ mode: effectiveWorkMode });
+    if (bindingKey(bindingRef.current) !== expected || viewerRef.current !== viewer) return;
+    setBoard(null); setReview(null); setFindOpen(false);
+    setMentionInsert(null); setStarterPrompt(null);
     const conv = res.conversation;
     activeConversationIdRef.current = conv.id;
     setActiveConversationId(conv.id);
@@ -2590,7 +2689,13 @@ export function App() {
   };
 
   const deleteConversationAction = async (id: string) => {
+    const pending = pendingRef.current.filter(item => item.conversationId === id);
+    if (pending.length && !window.confirm(pendingWarning(pending.length) + "\n仍要放弃重试并删除对话吗？")) return;
     const res = await api.deleteConversation(id);
+    if (pending.length) {
+      const discarded = new Set(pending.map(item => item.tempId));
+      setPendingMessages(items => items.filter(item => !discarded.has(item.tempId)));
+    }
     const nextId =
       activeConversationIdRef.current === id || !activeConversationIdRef.current
         ? res.fallbackConversationId
@@ -2659,8 +2764,8 @@ export function App() {
   const pendingApprovalsCount = (state.agentApprovals ?? []).filter((a) => a.state === "pending").length;
   const viewerRole = viewer === "owner" ? null : state.roles?.find((r) => r.id === viewer);
   const viewerDisplayName =
-    viewer === "owner" ? "群主" : viewerRole?.name ?? `未知成员#${viewer.slice(0, 6)}`;
-  const hasBanner = Boolean(isRestoredReadOnly || error || desktopCorruptWarning || viewer !== "owner");
+    viewer === "owner" ? "项目拥有者" : viewerRole?.name ?? `未知成员#${viewer.slice(0, 6)}`;
+  const hasBanner = Boolean(isRestoredReadOnly || error || desktopCorruptWarning || appearanceWarning || viewer !== "owner");
   const directBuilds = state.directBuilds ?? [];
   const hasActiveDirectBuild = directBuilds.some((b) => b.state === "running");
   const hasActiveWork = hasActiveQueueJob || hasActiveCollaboration || hasActiveDirectBuild;
@@ -2695,38 +2800,26 @@ export function App() {
             (Boolean(runningDevRound?.jobId) && job.id === runningDevRound?.jobId)),
       ),
   );
-  const hasConversationActiveWork = Boolean(
-    hasConversationActiveQueueJob ||
-      activeDiscussion ||
-      reviewingPlan ||
-      runningDevRound ||
-      hasActiveDirectBuild,
-  );
-  const suppressDuplicateActivityPill = Boolean(
-    hasActiveDirectBuild ||
-      activeDiscussion,
-  );
-  const showTimelineActivity = hasConversationActiveWork && !suppressDuplicateActivityPill;
-  const activityStatusText =
-    runningDevRound && runningDevRoundStatus
-      ? `开发轮次进行中 · ${runningDevRoundStatus.label}`
-      : activeDiscussion
-        ? `成员讨论进行中（${activeDiscussion.completedTurns}/${activeDiscussion.maxTurns} 轮）`
-        : reviewingPlan
-          ? `方案「${reviewingPlan.title}」正在独立审核`
-          : hasConversationActiveQueueJob
-            ? "执行队列任务正在运行…"
-            : runningDevRound && runningDevRoundStatus
-              ? `开发轮次进行中 · ${runningDevRoundStatus.label}`
-              : "成员正在协作处理中…";
+  const activityStatusText = runningDevRound && runningDevRoundStatus
+    ? `开发轮次进行中 · ${runningDevRoundStatus.label}`
+    : reviewingPlan
+      ? `方案「${reviewingPlan.title}」正在独立审核`
+      : hasConversationActiveQueueJob ? "执行队列任务正在运行…" : "";
+  const showTimelineActivity = Boolean(activityStatusText && !hasActiveDirectBuild && !activeDiscussion);
 
   shortcutHandlersRef.current = {
     hasDialogModal: Boolean(draftMessage || handoffDraft || shortcutHelpOpen),
     navOpen: !isDesktopViewport && navOpen,
     settingsOpen: settings,
     canEditWorkspace: Boolean(isBound && !isRestoredReadOnly),
-    canCreateConversation: Boolean(isBound && !isRestoredReadOnly && !isHostBusy),
+    canCreateConversation: Boolean(isBound && !isRestoredReadOnly),
+    find: () => { if (isBound && !board && !review) setFindOpen(true); },
     toggleNav: () => {
+      if (!isBound) {
+        if (desktopMode) document.querySelector<HTMLButtonElement>(".unbound-open-pill")?.focus();
+        else projectPathInputRef.current?.focus();
+        return;
+      }
       if (isDesktopViewport) {
         setNavSearchFocusSeq((prev) => prev + 1);
       } else {
@@ -2749,12 +2842,39 @@ export function App() {
       setShortcutHelpOpen((prev) => !prev);
     },
     createConversation: () => {
-      void createConversationAction().catch(() => undefined);
+      focusAfterSwitch.current = true;
+      void createConversationAction().catch(e => { focusAfterSwitch.current = false; setError(e.message); });
     },
   };
 
-  const showAttachedInspector = isBound && isWideViewport && inspectorOpen;
-  const showDrawerInspector = isBound && !isWideViewport && mobileInspectorOpen;
+  const work = loadedViewer === viewer ? state.workSummary ?? [] : [];
+  const conversationWork = work.filter(w => w.conversations.includes(currentConversationId ?? "default"));
+  const openBoard = (page: Board) => {
+    setBoard(page); setReview(null); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
+  };
+  const openReview = (kind:ReviewKind,id:string,initialPath?:string) => {
+    if (viewer !== "owner" || !state.workspaceBinding) return;
+    setReview({kind,id,initialPath}); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
+  };
+  const openGraph = (item?:WorkSummary) => openSettingsFrom(null,{taskId:item?.taskId ?? "",roundId:item?.roundId,tab:"tasks"});
+  const openWork = (item:WorkSummary) => {
+    if (item.review && viewer==="owner" && (item.kind==="direct" || item.kind==="round")) {
+      openReview(item.kind,item.id);
+      return;
+    }
+    const target = item.conversations.find(id=>id===currentConversationId) ?? item.conversations[0];
+    if (!target || item.kind==="task" || item.kind==="job") { openGraph(item); return; }
+    selectConversationAction(target);
+    setAnchor({kind:item.kind==="direct"?"direct-build":item.kind==="discussion"?"disc":item.kind,id:item.id});
+  };
+  const startPlan = (message:TimelineMessage,taskId?:string,rev?:ReviewDraft) => {
+    if (isRestoredReadOnly || viewer!=="owner") { setError("请切换到项目拥有者视角创建方案"); return; }
+    chatPlanTaskRef.current = null;
+    setDraftTaskId(taskId); setRevision(rev); setDraftMessage(message);
+  };
+  const chatVisible = !board && !review;
+  const showAttachedInspector = chatVisible && isBound && isWideViewport && inspectorOpen && (conversationWork.length>0 || !!state.roles?.length);
+  const showDrawerInspector = chatVisible && isBound && !isWideViewport && mobileInspectorOpen;
   const showInspector = showAttachedInspector || showDrawerInspector;
   const activeConversationIndex = currentConversation
     ? Math.max(0, syncedConversations.findIndex((c) => c.id === currentConversation.id))
@@ -2766,7 +2886,7 @@ export function App() {
   };
 
   return (
-    <main className={`workbench ${settings ? "settings-open" : ""}`}>
+    <main className={`workbench at-workspace ${isBound ? "bound":"welcome"} ${settings ? "settings-open" : ""}`}>
       <header className="atelier-topbar">
         <div className="atelier-topbar-left">
           <button
@@ -2796,7 +2916,8 @@ export function App() {
               离线重连中
             </span>
           )}
-          {isBound && !isRestoredReadOnly && (state.messages?.length ?? 0) > 0 && !showInspector && (
+          {isBound && chatVisible && <button type="button" className="header-action-btn icon-only" aria-label="查找消息" title="查找消息 (Ctrl+F)" onClick={()=>setFindOpen(!findOpen)}><SearchIcon size={16}/></button>}
+          {isBound && chatVisible && !isRestoredReadOnly && (state.messages?.length ?? 0) > 0 && !showInspector && (
             <button
               type="button"
               className="header-action-btn"
@@ -2806,7 +2927,7 @@ export function App() {
               <span>流转</span>
             </button>
           )}
-          {isBound && (
+          {isBound && chatVisible && (
             <button
               type="button"
               className={`header-action-btn icon-only${showInspector ? " is-active" : ""}`}
@@ -2855,7 +2976,13 @@ export function App() {
       </header>
 
       <div className="workbench-body">
-        <ProjectNavigation
+        {isBound && <ProjectNavigation
+          key={bindingKey(state.workspaceBinding)+viewer}
+          page={review?"review":board ?? "chat"}
+          work={work}
+          approvalCount={pendingApprovalsCount}
+          onWork={openWork}
+          onBoard={openBoard}
           open={navOpen}
           pinned={isDesktopViewport}
           searchFocusSeq={navSearchFocusSeq}
@@ -2864,7 +2991,7 @@ export function App() {
           currentRoot={isBound ? (state.workspaceBinding?.root ?? state.workspace?.dataPath ?? "") : ""}
           currentMode={isBound ? (state.workspaceMode ?? null) : null}
           recentProjects={validRecentProjects}
-          corruptWarning={desktopCorruptWarning}
+          corruptWarning={desktopCorruptWarning || appearanceWarning || null}
           viewer={viewer}
           roles={state.roles ?? []}
           busy={isHostBusy}
@@ -2882,14 +3009,31 @@ export function App() {
             setNavOpen(false);
             setShortcutHelpOpen(true);
           }}
-        />
+        />}
+        {!chatVisible && <div className="at-panel">
+          {error && <div role="alert" className="error error-dismissible"><span>{error}</span>
+            <button type="button" className="btn btn-ghost" onClick={clearErrors}>关闭</button></div>}
+          {review && state.workspaceBinding && viewer==="owner" ?
+            <ReviewPage key={review.kind+review.id} {...review} session={reviewSession.current}
+              viewerRoleId={viewer} workspaceBinding={state.workspaceBinding} readOnly={isRestoredReadOnly}
+              busy={collabBusy} fetchJson={api.fetchJson} postJson={api.postJson} onRefresh={()=>load()}
+              onBack={()=>setReview(null)}
+              onRevise={draft=>startPlan({id:draft.sourceMessageId ?? "", author:"owner",body:draft.body,
+                roleId:null,attachments:[],audience:draft.visibility},draft.taskId,draft)} /> :
+            board && <TaskBoard key={board} page={board} state={state}
+              readOnly={isRestoredReadOnly || viewer!=="owner"} busy={collabBusy || queueBusy || codexBusy}
+              decide={decideApproval} onWork={openWork} onGraph={openGraph}
+              onCancel={cancelQueueJob} onChat={id=>selectConversationAction(id ?? currentConversationId ?? "default")}
+              onNew={()=>void createConversationAction().catch(e=>setError(e.message))}/>}
+        </div>}
 
-        <div className="proofing-desk">
+        <div className="proofing-desk" hidden={!chatVisible}>
           <div className={`proofing-sheet${showAttachedInspector ? " has-margin" : ""}`}>
             <section className="chat">
 
         {hasBanner && (
           <div className="float-notice-wrap">
+            {loadError && <button className="btn btn-soft" onClick={() => void load()}>重新加载</button>}
             {isRestoredReadOnly && (
               <div className="readonly-banner" role="status">
                 <span>恢复副本 · 只读。返回原项目可继续工作。</span>
@@ -2897,11 +3041,12 @@ export function App() {
             )}
             {isBound && viewer !== "owner" && (
               <div className="float-notice" role="status">
-                <span>当前为角色视角（{viewerDisplayName}），仅群主可批准方案或执行回写。</span>
+                <span>当前为角色视角（{viewerDisplayName}），仅项目拥有者可批准方案或执行回写。</span>
                 <button type="button" className="btn btn-soft" onClick={() => changeViewer("owner")}>返回我的视角</button>
               </div>
             )}
             {desktopCorruptWarning && <p role="alert" className="error">{desktopCorruptWarning}</p>}
+            {appearanceWarning && <p role="alert" className="error">{appearanceWarning}</p>}
             {error && (
               <div role="alert" className="error error-dismissible">
                 <span className="error-text">{error}</span>
@@ -2910,7 +3055,7 @@ export function App() {
                   className="error-close-btn"
                   aria-label="关闭错误提示"
                   title="关闭"
-                  onClick={() => setError("")}
+                  onClick={clearErrors}
                 >
                   ×
                 </button>
@@ -2928,9 +3073,9 @@ export function App() {
                     <AtelierLogo size={32} />
                     <h2 className="unbound-title">Atelier</h2>
                   </div>
-                  <p className="unbound-tagline">打开本地项目目录，与你的 AI 工程团队协作规划方案并推进实施</p>
+                  <p className="unbound-tagline">打开一个本地项目，与 AI 成员讨论、实施和审查改动。</p>
                 </div>
-                <button
+                {desktopMode && <button
                   type="button"
                   className="btn btn-primary unbound-open-pill"
                   disabled={bindingBusy}
@@ -2938,7 +3083,7 @@ export function App() {
                 >
                   <FolderIcon size={15} />
                   <span>{bindingBusy ? "正在打开…" : "打开项目目录"}</span>
-                </button>
+                </button>}
                 {validRecentProjects.length > 0 && (
                   <div className="unbound-recent" aria-label="最近项目">
                     <span className="unbound-recent-label">最近打开</span>
@@ -2969,14 +3114,14 @@ export function App() {
                   </div>
                 )}
                 {!desktopMode && (
-                  <div className="unbound-browser-bar">
+                  <form className="unbound-browser-bar" onSubmit={event=>{ event.preventDefault();void bind().catch(()=>undefined); }}>
                     <input
                       ref={projectPathInputRef}
                       className="ctrl"
                       aria-label="project-path"
                       value={projectPath}
                       onChange={(event) => setProjectPath(event.target.value)}
-                      placeholder="项目目录绝对路径"
+                      required placeholder="项目目录绝对路径"
                     />
                     <input
                       className="ctrl"
@@ -2985,36 +3130,36 @@ export function App() {
                       onChange={(event) => setProjectName(event.target.value)}
                       placeholder="工作区名称（可选）"
                     />
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={bindingBusy}
-                      onClick={() => void bind().catch(() => undefined)}
-                    >
-                      初始化或打开工作区
+                    <button type="submit" className="btn btn-primary" disabled={bindingBusy || !projectPath.trim()}>
+                      {bindingBusy ? "正在打开…" : "初始化或打开工作区"}
                     </button>
-                  </div>
+                  </form>
                 )}
               </div>
             </div>
           </div>
         ) : (
           <>
+            {findOpen && !waitingForConversation && <ConversationSearch messages={state.messages ?? []}
+              close={()=>{ setFindOpen(false); requestAnimationFrame(focusComposer); }}/>}
             <ChatTimeline
+              workspaceKey={bindingKey(state.workspaceBinding)}
+              visible={chatVisible}
               workspaceName={state.workspace?.name ?? "当前工作区"}
               conversationId={currentConversationId}
               conversationTitle={currentConversation?.title}
               folioNumber={folioNumber}
               workMode={effectiveWorkMode}
-              conversationSwitching={conversationSwitching}
-              messages={state.messages ?? []}
+              conversationSwitching={waitingForConversation}
+              messages={waitingForConversation ? [] : state.messages ?? []}
               pendingMessages={pendingMessages.filter(
-                (item) => item.conversationId === (currentConversationId ?? "default"),
+                item => item.viewer === viewer && bindingKey(item.payload.workspaceBinding) === bindingKey(state.workspaceBinding) &&
+                  item.conversationId === (currentConversationId ?? "default"),
               )}
-              discussions={discussions}
-              plans={conversationPlans}
-              developmentRounds={conversationDevRounds}
-              directBuilds={directBuilds}
+              discussions={waitingForConversation ? [] : discussions}
+              plans={waitingForConversation ? [] : conversationPlans}
+              developmentRounds={waitingForConversation ? [] : conversationDevRounds}
+              directBuilds={waitingForConversation ? [] : directBuilds}
               queueJobs={state.queue}
               roles={state.roles ?? []}
               messageBindings={state.graph?.messageBindings}
@@ -3029,7 +3174,7 @@ export function App() {
               onPickStarterPrompt={(text) => setStarterPrompt((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }))}
               onMentionRole={handleMentionRole}
               onOpenMembersSettings={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
-              onDraftPlan={message => { chatPlanTaskRef.current = null; setDraftMessage(message); }}
+              onDraftPlan={message => startPlan(message)}
               onHandoffMessage={message => setHandoffDraft({ content: message.body, sourceMessageIds: [message.id], single: true })}
               onRetryPendingMessage={retryPendingMessage}
               onDismissPendingMessage={dismissPendingMessage}
@@ -3047,10 +3192,10 @@ export function App() {
               onVerifyRound={verifyDevelopmentRoundAction}
               onRetryRound={retryDevelopmentRoundAction}
               onRollback={rollbackAdoption}
-              onApplyRound={applyDevelopmentRoundAction}
+              onApplyRound={async round=>openReview("round",round.id)}
               onCloseRound={closeDevelopmentRoundAction}
               onRecoverRoundClosure={recoverDevelopmentRoundClosureAction}
-              onApplyDirectBuild={applyDirectBuildAction}
+              onApplyDirectBuild={async build=>openReview("direct",build.id)}
               onDiscardDirectBuild={discardDirectBuildAction}
               onFetchCandidateDiff={fetchCandidateDiff}
             />
@@ -3075,13 +3220,20 @@ export function App() {
           </>
         )}
 
-        <ChatComposer
+        {isBound && <ChatComposer
+          workspaceBinding={state.workspaceBinding}
+          previewPost={api.postJson}
+          onReady={onComposerReady}
+          onMembers={opener => openSettingsFrom(opener, { taskId: "", tab: "members" })}
+          onCreatePlan={viewer==="owner" && !isRestoredReadOnly ? (text,task)=>startPlan({
+            id:"",author:"owner",body:text,roleId:null,attachments:[]
+          },task) : undefined}
           tasks={taskOptions}
-          switching={conversationSwitching}
+          switching={waitingForConversation || bindingBusy || backupBusy}
           workspaceRoot={isBound ? (state.workspaceBinding?.root ?? "") : ""}
           projectId={isBound ? (state.workspace?.projectId ?? "") : ""}
           conversationId={isBound ? currentConversationId : null}
-          overlayOpen={(!isDesktopViewport && navOpen) || settings || shortcutHelpOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
+          overlayOpen={!chatVisible || (!isDesktopViewport && navOpen) || settings || shortcutHelpOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
           viewer={isBound ? viewer : "owner"}
           roles={isBound ? (state.roles ?? []) : []}
           readOnly={isRestoredReadOnly}
@@ -3092,11 +3244,15 @@ export function App() {
           starterPrompt={isBound ? starterPrompt : null}
           mentionInsert={isBound ? mentionInsert : null}
           onSend={send}
-        />
+        />}
             </section>
 
             {showAttachedInspector && (
               <StudioInspector
+                work={conversationWork}
+                onWork={openWork}
+                canReview={viewer==="owner"}
+                openReview={openReview}
                 roles={state.roles ?? []}
                 workMode={effectiveWorkMode}
                 messageCount={activeMessageCount}
@@ -3106,7 +3262,7 @@ export function App() {
                 directBuilds={directBuilds}
                 onMentionRole={handleMentionRole}
                 onOpenMembers={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
-                onOpenTasks={(opener) => openSettingsFrom(opener, { taskId: "", tab: "tasks" })}
+                onOpenTasks={() => openBoard("tasks")}
                 onHandoff={openHandoffDialog}
               />
             )}
@@ -3122,6 +3278,10 @@ export function App() {
             />
             <div className="margin-drawer-panel">
               <StudioInspector
+                work={conversationWork}
+                onWork={openWork}
+                canReview={viewer==="owner"}
+                openReview={openReview}
                 roles={state.roles ?? []}
                 workMode={effectiveWorkMode}
                 messageCount={activeMessageCount}
@@ -3139,7 +3299,7 @@ export function App() {
                 }}
                 onOpenTasks={(opener) => {
                   setMobileInspectorOpen(false);
-                  openSettingsFrom(opener, { taskId: "", tab: "tasks" });
+                  openBoard("tasks");
                 }}
                 onHandoff={() => {
                   setMobileInspectorOpen(false);
@@ -3150,9 +3310,13 @@ export function App() {
           </>
         )}
       </div>
-      {isBound && draftMessage && <PlanDraftDialog message={draftMessage} tasks={taskOptions}
+      {isBound && draftMessage && <PlanDraftDialog message={draftMessage}
+        tasks={revision?.taskId ? [{id:revision.taskId,label:state.graph?.nodes.find(n=>n.id===revision.taskId)?.label ?? revision.title}] : taskOptions}
+        revision={revision}
+        preview={<ExecutionPreview state={state} post={api.postJson}/>}
         canReview={Boolean(state.collaboration?.config?.implementationRoleId && state.collaboration?.config?.reviewRoleId)}
-        suggestedTaskId={state.graph?.messageBindings?.[draftMessage.id]?.taskId} onClose={() => setDraftMessage(null)} onSave={saveChatPlan} />}
+        suggestedTaskId={draftTaskId ?? state.graph?.messageBindings?.[draftMessage.id]?.taskId}
+        onClose={() => {setDraftMessage(null);setRevision(undefined);setDraftTaskId(undefined);}} onSave={saveChatPlan} />}
       {isBound && handoffDraft && currentConversation && (
         <HandoffDialog
           fromConversation={currentConversation}

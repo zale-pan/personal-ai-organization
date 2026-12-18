@@ -238,7 +238,7 @@ export function PlanCard({
               驳回方案
             </button>
           </div>
-          {!isOwner && <div className="meta">当前为角色视角（{viewerDisplayName || viewer}），仅群主可批准或驳回方案。</div>}
+          {!isOwner && <div className="meta">当前为角色视角（{viewerDisplayName || viewer}），仅项目拥有者可批准或驳回方案。</div>}
         </>
       )}
       {plan.state === "approved" && (

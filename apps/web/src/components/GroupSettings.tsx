@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import type { ContextDeliveryProjectionItem } from "../App.tsx";
-import type { ThemePreference } from "../theme.ts";
+import { setDensity, useAppearanceWarning, useDensity, type ThemePreference } from "../theme.ts";
 import type { PlanSummary } from "./PlanCard.tsx";
 import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
-import { BuildIcon, CloseIcon, FolderIcon, PlusIcon, RadioIcon, SettingsIcon, TasksIcon, UsersIcon } from "./Icons.tsx";
+import { BuildIcon, CloseIcon, FolderIcon, PlusIcon, RadioIcon, SettingsIcon, SunIcon, TasksIcon, UsersIcon } from "./Icons.tsx";
 import { avatarInitial, roleToneIndex } from "../role-tone.ts";
 import { formatDiscussionError } from "../discussion-status.ts";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { TaskFlow, type LoadedRoundSummary, type TaskFlowGraph } from "./TaskFlow.tsx";
 import { CredentialsProbePanel } from "./settings/CredentialsProbePanel.tsx";
+import { TaskDraftTools } from "../features/tasks/TaskDraftTools.tsx";
 import { ExecutionPanel } from "./settings/ExecutionPanel.tsx";
 import { PendingApprovalsCard } from "./settings/PendingApprovalsCard.tsx";
 import { RemoteSupervisorPanel } from "./settings/RemoteSupervisorPanel.tsx";
@@ -550,7 +551,7 @@ interface State {
   };
 }
 
-export type SettingsTabId = "members" | "tasks" | "queue" | "storage" | "remote" | "advanced";
+export type SettingsTabId = "members" | "tasks" | "queue" | "storage" | "remote" | "appearance" | "advanced";
 
 const DEV_MODE_STORAGE_KEY = "pa_dev_mode";
 
@@ -818,6 +819,8 @@ export function GroupSettings({
 }) {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [devMode, setDevMode] = useState<boolean>(loadDevMode);
+  const density = useDensity();
+  const appearanceWarning = useAppearanceWarning();
   const [roleName, setRoleName] = useState("");
   const [roleKind, setRoleKind] = useState("implementation");
   const [roleAgent, setRoleAgent] = useState("none");
@@ -909,7 +912,7 @@ export function GroupSettings({
             label: "Antigravity (AGY)",
             available: false,
             entryVersion: null,
-            reason: "未在宿主 PATH 中发现日常安装的 agy.exe；请在群设置中手动指定 agy.exe 绝对路径",
+            reason: "没有找到 agy.exe，请在应用设置中手动指定它的绝对路径",
             providers: [],
           },
         ];
@@ -958,22 +961,18 @@ export function GroupSettings({
   }, [onClose, hasModalAbove]);
 
   const isDiagnosticTab = activeTab === "queue" || activeTab === "advanced";
-  const settingsHeading = !isBound
-    ? "设置"
-    : activeTab === "members"
-      ? "成员与模型"
-      : activeTab === "tasks"
-        ? "任务图"
-        : activeTab === "remote"
-          ? "远程与值守"
-          : activeTab === "storage"
-            ? "数据与备份"
-            : "执行与诊断";
+  const settingsHeading = activeTab === "appearance" ? "外观"
+    : !isBound ? "设置"
+    : activeTab === "members" ? "成员与模型"
+    : activeTab === "tasks" ? "任务图"
+    : activeTab === "remote" ? "远程与值守"
+    : activeTab === "storage" ? "数据与备份"
+    : "执行与诊断";
 
   const renderAppearanceCard = () => (
     <section className="soft-card" aria-label="appearance-settings">
       <div className="row-between">
-        <h3>外观</h3>
+        <h3>主题模式</h3>
         <div className="theme-segment" role="group" aria-label="主题模式">
           {(
             [
@@ -994,6 +993,20 @@ export function GroupSettings({
           ))}
         </div>
       </div>
+      <div className="row-between">
+        <h3>界面密度</h3>
+        <div className="theme-segment" role="group" aria-label="界面密度">
+          {([["compact", "紧凑"], ["comfortable", "舒展"]] as const).map(([value, label]) => (
+            <button key={value} type="button"
+              className={`theme-segment-btn ${density === value ? "active" : ""}`}
+              aria-pressed={density === value} onClick={() => setDensity(value)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {appearanceWarning ? <p role="alert" className="error">{appearanceWarning}</p> :
+        <p className="density-sample">预览文字会随字号和行距同步变化。当前偏好保存在这台设备上。</p>}
     </section>
   );
 
@@ -1038,20 +1051,18 @@ export function GroupSettings({
                 ["tasks", "任务图", TasksIcon],
                 ["remote", "远程与值守", RadioIcon],
                 ["storage", "数据与备份", FolderIcon],
+                ["appearance", "外观", SunIcon],
                 ...(devMode || isDiagnosticTab ? ([["queue", "执行与诊断", BuildIcon]] as const) : []),
               ] as const)
             : ([
                 ["members", "模型与凭证", SettingsIcon],
+                ["appearance", "外观", SunIcon],
                 ["remote", "远程与值守", RadioIcon],
               ] as const)
           ).map(([id, label, Icon]) => {
-            const isSelected = !isBound
-              ? id === "remote"
-                ? activeTab === "remote"
-                : activeTab !== "remote"
-              : id === "queue"
-                ? isDiagnosticTab
-                : activeTab === id;
+            const isSelected = id === "queue" ? isDiagnosticTab
+              : !isBound && id === "members" ? activeTab !== "remote" && activeTab !== "appearance"
+              : id === activeTab;
             return (
               <button
                 key={id}
@@ -1084,7 +1095,8 @@ export function GroupSettings({
         </nav>
 
         <div className="settings-body">
-          {!isBound && activeTab !== "remote" && (
+          {activeTab === "appearance" && renderAppearanceCard()}
+          {!isBound && activeTab !== "remote" && activeTab !== "appearance" && (
             <>
               <CredentialsProbePanel
                 devMode={devMode}
@@ -1098,7 +1110,6 @@ export function GroupSettings({
                 onClearCredential={onClearCredential}
                 onProbeBackends={onProbeBackends}
               />
-              {renderAppearanceCard()}
             </>
           )}
 
@@ -1585,7 +1596,6 @@ export function GroupSettings({
                 </section>
               )}
 
-              {renderAppearanceCard()}
 
               {devMode && (
               <details className="soft-card soft-fold">
@@ -1668,6 +1678,8 @@ export function GroupSettings({
                 onSelectRound={onSelectRound}
                 onFetchRoundSummary={onFetchRoundSummary}
               />
+              {viewer === "owner" && !isRestoredReadOnly && <TaskDraftTools tasks={tasks}
+                createTask={onCreateTask} createRound={onCreateRound} taskId={roundTask} onTask={onRoundTask} />}
 
             </>
           )}
@@ -1728,7 +1740,7 @@ export function GroupSettings({
                 <details className="sub-fold"><summary>工作区位置</summary><p className="mono">{state.workspace?.dataPath}</p></details>
               </section>
               <details className="soft-card soft-fold">
-                <summary>高级：手动发起 Plan 讨论 / 方案草案</summary>
+                <summary>高级选项 · 手动发起只读讨论或起草方案</summary>
                 <div className="fold-body">
                   <div className="field-grid">
                     <select className="ctrl" aria-label="disc-task" disabled={isRestoredReadOnly || collabBusy} value={discTask} onChange={(e) => setDiscTask(e.target.value)}>
@@ -1768,7 +1780,7 @@ export function GroupSettings({
                         body: discPrompt,
                       })}
                     >
-                      准备 Plan 模式只读讨论
+                      准备只读讨论
                     </button>
                   </div>
 

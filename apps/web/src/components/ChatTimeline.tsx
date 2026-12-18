@@ -1,5 +1,7 @@
+import "./ChatTimeline.css";
+import { useReadingPosition } from "./useReadingPosition.ts";
 import type { RollbackHandler } from "./RollbackAction.tsx";
-import { MessageBody } from "./MessageBody.tsx";
+import { copyText, MessageBody } from "./MessageBody.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BugIcon,
@@ -130,7 +132,7 @@ function AgentReply({ body }: { body: string }) {
       }
     } catch { /* Ordinary chat text. */ }
   }
-  return <MessageBody body={body} />;
+  return <MessageBody body={body} outline />;
 }
 
 function parsePlanReviewMessage(body: string): { content: string } | null {
@@ -177,6 +179,8 @@ function roleKindLabel(kind?: string): string {
 
 export function ChatTimeline({
   workspaceName = "当前工作区",
+  workspaceKey = workspaceName,
+  visible = true,
   conversationId = null,
   conversationTitle,
   folioNumber = "P.01",
@@ -228,6 +232,8 @@ export function ChatTimeline({
   onFetchCandidateDiff,
 }: {
   workspaceName?: string;
+  workspaceKey?: string;
+  visible?: boolean;
   conversationId?: string | null;
   conversationTitle?: string;
   folioNumber?: string;
@@ -278,45 +284,36 @@ export function ChatTimeline({
   onDiscardDirectBuild?: (build: DirectBuildItem) => Promise<void>;
   onFetchCandidateDiff?: (candidateId: string) => Promise<CandidateDiffPreviewData>;
 }) {
-  const scrollRef = useRef<HTMLDivElement | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [dismissedDiscussionIds, setDismissedDiscussionIds] = useState<Record<string, boolean>>({});
   const finishedDiscussions = discussions.filter(d => d.state === "completed" || d.state === "cancelled").length;
-  const [atBottom, setAtBottom] = useState(true);
-  const [hasUnseenUpdates, setHasUnseenUpdates] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const prevCountRef = useRef(0);
+  const [copyResult, setCopyResult] = useState<{ id: string; ok: boolean } | null>(null);
+  const copyRequest = useRef(0);
 
   useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    };
-  }, []);
+    setCopyResult(null);
+    return () => { copyRequest.current++; };
+  }, [workspaceKey, viewer, conversationId]);
 
-  const handleCopy = async (messageId: string, text: string) => {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-      }
-      setCopiedId(messageId);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        setCopiedId((current) => (current === messageId ? null : current));
-      }, 1500);
-    } catch {
-      /* ignore clipboard denial */
-    }
-  };
+  useEffect(() => {
+    if (!copyResult) return;
+    const timer = setTimeout(() => setCopyResult(null), copyResult.ok ? 1700 : 3800);
+    return () => clearTimeout(timer);
+  }, [copyResult]);
+
+  function copyAction(message: TimelineMessage) {
+    const result = copyResult?.id === message.id ? copyResult : null;
+    return (
+      <button type="button" className="msg-action-btn" onClick={async () => {
+        const request = ++copyRequest.current;
+        const ok = await copyText(message.body);
+        if (copyRequest.current === request) setCopyResult({ id: message.id, ok });
+      }}>
+        {result?.ok ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+        <span aria-live="polite">{!result ? "复制" : result.ok ? "已复制" : "复制失败，请手动复制"}</span>
+      </button>
+    );
+  }
 
   const parentIdsWithRetry = useMemo(
     () => new Set(developmentRounds.map((dr) => dr.parentRoundId).filter((id): id is string => Boolean(id))),
@@ -388,40 +385,13 @@ export function ChatTimeline({
     return list;
   }, [messages, pendingMessages, discussions, plans, developmentRounds, directBuilds]);
 
-  useEffect(() => {
-    prevCountRef.current = 0;
-    setHasUnseenUpdates(false);
-    setAtBottom(true);
-  }, [conversationId]);
-
-  useEffect(() => {
-    if (conversationSwitching) return;
-    const count = entries.length;
-    if (count > prevCountRef.current) {
-      if (atBottom && scrollRef.current) {
-        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-      } else if (prevCountRef.current > 0) {
-        setHasUnseenUpdates(true);
-      }
-    }
-    prevCountRef.current = count;
-  }, [entries.length, atBottom, conversationSwitching, conversationId]);
-
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
-    setAtBottom(nearBottom);
-    if (nearBottom) setHasUnseenUpdates(false);
-  };
-
-  const scrollToBottom = () => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-      setAtBottom(true);
-      setHasUnseenUpdates(false);
-    }
-  };
+  const { scrollRef, handleScroll, scrollToBottom, jump } = useReadingPosition(
+    JSON.stringify([workspaceKey, viewer, conversationId]),
+    visible && !conversationSwitching,
+    entries.length,
+    messages.length,
+    messages.at(-1)?.id,
+  );
 
   const latestMessageTime = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -443,9 +413,9 @@ export function ChatTimeline({
     if (e.kind === "plan") return e.data.state !== "rejected" &&
       !plans.some(p => p.planId === e.data.planId && p.version > e.data.version) &&
       !developmentRounds.some(r => r.planId === e.data.planId && r.planVersion === e.data.version);
-    if (e.kind === "round") return e.data.applyHistory?.status !== "reverted" && !parentIdsWithRetry.has(e.data.id) && e.data.closure?.status !== "complete";
+    if (e.kind === "round") return !e.data.supersededByPlanId && e.data.applyHistory?.status !== "reverted" && !parentIdsWithRetry.has(e.data.id) && e.data.closure?.status !== "complete";
     // A superseded error stays on its own card, not in the current-work header.
-    return e.kind === "direct_build" && e.data.applyHistory?.status !== "reverted" &&
+    return e.kind === "direct_build" && !e.data.supersededByPlanId && e.data.applyHistory?.status !== "reverted" &&
       (e.data.state === "running" || e.data.state === "ready" || (e.data.state === "failed" && e === latestWork));
   });
   const focusLabel = focus?.kind === "plan"
@@ -509,7 +479,7 @@ export function ChatTimeline({
                   </div>
                   <h2 className="onboarding-title">想在这个项目里做什么？</h2>
                   <p className="onboarding-tagline">
-                    小改动选「快速修改」，需要独立验收时先讨论方案。
+                    选择一个起点，或在下方直接描述你的想法。
                   </p>
                 </div>
 
@@ -556,7 +526,16 @@ export function ChatTimeline({
                       );
                     })
                   ) : (
-                    <span className="onboarding-empty-members">先添加一位成员，随时可以再邀请审核人。</span>
+                    <div className="timeline-invite">
+                      <span>添加一位 AI 成员就能开始讨论。需要独立验收时，再邀请审核人。</span>
+                      {onOpenMembersSettings && !readOnly && viewer === "owner" && (
+                        <button type="button" className="btn btn-primary onboarding-config-btn"
+                          onClick={e => onOpenMembersSettings(e.currentTarget)}>
+                          <UsersIcon size={15} />
+                          添加成员
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -584,18 +563,6 @@ export function ChatTimeline({
                   })}
                 </div>
 
-                {onOpenMembersSettings && roles.length === 0 && (
-                  <div className="onboarding-footer studio-hero-footer">
-                    <button
-                      type="button"
-                      className="btn btn-soft onboarding-config-btn"
-                      onClick={(e) => onOpenMembersSettings(e.currentTarget)}
-                    >
-                      <UsersIcon size={14} />
-                      <span>添加成员</span>
-                    </button>
-                  </div>
-                )}
               </div>
             </div>
           </div>
@@ -608,7 +575,7 @@ export function ChatTimeline({
             const pm = entry.data;
             const timeLabel = formatMessageTime(pm.createdAt);
             return (
-              <div key={entry.id} className="proof-entry">
+              <div key={entry.id} data-entry-id={entry.id} className="proof-entry">
                 <div className="folio-num proof-folio" aria-hidden="true">
                   {folioText}
                 </div>
@@ -621,7 +588,7 @@ export function ChatTimeline({
                       {pm.status === "sending" && (
                         <span className="msg-pending-status" role="status">发送中…</span>
                       )}
-                      <span className="msg-user-byline">我 · 用户</span>
+                      <span className="msg-user-byline">我</span>
                       {timeLabel && (
                         <time className="msg-time" dateTime={pm.createdAt}>
                           {timeLabel}
@@ -684,7 +651,7 @@ export function ChatTimeline({
               const planReview = handoff ? null : parsePlanReviewMessage(message.body);
               const displayBody = handoff ? handoff.content : planReview ? planReview.content : message.body;
               return (
-                <div key={entry.id} className="proof-entry">
+                <div key={entry.id} data-entry-id={entry.id} className="proof-entry">
                   <div className="folio-num proof-folio" aria-hidden="true">
                     {folioText}
                   </div>
@@ -703,7 +670,7 @@ export function ChatTimeline({
                             <span>方案评审</span>
                           </span>
                         )}
-                        <span className="msg-user-byline">我 · 用户</span>
+                        <span className="msg-user-byline">我</span>
                         {timeLabel && (
                           <time className="msg-time" dateTime={message.createdAt}>
                             {timeLabel}
@@ -729,15 +696,8 @@ export function ChatTimeline({
                           ))}
                         </div>
                       )}
-                      <div className={`msg-action-bar right${copiedId === message.id || Boolean(binding) ? " is-visible" : ""}`}>
-                        <button
-                          type="button"
-                          className="msg-action-btn"
-                          onClick={() => void handleCopy(message.id, message.body)}
-                        >
-                          {copiedId === message.id ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                          <span>{copiedId === message.id ? "已复制" : "复制"}</span>
-                        </button>
+                      <div className={`msg-action-bar right${copyResult?.id === message.id || Boolean(binding) ? " is-visible" : ""}`}>
+                        {copyAction(message)}
                         {viewer === "owner" && !readOnly && onDraftPlan && (
                           <button
                             type="button"
@@ -796,7 +756,7 @@ export function ChatTimeline({
 
             if (isSystem) {
               return (
-                <div key={entry.id} className="proof-entry">
+                <div key={entry.id} data-entry-id={entry.id} className="proof-entry">
                   <div className="folio-num proof-folio" aria-hidden="true">
                     {folioText}
                   </div>
@@ -829,15 +789,8 @@ export function ChatTimeline({
                         </div>
                       )}
                     </div>
-                    <div className={`msg-action-bar left${copiedId === message.id || Boolean(binding) ? " is-visible" : ""}`}>
-                      <button
-                        type="button"
-                        className="msg-action-btn"
-                        onClick={() => void handleCopy(message.id, message.body)}
-                      >
-                        {copiedId === message.id ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                        <span>{copiedId === message.id ? "已复制" : "复制"}</span>
-                      </button>
+                    <div className={`msg-action-bar left${copyResult?.id === message.id || Boolean(binding) ? " is-visible" : ""}`}>
+                      {copyAction(message)}
                       {binding && (
                         <button
                           type="button"
@@ -888,7 +841,7 @@ export function ChatTimeline({
 
             return (
               <div
-                key={entry.id}
+                key={entry.id} data-entry-id={entry.id}
                 className={`proof-entry${isGroupedContinuation ? " is-grouped-entry" : ""}`}
               >
                 <div className="folio-num proof-folio" aria-hidden="true">
@@ -939,15 +892,8 @@ export function ChatTimeline({
                       </div>
                     )}
                   </div>
-                  <div className={`msg-action-bar left${copiedId === message.id || Boolean(binding) ? " is-visible" : ""}`}>
-                    <button
-                      type="button"
-                      className="msg-action-btn"
-                      onClick={() => void handleCopy(message.id, message.body)}
-                    >
-                      {copiedId === message.id ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                      <span>{copiedId === message.id ? "已复制" : "复制"}</span>
-                    </button>
+                  <div className={`msg-action-bar left${copyResult?.id === message.id || Boolean(binding) ? " is-visible" : ""}`}>
+                    {copyAction(message)}
                     {viewer === "owner" && !readOnly && onDraftPlan && (
                       <button
                         type="button"
@@ -1016,7 +962,7 @@ export function ChatTimeline({
             if (isTerminal && (!showTechnicalDetails || !showHistory)) return null;
             if (isTerminal) {
               return (
-                <div key={entry.id} className="proof-entry proof-entry-meta">
+                <div key={entry.id} data-entry-id={entry.id} className="proof-entry proof-entry-meta">
                   <div className="folio-num proof-folio" aria-hidden="true">
                     {folioText}
                   </div>
@@ -1046,7 +992,7 @@ export function ChatTimeline({
             const isActive = d.state === "running" || d.state === "prepared";
             if (isActive) {
               return (
-                <div key={entry.id} className="proof-entry proof-entry-meta">
+                <div key={entry.id} data-entry-id={entry.id} className="proof-entry proof-entry-meta">
                   <div className="folio-num proof-folio" aria-hidden="true">
                     {folioText}
                   </div>
@@ -1116,7 +1062,7 @@ export function ChatTimeline({
             };
 
             return (
-              <div key={entry.id} className="proof-entry proof-entry-meta">
+              <div key={entry.id} data-entry-id={entry.id} className="proof-entry proof-entry-meta">
                 <div className="folio-num proof-folio" aria-hidden="true">
                   {folioText}
                 </div>
@@ -1184,9 +1130,9 @@ export function ChatTimeline({
           if (entry.kind === "plan") {
             const plan = entry.data;
             const viewerRole = viewer === "owner" ? null : roles.find((r) => r.id === viewer);
-            const viewerName = viewer === "owner" ? "群主" : (viewerRole?.name ?? viewer);
+            const viewerName = viewer === "owner" ? "项目拥有者" : (viewerRole?.name ?? viewer);
             return (
-              <div key={entry.id} tabIndex={-1} data-current-work={entry === focus} className="proof-entry proof-entry-card">
+              <div key={entry.id} data-entry-id={entry.id} tabIndex={-1} data-current-work={entry === focus} className="proof-entry proof-entry-card">
                 <div className="folio-num proof-folio" aria-hidden="true">
                   {folioText}
                 </div>
@@ -1213,7 +1159,7 @@ export function ChatTimeline({
 
           if (entry.kind === "direct_build") {
             return (
-              <div key={entry.id} tabIndex={-1} data-current-work={entry === focus} className="proof-entry proof-entry-card">
+              <div key={entry.id} data-entry-id={entry.id} tabIndex={-1} data-current-work={entry === focus} className="proof-entry proof-entry-card">
                 <div className="folio-num proof-folio" aria-hidden="true">
                   {folioText}
                 </div>
@@ -1233,7 +1179,7 @@ export function ChatTimeline({
 
           const round = entry.data;
           return (
-            <div key={entry.id} tabIndex={-1} data-current-work={entry === focus} className="proof-entry proof-entry-card">
+            <div key={entry.id} data-entry-id={entry.id} tabIndex={-1} data-current-work={entry === focus} className="proof-entry proof-entry-card">
               <div className="folio-num proof-folio" aria-hidden="true">
                 {folioText}
               </div>
@@ -1271,14 +1217,14 @@ export function ChatTimeline({
             </button>
           </div>
         )}
+        </div>
       </div>
-
-      {hasUnseenUpdates && (
-        <button type="button" className="new-msg-pill" onClick={scrollToBottom}>
-          ↓ 有新消息或状态更新
+      {visible && !conversationSwitching && jump && (
+        <button type="button" className="new-msg-pill" aria-live="polite"
+          title="跳转到最新消息" onClick={scrollToBottom}>
+          ↓ {jump}
         </button>
       )}
-      </div>
     </div>
   );
 }

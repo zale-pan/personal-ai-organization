@@ -55,7 +55,7 @@ export class HostLifecycle {
           reasons.push(`active_queue_jobs:${activeJobs.length}`);
         }
       } catch {
-        // store may already be closing
+        if (this.phase === "running") reasons.push("无法读取队列状态");
       }
       try {
         const runs = this.host.runs?.list() ?? [];
@@ -64,7 +64,7 @@ export class HostLifecycle {
           reasons.push(`active_runs:${activeRuns.length}`);
         }
       } catch {
-        // ignore if store closed
+        if (this.phase === "running") reasons.push("无法读取执行状态");
       }
     }
     return { busy: reasons.length > 0, reasons };
@@ -105,6 +105,10 @@ export class HostLifecycle {
       await runStep("codex", async () => {
         await this.host.codex?.close();
       });
+      await runStep("agy", () => this.host.agy?.close());
+      await runStep("dsh", () => this.host.dsh?.close());
+      await runStep("openAiApi", () => this.host.openAiApi?.close());
+      await runStep("deepSeekApi", () => this.host.deepSeekApi?.close());
       await runStep("runner", async () => {
         await this.host.runner?.close();
       });

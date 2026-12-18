@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import type { ReviewSource } from "../contracts/review.ts";
+import { linkReviewSuccessor, reviewSuccessor } from "../memory/review-links.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { resolveCodexConfigFromEnv } from "../execution/codex-backend.ts";
@@ -985,7 +987,29 @@ export class CollaborationStore {
     }
   }
 
-  async createPlan(input: CreatePlanInput): Promise<PlanVersion> {
+  // Always resolve a revision's origin from the saved handoff, never from
+  // editable plan text or the latest batch on the same task.
+  getReviewOrigin(planId: string): (ReviewSource & { candidateId: string; roundId: string }) | undefined {
+    const store = this.workspace;
+    if (!store.hasTable("review_successors")) return;
+    const link = store.db.prepare(
+      "SELECT kind,owner_id,request_id,digest FROM review_successors WHERE project_id=? AND plan_id=?",
+    ).get(store.projectId, planId);
+    if (!link) return;
+    const sql = link.kind === "round"
+      ? "SELECT candidate_id,round_id FROM development_rounds WHERE project_id=? AND id=?"
+      : "SELECT candidate_id,round_id FROM direct_builds WHERE project_id=? AND id=?";
+    const source = store.db.prepare(sql).get(store.projectId, link.owner_id);
+    if (!source || (link.kind !== "round" && link.kind !== "direct")) {
+      throw new CollaborationError("conflict", "未找到返修对应的原始审查记录");
+    }
+    return {
+      kind: link.kind, id: String(link.owner_id), requestId: String(link.request_id), digest: String(link.digest),
+      candidateId: String(source.candidate_id), roundId: String(source.round_id),
+    };
+  }
+
+  async createPlan(input: CreatePlanInput, reviewSource?: ReviewSource): Promise<PlanVersion> {
     this.assertWritable("CollaborationStore.createPlan");
     if (
       isSystemDiscussionContainer(this.workspace, {
@@ -1025,6 +1049,13 @@ export class CollaborationStore {
       if (existing.sourceMessageId !== source || existing.version !== 1 || existing.fingerprint !== expectedFp) {
         throw new CollaborationError("conflict", "plan create requestId reused with different content");
       }
+      if (reviewSource) {
+        const link = reviewSuccessor(this.workspace, reviewSource.kind, reviewSource.id);
+        if (!link || link.plan_id !== existing.planId || link.request_id !== reviewSource.requestId ||
+            link.digest !== reviewSource.digest) {
+          throw new CollaborationError("conflict", "请求标识与原返修记录不匹配");
+        }
+      }
       return existing;
     }
 
@@ -1045,32 +1076,20 @@ export class CollaborationStore {
       visibility: v.visibility,
     });
     const timestamp = nowIso();
-    this.workspace.db.prepare(
-      "INSERT INTO collaboration_plans (" +
-      "plan_id, version, project_id, revision, request_id, task_id, round_id, candidate_id, " +
-      "title, body, paths_json, inputs_json, acceptance_json, budget_json, visibility_json, " +
-      "state, fingerprint, created_at, updated_at, source_message_id" +
-      ") VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)",
-    ).run(
-      planId,
-      version,
-      this.workspace.projectId,
-      v.requestId,
-      v.taskId,
-      v.roundId,
-      v.candidateId,
-      v.title,
-      v.body,
-      JSON.stringify(v.paths),
-      JSON.stringify(v.inputs),
-      JSON.stringify(v.acceptance),
-      JSON.stringify(v.budget),
-      JSON.stringify(v.visibility),
-      planFingerprint,
-      timestamp,
-      timestamp,
-      source,
-    );
+    this.withTx(() => {
+      this.workspace.db.prepare(
+        "INSERT INTO collaboration_plans (" +
+        "plan_id, version, project_id, revision, request_id, task_id, round_id, candidate_id, " +
+        "title, body, paths_json, inputs_json, acceptance_json, budget_json, visibility_json, " +
+        "state, fingerprint, created_at, updated_at, source_message_id" +
+        ") VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)",
+      ).run(
+        planId, version, this.workspace.projectId, v.requestId, v.taskId, v.roundId, v.candidateId,
+        v.title, v.body, JSON.stringify(v.paths), JSON.stringify(v.inputs), JSON.stringify(v.acceptance),
+        JSON.stringify(v.budget), JSON.stringify(v.visibility), planFingerprint, timestamp, timestamp, source,
+      );
+      if (reviewSource) linkReviewSuccessor(this.workspace, reviewSource, planId);
+    });
     return this.getPlan(planId, version);
   }
 
@@ -1118,6 +1137,15 @@ export class CollaborationStore {
         );
       }
       this.checkPlanSource(latest.sourceMessageId ?? null, v.visibility);
+      const origin = this.getReviewOrigin(targetPlanId);
+      if (origin) {
+        if (v.taskId !== latest.taskId || v.roundId === origin.roundId || v.candidateId === origin.candidateId) {
+          throw new CollaborationError("conflict", "返修方案需留在原任务，且不能复用上一轮候选");
+        }
+        if (latest.visibility.length && (!v.visibility.length || v.visibility.some(id => !latest.visibility.includes(id)))) {
+          throw new CollaborationError("forbidden", "更新返修方案不能扩大批注的可见范围");
+        }
+      }
       const nextVersion = latest.version + 1;
       const planFingerprint = computePlanFingerprint({
         planId: targetPlanId,

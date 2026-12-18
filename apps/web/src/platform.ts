@@ -1,4 +1,11 @@
+export interface DesktopAppearance {
+  theme: "light" | "dark" | "system";
+  density: "compact" | "comfortable";
+  inspectorOpen: boolean;
+}
+
 export interface DesktopBootstrapInfo {
+  appearance?: DesktopAppearance;
   localUrl: string;
   sessionToken: string;
   desktopVersion: string;
@@ -50,6 +57,7 @@ export interface DraftWriteResult {
 
 export interface DraftFlushResult {
   ok: boolean;
+  pendingMessages?: boolean;
   dirty: boolean;
   saved: boolean;
   error?: string;
@@ -90,14 +98,16 @@ export interface DesktopCredentialsStatusResult {
 }
 
 export interface DesktopBridge {
+  saveAppearance?: (appearance: DesktopAppearance) => Promise<{ ok: boolean; code?: string; message?: string }>;
   bootstrap: () => Promise<DesktopBootstrapInfo | { ok: false; code?: string; message?: string }>;
   pickDirectory: (purpose: "project" | "backup" | "restore") => Promise<DirectoryPickResult>;
   draft: {
-    read: (params: { workspaceRoot: string; projectId: string; viewer: string }) => Promise<DraftReadResult>;
+    read: (params: { workspaceRoot: string; projectId: string; viewer: string; conversationId?: string }) => Promise<DraftReadResult>;
     write: (params: {
       workspaceRoot: string;
       projectId: string;
       viewer: string;
+      conversationId?: string;
       expectedRevision: number;
       body: string;
       selectedRoleIds: string[];
@@ -152,16 +162,34 @@ export function registerDraftFlushHandler(handler: DraftFlushHandler): () => voi
   };
 }
 
+// Delivery receipts are separate from the editable draft. Keep the retry
+// payload (including attachments) in the renderer; only report its count.
+let pendingCount: (() => number) | undefined;
+
+export function registerPendingCount(read: () => number) {
+  pendingCount = read;
+  return () => { if (pendingCount === read) pendingCount = undefined; };
+}
+
+export function pendingWarning(count: number) {
+  return `还有 ${count} 条消息未确认保存。继续后将失去重试这些消息及附件的机会，已送达的消息不会撤回。`;
+}
+
+export async function flushActiveDrafts(options?: { confirmPendingSeparately: true }): Promise<DraftFlushResult> {
+  const result = activeDraftFlushHandler ? await activeDraftFlushHandler() : { ok: true, dirty: false, saved: false };
+  const count = pendingCount?.() ?? 0;
+  if (!count || options?.confirmPendingSeparately) return result;
+  return {
+    ok: false, dirty: true, saved: result.saved, pendingMessages: true,
+    error: [result.error, pendingWarning(count), "请返回原对话重试或删除未发送的消息。"].filter(Boolean).join("\n"),
+  };
+}
+
 export function installDesktopDraftFlushBridge(): () => void {
   if (!isDesktopPlatform() || !window.desktopAPI?.draft?.onFlushRequest) {
     return () => {};
   }
-  return window.desktopAPI.draft.onFlushRequest(async () => {
-    if (!activeDraftFlushHandler) {
-      return { ok: true, dirty: false, saved: false };
-    }
-    return await activeDraftFlushHandler();
-  });
+  return window.desktopAPI.draft.onFlushRequest(() => flushActiveDrafts());
 }
 
 export function isDesktopPlatform(): boolean {
@@ -256,18 +284,22 @@ export async function clearDesktopCredential(
   return await window.desktopAPI.credentials.clear({ backend });
 }
 
-function webDraftStorageKey(workspaceRoot: string, projectId: string, viewer: string): string | null {
+function webDraftStorageKey(workspaceRoot: string, projectId: string, viewer: string, conversationId = "default"): string | null {
   const pid = projectId.trim();
   const root = workspaceRoot.trim().toLowerCase();
   const v = viewer.trim() || "owner";
   if (!pid) return null;
-  return `pa_composer_draft:v2:${encodeURIComponent(root)}:${encodeURIComponent(pid)}:${encodeURIComponent(v)}`;
+  // Retain the three-part key for drafts saved before conversation isolation.
+  const parts = [root, pid, v];
+  if (conversationId !== "default") parts.push(conversationId);
+  return "pa_composer_draft:v2:" + parts.map(encodeURIComponent).join(":");
 }
 
 export async function readPlatformDraft(
   workspaceRoot: string,
   projectId: string,
   viewer: string,
+  conversationId = "default",
 ): Promise<DraftReadResult> {
   const root = workspaceRoot.trim();
   const pid = projectId.trim();
@@ -282,9 +314,9 @@ export async function readPlatformDraft(
     if (!root) {
       return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "缺少工作区目录，无法读取桌面草稿。" };
     }
-    return await window.desktopAPI.draft.read({ workspaceRoot: root, projectId: pid, viewer: v });
+    return await window.desktopAPI.draft.read({ workspaceRoot: root, projectId: pid, viewer: v, conversationId });
   }
-  const key = webDraftStorageKey(root, pid, v);
+  const key = webDraftStorageKey(root, pid, v, conversationId);
   if (!key) {
     return {
       ok: true,
@@ -324,6 +356,7 @@ export async function writePlatformDraft(params: {
   workspaceRoot: string;
   projectId: string;
   viewer: string;
+  conversationId?: string;
   expectedRevision: number;
   body: string;
   selectedRoleIds: string[];
@@ -342,6 +375,7 @@ export async function writePlatformDraft(params: {
       workspaceRoot: root,
       projectId: pid,
       viewer: v,
+      conversationId: params.conversationId,
       expectedRevision: params.expectedRevision,
       body: params.body,
       selectedRoleIds: params.selectedRoleIds.slice(0, 2),
@@ -349,7 +383,7 @@ export async function writePlatformDraft(params: {
       attachmentDescriptions: params.attachmentDescriptions ?? [],
     });
   }
-  const key = webDraftStorageKey(root, pid, v);
+  const key = webDraftStorageKey(root, pid, v, params.conversationId);
   if (!key) return { ok: true };
   try {
     if (!params.body && params.selectedRoleIds.length === 0 && !params.hadAttachments) {

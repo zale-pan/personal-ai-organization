@@ -1,0 +1,176 @@
+/* Action targets are independent of type size and work on both settings. */
+.at-workspace .header-action-btn,
+.at-workspace .nav-section-action,
+.at-workspace .inspector-link-btn,
+.at-workspace .nav-conv-action-btn,
+.at-workspace .nav-conv-action-btn.icon-only {
+  min-width: 26px;
+  min-height: 26px;
+}
+.at-workspace .nav-conv-actions:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+.settings-body .density-sample {
+  margin: 6px 0 0;
+  padding: 12px;
+  border-left: 2px solid var(--rule-strong);
+  color: var(--ink-secondary);
+  background: var(--paper-ground);
+  font-size: var(--timeline-font, 15px);
+  line-height: var(--timeline-leading, 1.72);
+}
+.settings-body [aria-label="appearance-settings"] .row-between {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+:root[data-density="compact"] {
+  --timeline-font: 14px;
+  --timeline-leading: 1.58;
+  --timeline-spacing: 16px;
+  --timeline-padding: 12px;
+}
+:root[data-density="compact"] .at-workspace .proofing-sheet .messages.stream-scroll {
+  padding-block: var(--timeline-padding);
+}
+:root[data-density="compact"] .at-workspace .proofing-sheet .proof-entry:not(.proof-entry-card) {
+  margin-block: 0 var(--timeline-spacing);
+}
+:root[data-density="compact"] .at-workspace .proofing-sheet .proof-entry:last-child {
+  margin-bottom: 0;
+}
+:root[data-density="compact"] .at-workspace .proofing-sheet .proof-entry-card {
+  margin-block: 9px;
+}
+:root[data-density="compact"] .at-workspace .proofing-sheet :is(.msg-user-body,.msg-agent-body,.msg-system-card,.message-rich-text) {
+  font-size: var(--timeline-font);
+  line-height: var(--timeline-leading);
+}
+:root[data-density="compact"] .at-workspace .md-reading > :is(p,ol,ul,blockquote):not(:last-child) {
+  margin-bottom: .46em;
+}
+:root[data-density="compact"] .at-workspace .md-reading > :is(p,ol,ul,blockquote):not(:first-child) {
+  margin-top: .46em;
+}
+:root[data-density="compact"] .at-workspace .proofing-sheet .msg-user-body {
+  padding: 7px 12px;
+}
+:root[data-density="compact"] .at-workspace .proofing-sheet :is(.msg-user-block, .msg-agent-col) {
+  gap: 3px;
+}
+:root[data-density="compact"] .at-workspace .msg-agent-meta {
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+:root[data-density="compact"] .at-workspace .msg-user-meta {
+  min-width: 0;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+:root[data-density="compact"] .at-workspace .msg-action-bar {
+  margin-top: 0;
+  gap: 4px;
+}
+:root[data-density="compact"] .at-workspace .proofing-pinned-head {
+  padding-block: 6px;
+}
+:root[data-density="compact"] .at-workspace .proofing-pinned-head .proofing-masthead.compact-context-header {
+  min-height: 30px;
+}
+:root[data-density="compact"] .at-workspace .masthead-title {
+  font-size: 15px;
+}
+:root[data-density="compact"] .at-workspace .proofing-sheet .composer.float-bottom-wrap {
+  padding-block: 6px;
+}
+:root[data-density="compact"] .at-workspace .composer .composer-editor {
+  padding-block: 8px;
+  gap: 5px;
+}
+:root[data-density="compact"] .at-workspace .composer-editor .composer-input {
+  font-size: var(--timeline-font);
+  min-height: 29px;
+}
+:root[data-density="compact"] .at-workspace .sidebar-scroll {
+  padding-block: 10px;
+  gap: 8px;
+}
+:root[data-density="compact"] .at-workspace .at-nav button {
+  min-height: 32px;
+  padding-block: 5px;
+}
+:root[data-density="compact"] .at-workspace .nav-conv-row .nav-conv-main {
+  min-height: 32px;
+  padding-block: 5px;
+}
+:root[data-density="compact"] .at-workspace .inspector-card {
+  padding: 13px 14px;
+}
+:root[data-density="compact"] .at-workspace .at-board-body { padding-top: 16px; }
+:root[data-density="compact"] .at-workspace .at-tools { margin-bottom: 16px; }
+:root[data-density="compact"] .at-workspace .at-group { margin-block: 18px; }
+:root[data-density="compact"] .at-workspace .at-row { padding-block: 12px; gap: 12px; }
+:root[data-density="compact"] .settings-panel .settings-body { gap: 14px; }
+:root[data-density="compact"] .settings-panel .settings-body .soft-card { padding-bottom: 14px; }
+:root[data-density="compact"] .settings-panel .settings-body .member-card { padding-block: 9px; }
+
+/* Use the free space next to bylines for pointer actions. Rows with technical
+   details or no byline keep their controls below the message. */
+@media (min-width: 760px) {
+  :root[data-density="compact"] .at-workspace .proofing-sheet .msg-user-block:has(.msg-action-bar) {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    column-gap: 10px;
+    justify-items: end;
+    align-items: center;
+  }
+  :root[data-density="compact"] .at-workspace .msg-user-block > .msg-action-bar {
+    grid-area: 1 / 1;
+  }
+  :root[data-density="compact"] .at-workspace .msg-user-block > .msg-user-meta {
+    grid-area: 1 / 2;
+  }
+  :root[data-density="compact"] .at-workspace .msg-user-block > :is(.msg-user-body,.attach-row) {
+    grid-column: 1 / -1;
+    width: fit-content;
+  }
+  :root[data-density="compact"] .at-workspace .msg-agent-col:has(> .msg-agent-meta):not(:has(.msg-tech-fold)) {
+    flex-flow: row wrap;
+    column-gap: 12px;
+    align-items: center;
+  }
+  :root[data-density="compact"] .at-workspace .msg-agent-col > .msg-agent-body {
+    flex-basis: 100%;
+    min-width: 0;
+  }
+  :root[data-density="compact"] .at-workspace .msg-agent-col:has(> .msg-agent-meta):not(:has(.msg-tech-fold)) > .msg-agent-body {
+    order: 1;
+  }
+}
+@media (max-width: 759px) {
+  :root[data-density="compact"] {
+    --timeline-font: 15px;
+    --timeline-spacing: 10px;
+    --timeline-padding: 10px;
+  }
+  :root[data-density] .at-workspace .composer-editor .composer-input { font-size: 16px; }
+  :root[data-density="comfortable"] .density-sample,
+  :root[data-density="comfortable"] .at-workspace .proofing-sheet :is(.msg-user-body,.msg-agent-body,.message-rich-text) {
+    font-size: 16px;
+  }
+}
+@media (max-height: 480px) and (orientation: landscape) {
+  :root[data-density="compact"] {
+    --timeline-padding: 6px;
+    --timeline-spacing: 8px;
+  }
+  :root[data-density="compact"] .at-workspace .composer .composer-editor { padding-block: 5px; gap: 2px; }
+  :root[data-density="compact"] .at-workspace .proofing-pinned-head { padding-block: 2px; }
+}
+@media (pointer: coarse) {
+  .at-workspace .header-action-btn,
+  .at-workspace .nav-conv-action-btn.icon-only { min-width: 32px; min-height: 32px; }
+  :root[data-density="compact"] .at-workspace .nav-conv-row .nav-conv-main,
+  :root[data-density="compact"] .at-workspace .at-nav button { min-height: 44px; }
+}

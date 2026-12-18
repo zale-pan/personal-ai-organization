@@ -3,7 +3,7 @@ import { request as httpRequest } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { startServer } from "../../apps/local-server/http.ts";
+import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { createTempTestDir, resolveTestRoot } from "./test-root.ts";
 
@@ -216,7 +216,20 @@ test("W07: candidate and write-lease HTTP endpoints enforce token, bound origin/
     assert.equal(((await missingCandRes.json()) as { code: string }).code, "NOT_FOUND");
 
     // 5. Create candidate (201) + idempotent retry (201), GET candidate (200), GET diff (200).
-    const createdRes = await post(server.url, "tok-main", "/api/candidates", validCandReq);
+    const { workspaceBinding } = await (await get(server.url, "tok-main", "/api/state")).json() as {
+      workspaceBinding: { epoch: number };
+    };
+    const stale = await post(server.url, "tok-main", "/api/candidates", {
+      ...validCandReq, workspaceBinding: { ...workspaceBinding, epoch: workspaceBinding.epoch + 1 },
+    });
+    assert.equal(stale.status, 409);
+    assert.equal(((await stale.json()) as { code: string }).code, "WORKSPACE_CHANGED");
+    const unknownField = await post(server.url, "tok-main", "/api/candidates", {
+      ...validCandReq, workspaceBinding, unexpected: "reject",
+    });
+    assert.equal(unknownField.status, 400);
+    assert.equal(((await unknownField.json()) as { code: string }).code, "INVALID_INPUT");
+    const createdRes = await post(server.url, "tok-main", "/api/candidates", { ...validCandReq, workspaceBinding });
     assert.equal(createdRes.status, 201);
     const created = (await createdRes.json()) as { candidateId: string; sourcePath: string; state: string };
     assert.equal(created.state, "ready");
@@ -787,6 +800,21 @@ test("FLOW-F03 & FLOW-F04 HTTP: summary detail invalidation on tamper/missing, v
     assert.equal(privDetail.summaryRef.contentHash, null);
     assert.equal(privDetail.verdict, "unknown");
     assert.deepEqual(privDetail.evidenceRefs, []);
+    // Legacy chat drafts copied their private plan title into both public labels.
+    // Keep independently named tasks/rounds visible, and mask copied labels only.
+    assert.ok(JSON.stringify(outsiderState).includes("round-priv"));
+    const legacy = store.createDraftTask("Private draft title");
+    const legacyRound = store.createDraftRound(legacy.id, legacy.title);
+    store.db.prepare(
+      "INSERT INTO collaboration_plans (plan_id, version, project_id, revision, request_id, task_id, round_id, candidate_id, title, body, paths_json, inputs_json, acceptance_json, budget_json, visibility_json, state, fingerprint, created_at, updated_at) " +
+      "VALUES (?, 1, ?, 1, ?, ?, ?, ?, ?, ?, '[]', '[]', '[]', '{}', ?, 'approved', 'fp-legacy', datetime('now'), datetime('now'))",
+    ).run("plan-legacy", store.projectId, "req-legacy", legacy.id, legacyRound.id, "cand-legacy", legacy.title, "Secret", '["review"]');
+    const restricted = await (await fetch(server.url + "/api/state?viewerRoleId=outsider", { headers: auth })).json();
+    assert.ok(!JSON.stringify(restricted).includes(legacy.title));
+    assert.equal(restricted.graph.roundDetails[legacyRound.id].summaryRef.status, "unauthorized");
+    assert.equal(restricted.tasks.find((t: { id: string }) => t.id === task.id).title, task.title);
+    const allowed = await (await fetch(server.url + "/api/state?roleId=review", { headers: auth })).json();
+    assert.equal(allowed.graph.roundDetails[legacyRound.id].title, legacy.title);
 
     // 2. FLOW-F03: tamper on disk is NOT detected until detail read, then invalidates graph + revision
     writeFileSync(join(store.root, wTamper.locator.path), "# tampered\n", "utf8");
@@ -1232,5 +1260,56 @@ test("new workspace bind creates zero default roles and supports user & handoff 
     } catch {
       /* scratch */
     }
+  }
+});
+
+test("state never mixes workspaces when another window switches projects during a read", async t => {
+  const scratch = root();
+  const initial = WorkspaceStore.initialize(join(scratch, "initial"), "Initial");
+  const host: WorkspaceHost = { store: initial, autoDiscoverEnabled: false };
+  const token = "state-rebind";
+  const server = await startServer(host, { token });
+  const headers = { "x-pa-token": token, "content-type": "application/json", origin: server.url };
+  const read = () => fetch(server.url + "/api/state?messages=active", { headers });
+  try {
+    assert.equal((await read()).status, 200);
+    for (const closedRead of [false, true]) {
+      const old = host.store!;
+      old.sendMessage({ author: "owner", body: "private data from old workspace" });
+      let start!: () => void;
+      let finish!: () => void;
+      const started = new Promise<void>(resolve => { start = resolve; });
+      const barrier = new Promise<void>(resolve => { finish = resolve; });
+      t.mock.method(host.developmentLoop!, "waitForShortMutations", async () => {
+        start();
+        await barrier;
+        if (closedRead) old.listConversations();
+      });
+      const inflight = read();
+      try {
+        await started;
+        const change = await fetch(server.url + "/api/workspace", {
+          method: "POST", headers,
+          body: JSON.stringify({ path: join(scratch, closedRead ? "last" : "middle"), name: "New" }),
+        });
+        assert.equal(change.status, 201);
+        assert.equal(old.db.isOpen, false);
+      } finally {
+        finish();
+      }
+      const result = await inflight;
+      assert.equal(result.status, 409);
+      assert.equal((await result.json()).code, "WORKSPACE_CHANGED");
+      const fresh = await read();
+      assert.equal(fresh.status, 200);
+      const snapshot = await fresh.json();
+      assert.equal(snapshot.workspaceBinding.projectId, host.store!.projectId);
+      assert.deepEqual(snapshot.messages, []);
+      assert.doesNotMatch(JSON.stringify(snapshot), /private data from old workspace/);
+    }
+  } finally {
+    await server.close();
+    host.store?.close();
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
 });

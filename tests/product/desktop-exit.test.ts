@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { mkdirSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import test from "node:test";
+import { expect } from "@playwright/test";
+import { _electron, type ElectronApplication, type Page } from "playwright";
+import { createTempTestDir } from "./test-root.ts";
+
+// Windows smoke for both the built renderer + dev shell and an unpacked release.
+// All launches share only this test's temporary desktop profile and sample project.
+test("desktop exits before binding, flushes on close, restores appearance and drafts and keeps a conflicted draft open",
+    { skip: process.platform !== "win32", timeout: 100_000 }, async () => {
+  const tmp = createTempTestDir("atelier-quit-");
+  const profile = join(tmp, "profile");
+  const project = join(tmp, "测试项目");
+  mkdirSync(project);
+  const packaged = process.env.PA_ELECTRON_PATH;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !/^PA_|CODEX|KEY|TOKEN|CREDENTIAL|DSH|AGY|OPENAI|SECRET|ANTHROPIC|ELECTRON|VITE|DEEPSEEK|PROXY|^NODE_/i.test(key),
+  )) as Record<string, string>;
+  Object.assign(env, {
+    PA_DESKTOP_DATA_ROOT: profile, PA_AUTO_DISCOVER_BACKENDS: "0", PA_AUTO_ENABLE_TAILSCALE: "0",
+    ...(!packaged && {
+      PA_NODE_RUNTIME_ROOT: dirname(process.execPath),
+      PA_WEB_DIST_ROOT: resolve(process.env.PA_BUILD_DIR || "dist"),
+    }),
+  });
+
+  async function launch(run: (app: ElectronApplication, page: Page) => Promise<void>) {
+    const app = await _electron.launch({
+      executablePath: packaged || resolve("node_modules/electron/dist/electron.exe"),
+      args: packaged ? [] : [resolve(".")], cwd: packaged ? dirname(packaged) : process.cwd(), env,
+    });
+    const child = app.process();
+    try {
+      const actual = await app.evaluate(({ app, dialog }, folder) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+        dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+        return { profile: app.getPath("userData"), packaged: app.isPackaged };
+      }, project);
+      assert.deepEqual(actual, { profile, packaged: !!packaged });
+      const page = await app.firstWindow();
+      await run(app, page);
+      // Install both listeners before asking the real native window to close.
+      const closed = app.waitForEvent("close", { timeout: 12_000 });
+      const exited = new Promise<number | null>(done => child.once("exit", done));
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+      await closed;
+      assert.equal(await exited, 0);
+    } finally {
+      if (child.exitCode === null) await app.evaluate(({ app }) => app.exit(1)).catch(() => {});
+    }
+  }
+
+  const open = (page: Page) => page.getByRole("button", { name: "打开项目目录", exact: true });
+  try {
+    await launch(async (_, page) => {
+      await expect(open(page)).toBeVisible({ timeout: 12_000 });
+      await expect(page.getByTestId("message-body")).toHaveCount(0);
+    });
+    await launch(async (app, page) => {
+      await open(page).click();
+      const input = page.getByTestId("message-body");
+      await expect(input).toBeEnabled({ timeout: 12_000 });
+      await expect(page.locator("html")).toHaveAttribute("data-density", "compact");
+      await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+      await page.route("**/api/messages", route => route.abort("failed"), { times: 1 });
+      await input.fill("还没有送达的消息");
+      await input.press("Enter");
+      await expect(page.getByRole("button", { name: "重试", exact: true })).toBeVisible();
+      await input.fill("退出前刚输入的草稿");
+      const pending = await page.evaluate(() => window.desktopAPI!.quit.request({ intent: "cancelAndExit" }));
+      assert.equal(pending.ok, false);
+      assert.equal(pending.code, "DESKTOP_UNCONFIRMED_MESSAGES");
+      assert.match(pending.message ?? "", /1 条消息未确认保存/);
+      await expect(input).toHaveValue("退出前刚输入的草稿");
+      await expect(page.getByTestId("pending-message")).toContainText("还没有送达的消息");
+      await app.evaluate(({ dialog }) => {
+        dialog.showMessageBox = async (...args: unknown[]) => {
+          const options = args[args.length - 1] as Electron.MessageBoxOptions;
+          const canDiscard = options.title === "仍有消息未确认保存" && options.defaultId === 0 &&
+            options.cancelId === 0 && options.buttons?.[1] === "放弃未保存内容并退出";
+          return { response: canDiscard ? 1 : 0, checkboxChecked: false };
+        };
+      });
+      // Do not wait for a debounce, close the window immediately after the last click.
+      await page.getByRole("button", { name: "应用设置", exact: true }).click();
+      await page.getByRole("tab", { name: "外观", exact: true }).click();
+      await page.getByRole("button", { name: "深色", exact: true }).click();
+      await page.getByRole("button", { name: "舒展", exact: true }).click();
+    });
+    await launch(async (app, page) => {
+      const input = page.getByTestId("message-body");
+      await expect(input).toHaveValue("退出前刚输入的草稿", { timeout: 15_000 });
+      await expect(page.locator("html")).toHaveAttribute("data-density", "comfortable");
+      await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+      const restored = await page.evaluate(async () => {
+        const api = window.desktopAPI!;
+        const invalid = { theme: "light", density: "compact", inspectorOpen: false, body: "forbidden" } as const;
+        const rejected = await api.saveAppearance!(invalid);
+        const boot = await api.bootstrap();
+        return {
+          rejected: rejected.code,
+          appearance: "appearance" in boot ? boot.appearance : null,
+          browserStorage: ["pa_density", "pa_theme", "pao-inspector-open-v2"].map(key => localStorage.getItem(key)),
+        };
+      });
+      assert.deepEqual(restored, {
+        rejected: "DESKTOP_INVALID_INPUT",
+        appearance: { density: "comfortable", theme: "dark", inspectorOpen: true },
+        browserStorage: [null, null, null],
+      });
+      // Simulate a newer on-disk revision through the same guarded desktop API.
+      const changed = await page.evaluate(async () => {
+        const api = window.desktopAPI!;
+        const boot = await api.bootstrap();
+        if (!("sessionToken" in boot)) throw new Error("Desktop session unavailable");
+        const state = await fetch("/api/state", { headers: { "x-pa-token": boot.sessionToken } });
+        const { workspaceBinding } = await state.json();
+        const scope = { workspaceRoot: workspaceBinding.root, projectId: workspaceBinding.projectId, viewer: "owner" };
+        const current = await api.draft.read(scope);
+        return api.draft.write({ ...scope, expectedRevision: current.data!.revision, body: "其他窗口的新草稿",
+          selectedRoleIds: [], hadAttachments: false });
+      });
+      assert.equal(changed.ok, true);
+      await input.fill("发生冲突后仍须保留的输入");
+      const result = await page.evaluate(() => window.desktopAPI!.quit.request({ intent: "cancelAndExit" }));
+      assert.equal(result.ok, false);
+      assert.equal(result.code, "DESKTOP_DRAFT_SAVE_FAILED");
+      await expect(input).toHaveValue("发生冲突后仍须保留的输入");
+      // Only consent to discarding the transient test draft, never to a forced service shutdown.
+      await app.evaluate(({ dialog }) => {
+        dialog.showMessageBox = async (...args: unknown[]) => {
+          const options = args[args.length - 1] as Electron.MessageBoxOptions;
+          return { response: options.title === "草稿保存失败" ? 1 : 0, checkboxChecked: false };
+        };
+      });
+    });
+  } finally {
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+  }
+});

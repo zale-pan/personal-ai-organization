@@ -159,7 +159,7 @@ test("first run rejects a wrong token, then binds and persists a project", async
     await page.getByLabel("workspace-name").fill("Browser workspace");
     await page.getByRole("button", { name: "初始化或打开工作区" }).click();
     await expect(page.getByRole("heading", { name: "Browser workspace" })).toBeVisible();
-    await page.getByRole("button", { name: "群设置" }).click();
+    await page.getByRole("button", { name: "应用设置" }).click();
     await page.getByLabel("role-name").fill("Review");
     await page.getByLabel("role-kind").selectOption("review");
     await page.getByLabel("role-agent").selectOption("none");
@@ -167,24 +167,29 @@ test("first run rejects a wrong token, then binds and persists a project", async
     const reviewRow = page.locator('[data-testid^="member-row-"]').filter({ hasText: "Review" });
     await expect(reviewRow).toContainText("审核");
     await expect(reviewRow).toContainText("未连接 Agent");
-    await page.getByRole("tab", { name: "任务流程", exact: true }).click();
+    await page.getByRole("tab", { name: "任务图", exact: true }).click();
+    await page.getByRole("button", { name: "整个项目", exact: true }).click();
+    if (!await page.locator(".task-draft-tools[open]").count()) await page.getByText("手动规划任务与依赖").click();
     await page.getByLabel("task-title").fill("Browser draft");
     await page.getByRole("button", { name: "创建草稿任务" }).click();
     await page.getByLabel("round-task").selectOption({ label: "Browser draft" });
     await page.getByLabel("round-title").fill("round-001");
-    await page.getByRole("button", { name: "创建 round" }).click();
+    await page.getByRole("button", { name: "创建轮次" }).click();
     await expect(page.getByTestId("relationship-graph")).toBeVisible();
     await expect(page.locator(".round-pick", { hasText: "round-001" })).toBeVisible();
     await page.getByLabel("round-task").selectOption({ label: "Browser draft" });
     await page.getByRole("button", { name: "关闭 (Esc)" }).click();
-    await page.getByRole("button", { name: "群设置" }).click();
-    await page.getByRole("tab", { name: "任务流程", exact: true }).click();
+    await page.getByRole("button", { name: "应用设置" }).click();
+    await page.getByRole("tab", { name: "任务图", exact: true }).click();
+    await page.getByRole("button", { name: "整个项目", exact: true }).click();
+    await page.getByText("手动规划任务与依赖").click();
     await expect(page.getByLabel("round-task")).toHaveValue(/.+/);
     await page.getByRole("button", { name: "关闭 (Esc)" }).click();
     await page.reload();
     await expect(page.getByRole("heading", { name: "Browser workspace" })).toBeVisible();
-    await page.getByRole("button", { name: "群设置" }).click();
-    await page.getByRole("tab", { name: "任务流程", exact: true }).click();
+    await page.getByRole("button", { name: "应用设置" }).click();
+    await page.getByRole("tab", { name: "任务图", exact: true }).click();
+    await page.getByRole("button", { name: "整个项目", exact: true }).click();
     await expect(page.locator(".task-spine")).toContainText("Browser draft");
     await expect(page.locator(".round-pick", { hasText: "round-001" })).toBeVisible();
   } finally {
@@ -231,14 +236,17 @@ test("P4-T01: task flow in group settings supports dependency graph, round navig
     const composer = page.locator(".composer textarea");
     await composer.fill("@Codex demo");
 
-    await page.getByRole("button", { name: "群设置" }).click();
-    await page.getByRole("tab", { name: "任务流程", exact: true }).click();
+    await page.getByRole("button", { name: "应用设置" }).click();
+    await page.getByRole("tab", { name: "任务图", exact: true }).click();
+    await page.getByRole("button", { name: "整个项目", exact: true }).click();
 
     // Create task A and dependent task B
+    if (!await page.locator(".task-draft-tools[open]").count()) await page.getByText("手动规划任务与依赖").click();
     await page.getByLabel("task-title").fill("Task A");
     await page.getByRole("button", { name: "创建草稿任务" }).click();
     await expect(page.locator(".task-node-btn", { hasText: "Task A" })).toBeVisible();
 
+    if (!await page.locator(".task-draft-tools[open]").count()) await page.getByText("手动规划任务与依赖").click();
     await page.getByLabel("task-title").fill("Task B");
     await page.locator(".dep-picker label", { hasText: "Task A" }).locator("input").check();
     await page.getByRole("button", { name: "创建草稿任务" }).click();
@@ -247,11 +255,12 @@ test("P4-T01: task flow in group settings supports dependency graph, round navig
     // Create rounds on Task B and verify inline expansion
     await page.getByLabel("round-task").selectOption({ label: "Task B" });
     await page.getByLabel("round-title").fill("round-001");
-    await page.getByRole("button", { name: "创建 round" }).click();
+    await page.getByRole("button", { name: "创建轮次" }).click();
     await page.locator(".task-node-btn", { hasText: "Task B" }).click();
     await expect(page.locator(".round-pick", { hasText: "round-001" })).toBeVisible();
     await page.locator(".round-pick", { hasText: "round-001" }).click();
-    await expect(page.getByText("正式裁决：")).toBeVisible();
+    await expect(page.getByRole("article", { name: "轮次详情 round-001" })).toBeVisible();
+    await expect(page.locator(".round-item.open .verdict-badge")).toHaveText("草稿");
 
     // Escape closes settings and returns focus to opener, preserving draft
     await page.keyboard.press("Escape");
@@ -260,7 +269,7 @@ test("P4-T01: task flow in group settings supports dependency graph, round navig
 
     // Narrow viewport (390x844) opens as closable single panel
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole("button", { name: "群设置" }).click();
+    await page.getByRole("button", { name: "应用设置" }).click();
     await expect(page.locator(".settings")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.locator(".settings")).toBeHidden();
@@ -269,7 +278,7 @@ test("P4-T01: task flow in group settings supports dependency graph, round navig
     // FLOW-F01: 375px return from settings restores focus synchronously and does not drop appended -after typing
     await page.setViewportSize({ width: 375, height: 720 });
     await composer.fill("return-draft-375");
-    await page.getByRole("button", { name: "群设置" }).click();
+    await page.getByRole("button", { name: "应用设置" }).click();
     await expect(page.locator(".settings")).toBeVisible();
     await page.getByRole("button", { name: "关闭 (Esc)" }).focus();
     await page.keyboard.press("Enter");
@@ -368,8 +377,9 @@ test("P4-T01 FLOW-F03 & FLOW-F04: unverified metadata label, tamper invalidation
     await page.getByRole("button", { name: "初始化或打开工作区" }).click();
     await expect(page.getByRole("heading", { name: "F03F04 Workspace" })).toBeVisible();
 
-    await page.getByRole("button", { name: "群设置" }).click();
-    await page.getByRole("tab", { name: "任务流程", exact: true }).click();
+    await page.getByRole("button", { name: "应用设置" }).click();
+    await page.getByRole("tab", { name: "任务图", exact: true }).click();
+    await page.getByRole("button", { name: "整个项目", exact: true }).click();
 
     // Open round-public: before fetching summary, UI explicitly shows unverified metadata label
     await page.locator(".round-pick", { hasText: "round-public" }).click();
@@ -391,8 +401,9 @@ test("P4-T01 FLOW-F03 & FLOW-F04: unverified metadata label, tamper invalidation
     // Reload page: still blocked
     await page.reload();
     await expect(page.getByRole("heading", { name: "F03F04 Workspace" })).toBeVisible();
-    await page.getByRole("button", { name: "群设置" }).click();
-    await page.getByRole("tab", { name: "任务流程", exact: true }).click();
+    await page.getByRole("button", { name: "应用设置" }).click();
+    await page.getByRole("tab", { name: "任务图", exact: true }).click();
+    await page.getByRole("button", { name: "整个项目", exact: true }).click();
     await page.locator(".round-pick", { hasText: "round-public" }).click();
     await expect(page.locator("[data-summary-status='tampered']")).toBeVisible();
 
@@ -402,11 +413,12 @@ test("P4-T01 FLOW-F03 & FLOW-F04: unverified metadata label, tamper invalidation
     await expect(page.locator(".round-summary-viewer pre")).toContainText("SECRET-PRIVATE-SUMMARY-TEXT");
 
     await page.getByRole("button", { name: "关闭 (Esc)" }).click();
-    await page.getByRole("button", { name: "项目导航" }).click();
+    await page.getByRole("button", { name: "应用设置" }).click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
     await page.getByLabel("viewer-nav").selectOption("outsider");
-    await page.getByRole("button", { name: "关闭项目导航" }).click();
-    await page.getByRole("button", { name: "群设置" }).click();
-    await page.getByRole("tab", { name: "任务流程", exact: true }).click();
+    await page.getByRole("tab", { name: "任务图", exact: true }).click();
+    await page.getByRole("button", { name: "整个项目", exact: true }).click();
     const privateRoundPick = page.locator(".round-pick", { hasText: "round-private" });
     if ((await privateRoundPick.getAttribute("aria-expanded")) !== "true") {
       await privateRoundPick.click();
@@ -442,8 +454,9 @@ test("P4-T01 FLOW-F03 & FLOW-F04: unverified metadata label, tamper invalidation
       await page.getByLabel("project-path").fill(project);
       await page.getByRole("button", { name: "初始化或打开工作区" }).click();
       await expect(page.getByRole("heading", { name: "F03F04 Workspace" })).toBeVisible();
-      await page.getByRole("button", { name: "群设置" }).click();
-      await page.getByRole("tab", { name: "任务流程", exact: true }).click();
+      await page.getByRole("button", { name: "应用设置" }).click();
+      await page.getByRole("tab", { name: "任务图", exact: true }).click();
+    await page.getByRole("button", { name: "整个项目", exact: true }).click();
       await page.locator(".round-pick", { hasText: "round-public" }).click();
       await expect(page.locator("[data-summary-status='tampered']")).toBeVisible();
     } finally {
@@ -513,8 +526,9 @@ test("P4-T01 FLOW-F05: late v1 summary response never paints stale body or verif
     await page.getByRole("button", { name: "初始化或打开工作区" }).click();
     await expect(page.getByRole("heading", { name: "F05 Workspace" })).toBeVisible();
 
-    await page.getByRole("button", { name: "群设置" }).click();
-    await page.getByRole("tab", { name: "任务流程", exact: true }).click();
+    await page.getByRole("button", { name: "应用设置" }).click();
+    await page.getByRole("tab", { name: "任务图", exact: true }).click();
+    await page.getByRole("button", { name: "整个项目", exact: true }).click();
     await page.locator(".round-pick", { hasText: "round-f05" }).click();
     await expect(page.getByRole("button", { name: "查看原始摘要（v1）" })).toBeVisible();
 
@@ -573,6 +587,7 @@ test("P4-T01 FLOW-F05: late v1 summary response never paints stale body or verif
     storeV2.close();
 
     // Trigger normal state refresh via UI draft task creation
+    if (!await page.locator(".task-draft-tools[open]").count()) await page.getByText("手动规划任务与依赖").click();
     await page.getByLabel("task-title").fill("Refresh Trigger Task");
     await page.getByRole("button", { name: "创建草稿任务" }).click();
     await expect(page.getByRole("button", { name: "查看原始摘要（v2）" })).toBeVisible();
@@ -676,8 +691,9 @@ test("P4-T01 FLOW-F07: idle bound workspace refreshes state and open summary on 
     const composer = page.getByLabel("输入消息");
     await composer.fill("offline-draft-preserved");
 
-    await page.getByRole("button", { name: "群设置", exact: true }).click();
-    await page.getByRole("tab", { name: "任务流程", exact: true }).click();
+    await page.getByRole("button", { name: "应用设置", exact: true }).click();
+    await page.getByRole("tab", { name: "任务图", exact: true }).click();
+    await page.getByRole("button", { name: "整个项目", exact: true }).click();
     await page.locator(".round-pick", { hasText: "round-f07" }).click();
     await page.getByRole("button", { name: /查看原始摘要/ }).click();
     await expect(page.locator(".round-summary-viewer pre")).toContainText("OLD_RECONNECT_V1");

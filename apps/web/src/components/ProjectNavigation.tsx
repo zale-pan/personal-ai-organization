@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { AtelierLogo, CloseIcon, FolderIcon, KeyboardIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./Icons.tsx";
+import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
+import { TasksIcon, AtelierLogo, CloseIcon, FolderIcon, KeyboardIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./Icons.tsx";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { formatShortcut, isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
 import type { ConversationItem } from "../types.ts";
@@ -34,7 +35,13 @@ export function ProjectNavigation({
   onRenameConversation,
   onDeleteConversation,
   onOpenShortcutHelp,
+  page, work, approvalCount, onBoard, onWork,
 }: {
+  page: "chat" | "review" | "tasks" | "inbox";
+  work: WorkSummary[];
+  approvalCount: number;
+  onBoard: (target:"tasks"|"inbox")=>void;
+  onWork: (item:WorkSummary)=>void;
   open: boolean;
   pinned?: boolean;
   searchFocusSeq?: number;
@@ -53,14 +60,18 @@ export function ProjectNavigation({
   onSwitchProject: (projectPath: string, name?: string) => Promise<void>;
   onViewerChange: (viewer: string) => void;
   onOpenSettingsTab: (tab: "members" | "tasks" | "queue" | "storage") => void;
-  onSelectConversation?: (conversationId: string) => void;
+  onSelectConversation?: (conversationId: string, fromKeyboard?: boolean) => void;
   onCreateConversation?: () => Promise<void>;
   onRenameConversation?: (id: string, title: string) => Promise<void>;
   onDeleteConversation?: (id: string) => Promise<void>;
   onOpenShortcutHelp?: () => void;
 }) {
-  const [searchQuery, setSearchQuery] = useState("");
-  const [kbdIndex, setKbdIndex] = useState(-1);
+  const [searchQuery, updateSearchQuery] = useState("");
+  const [selection, setKbdIndex] = useState(-1);
+  const setSearchQuery = (text: string) => {
+    updateSearchQuery(text);
+    setKbdIndex(text.trim() ? 0 : -1);
+  };
   const [manualPath, setManualPath] = useState("");
   const [manualName, setManualName] = useState("");
   const [manualOpen, setManualOpen] = useState(false);
@@ -101,11 +112,11 @@ export function ProjectNavigation({
     });
   }, [recentProjects, bound, currentRoot, normalizedQuery]);
 
-  const totalSelectable = filteredConversations.length + filteredRecent.length;
+  const matches = normalizedQuery ? work.filter(w => w.title.toLowerCase().includes(normalizedQuery)).slice(0, 12) : [];
+  const count = work.filter(w=>w.group==="attention").length + approvalCount;
+  const totalSelectable = filteredConversations.length + matches.length + filteredRecent.length;
 
-  useEffect(() => {
-    setKbdIndex(normalizedQuery && totalSelectable > 0 ? 0 : -1);
-  }, [normalizedQuery, totalSelectable]);
+  const kbdIndex = Math.min(selection, totalSelectable - 1);
 
   useEffect(() => {
     if (searchFocusSeq > 0) {
@@ -149,17 +160,9 @@ export function ProjectNavigation({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [pinned, open, onClose, editingConvId, confirmDeleteConvId, manualOpen]);
 
-  const activeConvIndex = useMemo(() => {
-    if (!activeConversationId || conversations.length === 0) return 0;
-    const found = conversations.findIndex((c) => c.id === activeConversationId);
-    return found >= 0 ? found + 1 : 1;
-  }, [activeConversationId, conversations]);
-
-  const folioLabel = useMemo(() => {
-    const total = conversations.length;
-    if (total === 0) return "";
-    return `${String(activeConvIndex || 1).padStart(2, "0")} / ${String(total).padStart(2, "0")}`;
-  }, [activeConvIndex, conversations.length]);
+  useEffect(() => {
+    if (kbdIndex >= 0) drawerRef.current?.querySelector(".kbd-active")?.scrollIntoView({block:"nearest"});
+  }, [kbdIndex, normalizedQuery]);
 
   if (!pinned && !open) return null;
 
@@ -168,11 +171,12 @@ export function ProjectNavigation({
   };
 
   const handleCreateConversation = async () => {
-    if (readOnly || busy || convBusy || !onCreateConversation) return;
+    if (readOnly || convBusy || !onCreateConversation) return;
     setNavError("");
     setConvBusy(true);
     try {
       await onCreateConversation();
+      setSearchQuery("");
       closeIfOverlay();
     } catch (reason) {
       setNavError(reason instanceof Error ? reason.message : "新建对话失败");
@@ -278,23 +282,32 @@ export function ProjectNavigation({
   };
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key==="Escape" && searchQuery) {
+      event.stopPropagation();
+      setSearchQuery("");
+      return;
+    }
     if (totalSelectable === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setKbdIndex((prev) => (prev + 1) % totalSelectable);
+      setKbdIndex((kbdIndex + 1) % totalSelectable);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setKbdIndex((prev) => (prev <= 0 ? totalSelectable - 1 : prev - 1));
+      setKbdIndex(kbdIndex <= 0 ? totalSelectable - 1 : kbdIndex - 1);
     } else if (event.key === "Enter" && kbdIndex >= 0 && kbdIndex < totalSelectable) {
       event.preventDefault();
       if (kbdIndex < filteredConversations.length) {
         const conv = filteredConversations[kbdIndex];
         if (conv) {
-          onSelectConversation?.(conv.id);
+          setSearchQuery("");
+          onSelectConversation?.(conv.id, true);
           closeIfOverlay();
         }
       } else {
-        const proj = filteredRecent[kbdIndex - filteredConversations.length];
+        const workItem = matches[kbdIndex - filteredConversations.length];
+        if (workItem) { onWork(workItem); setSearchQuery(""); closeIfOverlay(); return; }
+        const proj = filteredRecent[kbdIndex - filteredConversations.length - matches.length];
         if (proj) {
           void handleOpenPath(proj.path, proj.name);
         }
@@ -312,11 +325,6 @@ export function ProjectNavigation({
                 {currentName}
                 {currentMode === "restored-read-only" ? "（恢复只读）" : ""}
               </h2>
-              {folioLabel && (
-                <span className="toc-folio" aria-hidden="true">
-                  {folioLabel}
-                </span>
-              )}
             </div>
             {currentRoot && (
               <span className="sidebar-workspace-path" title={currentRoot}>
@@ -338,7 +346,7 @@ export function ProjectNavigation({
             type="search"
             className="nav-search-input"
             aria-label="搜索对话或项目"
-            placeholder="搜索对话或项目…"
+            placeholder="搜索对话、任务…"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={handleSearchKeyDown}
@@ -359,26 +367,25 @@ export function ProjectNavigation({
         )}
       </div>
 
+      {bound && <div className="at-nav">
+        {!readOnly && <button type="button" className="at-start-chat" aria-label="新建"
+          title={`新建对话 (${formatShortcut("N")})`} disabled={convBusy || !onCreateConversation}
+          onClick={()=>void handleCreateConversation()}><PlusIcon/> 新对话</button>}
+        <button type="button" aria-current={page==="inbox"?"page":undefined} onClick={()=>{onBoard("inbox");closeIfOverlay();}}>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M3 14l4-10h10l4 10v5H3zM3 14h5l2 2h4l2-2h5"/></svg>
+          待我处理 <span aria-hidden="true" className={count?"at-count hot":"at-count"}>{count}</span></button>
+        <button type="button" aria-current={page==="tasks"?"page":undefined} onClick={()=>{onBoard("tasks");closeIfOverlay();}}><TasksIcon/>项目任务
+          <span aria-hidden="true" className="at-count">{work.filter(w=>w.group!=="done").length}</span></button>
+      </div>}
       {bound && (
         <div className="nav-section nav-conv-section" aria-label="对话列表区域">
-          <div className="nav-section-head">
-            <span>目录 · 对话</span>
-            <button
-              type="button"
-              className="nav-section-action nav-new-conv-btn"
-              title={`新建对话 (${formatShortcut("N")})`}
-              disabled={readOnly || busy || convBusy || !onCreateConversation}
-              onClick={() => void handleCreateConversation()}
-            >
-              <PlusIcon size={12} />
-              <span>新建</span>
-            </button>
-          </div>
+          <div className="nav-section-head"><span>项目对话</span></div>
           <div className="nav-conv-list" aria-label="对话列表">
             {filteredConversations.length === 0 ? (
               <p className="meta nav-recent-empty">无匹配对话</p>
             ) : filteredConversations.map((conv, idx) => {
-              const isActive = conv.id === activeConversationId;
+              const isActive = page === "chat" && conv.id === activeConversationId;
+              const status = work.find(w=>w.conversations.includes(conv.id) && w.group!=="done");
               const isEditing = editingConvId === conv.id;
               const isConfirmingDelete = confirmDeleteConvId === conv.id;
               const isKbdActive = idx === kbdIndex;
@@ -434,27 +441,16 @@ export function ProjectNavigation({
                         className="nav-conv-main"
                         aria-current={isActive ? "true" : undefined}
                         onClick={() => {
+                          setSearchQuery("");
                           onSelectConversation?.(conv.id);
                           closeIfOverlay();
                         }}
                       >
-                        <span className="toc-row-num" aria-hidden="true">
-                          {String(idx + 1).padStart(2, "0")}
-                        </span>
+                        <i className={"at-signal "+(status?.group ?? "rest")} title={status?.label} aria-hidden="true"/>
                         <span className="nav-conv-title" title={conv.title}>
                           {conv.title}
                         </span>
-                        {isActive && (
-                          <span className="nav-conv-meta">
-                            <span
-                              className={`conv-mode-pill stamp ${conv.mode === "build" ? "build stamp-build" : "plan stamp-plan"}`}
-                              title={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
-                              aria-label={conv.mode === "build" ? "Build 模式" : "Plan 模式"}
-                            >
-                              {conv.mode === "build" ? "实施" : "方案"}
-                            </span>
-                          </span>
-                        )}
+                        {status && <small className="at-nav-status">{status.label}</small>}
                       </button>
                       {!readOnly && (
                         <div className={`nav-conv-actions ${isConfirmingDelete ? "confirming" : ""}`}>
@@ -512,12 +508,17 @@ export function ProjectNavigation({
         </div>
       )}
 
+      {!!matches.length && <div className="at-nav at-hits"><strong>匹配任务</strong>
+        {matches.map((w,i)=><button type="button" key={w.kind+w.id}
+          className={kbdIndex===filteredConversations.length+i?"kbd-active":""}
+          onClick={()=>{setSearchQuery("");onWork(w);closeIfOverlay();}}>{w.title} · {w.label}</button>)}
+      </div>}
       <details
         className="toc-switcher-fold"
         open={Boolean(normalizedQuery && filteredRecent.length > 0) || manualOpen || undefined}
       >
         <summary className="toc-switcher-summary">
-          <span>切换项目 / 最近项目</span>
+          <span>切换项目</span>
           {filteredRecent.length > 0 && (
             <span className="toc-switcher-count tabular-nums">{filteredRecent.length}</span>
           )}
@@ -622,7 +623,7 @@ export function ProjectNavigation({
           ) : (
             <div className="nav-recent-list" aria-label="最近项目列表">
               {filteredRecent.map((item, idx) => {
-                const isKbdActive = filteredConversations.length + idx === kbdIndex;
+                const isKbdActive = filteredConversations.length + matches.length + idx === kbdIndex;
                 const displayName = item.name?.trim() || item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path;
                 return (
                   <button

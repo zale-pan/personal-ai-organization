@@ -1,50 +1,8 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { Lexer, type MarkedToken, type Token, type Tokens } from "marked";
 import { CheckIcon, CopyIcon } from "./Icons.tsx";
-
-// Render text only: model HTML never becomes executable markup; only safe http(s) links are allowed.
-const INLINE_TOKEN_RE =
-  /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;
-
-function inline(text: string): ReactNode[] {
-  return text.split(INLINE_TOKEN_RE).map((part, index) => {
-    if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
-      return <code key={index}>{part.slice(1, -1)}</code>;
-    }
-    if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
-      return <strong key={index}>{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith("~~") && part.endsWith("~~") && part.length >= 4) {
-      return <del key={index}>{part.slice(2, -2)}</del>;
-    }
-    if (part.startsWith("*") && part.endsWith("*") && part.length >= 3) {
-      return <em key={index}>{part.slice(1, -1)}</em>;
-    }
-    const linkMatch = part.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/);
-    if (linkMatch) {
-      const [, label, url] = linkMatch;
-      if (/^https?:\/\//.test(url)) {
-        return (
-          <a
-            key={index}
-            className="msg-inline-link"
-            href={url}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {label}
-          </a>
-        );
-      }
-    }
-    return <Fragment key={index}>{part}</Fragment>;
-  });
-}
-
-const cells = (line: string) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(cell => cell.trim());
-const tableDivider = (line: string) => line.includes("|") && cells(line).every(cell => /^:?-{3,}:?$/.test(cell));
-
-const DEFAULT_COLLAPSE_THRESHOLD = 24;
-const DEFAULT_PREVIEW_LINES = 16;
+import { isDesktopPlatform } from "../platform.ts";
+import "./MessageBody.css";
 
 function diffLineClass(line: string): string {
   if (line.startsWith("@@")) return "diff-line diff-hunk";
@@ -56,203 +14,248 @@ function diffLineClass(line: string): string {
   return "diff-line";
 }
 
-async function copyTextSafely(text: string): Promise<boolean> {
-  try {
-    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+export async function copyText(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
       await navigator.clipboard.writeText(text);
       return true;
+    } catch {
+      return false;
     }
-  } catch {
-    // Fall through to legacy textarea fallback
   }
+  // Older WebViews may lack the Clipboard API. Restore the original focus even
+  // when legacy copying fails, and never show a success message on failure.
+  const previous = document.activeElement;
+  const input = document.createElement("textarea");
   try {
-    if (typeof document === "undefined") return false;
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    textarea.style.pointerEvents = "none";
-    document.body.appendChild(textarea);
-    textarea.select();
-    const ok = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
-    document.body.removeChild(textarea);
-    return ok;
+    input.value = text;
+    input.readOnly = true;
+    input.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+    document.body.appendChild(input);
+    input.select();
+    return document.execCommand("copy");
   } catch {
     return false;
+  } finally {
+    input.remove();
+    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
   }
 }
 
 export function CodeBlock({
   code,
   language,
-  collapseThreshold = DEFAULT_COLLAPSE_THRESHOLD,
-  previewLines = DEFAULT_PREVIEW_LINES,
+  collapseThreshold = 24,
+  previewLines = 16,
 }: {
   code: string;
   language?: string;
   collapseThreshold?: number;
   previewLines?: number;
 }) {
-  const normalizedLang = (language ?? "").trim();
-  const displayLang = normalizedLang || "code";
-  const isDiff = /^(diff|patch)$/i.test(normalizedLang);
+  const lang = language?.trim().split(/\s+/)[0] || "code";
+  const isDiff = /^(diff|patch)$/i.test(lang);
   const lines = code.split("\n");
   const isLong = lines.length > collapseThreshold;
-
   const [expanded, setExpanded] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [wrap, setWrap] = useState(true);
+  const [copyState, setCopyState] = useState<"idle" | "pending" | "copied" | "failed">("idle");
+  const copySeq = useRef(0);
 
   useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
+    setCopyState("idle");
+    return () => { copySeq.current++; };
+  }, [code]);
 
-  const visibleLines = isLong && !expanded ? lines.slice(0, previewLines) : lines;
+  useEffect(() => {
+    if (copyState !== "copied") return;
+    const timer = setTimeout(() => setCopyState("idle"), 1800);
+    return () => clearTimeout(timer);
+  }, [copyState]);
 
   const handleCopy = async () => {
-    await copyTextSafely(code);
-    setCopied(true);
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = setTimeout(() => {
-      setCopied(false);
-      copyTimerRef.current = null;
-    }, 1500);
+    const seq = ++copySeq.current;
+    setCopyState("pending");
+    const ok = await copyText(code);
+    if (seq === copySeq.current) setCopyState(ok ? "copied" : "failed");
   };
 
+  const visible = isLong && !expanded ? lines.slice(0, previewLines) : lines;
   return (
-    <figure className={`message-code${isDiff ? " message-code-diff" : ""}`}>
+    <figure className={"message-code" + (isDiff ? " message-code-diff" : "")} data-wrap={wrap}>
       <figcaption className="message-code-header">
-        <span className="message-code-lang">{displayLang}</span>
+        <span className="message-code-lang" title={lang}>{lang}</span>
         <div className="message-code-actions">
           {isLong && (
-            <button
-              type="button"
-              className="message-code-btn"
-              onClick={() => setExpanded((prev) => !prev)}
-            >
-              {expanded ? "收起" : `展开全部（${lines.length} 行）`}
+            <button type="button" className="message-code-btn" aria-expanded={expanded}
+              onClick={() => setExpanded(value => !value)}>
+              {expanded ? "收起" : "展开全部（" + lines.length + " 行）"}
             </button>
           )}
-          <button
-            type="button"
-            className="message-code-btn"
-            onClick={() => void handleCopy()}
-          >
-            {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-            <span>{copied ? "已复制" : "复制"}</span>
+          <button type="button" className="message-code-btn code-wrap-toggle" aria-label="自动换行"
+            aria-pressed={wrap} title={wrap ? "取消自动换行" : "自动换行"} onClick={() => setWrap(value => !value)}>
+            <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+              strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2 4h16M2 9h13a3 3 0 0 1 0 6h-4m2.5-2.5L11 15l2.5 2.5M2 15h4" />
+            </svg>
+          </button>
+          <button type="button" className="message-code-btn" disabled={copyState === "pending"}
+            title="复制完整代码" onClick={() => void handleCopy()}>
+            {copyState === "copied" ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+            <span aria-live="polite">{copyState === "copied" ? "已复制" : "复制"}</span>
           </button>
         </div>
       </figcaption>
-      <pre className={isLong && expanded ? "is-expanded" : undefined}>
+      {copyState === "failed" && <p role="alert" className="code-copy-error">复制失败，请选中代码手动复制。</p>}
+      <pre className={isLong && expanded ? "is-expanded" : undefined} tabIndex={0} aria-label={lang + " 代码"}>
         <code>
           {isDiff
-            ? visibleLines.map((diffLine, idx) => (
-                <span key={idx} className={diffLineClass(diffLine)}>
-                  {diffLine}
-                </span>
-              ))
-            : visibleLines.join("\n")}
+            ? visible.map((line, index) => <span key={index} className={diffLineClass(line)}>{line}</span>)
+            : visible.join("\n")}
         </code>
       </pre>
       {isLong && !expanded && (
-        <button
-          type="button"
-          className="code-expand-bar"
-          onClick={() => setExpanded(true)}
-        >
-          展开剩余 {lines.length - visibleLines.length} 行
+        <button type="button" className="code-expand-bar" onClick={() => setExpanded(true)}>
+          展开剩余 {lines.length - visible.length} 行
         </button>
       )}
     </figure>
   );
 }
 
-export function MessageBody({ body }: { body: string }) {
-  const lines = body.replaceAll("\r\n", "\n").split("\n");
-  const blocks: ReactNode[] = [];
-  let index = 0;
-  while (index < lines.length) {
-    const start = index;
-    const line = lines[index];
-    if (!line.trim()) { index++; continue; }
-    if (line.trim().startsWith("```")) {
-      const language = line.trim().slice(3);
-      const code: string[] = [];
-      index++;
-      while (index < lines.length && !lines[index].trim().startsWith("```")) code.push(lines[index++]);
-      if (index < lines.length) index++;
-      blocks.push(<CodeBlock key={start} code={code.join("\n")} language={language} />);
-    } else if (line.includes("|") && index + 1 < lines.length && tableDivider(lines[index + 1])) {
-      const headers = cells(line);
-      const rows: string[][] = [];
-      index += 2;
-      while (index < lines.length && lines[index].trim() && lines[index].includes("|")) rows.push(cells(lines[index++]));
-      blocks.push(<div className="message-table-wrap" key={start}><table><thead><tr>{headers.map((cell,i) => <th key={i} scope="col">{inline(cell)}</th>)}</tr></thead><tbody>{rows.map((row,i) => <tr key={i}>{headers.map((_,j) => <td key={j}>{inline(row[j] ?? "")}</td>)}</tr>)}</tbody></table></div>);
-    } else if (/^(#{1,6})\s/.test(line)) {
-      const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
-      const level = headingMatch ? headingMatch[1].length : 3;
-      const content = inline(headingMatch ? headingMatch[2] : line.replace(/^#{1,6}\s+/, ""));
-      if (level === 1) blocks.push(<h1 key={start}>{content}</h1>);
-      else if (level === 2) blocks.push(<h2 key={start}>{content}</h2>);
-      else if (level === 3) blocks.push(<h3 key={start}>{content}</h3>);
-      else blocks.push(<h4 key={start}>{content}</h4>);
-      index++;
-    } else if (/^\s*(?:-{3,}|\*{3,})\s*$/.test(line)) {
-      blocks.push(<hr key={start} />);
-      index++;
-    } else if (/^\s*>\s?/.test(line)) {
-      const quoteLines: string[] = [];
-      while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
-        quoteLines.push(lines[index++].replace(/^\s*>\s?/, ""));
-      }
-      blocks.push(
-        <blockquote key={start}>
-          <p>{inline(quoteLines.join("\n"))}</p>
-        </blockquote>,
-      );
-    } else if (/^\s*[-*+]\s/.test(line) || /^\s*\d+[.)]\s/.test(line)) {
-      const ordered = /^\s*\d+[.)]\s/.test(line);
-      const pattern = ordered ? /^\s*\d+[.)]\s+/ : /^\s*[-*+]\s+/;
-      const items: ReactNode[] = [];
-      while (index < lines.length && pattern.test(lines[index])) {
-        const lineKey = index;
-        const content = lines[index++].replace(pattern, "");
-        if (!ordered) {
-          const taskMatch = content.match(/^\[([ xX])\]\s+(.*)$/);
-          if (taskMatch) {
-            const checked = taskMatch[1].toLowerCase() === "x";
-            items.push(
-              <li key={lineKey} className="md-task-item">
-                <span
-                  className={`md-task-box${checked ? " checked" : ""}`}
-                  role="img"
-                  aria-label={checked ? "已完成" : "未完成"}
-                >
-                  {checked ? "✓" : ""}
-                </span>
-                <span>{inline(taskMatch[2])}</span>
-              </li>,
-            );
-            continue;
-          }
-        }
-        items.push(<li key={lineKey}>{inline(content)}</li>);
-      }
-      blocks.push(ordered ? <ol key={start}>{items}</ol> : <ul key={start}>{items}</ul>);
-    } else {
-      const paragraph = [line]; index++;
-      while (index < lines.length && lines[index].trim() &&
-        !/^(\s*```|#{1,6}\s|\s*(?:-{3,}|\*{3,})\s*$|\s*>\s?|\s*[-*+]\s|\s*\d+[.)]\s)/.test(lines[index]) &&
-        !(lines[index].includes("|") && index + 1 < lines.length && tableDivider(lines[index+1]))) paragraph.push(lines[index++]);
-      blocks.push(<p key={start}>{inline(paragraph.join("\n"))}</p>);
-    }
+function webLink(value: string) {
+  if (!/^https?:\/\//i.test(value) || /[\s\\\x00-\x1f]/.test(value)) return null;
+  try {
+    const url = new URL(value);
+    return url.username || url.password ? null : url.href;
+  } catch {
+    return null;
   }
-  return <div className="message-rich-text">{blocks}</div>;
 }
+
+function DesktopLink({ href, children }: { href: string; children: ReactNode }) {
+  const [result, setResult] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (result === null) return;
+    const timer = setTimeout(() => setResult(null), 3000);
+    return () => clearTimeout(timer);
+  }, [result]);
+  return (
+    <span className="desktop-message-link">
+      <span title={href}>{children}</span>{" "}
+      <button type="button" title={href} onClick={async () => setResult(await copyText(href))}>
+        <span aria-live="polite">{result === null ? "复制链接" : result ? "链接已复制" : "复制失败，重试"}</span>
+      </button>
+      {result === false && <span className="link-copy-source">{href}</span>}
+    </span>
+  );
+}
+
+// Only use the built-in lexer, never HTML output. The renderer owns all tags
+// and attributes. Raw HTML stays text and remote images never auto-load.
+function renderTokens(tokens: Token[], depth = 0, inLink = false): ReactNode[] {
+  if (depth > 16) return tokens.map(token => token.raw);
+  const children = (items: Token[]) => renderTokens(items, depth + 1, inLink);
+  return (tokens as MarkedToken[]).map((token, key) => {
+    switch (token.type) {
+      case "space":
+      case "def": return null;
+      case "text": return token.tokens ? <Fragment key={key}>{children(token.tokens)}</Fragment> : token.text;
+      case "escape": return token.text;
+      case "html": return token.block ? <pre className="md-literal" key={key}>{token.raw}</pre> : token.raw;
+      case "br": return <br key={key} />;
+      case "hr": return <hr key={key} />;
+      case "codespan": return <code key={key}>{token.text}</code>;
+      case "code": return <CodeBlock key={key} language={token.lang} code={token.text} />;
+      case "strong": return <strong key={key}>{children(token.tokens)}</strong>;
+      case "em": return <em key={key}>{children(token.tokens)}</em>;
+      case "del": return <del key={key}>{children(token.tokens)}</del>;
+      case "paragraph": return <p key={key}>{children(token.tokens)}</p>;
+      case "blockquote": return <blockquote key={key}>{children(token.tokens)}</blockquote>;
+      case "heading": {
+        const Heading = (["h1", "h2", "h3", "h4", "h5", "h6"] as const)[token.depth - 1];
+        return <Heading key={key}>{children(token.tokens)}</Heading>;
+      }
+      case "link":
+      case "image": {
+        if (inLink) return token.text || token.raw;
+        const href = webLink(token.href);
+        if (!href) return token.raw;
+        const label = token.type === "image" ? "图片 · " + (token.text || href) : renderTokens(token.tokens, depth + 1, true);
+        if (isDesktopPlatform()) return <DesktopLink key={key + href} href={href}>{label}</DesktopLink>;
+        return (
+          <a key={key} className="msg-inline-link" href={href} target="_blank" rel="noopener noreferrer" title={href}>
+            {label}
+          </a>
+        );
+      }
+      case "list": {
+        const List = token.ordered ? "ol" : "ul";
+        return (
+          <List key={key} start={typeof token.start === "number" ? token.start : undefined}>
+            {children(token.items)}
+          </List>
+        );
+      }
+      case "list_item": return <li key={key} className={token.task ? "md-task-item" : undefined}>{children(token.tokens)}</li>;
+      case "checkbox": return (
+        <span key={key} className={"md-task-box" + (token.checked ? " checked" : "")}
+          role="img" aria-label={token.checked ? "已完成" : "未完成"}>
+          {token.checked ? "✓" : ""}
+        </span>
+      );
+      case "table": return (
+        <div className="message-table-wrap" key={key} tabIndex={0} role="region" aria-label="消息表格">
+          <table>
+            <thead><tr>{token.header.map((cell, i) => (
+              <th key={i} scope="col" style={{ textAlign: cell.align ?? undefined }}>{children(cell.tokens)}</th>
+            ))}</tr></thead>
+            <tbody>{token.rows.map((row, j) => (
+              <tr key={j}>{row.map((cell, i) => (
+                <td key={i} style={{ textAlign: cell.align ?? undefined }}>{children(cell.tokens)}</td>
+              ))}</tr>
+            ))}</tbody>
+          </table>
+        </div>
+      );
+    }
+  });
+}
+
+function MessageOutline({ headings }: { headings: Tokens.Heading[] }) {
+  return (
+    <details className="timeline-outline">
+      <summary>回复目录 · {headings.length} 节</summary>
+      {headings.map((heading, index) => (
+        <button key={index} type="button" onClick={event => {
+          const outline = event.currentTarget.closest("details");
+          const section = outline?.parentElement?.querySelectorAll<HTMLElement>(
+            ":scope > :is(h1,h2,h3,h4,h5,h6)",
+          )[index];
+          if (!section || !outline) return;
+          outline.open = false;
+          section.tabIndex = -1;
+          section.focus({ preventScroll: true });
+          section.scrollIntoView({ block: "start" });
+        }}>
+          {heading.tokens.map(t => "text" in t ? t.text : t.raw).join("") || "第 " + (index + 1) + " 节"}
+        </button>
+      ))}
+    </details>
+  );
+}
+
+export const MessageBody = memo(function MessageBody({ body, outline = false }: { body: string; outline?: boolean }) {
+  try {
+    const tokens = Lexer.lex(body, { gfm: true, breaks: true });
+    const headings = outline && body.length >= 320
+      ? tokens.filter((t): t is Tokens.Heading => t.type === "heading") : [];
+    return <div className="message-rich-text md-reading">
+      {headings.length >= 3 && <MessageOutline headings={headings} />}
+      {renderTokens(tokens)}
+    </div>;
+  } catch {
+    // A malformed or excessively nested reply should not take down the chat.
+    return <div className="message-rich-text md-literal">{body}</div>;
+  }
+});

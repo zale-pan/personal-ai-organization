@@ -162,6 +162,17 @@ export interface Message {
   source?: MessageSourceRef;
 }
 
+const VISIBLE_MESSAGE = "(audience = '' OR instr(','||audience||',', ','||?||',') > 0)";
+
+function automaticTitle(body: string): string | null {
+  const first = body.split(/\r?\n/).map(line => line.trim()).find(Boolean);
+  return first?.slice(0, 28) ?? null;
+}
+
+function messageAudience(raw: unknown): string[] {
+  return typeof raw === "string" ? raw.trim().split(",").filter(Boolean) : [];
+}
+
 const META = "metadata.json";
 const PENDING = "metadata.pending.json";
 const RESTORE_FILE = "restore.json";
@@ -855,14 +866,7 @@ export class WorkspaceStore {
                   .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE LOWER(TRIM(author)) IN ('owner', 'user')")
                   .get() as { cnt?: number } | undefined);
             if (Number(countRow?.cnt ?? 0) === 1) {
-              const firstLine =
-                input.body
-                  .split(/\r?\n/)
-                  .map((line) => line.trim())
-                  .find((line) => line.length > 0) ?? "";
-              if (firstLine.length > 0) {
-                nextTitle = firstLine.length > 28 ? firstLine.slice(0, 28) : firstLine;
-              }
+              nextTitle = automaticTitle(input.body);
             }
           }
           if (nextTitle !== null) {
@@ -938,10 +942,11 @@ export class WorkspaceStore {
     }
   }
 
-  private synthesizeDefaultConversation(): ConversationRecord {
+  private synthesizeDefaultConversation(roleId?: string): ConversationRecord {
     const msgRow = this.db
-      .prepare("SELECT COUNT(*) AS cnt, MIN(created_at) AS min_at, MAX(created_at) AS max_at FROM messages")
-      .get() as { cnt?: number; min_at?: string | null; max_at?: string | null } | undefined;
+      .prepare("SELECT COUNT(*) AS cnt, MIN(created_at) AS min_at, MAX(created_at) AS max_at FROM messages" +
+        (roleId ? " WHERE " + VISIBLE_MESSAGE : ""))
+      .get(...(roleId ? [roleId] : [])) as { cnt?: number; min_at?: string | null; max_at?: string | null } | undefined;
     const wsRow = this.db
       .prepare("SELECT created_at FROM workspace LIMIT 1")
       .get() as { created_at?: string } | undefined;
@@ -975,7 +980,7 @@ export class WorkspaceStore {
     return 0;
   }
 
-  private mapConversationRow(row: Record<string, unknown>): ConversationRecord {
+  private mapConversationRow(row: Record<string, unknown>, messageCount?: number): ConversationRecord {
     const id = String(row.id);
     const modeRaw = String(row.mode ?? "plan");
     const mode: ConversationMode = modeRaw === "build" ? "build" : "plan";
@@ -988,16 +993,16 @@ export class WorkspaceStore {
         typeof row.source_conversation_id === "string" && row.source_conversation_id.length > 0
           ? row.source_conversation_id
           : null,
-      messageCount: this.countMessagesForConversation(id),
+      messageCount: messageCount ?? this.countMessagesForConversation(id),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
       archivedAt: typeof row.archived_at === "string" ? row.archived_at : null,
     };
   }
 
-  listConversations(): ConversationRecord[] {
+  listConversations(roleId?: string): ConversationRecord[] {
     if (!this.hasTable("conversations")) {
-      return [this.synthesizeDefaultConversation()];
+      return [this.synthesizeDefaultConversation(roleId)];
     }
     const rows = this.db
       .prepare(
@@ -1007,9 +1012,34 @@ export class WorkspaceStore {
       )
       .all(this.projectId) as Array<Record<string, unknown>>;
     if (rows.length === 0) {
-      return [this.synthesizeDefaultConversation()];
+      return [this.synthesizeDefaultConversation(roleId)];
     }
-    return rows.map((row) => this.mapConversationRow(row));
+    // Aggregate once even on older databases without a conversation index.
+    // The read-only legacy format may omit conversation_id entirely.
+    const key = this.hasMessageConversationIdColumn() ? "COALESCE(conversation_id, 'default')" : "'default'";
+    const counts = this.db.prepare(
+      "SELECT " + key + " AS conversation, COUNT(*) AS cnt FROM messages" +
+      (roleId ? " WHERE " + VISIBLE_MESSAGE : "") + " GROUP BY conversation",
+    ).all(...(roleId ? [roleId] : []));
+    const byConversation = new Map(counts.map(row => [String(row.conversation), Number(row.cnt)]));
+    const hiddenTitles = new Map<string, string | null>();
+    if (roleId) {
+      // The first owner message can automatically name a conversation. Never
+      // echo a private first line to another role, including in older projects.
+      const hidden = this.db.prepare(
+        "SELECT " + key + " AS conversation, body FROM messages WHERE rowid IN (" +
+        "SELECT MIN(rowid) FROM messages WHERE LOWER(TRIM(author)) IN ('owner','user') GROUP BY " + key +
+        ") AND NOT " + VISIBLE_MESSAGE,
+      ).all(roleId);
+      for (const item of hidden) hiddenTitles.set(String(item.conversation), automaticTitle(String(item.body)));
+    }
+    return rows.map(row => {
+      const conversation = this.mapConversationRow(row, byConversation.get(String(row.id)) ?? 0);
+      if (conversation.title === hiddenTitles.get(conversation.id)) {
+        conversation.title = conversation.id === DEFAULT_CONVERSATION_ID ? "默认对话" : "新对话";
+      }
+      return conversation;
+    });
   }
 
   getConversation(id: string): ConversationRecord | null {
@@ -1358,7 +1388,7 @@ export class WorkspaceStore {
     });
   }
 
-  getMessage(id: string): Message {
+  private readMessages(where: string, params: string[]): Message[] {
     const hasMentions = this.hasMessageMentionsColumn();
     const hasConv = this.hasMessageConversationIdColumn();
     const selectCols = [
@@ -1367,6 +1397,7 @@ export class WorkspaceStore {
       ...(hasConv ? ["conversation_id"] : []),
       "author",
       "body",
+      "audience",
       ...(hasMentions ? ["mentions"] : []),
       "agent_session_id",
       "agent_turn_id",
@@ -1374,12 +1405,34 @@ export class WorkspaceStore {
       "agent_attempt",
       "created_at",
     ].join(", ");
-    const row = this.db.prepare(`SELECT ${selectCols} FROM messages WHERE id = ?`).get(id) as
-      Record<string, unknown> | undefined;
-    if (!row) throw new Error("message not found");
+    const rows = this.db.prepare(
+      "SELECT " + selectCols + " FROM messages" + where + " ORDER BY created_at, id",
+    ).all(...params);
+    if (!rows.length) return [];
+
+    // Load attachment metadata for just the visible IDs, without one SELECT
+    // per message or a variable-length SQL parameter list.
     const attachments = this.db.prepare(
-      "SELECT name, mime, object_sha FROM attachments WHERE message_id = ? ORDER BY created_at",
-    ).all(id) as Array<Record<string, string>>;
+      "SELECT message_id, name, mime, object_sha FROM attachments " +
+      "WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY created_at, rowid",
+    ).all(JSON.stringify(rows.map(row => row.id)));
+    const byMessage = new Map<string, Message["attachments"]>();
+    for (const item of attachments) {
+      const id = String(item.message_id);
+      const list = byMessage.get(id) ?? [];
+      list.push({ name: String(item.name), mime: String(item.mime), sha256: String(item.object_sha) });
+      byMessage.set(id, list);
+    }
+    return rows.map(row => this.mapMessage(row, byMessage.get(String(row.id)) ?? []));
+  }
+
+  getMessage(id: string): Message {
+    const [message] = this.readMessages(" WHERE id = ?", [id]);
+    if (!message) throw new Error("message not found");
+    return message;
+  }
+
+  private mapMessage(row: Record<string, unknown>, attachments: Message["attachments"]): Message {
     let parsedMentions: string[] = [];
     if (typeof row.mentions === "string" && row.mentions.trim().length > 0) {
       const parsed = JSON.parse(row.mentions) as unknown;
@@ -1392,7 +1445,7 @@ export class WorkspaceStore {
         ? row.conversation_id
         : DEFAULT_CONVERSATION_ID;
     const msg: Message = {
-      audience: this.getMessageAudience(id) ?? [],
+      audience: messageAudience(row.audience),
       id: String(row.id),
       roleId: typeof row.role_id === "string" && row.role_id.length > 0 ? row.role_id : null,
       conversationId,
@@ -1400,9 +1453,7 @@ export class WorkspaceStore {
       body: String(row.body),
       createdAt: String(row.created_at),
       mentions: parsedMentions,
-      attachments: attachments.map((item) => ({
-        name: item.name, mime: item.mime, sha256: item.object_sha,
-      })),
+      attachments,
     };
     if (
       typeof row.agent_session_id === "string" &&
@@ -1441,7 +1492,7 @@ export class WorkspaceStore {
     const clauses: string[] = [];
     const params: string[] = [];
     if (roleId) {
-      clauses.push("(audience = '' OR instr(','||audience||',', ','||?||',') > 0)");
+      clauses.push(VISIBLE_MESSAGE);
       params.push(roleId);
     }
     if (conversationId !== undefined) {
@@ -1453,18 +1504,14 @@ export class WorkspaceStore {
       }
     }
     const whereClause = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
-    const rows = this.db
-      .prepare(`SELECT id FROM messages${whereClause} ORDER BY created_at, id`)
-      .all(...params) as Array<{ id: string }>;
-    return rows.map((row) => this.getMessage(row.id));
+    return this.readMessages(whereClause, params);
   }
 
   getMessageAudience(id: string): string[] | null {
     const row = this.db.prepare("SELECT audience FROM messages WHERE id = ?").get(id) as
       { audience?: string } | undefined;
     if (!row) return null;
-    const raw = typeof row.audience === "string" ? row.audience.trim() : "";
-    return raw.length === 0 ? [] : raw.split(",").filter((entry) => entry.length > 0);
+    return messageAudience(row.audience);
   }
 
   isMessageVisible(id: string, roleId?: string): boolean {

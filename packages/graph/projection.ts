@@ -144,7 +144,31 @@ function isVisibleToViewer(visibilityJson: unknown, viewerRoleId?: string): bool
   }
 }
 
+// Direct builds have their own generated task. Older tasks may contain the
+// source prompt in their title, so hiding only the build card is insufficient.
+// Missing source messages must not turn a private task into a public one.
+function hiddenDirectTasks(store: WorkspaceStore, viewerRoleId?: string): Set<string> {
+  if (!viewerRoleId || !hasTable(store, "direct_builds")) return new Set();
+  const rows = store.db.prepare(
+    "SELECT b.task_id FROM direct_builds b LEFT JOIN messages m ON m.id = b.message_id " +
+    "WHERE b.project_id = ? AND (m.id IS NULL OR " +
+    "(m.audience != '' AND instr(',' || m.audience || ',', ',' || ? || ',') = 0))",
+  ).all(store.projectId, viewerRoleId);
+  return new Set(rows.map(row => String(row.task_id)));
+}
+
 export function isRoundVisibleToViewer(
+  store: WorkspaceStore,
+  roundId: string,
+  viewerRoleId?: string,
+): boolean {
+  if (!viewerRoleId) return true;
+  const task = store.db.prepare("SELECT task_id FROM rounds WHERE id = ?").get(roundId);
+  if (task && hiddenDirectTasks(store, viewerRoleId).has(String(task.task_id))) return false;
+  return isPlanRoundVisible(store, roundId, viewerRoleId);
+}
+
+function isPlanRoundVisible(
   store: WorkspaceStore,
   roundId: string,
   viewerRoleId?: string,
@@ -270,6 +294,23 @@ export function buildProjection(store: WorkspaceStore, options?: BuildProjection
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
   const taskIds = new Set<string>();
+  const hiddenTasks = hiddenDirectTasks(store, viewerRoleId);
+  // Older clients copied the plan title into the task and round on creation.
+  // Preserve independently named manual tasks and restricted round placeholders.
+  const privateTaskLabels = new Set<string>();
+  const privateRoundLabels = new Set<string>();
+  if (viewerRoleId && hasColumn(store, "collaboration_plans", "title")) {
+    for (const row of store.db.prepare(
+      "SELECT p.visibility_json, t.id AS task_id, r.id AS round_id FROM collaboration_plans p " +
+      "LEFT JOIN tasks t ON t.id = p.task_id AND t.title = p.title " +
+      "LEFT JOIN rounds r ON r.id = p.round_id AND r.title = p.title " +
+      "WHERE p.project_id = ? AND (t.id IS NOT NULL OR r.id IS NOT NULL)",
+    ).all(store.projectId)) {
+      if (isVisibleToViewer(row.visibility_json, viewerRoleId)) continue;
+      if (row.task_id) privateTaskLabels.add(String(row.task_id));
+      if (row.round_id) privateRoundLabels.add(String(row.round_id));
+    }
+  }
 
   const hasTaskContainerKind = hasColumn(store, "tasks", "container_kind");
   const tasksSql = hasTaskContainerKind
@@ -277,10 +318,11 @@ export function buildProjection(store: WorkspaceStore, options?: BuildProjection
     : "SELECT id, title, state, synthetic FROM tasks ORDER BY created_at, id";
   for (const row of store.db.prepare(tasksSql).all() as Array<Record<string, unknown>>) {
     const id = String(row.id);
+    if (hiddenTasks.has(id)) continue;
     taskIds.add(id);
     nodes.push({
       id,
-      label: String(row.title),
+      label: privateTaskLabels.has(id) ? "私密方案" : String(row.title),
       kind: "task",
       state: String(row.state),
       synthetic: row.synthetic === 1,
@@ -326,6 +368,7 @@ export function buildProjection(store: WorkspaceStore, options?: BuildProjection
     ).all(store.projectId) as Array<Record<string, unknown>>;
     const hasAttempts = hasTable(store, "agent_attempts");
     for (const row of devRows) {
+      if (hiddenTasks.has(String(row.task_id))) continue;
       if (!isVisibleToViewer(row.visibility_json, viewerRoleId)) continue;
       const roundId = String(row.round_id);
       const taskId = String(row.task_id);
@@ -417,7 +460,7 @@ export function buildProjection(store: WorkspaceStore, options?: BuildProjection
   const checkRoundVisible = (roundId: string): boolean => {
     const cached = roundVisibilityCache.get(roundId);
     if (cached !== undefined) return cached;
-    const vis = isRoundVisibleToViewer(store, roundId, viewerRoleId);
+    const vis = isPlanRoundVisible(store, roundId, viewerRoleId);
     roundVisibilityCache.set(roundId, vis);
     return vis;
   };
@@ -425,7 +468,8 @@ export function buildProjection(store: WorkspaceStore, options?: BuildProjection
   for (const row of roundsRows) {
     const id = String(row.id);
     const taskId = String(row.task_id);
-    const title = String(row.title);
+    if (hiddenTasks.has(taskId)) continue;
+    const title = privateRoundLabels.has(id) ? "私密方案" : String(row.title);
     const state = String(row.state);
     const roundVisible = checkRoundVisible(id);
 
@@ -595,7 +639,7 @@ export function buildProjection(store: WorkspaceStore, options?: BuildProjection
     for (const res of roundResources) {
       const cleaned = res.cleanupState === "cleaned";
       const filePresent = !cleaned && isControlledResourcePresent(store, res);
-      const visibleConsumers = res.consumers.filter((c) => checkRoundVisible(c.roundId));
+      const visibleConsumers = res.consumers.filter((c) => !hiddenTasks.has(c.taskId) && checkRoundVisible(c.roundId));
       const activeConsumers = visibleConsumers.filter((c) => c.state === "active");
       if (cleaned) {
         evidenceRefs.push({

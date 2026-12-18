@@ -4,7 +4,13 @@ import type { DirectBuildItem } from "./DirectBuildCard.tsx";
 import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
 import type { PlanSummary } from "./PlanCard.tsx";
 
+import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
+
 export interface StudioInspectorProps {
+  work: WorkSummary[];
+  canReview: boolean;
+  onWork: (item:WorkSummary)=>void;
+  openReview: (kind:"direct"|"round",id:string,initialPath?:string)=>void;
   roles: Role[];
   workMode: "plan" | "build";
   messageCount: number;
@@ -66,58 +72,8 @@ function memberStatusTooltip(role: Role): string {
   }
 }
 
-function compactPlanStatus(state: PlanSummary["state"]): { label: string; stampClass: string } {
-  switch (state) {
-    case "approved":
-      return { label: "方案已批准", stampClass: "stamp stamp-plan" };
-    case "review_pending": return { label: "方案审核中", stampClass: "stamp stamp-review" };
-    case "awaiting_user":
-      return { label: "待你批准", stampClass: "stamp stamp-review" };
-    case "rejected":
-      return { label: "已驳回", stampClass: "stamp stamp-rejected" };
-    default:
-      return { label: "方案", stampClass: "stamp stamp-plan" };
-  }
-}
-
-function compactRoundStatus(round: DevelopmentRoundSummary): { label: string; stampClass: string } {
-  if (round.applyHistory?.status === "reverted") return { label: "已回退", stampClass: "stamp stamp-plan" };
-  if (round.closure?.status === "complete") return { label: "已收尾", stampClass: "stamp stamp-plan" };
-  if (round.jobState === "cancelled") return { label: "实施已取消", stampClass: "stamp stamp-rejected" };
-  if (round.state === "dispatched") {
-    if (round.jobState === "succeeded") {
-      return { label: "待验收", stampClass: "stamp stamp-review" };
-    }
-    if (
-      round.jobState === "failed" ||
-      round.jobState === "cancelled" ||
-      round.jobState === "timed_out" ||
-      round.jobState === "interrupted_unknown"
-    ) {
-      return { label: "待修正", stampClass: "stamp stamp-review" };
-    }
-    return { label: "实施", stampClass: "stamp stamp-build" };
-  }
-  switch (round.state) {
-    case "applied":
-      return { label: "已采纳", stampClass: "stamp stamp-adopted" };
-    case "submitted": return { label: "待验收", stampClass: "stamp stamp-review" };
-    case "verifying": return { label: "独立验收中", stampClass: "stamp stamp-review" };
-    case "verified": return { label: "待采纳", stampClass: "stamp stamp-review" };
-    case "unknown": return { label: "结果待核实", stampClass: "stamp stamp-review" };
-    case "frozen": return { label: "待实施", stampClass: "stamp stamp-plan" };
-    case "applying": return { label: "采纳中", stampClass: "stamp stamp-build" };
-    case "running":
-      return { label: "实施", stampClass: "stamp stamp-build" };
-    case "apply_conflict": return { label: "采纳冲突", stampClass: "stamp stamp-review" };
-    case "failed":
-      return { label: "待修正", stampClass: "stamp stamp-review" };
-    default:
-      return { label: "方案", stampClass: "stamp stamp-plan" };
-  }
-}
-
 export function StudioInspector({
+  work, onWork, openReview, canReview,
   roles,
   workMode,
   messageCount,
@@ -130,17 +86,41 @@ export function StudioInspector({
   onOpenTasks,
   onHandoff,
 }: StudioInspectorProps) {
-  const readyDirectBuilds = directBuilds.filter(
-    (b) => b.state === "ready" && b.changedFilesCount > 0,
-  );
-  const latestPlan = plans.length > 0 ? plans[plans.length - 1] : null;
-  const latestRound = developmentRounds.length > 0 ? developmentRounds[developmentRounds.length - 1] : null;
-  const roundPlan = plans.find(p => p.planId === latestRound?.planId && p.version === latestRound?.planVersion);
-  const hasArtifacts = readyDirectBuilds.length > 0 || Boolean(latestPlan) || Boolean(latestRound);
-
+  const focus = work[0];
+  const direct = focus?.kind==="direct" ? directBuilds.find(b=>b.id===focus.id) : undefined;
+  const round = focus?.kind==="round" ? developmentRounds.find(r=>r.id===focus.id) : undefined;
+  const plan = plans.find(p=>p.planId===(round?.planId ?? focus?.id));
+  const files = direct?.files ?? round?.submission?.files ?? [];
   return (
     <aside className="studio-inspector" aria-label="工作区检查器">
-      {/* Card 1: Team Roster */}
+      {focus && <section className="inspector-card at-summary">
+        <header className="inspector-card-head">
+          <h2 className="inspector-card-title">当前进度</h2>
+          <button type="button" className="inspector-link-btn" onClick={e=>onOpenTasks(e.currentTarget)}>全部任务</button>
+        </header>
+        <div className="at-line"><i className={"at-signal "+focus.group}/><strong>{focus.label}</strong></div>
+        <p>{focus.title}</p>
+        <p className="meta">{focus.detail}</p>
+        {files.length>0 && <div className="at-files">
+          <strong>文件改动 · {files.length}</strong>
+          {files.slice(0,5).map(file=><button key={file.path} type="button"
+            disabled={!canReview || !focus.review}
+            onClick={()=>openReview(direct?"direct":"round",focus.id,file.path)} title={file.path}>
+            <code>{file.path}</code>
+            {"additions" in file && (file.unavailableReason ? <span>无法核对</span> : <span>+{file.additions} −{file.deletions}</span>)}
+          </button>)}
+        </div>}
+        {plan && <div className="at-criteria">
+          <strong>验收条件 · {plan.acceptance.length}</strong>
+          {plan.acceptance.slice(0,4).map(c=><p key={c.id}>{c.id}　{c.assertion.replace(/^\[独立审查\]\s*/, "")}</p>)}
+          {!!round?.checks?.length && <p>自动检查通过 {round.checks.filter(c=>c.exitCode===0).length} / {round.checks.length}</p>}
+        </div>}
+        {direct && <p className="at-warning">快速修改未经独立验收</p>}
+        {focus.group==="attention" && focus.review && <p className="meta">{round?.conflicts?.length || direct?.applyHistory?.status==="partial" ? "请先检查写入记录与冲突。" : "请核对改动，再决定是否写入项目。"}</p>}
+        <button type="button" className="btn btn-primary at-full" onClick={()=>onWork(focus)}>
+          {focus.review && canReview ? "打开审查" : "定位当前进度"} →
+        </button>
+      </section>}
       <section className="inspector-card" aria-label="团队成员">
         <header className="inspector-card-head">
           <div className="inspector-card-title-row">
@@ -228,15 +208,15 @@ export function StudioInspector({
         )}
       </section>
 
-      {/* Section 2: Session & Handoff */}
+
       <section className="inspector-card" aria-label="当前会话">
         <header className="inspector-card-head">
           <h2 className="inspector-card-title">当前会话</h2>
           <span
             className={`conv-mode-pill stamp ${workMode === "build" ? "build stamp-build" : "plan stamp-plan"}`}
-            title={workMode === "build" ? "Build 模式" : "Plan 模式"}
+            title={workMode === "build" ? "快速修改" : "讨论"}
           >
-            {workMode === "build" ? "实施" : "方案"}
+            {workMode === "build" ? "快速修改" : "讨论"}
           </span>
         </header>
 
@@ -245,7 +225,7 @@ export function StudioInspector({
             <dt>权限</dt>
             <dd>
               {workMode === "build"
-                ? "允许改代码 · 隔离工作区预览"
+                ? "只修改副本 · 采纳后写入项目"
                 : "只读讨论 · 不修改项目文件"}
             </dd>
           </div>
@@ -267,69 +247,6 @@ export function StudioInspector({
       </section>
 
       {/* Section 3: Artifacts & Tasks */}
-      <section className="inspector-card" aria-label="产物与进展">
-        <header className="inspector-card-head">
-          <h2 className="inspector-card-title">证据与产物</h2>
-          <button
-            type="button"
-            className="inspector-link-btn"
-            onClick={(e) => onOpenTasks(e.currentTarget)}
-          >
-            任务图
-          </button>
-        </header>
-
-        {!hasArtifacts ? (
-          <p className="inspector-empty-note">暂无方案或代码改动</p>
-        ) : (
-          <div className="inspector-artifact-list">
-            {readyDirectBuilds.map((build) => {
-              return (
-                <div key={build.id} className="inspector-artifact-item">
-                  <div className="inspector-artifact-text">
-                    <span className="inspector-artifact-title">
-                      快速修改 · {build.changedFilesCount} 个文件
-                    </span>
-                    <span className="inspector-artifact-sub">{build.roleName}</span>
-                  </div>
-                  <span className="stamp stamp-review">待确认</span>
-                </div>
-              );
-            })}
-
-            {latestPlan && latestPlan !== roundPlan && (() => {
-              const badge = compactPlanStatus(latestPlan.state);
-              if (latestPlan.state === "rejected" && !latestPlan.reviewResultMessageId) badge.label = "已放弃";
-              return (
-                <div className="inspector-artifact-item">
-                  <div className="inspector-artifact-text">
-                    <span className="inspector-artifact-title" title={latestPlan.title}>
-                      {latestPlan.title}
-                    </span>
-                    <span className="inspector-artifact-sub">方案 v{latestPlan.version}</span>
-                  </div>
-                  <span className={badge.stampClass}>{badge.label}</span>
-                </div>
-              );
-            })()}
-
-            {latestRound && (() => {
-              const badge = compactRoundStatus(latestRound);
-              return (
-                <div className="inspector-artifact-item">
-                  <div className="inspector-artifact-text">
-                    <span className="inspector-artifact-title">
-                      {roundPlan?.title ?? "开发轮次"} · v{latestRound.version}
-                    </span>
-                    <span className="inspector-artifact-sub">实施与验收</span>
-                  </div>
-                  <span className={badge.stampClass}>{badge.label}</span>
-                </div>
-              );
-            })()}
-          </div>
-        )}
-      </section>
     </aside>
   );
 }

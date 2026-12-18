@@ -3,9 +3,10 @@
 const path = require("node:path");
 
 function createBuildConfig({ outputRoot, stagingRoot }) {
+  const trial = process.env.PA_TRIAL_BUILD === "1";
   return {
-    appId: "com.personal-ai-organization.desktop",
-    productName: "Personal AI Organization",
+    appId: trial ? "com.personal-ai-organization.atelier.preview" : "com.personal-ai-organization.desktop",
+    productName: trial ? "Atelier Preview" : "Personal AI Organization",
     asar: true,
     directories: {
       output: path.resolve(outputRoot),
@@ -14,6 +15,7 @@ function createBuildConfig({ outputRoot, stagingRoot }) {
       "package.json",
       "apps/desktop/main.cjs",
       "apps/desktop/preload.cjs",
+      "apps/desktop/icon.png",
       "apps/desktop/service-host.cjs",
       "apps/desktop/state-store.cjs",
       "apps/desktop/credentials-store.cjs",
@@ -42,7 +44,7 @@ function createBuildConfig({ outputRoot, stagingRoot }) {
         { target: "dir", arch: ["x64"] },
         { target: "zip", arch: ["x64"] },
       ],
-      executableName: "Personal AI Organization",
+      executableName: trial ? "Atelier Preview" : "Personal AI Organization",
       signAndEditExecutable: false,
     },
     npmRebuild: false,

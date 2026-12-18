@@ -1,0 +1,321 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  parseReviewDiff, type ReviewComment, type ReviewDraft, type ReviewFeedback, type ReviewFile,
+  type ReviewFollowUpComment, type ReviewKind, type ReviewSnapshot,
+} from "../../../../../packages/contracts/review.ts";
+import { CodeIcon, RefreshIcon } from "../../components/Icons.tsx";
+import { RollbackAction, type RollbackHandler } from "../../components/RollbackAction.tsx";
+import type { WorkspaceBinding } from "../../types.ts";
+import { ReviewDiff } from "./ReviewDiff.tsx";
+import { ReviewEvidence, evidenceLimit } from "./ReviewEvidence.tsx";
+import "./review.css";
+
+export interface ReviewSession {
+  path: string;
+  positions: Map<string, number>;
+  comments: ReviewComment[];
+  requestId?: string;
+}
+
+export interface ReviewPageProps {
+  kind: ReviewKind;
+  id: string;
+  initialPath?: string;
+  workspaceBinding: WorkspaceBinding;
+  viewerRoleId: string;
+  readOnly: boolean;
+  busy?: boolean;
+  fetchJson: <T>(path: string, signal?: AbortSignal) => Promise<T>;
+  postJson: <T>(path: string, payload: unknown) => Promise<T>;
+  onRefresh: () => Promise<void>;
+  onBack: () => void;
+  onRevise: (draft: ReviewDraft) => void;
+  session?: Map<string, ReviewSession>;
+}
+
+const fileLabel = { added: "新增", modified: "修改", deleted: "删除" };
+
+function stateLabel(review: ReviewSnapshot) {
+  if (review.applyHistory?.status === "reverted") return "已回退";
+  if (review.applyHistory?.status === "partial") return "部分文件已写入";
+  if (review.applyHistory?.status === "available" || review.state === "applied") return "已采纳";
+  if (review.supersededByPlanId) return "已转入返修";
+  if (review.closed) return "已收尾";
+  if (review.conflicts.length) return "存在冲突";
+  if (review.canApply) return "待采纳";
+  const labels: Record<string, string> = {
+    frozen: "待实施", dispatched: "已派发", running: "实施中", submitted: "已提交", verifying: "验收中",
+    verified: "已验收", failed: "未通过", applying: "采纳中", apply_conflict: "采纳遇到冲突",
+    unknown: "状态未知", ready: "待确认", discarded: "已放弃",
+  };
+  return labels[review.state] ?? "仅供查阅";
+}
+
+function fileWarning(file: ReviewFile) {
+  if (file.unavailableReason) return "无法核对";
+  if (file.binary) return "二进制文件";
+  if (file.truncated) return "预览已截断";
+  if (!file.diff) return "无法预览";
+  return "";
+}
+
+function AdoptionDialog({ review, onCancel, onConfirm, disabled }: {
+  review: ReviewSnapshot; onCancel: () => void; onConfirm: () => void; disabled: boolean;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  return <dialog className="rv-dialog" ref={dialog} aria-labelledby="rv-confirm-title"
+    onCancel={event => { event.preventDefault(); onCancel(); }}>
+    <h2 id="rv-confirm-title">确认采纳这 {review.files.length} 个文件？</h2>
+    <p>将候选版本 <code>{review.digest.slice(0, 10)}</code> 写入本地项目</p>
+    <code className="rv-root">{review.targetRoot}</code>
+    <ul>{review.files.map(file => <li key={file.path}>
+      <span>{fileLabel[file.status]}</span> <code>{file.path}</code>
+      {fileWarning(file) && <strong> · {fileWarning(file)}</strong>}
+    </li>)}</ul>
+    <p>{evidenceLimit(review)}</p>
+    {review.followUp && <p>上轮的 {review.followUp.comments.length} 条批注需自行复核。</p>}
+    <p className="rv-muted">若原文件已有其他改动，系统将停止写入。此操作不会提交或推送 Git。</p>
+    <div className="rv-actions">
+      <button type="button" className="btn btn-line" onClick={onCancel}>取消</button>
+      <button type="button" className="btn btn-primary" onClick={onConfirm} disabled={disabled}>确认采纳</button>
+    </div>
+  </dialog>;
+}
+
+function ReviewSheet({ review, scope, locked, onApply, onRollback, onSubmit, ...props }: ReviewPageProps & {
+  review: ReviewSnapshot; scope: string; locked: boolean; onApply: () => void;
+  onRollback: RollbackHandler;
+  onSubmit: (comments: ReviewComment[], session: ReviewSession, onSaved: () => void) => void;
+}) {
+  // Never attach an unfinished comment to a new candidate, even when paths and line numbers match.
+  const key = JSON.stringify([scope, review.candidateId, review.digest]);
+  const [memory] = useState<ReviewSession>(() => props.session?.get(key)
+    ?? { path: "", positions: new Map(), comments: [] });
+  const [selected, select] = useState(props.initialPath || memory.path);
+  const [comments, setComments] = useState(memory.comments);
+  const [evidence, setEvidence] = useState(false);
+  const [previous, setPrevious] = useState<ReviewFollowUpComment>();
+  const grid = useRef<HTMLDivElement>(null);
+  const [confirm, setConfirm] = useState(false);
+  const files = useMemo(() => review.files.map(file => {
+    const lines = parseReviewDiff(file.diff);
+    const additions = lines.filter(line => line.kind === "add").length;
+    const deletions = lines.filter(line => line.kind === "delete").length;
+    return { file, lines, additions, deletions };
+  }), [review.files]);
+  const current = files.find(item => item.file.path === selected) ?? files[0];
+  const path = current?.file.path ?? "";
+  const notes = comments.filter(note => note.text.trim());
+  const writable = !props.readOnly && props.viewerRoleId === "owner" && props.workspaceBinding.workspaceMode === "read-write";
+  const currentReview = writable && !review.closed && !review.supersededByPlanId && !review.conflicts.length;
+  const canComment = currentReview && review.canFeedback;
+  const canApply = currentReview && review.canApply && files.length > 0;
+  const pending = notes.length > 0;
+  useLayoutEffect(() => {
+    memory.path = path;
+    props.session?.set(key, memory);
+  }, [key, memory, path, props.session]);
+  const updateComments = (next: ReviewComment[]) => {
+    memory.comments = next.filter(item => item.text.trim());
+    memory.requestId = undefined;
+    setComments(next);
+  };
+  const switchFile = (next: string) => {
+    setPrevious(undefined);
+    select(next);
+    setEvidence(false);
+    setComments(notes);
+  };
+  const fileOption = ({ file }: typeof files[number]) => {
+    const count = notes.filter(note => note.path === file.path).length;
+    return file.path + (count ? " · " + count + " 条批注" : "");
+  };
+  return (
+    <>
+      <div className="rv-meta">
+        <span className="rv-status">{stateLabel(review)}</span>
+        <span>{review.kind === "direct" ? "快速修改 · 未经独立验收"
+          : "双人协作" + (review.planVersion ? " · 方案 v" + review.planVersion : "")}</span>
+        <span>{files.length} 个文件</span>
+        {review.digest && <code title={review.digest}>{review.digest.slice(0, 12)}</code>}
+      </div>
+      {review.conflicts.length > 0 && <div className="rv-alert" role="alert">
+        <strong>检测到冲突，请核对项目文件后重新审查。</strong>
+        <ul>{review.conflicts.map((reason, i) => <li key={i}>{reason}</li>)}</ul>
+      </div>}
+      <div className="rv-mobile-nav">
+        {files.length > 0 && <select aria-label="选择审查文件" value={path}
+          onChange={event => switchFile(event.target.value)}>
+          {files.map(entry => <option key={entry.file.path} value={entry.file.path}>{fileOption(entry)}</option>)}
+        </select>}
+        <button type="button" className="btn btn-line" aria-pressed={evidence}
+          onClick={() => setEvidence(!evidence)}>{evidence ? "文件差异"
+            : review.followUp ? "验收与批注 · " + review.followUp.comments.length : "验收记录"}</button>
+      </div>
+      <div ref={grid} className={"rv-grid" + (evidence ? " rv-show-evidence" : "")}>
+        <nav className="rv-files" aria-label="变更文件">
+          <h3>变更文件</h3>
+          {files.map(entry => {
+            const { file, additions, deletions } = entry;
+            const count = notes.filter(note => note.path === file.path).length;
+            const split = file.path.lastIndexOf("/") + 1;
+            return <button type="button" key={file.path} aria-label={fileOption(entry)}
+              aria-current={file.path === path ? "true" : undefined} onClick={() => switchFile(file.path)}>
+              <span className="rv-row">
+                <strong><CodeIcon /> {file.path.slice(split)}</strong>
+                {count > 0 && <span className="rv-count">{count} 条</span>}
+              </span>
+              {split > 0 && <code>{file.path.slice(0, split)}</code>}
+              <span className="rv-file-stat">
+                {fileLabel[file.status]}
+                {fileWarning(file) ? " · " + fileWarning(file) : <>
+                  <span className="rv-positive">+{additions}</span><span className="rv-negative">−{deletions}</span>
+                </>}
+              </span>
+            </button>;
+          })}
+        </nav>
+        {current ? <ReviewDiff key={path} file={current.file} lines={current.lines} positions={memory.positions} previous={previous}
+          comments={comments} onComments={updateComments} acceptance={review.acceptance} enabled={canComment} locked={locked} />
+          : <div className="rv-hint">没有可显示的文件差异。</div>}
+        <aside className="rv-evidence" aria-label="验收详情">
+          <ReviewEvidence review={review} onRevise={canComment && !locked ? props.onRevise : undefined}
+            onInspect={note => {
+              // Prior line numbers describe another candidate. Open the file without inventing a line match.
+              switchFile(note.path);
+              setPrevious(note);
+              requestAnimationFrame(() => grid.current?.querySelector<HTMLElement>(".rv-scroll")?.focus());
+            }} />
+        </aside>
+      </div>
+      <footer className="rv-foot">
+        <div className="rv-guidance">
+          {review.supersededByPlanId ? "新方案已保存，可在验收记录中查阅原批注。"
+            : !writable ? "当前视角只读" : pending && canComment ? notes.length >= 50 ? "已达每批 50 条批注上限。" : "提交后先生成返修方案，确认前不会实施。"
+            : canComment && files.length ? "点击行号添加批注，可跨文件一起返修。"
+            : review.applyHistory?.status === "available" ? "已保留原文件快照。" : ""}
+        </div>
+        <div className="rv-actions">
+          {canComment && pending && <button className="btn btn-primary" type="button" disabled={locked}
+            onClick={() => onSubmit(notes, memory, () => updateComments([]))}>提交返修 · {notes.length}</button>}
+          {canApply && <button className="btn btn-primary" type="button" disabled={locked || pending}
+            onClick={() => setConfirm(true)}>采纳改动</button>}
+          {review.applyHistory && <RollbackAction kind={review.kind} id={review.id} history={review.applyHistory}
+            disabled={locked || !writable} onRollback={onRollback} />}
+        </div>
+      </footer>
+      {canApply && confirm && <AdoptionDialog review={review} onCancel={() => setConfirm(false)}
+        disabled={locked || pending} onConfirm={() => { setConfirm(false); onApply(); }} />}
+    </>
+  );
+}
+
+function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string }) {
+  const { kind, id, viewerRoleId, fetchJson, postJson, workspaceBinding } = props;
+  const [snapshot, setSnapshot] = useState<ReviewSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [message, setMessage] = useState("");
+  const [working, setWorking] = useState(false);
+  const active = useRef(false);
+  const read = useRef<AbortController | null>(null);
+  const encoded = encodeURIComponent(id);
+  const endpoint = "/api/reviews/" + kind + "/" + encoded;
+  const load = useCallback(async () => {
+    read.current?.abort();
+    const controller = new AbortController();
+    read.current = controller;
+    setLoading(true);
+    try {
+      const next = await fetchJson<ReviewSnapshot>(endpoint + "?viewerRoleId=" + encodeURIComponent(viewerRoleId), controller.signal);
+      if (controller.signal.aborted) return;
+      if (next.kind !== kind || next.id !== id || next.targetRoot !== workspaceBinding.root
+        || (!next.digest && (next.canApply || next.canFeedback))) {
+        throw new Error("项目或审查版本不一致，请重新打开审查。");
+      }
+      setSnapshot(next);
+      setLoadError("");
+    } catch (error) {
+      if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "无法读取审查记录");
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }, [endpoint, fetchJson, id, kind, viewerRoleId, workspaceBinding.root]);
+
+  useEffect(() => {
+    active.current = true;
+    void load();
+    return () => { active.current = false; read.current?.abort(); };
+  }, [load]);
+
+  const locked = Boolean(props.busy || loading || working || loadError);
+  const identity = { workspaceBinding, viewerRoleId };
+  const perform = async (action: () => Promise<string | void>) => {
+    if (locked || !snapshot || !active.current) return;
+    setWorking(true);
+    setMessage("");
+    try {
+      const warning = await action();
+      if (active.current && warning) setMessage(warning);
+    } catch (error) {
+      if (active.current) setMessage(error instanceof Error ? error.message : "操作失败，请重新检查当前版本。");
+    } finally {
+      if (active.current) {
+        await load();
+        setWorking(false);
+        await props.onRefresh().catch(() => setMessage("请刷新工作台以查看最新状态。"));
+      }
+    }
+  };
+  const apply = () => perform(async () => {
+    const common = { ...identity, reviewDigest: snapshot!.digest, confirmed: true };
+    if (kind === "direct") {
+      await postJson("/api/direct-builds/" + encoded + "/apply", common);
+    } else {
+      const result = await postJson<{ closureWarning?: string }>("/api/development/rounds/" + encoded + "/apply", {
+        ...common, requestId: crypto.randomUUID(), expectedRevision: snapshot!.revision,
+        manifestHash: snapshot!.manifestHash, closeAfterApply: true,
+      });
+      if (result.closureWarning) return "已采纳，收尾未完成。" + result.closureWarning;
+    }
+  });
+  const rollback: RollbackHandler = (_, __, paths) => perform(async () => {
+    const resource = kind === "round" ? "rounds" : "direct-builds";
+    await postJson("/api/development/" + resource + "/" + encoded + "/rollback", { ...identity, confirmed: true, paths });
+  });
+  const submit = (comments: ReviewComment[], memory: ReviewSession, onSaved: () => void) => perform(async () => {
+    memory.requestId ??= crypto.randomUUID();
+    const result = await postJson<ReviewFeedback>(endpoint + "/feedback", {
+      ...identity, digest: snapshot!.digest, requestId: memory.requestId, comments,
+    });
+    if (!active.current) return;
+    onSaved();
+    props.onRevise(result.draft);
+  });
+
+  return (
+    <section className="rv-page" aria-label="审查改动" aria-busy={working || loading}>
+      <header className="rv-row rv-head">
+        <button type="button" className="btn btn-ghost" disabled={working} onClick={props.onBack}>← 返回</button>
+        <h2>{snapshot?.title || "审查改动"}</h2>
+        <button type="button" className="btn btn-ghost" disabled={loading || working} aria-label="刷新审查"
+          title="刷新审查" onClick={() => { setMessage(""); void load(); }}><RefreshIcon /></button>
+      </header>
+      {(loadError || message) && <div className="rv-alert" role="alert">{[message, loadError].filter(Boolean).join(" ")}</div>}
+      {loading && !snapshot && <p className="rv-hint" role="status">正在读取文件差异…</p>}
+      {snapshot && <ReviewSheet key={snapshot.candidateId + ":" + snapshot.digest} {...props} scope={scope} review={snapshot} locked={locked}
+        onApply={apply} onRollback={rollback} onSubmit={submit} />}
+    </section>
+  );
+}
+
+export function ReviewPage(props: ReviewPageProps) {
+  const { instanceId, epoch, root, projectId } = props.workspaceBinding;
+  const scope = JSON.stringify([instanceId, epoch, root, projectId, props.viewerRoleId, props.kind, props.id]);
+  return <ReviewWorkspace key={scope} scope={scope} {...props} />;
+}

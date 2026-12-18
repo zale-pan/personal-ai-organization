@@ -2,6 +2,26 @@ import { useEffect, useRef, useState } from "react";
 import type { TimelineMessage } from "./ChatTimeline.tsx";
 import { CloseIcon, PlusIcon } from "./Icons.tsx";
 
+import type { ReviewDraft } from "../../../../packages/contracts/review.ts";
+
+function restoreCriteria(draft?: ReviewDraft) {
+  const manual: string[] = [];
+  const checks: {executable:string;args:string;cwd:string}[] = [];
+  for (const assertion of draft?.acceptance ?? []) {
+    if (assertion.startsWith("{")) {
+      try {
+        const command=JSON.parse(assertion);
+        if (Array.isArray(command.argv) && command.argv.length && command.argv.every((x:unknown)=>typeof x==="string" && !/[\r\n]/.test(x))) {
+          checks.push({executable:command.argv[0], args:command.argv.slice(1).join("\n"), cwd:typeof command.cwd === "string" ? command.cwd : "."});
+          continue;
+        }
+      } catch { /* Preserve a legacy free-text assertion. */ }
+    }
+    manual.push(assertion.replace(/^\[独立审查\]\s*/, ""));
+  }
+  return { manual:manual.join("\n"), checks };
+}
+
 export interface ChatPlanDraft {
   taskId?: string;
   reviewNow?: boolean;
@@ -14,8 +34,10 @@ export interface ChatPlanDraft {
   visibility: string[];
 }
 
-export function PlanDraftDialog({ message, tasks, suggestedTaskId, canReview = false, onClose, onSave }: {
+export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTaskId, canReview = false, onClose, onSave }: {
   canReview?: boolean;
+  revision?: ReviewDraft;
+  preview?: React.ReactNode;
   tasks: {id: string; label: string}[];
   suggestedTaskId?: string;
   message: TimelineMessage;
@@ -24,13 +46,13 @@ export function PlanDraftDialog({ message, tasks, suggestedTaskId, canReview = f
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const submitted = useRef<ChatPlanDraft | null>(null);
-  const [taskId, setTaskId] = useState(() => tasks.find(t => t.id === suggestedTaskId)?.id ?? "");
-  const [title, setTitle] = useState(() => message.body.trim().split(/\r?\n/)[0].slice(0, 60));
+  const [taskId, setTaskId] = useState(() => revision?.taskId ?? tasks.find(t => t.id === suggestedTaskId)?.id ?? "");
+  const [title, setTitle] = useState(() => revision?.title ?? message.body.trim().split(/\r?\n/)[0].slice(0, 60));
   const [body, setBody] = useState(message.body);
-  const [paths, setPaths] = useState<ChatPlanDraft["paths"]>([{ path: "", operation: "modify" }]);
-  const [references, setReferences] = useState("");
-  const [acceptance, setAcceptance] = useState("");
-  const [checks, setChecks] = useState<Array<{ executable: string; args: string; cwd: string }>>([]);
+  const [paths, setPaths] = useState<ChatPlanDraft["paths"]>(revision?.paths ?? [{ path: "", operation: "modify" }]);
+  const [references, setReferences] = useState(revision?.references.join("\n") ?? "");
+  const [acceptance, setAcceptance] = useState(()=>restoreCriteria(revision).manual);
+  const [checks, setChecks] = useState<Array<{ executable: string; args: string; cwd: string }>>(()=>restoreCriteria(revision).checks);
   const editCheck = (index: number, field: "executable" | "args" | "cwd", value: string) => {
     setChecks(checks.map((check, i) => i === index ? { ...check, [field]: value } : check));
   };
@@ -45,8 +67,12 @@ export function PlanDraftDialog({ message, tasks, suggestedTaskId, canReview = f
     if (busy) return;
     const lines = (value: string) => value.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
     const criteria = lines(acceptance);
-    if (!criteria.length) {
+    if (!criteria.length && !checks.length) {
       setError("请填写可核对的验收条件");
+      return;
+    }
+    if (paths.some(p => p.operation === "delete")) {
+      setError("双人协作暂不支持删除文件，请移除该项或改为修改后再保存");
       return;
     }
     const automation: string[] = [];
@@ -58,7 +84,7 @@ export function PlanDraftDialog({ message, tasks, suggestedTaskId, canReview = f
         setError("请填写可执行程序和项目内的相对工作目录");
         return;
       }
-      automation.push(JSON.stringify({ argv: [executable, ...lines(check.args)], cwd }));
+      automation.push(JSON.stringify({ argv: [executable, ...check.args.split(/\r?\n/).filter(arg => arg.length > 0)], cwd }));
     }
     const next: ChatPlanDraft = {
       taskId: taskId || undefined, requestId: crypto.randomUUID(), title: title.trim(), body: body.trim(),
@@ -95,8 +121,8 @@ export function PlanDraftDialog({ message, tasks, suggestedTaskId, canReview = f
       }}>
         <header className="plan-dialog-header">
           <div className="plan-dialog-head-text">
-            <h2 id="plan-draft-title">整理为方案</h2>
-            <p className="plan-dialog-subtitle">保存后可在聊天中审核和确认执行。</p>
+            <h2 id="plan-draft-title">{revision ? "确认返修方案" : "整理为方案"}</h2>
+            <p className="plan-dialog-subtitle">{revision ? "批注已合并。请复核范围和命令，保存后进入新轮次。" : "保存后可在聊天中审核和确认执行。"}</p>
           </div>
           <button
             type="button"
@@ -111,13 +137,14 @@ export function PlanDraftDialog({ message, tasks, suggestedTaskId, canReview = f
         </header>
 
         <div className="plan-dialog-body">
+          {preview}
           <fieldset className="plan-dialog-fieldset" disabled={busy}>
             <section className="plan-dialog-section">
               <h3 className="plan-section-title">基本信息</h3>
               {tasks.length > 0 && <label className="plan-field-label">
                 <span>归属任务</span>
-                <select className="ctrl" value={taskId} onChange={e => setTaskId(e.target.value)}>
-                  <option value="">新建任务</option>
+                <select className="ctrl" value={taskId} disabled={!!revision?.taskId} onChange={e => setTaskId(e.target.value)}>
+                  {!revision?.taskId && <option value="">新建任务</option>}
                   {tasks.map(t => <option key={t.id} value={t.id}>追加轮次 · {t.label}</option>)}
                 </select>
               </label>}
@@ -175,6 +202,7 @@ export function PlanDraftDialog({ message, tasks, suggestedTaskId, canReview = f
                       >
                         <option value="modify">修改</option>
                         <option value="add">新增</option>
+                        {entry.operation === "delete" && <option value="delete" disabled>删除（暂不支持）</option>}
                       </select>
                       <input
                         required
@@ -218,7 +246,7 @@ export function PlanDraftDialog({ message, tasks, suggestedTaskId, canReview = f
             <section className="plan-dialog-section">
               <h3 className="plan-section-title">验收条件</h3>
               <textarea
-                required
+                required={!checks.length}
                 aria-label="验收条件"
                 className="ctrl"
                 rows={3}
@@ -226,7 +254,7 @@ export function PlanDraftDialog({ message, tasks, suggestedTaskId, canReview = f
                 value={acceptance}
                 onChange={e => setAcceptance(e.target.value)}
               />
-              <small className="meta">审核人将逐项审查提交的代码。需要运行测试时，请添加自动化检查。</small>
+              <small className="meta">至少填写一项验收条件或添加一项自动化检查。审核人会独立复核结果。</small>
               {checks.map((check, index) => (
                 <fieldset className="plan-dialog-fieldset" key={index}>
                   <legend>自动化检查 {index + 1}</legend>

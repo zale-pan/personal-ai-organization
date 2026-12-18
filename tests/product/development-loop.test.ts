@@ -542,6 +542,16 @@ test("D01-D05 & D07: freeze, concurrent dispatch, bad submission guards, failed 
     assert.equal(devRound2.candidateId, devRound1.candidateId);
     assert.equal(devRound2.state, "frozen");
 
+    // A delayed second click must reuse the same child or be rejected.
+    for (const [requestId, expected] of [["retry-1", 200], ["competing-retry", 409]] as const) {
+      const replay = await h.api("POST", `/api/development/rounds/${devRound1.id}/retry`, {
+        workspaceBinding: h.workspaceBinding, requestId, expectedRevision: ver1.json.revision,
+        manifestHash: ver1.json.manifestHash,
+      });
+      assert.equal(replay.status, expected);
+      if (expected === 200) assert.equal(replay.json.id, devRound2.id);
+    }
+
     // Dispatch retry round
     const disp2 = await h.api("POST", `/api/development/rounds/${devRound2.id}/dispatch`, {
       workspaceBinding: h.workspaceBinding,
@@ -590,6 +600,11 @@ test("D01-D05 & D07: freeze, concurrent dispatch, bad submission guards, failed 
     assert.equal(apply2.status, 200);
     assert.equal(apply2.json.state, "applied");
     assert.equal(readFileSync(join(h.root, "input.txt"), "utf8"), "alpha-verified\n");
+
+    const historical = await h.api("GET", `/api/reviews/round/${devRound2.id}?viewerRoleId=owner`);
+    assert.equal(historical.status, 200);
+    const evidence = historical.json.files as Array<{ path: string; diff: string }>;
+    assert.match(evidence.find(file => file.path === "input.txt")!.diff, /-alpha\n\+alpha-verified/);
 
     const closedRetry = await h.api("POST", `/api/development/rounds/${devRound2.id}/close`, {
       workspaceBinding: h.workspaceBinding, requestId: "close-applied-retry",

@@ -15,8 +15,19 @@ jobs:
         with:
           node-version: "24"
           cache: "npm"
+      - name: Isolate test data and use the runner's Chrome
+        shell: pwsh
+        run: |
+          $chrome = Join-Path $env:ProgramFiles "Google\Chrome\Application\chrome.exe"
+          if (-not (Test-Path -LiteralPath $chrome)) { throw "Chrome not found at $chrome" }
+          $testRoot = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "atelier-tests")
+          "PA_TEST_ROOT=$($testRoot.FullName)" >> $env:GITHUB_ENV
+          "PA_BUILD_DIR=$(Join-Path $env:RUNNER_TEMP 'atelier-web')" >> $env:GITHUB_ENV
+          "PA_CHROMIUM_EXECUTABLE=$chrome" >> $env:GITHUB_ENV
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
       - run: npm run test:product
       - run: npm run test:desktop
+      - run: npm run test:desktop:smoke
+      - run: npm run test:browser
