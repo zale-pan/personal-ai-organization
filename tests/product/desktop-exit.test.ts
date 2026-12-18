@@ -65,6 +65,9 @@ test("desktop exits before binding, flushes on close, restores appearance and dr
       await expect(input).toBeEnabled({ timeout: 12_000 });
       await expect(page.locator("html")).toHaveAttribute("data-density", "compact");
       await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+      await page.locator(".nav-conv-row.active").hover();
+      await page.getByRole("button", {name: "置顶对话 默认对话"}).click();
+      await expect(page.locator(".nav-conv-row.active")).toHaveAttribute("data-pinned", "true");
       await input.fill("默认对话的另一份草稿");
       await page.getByRole("button", {name: "新建", exact: true}).click({timeout: 5_000});
       await expect(page.locator(".nav-conv-row.active .nav-conv-title")).toHaveText("新对话");
@@ -107,6 +110,9 @@ test("desktop exits before binding, flushes on close, restores appearance and dr
     await launch(async (app, page) => {
       const input = page.getByTestId("message-body");
       await expect(input).toHaveValue("退出前刚输入的草稿", { timeout: 15_000 });
+      const first = page.locator(".nav-conv-row").first();
+      await expect(first).toHaveAttribute("data-pinned", "true");
+      await expect(first).toHaveAttribute("data-unread", "1");
       await expect(page.locator(".nav-conv-row:not(.active)")).toContainText("草稿");
       await expect(page.locator("html")).toHaveAttribute("data-density", "comfortable");
       await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
@@ -138,6 +144,11 @@ test("desktop exits before binding, flushes on close, restores appearance and dr
         const invalid = await api.recent.record({path: workspaceBinding.root, projectId: "another-project",
           viewer: "owner", conversationId: "default"});
         if (invalid.ok || invalid.code !== "DESKTOP_WORKSPACE_MISMATCH") throw new Error("Cross-project selection accepted");
+        const marksScope = {workspaceRoot: workspaceBinding.root, projectId: workspaceBinding.projectId, viewer: "fixture"};
+        const write = (count: number) => api.recent.marks!({ ...marksScope, marks: { pins: [], seen: [["default", count]] } });
+        await Promise.all([write(1), write(2), write(3)]);
+        if ((await api.recent.marks!(marksScope)).marks?.seen[0]?.[1] !== 3) throw new Error("Stale IPC write");
+        if ((await api.recent.marks!({ ...marksScope, projectId: "other" })).ok) throw new Error("Wrong project");
         const scope = { workspaceRoot: workspaceBinding.root, projectId: workspaceBinding.projectId,
           conversationId: navigation.conversationId, viewer: "owner" };
         const current = await api.draft.read(scope);

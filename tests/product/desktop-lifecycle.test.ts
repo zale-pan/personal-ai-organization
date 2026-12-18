@@ -361,6 +361,42 @@ test("desktop appearance allows only three settings, preserves old state and rol
   }
 });
 
+test("Desktop conversation pins and visible counts use the current binding and viewer without modifying other state", () => {
+  const { validateMarksScope } = require("../../apps/desktop/main.cjs");
+  const tmp = makeTempDir("pa-conversation-marks-");
+  const root = path.join(tmp, "project");
+  fs.mkdirSync(root);
+  try {
+    const store = new DesktopStateStore(tmp);
+    const binding = { ok: true, bound: true, root, projectId: "same", workspaceMode: "read-write" };
+    const scope = { workspaceRoot: root, projectId: "same", viewer: "owner" };
+    const marks = { pins: ["default"], seen: [["default", 23], ["other", 1]] };
+    const valid = validateMarksScope({ ...scope, marks }, binding);
+    assert.ok(valid.ok);
+    assert.equal(validateMarksScope({ ...scope, text: "private" }, binding).ok, false);
+    assert.equal(validateMarksScope(scope, { ...binding, readOnly: true }).code, "DESKTOP_READ_ONLY");
+    assert.equal(validateMarksScope(scope, { ...binding, projectId: "other" }).code, "DESKTOP_WORKSPACE_MISMATCH");
+    assert.equal(validateMarksScope(scope, { ...binding, root: tmp }).code, "DESKTOP_WORKSPACE_MISMATCH");
+    assert.ok(store.recordRecentProject({ path: root, projectId: "same", conversationId: "other" }).ok);
+    assert.ok(store.writeDraft({ ...scope, expectedRevision: 0, body: "draft" }).ok);
+    assert.ok(store.conversationMarks(valid).ok);
+    for (const invalid of [{ ...marks, body: "private" }, { pins: ["hidden"], seen: [["other", 1]] },
+      { pins: [], seen: [["default", -1]] }, { pins: [], seen: [["default", 1, "private"]] }]) {
+      assert.equal(store.conversationMarks({ ...scope, marks: invalid }).ok, false);
+    }
+    const reopened = new DesktopStateStore(tmp);
+    assert.deepEqual(reopened.conversationMarks(scope).marks, marks);
+    assert.equal(reopened.readNavigation(binding).conversationId, "other");
+    assert.equal(reopened.readDraft(scope).data.body, "draft");
+    for (const extra of [{ workspaceRoot: tmp }, { projectId: "other" }, { viewer: "another" }]) {
+      assert.deepEqual(reopened.conversationMarks({ ...scope, ...extra }).marks, { seen: [], pins: [] });
+    }
+    reopened.persistAtomic = () => ({ ok: false });
+    assert.equal(reopened.conversationMarks({ ...scope, marks: { seen: [], pins: [] } }).ok, false);
+    assert.deepEqual(reopened.conversationMarks(scope).marks, marks);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test("Desktop navigation persists only the matching project selection and owner draft identifiers", () => {
   const tmp = makeTempDir("pa-navigation-");
   const root = path.join(tmp, "project");

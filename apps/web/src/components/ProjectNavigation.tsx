@@ -2,8 +2,17 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
 import { TasksIcon, AtelierLogo, ChevronDownIcon, CloseIcon, FolderIcon, KeyboardIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./Icons.tsx";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
+import { useConversationMarks } from "../hooks/useConversationMarks.ts";
 import { formatShortcut, isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
-import type { ConversationItem } from "../types.ts";
+import type { ConversationItem, WorkspaceBinding } from "../types.ts";
+import "./ProjectNavigation.css";
+
+function PinIcon({ filled = false }: { filled?: boolean }) {
+  return <svg width="14" height="14" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"}
+    stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="m15 3 6 6-4 1-4 5v4l-8-8h4l5-4zM3 21l6-6"/>
+  </svg>;
+}
 
 interface RoleSummary {
   id: string;
@@ -12,6 +21,7 @@ interface RoleSummary {
 }
 
 export function ProjectNavigation({
+  binding, canRead,
   open,
   pinned = false,
   searchFocusSeq = 0,
@@ -37,6 +47,8 @@ export function ProjectNavigation({
   onOpenShortcutHelp,
   page, work, approvalCount, onBoard, onWork, draftIds,
 }: {
+  binding?: WorkspaceBinding | null;
+  canRead: boolean;
   page: "chat" | "review" | "tasks" | "inbox";
   work: WorkSummary[];
   draftIds?: ReadonlySet<string>;
@@ -87,15 +99,23 @@ export function ProjectNavigation({
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const desktop = isDesktopPlatform();
   const readOnly = currentMode === "restored-read-only";
+  const marks = useConversationMarks(readOnly ? null : binding, viewer, conversations,
+    page === "chat" && canRead ? activeConversationId : null);
+  const [onlyUnread, setOnlyUnread] = useState(false);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  useEffect(() => { if (!marks.unread.size) setOnlyUnread(false); }, [marks.unread.size]);
 
   useFocusTrap(drawerRef, open && !pinned);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredConversations = useMemo(() => {
     if (!bound) return [];
-    if (!normalizedQuery) return conversations;
-    return conversations.filter((conv) => conv.title.toLowerCase().includes(normalizedQuery));
-  }, [bound, conversations, normalizedQuery]);
+    const pinOrder = new Map(marks.pins.map((id, i) => [id, i]));
+    const items = conversations.filter(conv => (!onlyUnread || marks.unread.has(conv.id)) &&
+      (!normalizedQuery || conv.title.toLowerCase().includes(normalizedQuery)));
+    return !pinOrder.size ? items : items.sort((a,b) =>
+      (pinOrder.get(a.id) ?? pinOrder.size) - (pinOrder.get(b.id) ?? pinOrder.size));
+  }, [bound, conversations, normalizedQuery, marks.pins, marks.unread, onlyUnread]);
 
   const filteredRecent = useMemo(() => {
     const normalizePathKey = (raw: string) =>
@@ -134,6 +154,7 @@ export function ProjectNavigation({
       setEditingConvId(null);
       setEditingTitle("");
       setConfirmDeleteConvId(null);
+      setExpanded(null);
       setManualOpen(false);
       return;
     }
@@ -302,6 +323,7 @@ export function ProjectNavigation({
         const conv = filteredConversations[kbdIndex];
         if (conv) {
           setSearchQuery("");
+          setOnlyUnread(false);
           onSelectConversation?.(conv.id, true);
           closeIfOverlay();
         }
@@ -496,7 +518,14 @@ export function ProjectNavigation({
       </div>}
       {bound && (
         <div className="nav-section nav-conv-section" aria-label="对话列表区域">
-          <div className="nav-section-head"><span>项目对话</span></div>
+          <div className="nav-section-head"><span>项目对话</span>
+            {marks.unread.size > 0 && <button type="button" className="nav-unread-filter"
+              aria-pressed={onlyUnread} title={onlyUnread ? "显示全部对话" : "只看有新消息的对话"}
+              onClick={() => { setOnlyUnread(!onlyUnread); setKbdIndex(-1); }}>
+              {onlyUnread ? "显示全部" : marks.unread.size + " 个未读"}
+            </button>}
+          </div>
+          {marks.temporary && marks.pins.length > 0 && <span className="meta" role="status">本机存储不可用，置顶只在本次打开时有效。</span>}
           <div className="nav-conv-list" aria-label="对话列表">
             {filteredConversations.length === 0 ? (
               <p className="meta nav-recent-empty">无匹配对话</p>
@@ -506,9 +535,19 @@ export function ProjectNavigation({
               const isEditing = editingConvId === conv.id;
               const isConfirmingDelete = confirmDeleteConvId === conv.id;
               const isKbdActive = idx === kbdIndex;
+              const isPinned = marks.pins.includes(conv.id);
+              const unread = marks.unread.get(conv.id);
+              const isExpanded = expanded === conv.id;
+              const pinLabel = isPinned ? "取消置顶" : "置顶对话";
               return (
                 <div
                   key={conv.id}
+                  data-unread={unread}
+                  data-pinned={isPinned || undefined}
+                  data-expanded={isExpanded || undefined}
+                  onBlur={event => {
+                    if (isExpanded && !event.currentTarget.contains(event.relatedTarget)) setExpanded(null);
+                  }}
                   className={`nav-conv-row ${isActive ? "active" : ""} ${isEditing ? "editing" : ""} ${isConfirmingDelete ? "confirming is-confirming" : ""} ${isKbdActive ? "kbd-active" : ""}`}
                 >
                   {isEditing ? (
@@ -557,19 +596,28 @@ export function ProjectNavigation({
                         type="button"
                         className="nav-conv-main"
                         aria-current={isActive ? "true" : undefined}
+                        aria-description={[isPinned && "已置顶", unread && unread + " 条新消息"].filter(Boolean).join("，") || undefined}
                         onClick={() => {
                           setSearchQuery("");
+                          setOnlyUnread(false);
+                          setExpanded(null);
                           onSelectConversation?.(conv.id);
                           closeIfOverlay();
                         }}
                       >
-                        <i className={"at-signal "+(status?.group ?? "rest")} title={status?.label} aria-hidden="true"/>
+                        {isPinned
+                          ? <span className="nav-pin-mark" title="已置顶"><PinIcon filled /></span>
+                          : <i className={"at-signal "+(status?.group ?? "rest")} title={status?.label} aria-hidden="true"/>}
                         <span className="nav-conv-title" title={conv.title}>
                           {conv.title}
                         </span>
                         {draftIds?.has(conv.id) && <small className="at-nav-status" title="有未发送的草稿">草稿</small>}
                         {status && <small className="at-nav-status">{status.label}</small>}
+                        {unread && <span className="nav-unread-dot" title={unread + " 条新消息"} aria-hidden="true"/>}
                       </button>
+                      {!readOnly && !isConfirmingDelete && <button className="nav-conv-more" type="button"
+                        aria-label={"更多操作 " + conv.title} aria-expanded={isExpanded}
+                        onClick={() => setExpanded(isExpanded ? null : conv.id)}>···</button>}
                       {!readOnly && (
                         <div className={`nav-conv-actions ${isConfirmingDelete ? "confirming" : ""}`}>
                           {isConfirmingDelete ? (
@@ -593,6 +641,19 @@ export function ProjectNavigation({
                             </>
                           ) : (
                             <>
+                              {marks.ready && <button type="button" className="nav-conv-action-btn icon-only"
+                                title={pinLabel} aria-label={pinLabel + " " + conv.title} disabled={convBusy}
+                                onClick={event => {
+                                  const button = event.currentTarget;
+                                  marks.togglePin(conv.id);
+                                  requestAnimationFrame(() => {
+                                    if (!button.isConnected) return;
+                                    button.focus({ preventScroll: true });
+                                    button.scrollIntoView({ block: "nearest" });
+                                  });
+                                }}>
+                                <PinIcon filled={isPinned} />
+                              </button>}
                               <button
                                 type="button"
                                 className="nav-conv-action-btn icon-only"

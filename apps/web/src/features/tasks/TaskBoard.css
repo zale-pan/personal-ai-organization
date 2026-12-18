@@ -1,0 +1,22 @@
+.at-board .at-group:first-of-type { margin-top: 0; }
+.at-board .at-tools { margin-bottom: 18px; }
+.at-board .at-references { margin-top: 6px; gap: 4px 12px; }
+.at-board .at-references time {
+  color: var(--ink-muted);
+  font: 400 12px/1.6 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+.at-board .at-references button {
+  gap: 3px;
+  max-width: min(100%, 320px);
+  padding: 2px 4px;
+  text-wrap: pretty;
+}
+.at-board .at-references button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.at-board .at-board-actions { justify-content: flex-end; margin-left: auto; }
+.at-board .at-info strong { overflow-wrap: anywhere; min-width: 0; }
+@media (max-width: 520px) {
+  .at-board .at-board-actions { gap: 6px; }
+  .at-board .at-row { padding-block: 16px; }
+  .at-board .at-references button { min-height: 32px; }
+}

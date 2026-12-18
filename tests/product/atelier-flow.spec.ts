@@ -6,6 +6,153 @@ import type { WorkspaceHost } from "../../apps/local-server/http.ts";
 
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
 test.use({ launchOptions: executablePath ? { executablePath } : {} });
+test("Atelier conversation marks follow visible counts across navigation, scope changes and reload", async ({ page }) => {
+  test.setTimeout(50_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
+  const { startServer } = await import(moduleURL("apps/local-server/http.ts"));
+  const { WorkspaceStore } = await import(moduleURL("packages/workspace/project-store.ts"));
+  const base = mkdtempSync(join(resolve(PA_TEST_ROOT), "atelier-marks-"));
+  const [root, otherRoot] = [join(base, "project"), join(base, "other")];
+  mkdirSync(root); mkdirSync(otherRoot);
+  const store = WorkspaceStore.initialize(root, "同名项目", [
+    { id: "editor", name: "编辑", kind: "implementation" }, { id: "guest", name: "访客", kind: "review" },
+  ]);
+  const other = WorkspaceStore.initialize(otherRoot, "同名项目", []);
+  other.renameConversation("default", "正文");
+  other.close();
+  const appendix = store.createConversation({ title: "附录" }).id;
+  store.sendMessage({ conversationId: appendix, author: "owner", body: "旧资料" });
+  for (let i = 0; i < 100; i++) store.createConversation({ title: "校对稿 " + i });
+  store.renameConversation("default", "正文");
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "synthetic-marks";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  const nav = page.getByLabel("对话列表", { exact: true });
+  const row = (title: string) => nav.locator(".nav-conv-row").filter({ has: page.getByText(title, { exact: true }) });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const refresh = async () => {
+    const response = page.waitForResponse(r => new URL(r.url()).pathname === "/api/state");
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await response;
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  };
+  const stored = () => page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("atelier:conversation-marks:"))
+    .map(k => localStorage.getItem(k)));
+  try {
+    await page.addInitScript((value: string) => localStorage.setItem("pa_token", value), token);
+    await page.setViewportSize({ width: 1320, height: 820 });
+    await page.goto(server.url);
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(102);
+    await expect(nav.locator("[data-unread]")).toHaveCount(0);
+    const first = row("正文");
+    await first.locator(".nav-conv-main").focus();
+    await page.keyboard.press("Tab");
+    await expect(button("置顶对话 正文")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(first).toHaveAttribute("data-pinned", "true");
+    store.renameConversation(appendix, "附录修订");
+    await refresh();
+    await expect(row("附录修订")).toBeVisible();
+    await expect(nav.locator("[data-unread]")).toHaveCount(0);
+    store.sendMessage({ conversationId: appendix, author: "owner", body: "新标记" });
+    await refresh();
+    await expect(row("附录修订")).toHaveAttribute("data-unread", "1");
+    await expect(nav.locator(".nav-conv-row").first()).toContainText("正文");
+    await button("1 个未读").click();
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(1);
+    await button("显示全部").click();
+    await page.getByRole("button", { name: /待我处理/ }).first().click();
+    store.sendMessage({ conversationId: "default", author: "owner", body: "看板期间的新消息" });
+    await refresh();
+    await expect(first).toHaveAttribute("data-unread", "1");
+    await button("返回对话").click();
+    await expect(first).not.toHaveAttribute("data-unread", "1");
+    const visibility = (hidden: boolean) => page.evaluate(value => {
+      if (value) Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      else Reflect.deleteProperty(document, "visibilityState");
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+    await visibility(true);
+    store.sendMessage({ conversationId: "default", author: "owner", body: "窗口隐藏期间的新消息" });
+    await refresh();
+    await expect(first).toHaveAttribute("data-unread", "1");
+    await visibility(false);
+    await expect(first).not.toHaveAttribute("data-unread", "1");
+    const baseline = await stored();
+    expect(baseline).toHaveLength(1);
+    expect(baseline[0]).not.toMatch(/正文|新标记|看板期间|附录修订/);
+    for (const empty of [true, false]) {
+      await page.route("**/api/state?*", async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.conversations = empty ? [] : json.conversations.map((c: object) => ({ ...c, projectId: "unrelated" }));
+        await route.fulfill({ response, json });
+      }, { times: 1 });
+      await refresh();
+      expect(await stored()).toEqual(baseline);
+    }
+    await page.reload();
+    await expect(first).toHaveAttribute("data-pinned", "true");
+    await expect(row("附录修订")).toHaveAttribute("data-unread", "1");
+    await button("应用设置").click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
+    await page.getByLabel("viewer-nav").selectOption("guest");
+    await button("关闭 (Esc)").click();
+    await expect(button("返回我的视角")).toBeVisible();
+    await expect(nav.locator("[data-unread],[data-pinned]")).toHaveCount(0);
+    store.sendMessage({ conversationId: appendix, author: "owner", body: "仅供编辑", audience: ["editor"] });
+    await refresh();
+    await expect(nav.locator("[data-unread]")).toHaveCount(0);
+    await button("返回我的视角").click();
+    await expect(row("附录修订")).toHaveAttribute("data-unread", "2");
+    await expect(first).toHaveAttribute("data-pinned", "true");
+    const switchProject = async (path: string) => {
+      await page.locator(".toc-switcher-summary").click();
+      await button("输入路径").click();
+      await page.getByLabel("switch-project-path").fill(path);
+      await button("打开目录").click();
+      await expect(page.locator(".toc-switcher-summary")).toHaveAttribute("title", path);
+    };
+    // A rejected save from the previous binding must not disable persistence
+    // on the next one. Delay just this write, without changing the real store.
+    await page.evaluate(() => {
+      const marks = () => new Promise(resolve => window.addEventListener("late-rejection", () => resolve({ok: false}), { once: true }));
+      Object.assign(window, { desktopAPI: { recent: { marks } } });
+    });
+    await row("附录修订").hover();
+    await button("置顶对话 附录修订").click();
+    await expect(row("附录修订")).toHaveAttribute("data-pinned", "true");
+    await page.evaluate(() => Reflect.deleteProperty(window, "desktopAPI"));
+    await switchProject(otherRoot);
+    await expect(first).toBeVisible();
+    await expect(nav.locator("[data-unread],[data-pinned]")).toHaveCount(0);
+    await page.evaluate(() => window.dispatchEvent(new Event("late-rejection")));
+    await first.hover();
+    await button("置顶对话 正文").click();
+    await expect(first).toHaveAttribute("data-pinned", "true");
+    await expect(page.getByText(/本机存储不可用/)).toHaveCount(0);
+    expect((await stored()).filter(item => item?.includes('"pins":["default"]'))).toHaveLength(2);
+    await switchProject(root);
+    await expect(first).toHaveAttribute("data-pinned", "true");
+    await page.getByTitle("切换到深色主题").click();
+    await page.setViewportSize({ width: 320, height: 780 });
+    await button("项目导航").click();
+    await button("更多操作 正文").click();
+    await expect(button("取消置顶 正文")).toBeInViewport();
+    await page.screenshot({ path: test.info().outputPath("navigation-dark-narrow.png") });
+    await button("取消置顶 正文").click();
+    await expect(nav.locator("[data-pinned]")).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  } finally {
+    await server.close();
+    host.store?.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
+  }
+});
+
 test("Atelier dual agents stop before adoption and rollback survives closure", async ({ page }) => {
   test.setTimeout(50_000);
   if (!process.env.PA_TEST_ROOT || !process.env.PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
@@ -65,6 +212,9 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     await inbox.click();
     const items = page.locator("[data-work-id]");
     await expect(items).toHaveCount(1);
+    await expect(items.locator("time")).toBeVisible();
+    await expect(items.getByRole("button", { name: "任务记录" })).toBeVisible();
+    await expect(items.getByRole("button", { name: "轮次" })).toHaveCount(0);
     const filter = page.getByRole("searchbox", { name: "筛选任务" });
     await filter.fill("方案 v");
     const review = items.getByRole("button", { name: "审查改动" });

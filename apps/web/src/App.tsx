@@ -3008,6 +3008,9 @@ export function App() {
 
       <div className="workbench-body">
         {isBound && <ProjectNavigation
+          binding={state.workspaceBinding}
+          canRead={chatVisible && !waitingForConversation && !settings && !assistant && !showDrawerInspector &&
+            !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft && !state.messagePage?.hasNewer}
           draftIds={viewer === "owner" ? draftIds : undefined}
           key={bindingKey(state.workspaceBinding)+viewer}
           page={review?"review":board ?? "chat"}

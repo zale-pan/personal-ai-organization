@@ -152,6 +152,17 @@ function validateRecentRecordRequest(payload) {
   };
 }
 
+function validateMarksScope(payload, binding) {
+  if (!payload || typeof payload.viewer !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(payload.viewer) ||
+      Object.keys(payload).some(k => !["workspaceRoot", "projectId", "viewer", "marks"].includes(k))) {
+    return { ok: false, code: "DESKTOP_INVALID_INPUT" };
+  }
+  const scope = validateDraftScope(payload, binding);
+  if (!scope.ok) return scope;
+  if (binding.readOnly || binding.workspaceMode !== "read-write") return { ok: false, code: "DESKTOP_READ_ONLY" };
+  return { ...scope, marks: payload.marks };
+}
+
 function startDesktopApp() {
   const { app, BrowserWindow, dialog, ipcMain, safeStorage } = require("electron");
 
@@ -497,6 +508,18 @@ function startDesktopApp() {
 
     handleGuarded("desktop:recent:list", async () => stateStore.listRecentProjects());
 
+    // Serialize binding checks as well as writes. A slower check from an older
+    // selection must never overwrite a later pin or acknowledgement.
+    let marksTail = Promise.resolve();
+    handleGuarded("desktop:recent:marks", payload => {
+      const request = marksTail.then(async () => {
+        const valid = validateMarksScope(payload, await serviceHost.queryWorkspaceBinding());
+        return valid.ok ? stateStore.conversationMarks(valid) : valid;
+      });
+      marksTail = request.then(() => undefined, () => undefined);
+      return request;
+    });
+
     handleGuarded("desktop:recent:resume", async () => {
       const binding = await serviceHost.queryWorkspaceBinding();
       if (!binding.ok || !binding.bound || binding.readOnly || binding.workspaceMode !== "read-write") {
@@ -656,6 +679,7 @@ module.exports = {
   validateDraftWriteRequest,
   validateDraftScope,
   validateRecentRecordRequest,
+  validateMarksScope,
   validateCredentialSaveRequest,
   validateCredentialClearRequest,
 };

@@ -9,6 +9,20 @@ const STATE_FILENAME = "desktop-state.v2.json";
 const LEGACY_STATE_FILENAME = "desktop-state.v1.json";
 const MAX_RECENT_PROJECTS = 20;
 const MAX_DRAFT_BODY_BYTES = 512 * 1024;
+const MAX_MARK_SCOPES = 128;
+
+function validMarks(value) {
+  if (!value || typeof value !== "object" || Object.keys(value).length !== 2 ||
+      !Array.isArray(value.seen) || value.seen.length > 10_000 ||
+      !Array.isArray(value.pins) || value.pins.length > value.seen.length) return false;
+  const ids = new Set();
+  for (const pair of value.seen) {
+    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" ||
+        !/^[a-zA-Z0-9_-]{1,128}$/.test(pair[0]) || ids.has(pair[0]) || !isValidExpectedRevision(pair[1])) return false;
+    ids.add(pair[0]);
+  }
+  return value.pins.every(id => ids.delete(id));
+}
 
 const DEFAULT_APPEARANCE = Object.freeze({ theme: "light", density: "compact", inspectorOpen: true });
 
@@ -164,6 +178,7 @@ class DesktopStateStore {
               ? parsed.windowBounds
               : { width: 1440, height: 900 },
           drafts: { ...parsed.drafts },
+          marks: Object.fromEntries(Object.entries(parsed.marks ?? {}).filter(([, value]) => validMarks(value)).slice(0, MAX_MARK_SCOPES)),
           appearance: validAppearance(parsed.appearance) ? parsed.appearance : DEFAULT_APPEARANCE,
         };
         return;
@@ -319,6 +334,24 @@ class DesktopStateStore {
       ok: true, projectId, root, draftIds,
       conversationId: typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : undefined,
     };
+  }
+
+  // Marks have no text or timestamps. Keeping them separate from recents
+  // prevents a background update from changing the last successful selection.
+  conversationMarks({ workspaceRoot, projectId, viewer, marks }) {
+    const key = makeDraftKey(workspaceRoot, projectId, viewer);
+    if (this.corrupted || !key || typeof viewer !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(viewer)) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT" };
+    }
+    const previous = this.state.marks;
+    if (marks === undefined) return { ok: true, marks: previous?.[key] ?? { seen: [], pins: [] } };
+    if (!validMarks(marks)) return { ok: false, code: "DESKTOP_INVALID_INPUT" };
+    this.state.marks = Object.fromEntries([
+      [key, marks], ...Object.entries(previous ?? {}).filter(([name]) => name !== key),
+    ].slice(0, MAX_MARK_SCOPES));
+    const saved = this.persistAtomic();
+    if (!saved.ok) this.state.marks = previous;
+    return saved;
   }
 
   recordRecentProject(input) {

@@ -3,6 +3,7 @@ import type { State } from "../../types.ts";
 import type { WorkSummary, WorkGroup } from "../../../../../packages/graph/work-summary.ts";
 import { PendingApprovalsCard } from "../../components/settings/PendingApprovalsCard.tsx";
 import { CheckIcon, SearchIcon, TasksIcon } from "../../components/Icons.tsx";
+import "./TaskBoard.css";
 
 export type Board = "tasks" | "inbox";
 export interface BoardBookmark {
@@ -16,6 +17,19 @@ export interface BoardBookmark {
 const labels: Record<WorkGroup,string> = {
   attention: "待我处理", running: "进行中", queued: "排队中", planned: "已规划", done: "历史记录",
 };
+
+function Updated({ value }: { value: string }) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  const today = new Date();
+  const pad = (part: number) => String(part).padStart(2, "0");
+  const day = today.toDateString() === date.toDateString() ? "今天" :
+    (today.getFullYear() === date.getFullYear() ? "" : date.getFullYear() + "年") +
+    (date.getMonth() + 1) + "月" + date.getDate() + "日";
+  return <time dateTime={value} title={"更新于 " + date.toLocaleString()}>
+    {day} {pad(date.getHours())}:{pad(date.getMinutes())}
+  </time>;
+}
 export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat, onGraph, onCancel, onNew, bookmark }: {
   page: Board;
   bookmark: { current: BoardBookmark | null };
@@ -61,9 +75,11 @@ export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat,
   }, [saved]);
   const inbox = page === "inbox";
   const query = search.trim().toLowerCase();
+  const sources = new Map(state.conversations?.map(c => [c.id, c.title]));
   const rows = (state.workSummary ?? []).filter(row => {
     if (inbox && row.group !== "attention") return false;
-    return !query || [row.title,row.label,row.detail].some(text => text.toLowerCase().includes(query));
+    return !query || [row.title,row.label,row.detail, ...row.conversations.map(id => sources.get(id) ?? "")]
+      .some(text => text.toLowerCase().includes(query));
   });
   const pending = state.agentApprovals?.some(a=>a.state==="pending");
   const tasks = new Map(state.graph?.nodes.filter(n=>n.kind==="task").map(n=>[n.id,n.label]));
@@ -75,7 +91,7 @@ export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat,
     <div className="at-board-body" ref={body}>
       <div className="at-tools">
         <label className="at-filter"><SearchIcon/><input type="search" aria-label="筛选任务" value={search}
-          onChange={e=>setSearch(e.target.value)} placeholder="搜索任务或状态" /></label>
+          onChange={e=>setSearch(e.target.value)} placeholder="搜索任务、状态或对话" /></label>
         <button className="btn btn-soft" onClick={()=>onGraph()}><TasksIcon />任务图</button>
       </div>
       <PendingApprovalsCard approvals={state.agentApprovals} roles={state.roles} isRestoredReadOnly={readOnly}
@@ -88,28 +104,38 @@ export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat,
       {(Object.keys(labels) as WorkGroup[]).map(group => {
         const items = rows.filter(item=>item.group===group);
         if (!items.length) return null;
-        return <section className="at-group" key={group}><h2>{labels[group]} <small>{items.length}</small></h2>
+        return <section className="at-group" key={group}>
+          {!inbox && <h2>{labels[group]} <small>{items.length}</small></h2>}
           {items.map(item=>{
-            const conv = item.conversations.map(id=>state.conversations?.find(c=>c.id===id)).filter(Boolean);
+            const conv = item.conversations.filter(id=>sources.has(id));
+            const detail = item.detail === "查看任务关系与历史轮次" ? "查看任务关系与执行记录" : item.detail;
             const targets = state.graph?.edges.filter(e=>e.kind==="depends_on" && e.to===item.taskId).map(e=>tasks.get(e.from)).filter(Boolean);
             const job = state.queue?.find(q=> (item.kind==="job" ? item.id===q.id : item.jobId===q.id) &&
               ["queued","running","starting"].includes(q.state));
             return <article key={item.kind+item.id} data-work-id={item.id} className="at-row">
               <div className="at-info">
                 <div className="at-line"><i className={"at-signal "+group}/><strong>{item.title}</strong><span>{item.label}</span></div>
-                <p>{item.detail}</p>
+                {detail && detail !== item.title && <p>{detail}</p>}
                 {targets?.length ? <p>前置任务 · {targets.join("、")}</p> : null}
-                {!!conv.length && <div className="at-references">
-                  {conv.map(c=><button type="button" key={c!.id} onClick={()=>onChat(c!.id)} title={c!.title}>↗ {c!.title}</button>)}
+                {(conv.length > 0 || item.updatedAt) && <div className="at-references">
+                  <Updated value={item.updatedAt} />
+                  {conv.map((id,index) => {
+                    const name = sources.get(id)!;
+                    const label = name !== item.title ? name : conv.length === 1 ? "来源对话" : "来源对话 " + (index+1);
+                    return <button type="button" key={id} onClick={()=>onChat(id)} title={name}>
+                      <span aria-hidden="true">↗</span> {label}
+                    </button>;
+                  })}
                 </div>}
               </div>
-              <div className="at-line">
+              <div className="at-line at-board-actions">
                 {job && !readOnly && <button type="button" className="btn btn-ghost" disabled={busy}
                  onClick={()=>{ if (window.confirm("取消当前执行？已写入的项目文件不会自动撤销。")) void onCancel(job.id); }}>取消执行</button>}
-                {item.roundId && item.review && <button type="button" className="btn btn-ghost" onClick={()=>onGraph(item)}>轮次</button>}
+                {item.roundId && item.review && <button type="button" className="btn btn-ghost" onClick={()=>onGraph(item)}>任务记录</button>}
                 <button type="button" className={"btn "+(group==="attention"?"btn-primary":"btn-soft")}
                   data-board-key={item.kind+":"+item.id} data-group={group} onClick={e=>open(item,e.currentTarget)}>
-                  {item.review ? "审查改动" : item.kind==="plan" ? "查看方案" : conv.length ? "定位对话" : "查看详情"}
+                  {item.review ? "审查改动" : item.kind==="plan" ? "查看方案" :
+                    item.kind==="task" || item.kind==="job" || !conv.length ? "查看详情" : "定位对话"}
                 </button>
               </div>
             </article>;

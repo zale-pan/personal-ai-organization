@@ -6,6 +6,11 @@ interface DesktopNavigation {
   draftIds?: string[];
 }
 
+export interface ConversationMarks {
+  seen: [string, number][];
+  pins: string[];
+}
+
 interface DesktopRecentRecord {
   path: string;
   projectId?: string | null;
@@ -142,6 +147,8 @@ export interface DesktopBridge {
     }>;
     record: (params: DesktopRecentRecord) => Promise<{ ok: boolean; code?: string; message?: string }>;
     resume?: () => Promise<DesktopNavigation>;
+    marks?: (params: { workspaceRoot: string; projectId: string; viewer: string; marks?: ConversationMarks }) =>
+      Promise<{ ok: boolean; marks?: ConversationMarks }>;
   };
   quit: {
     request: (params: { intent: "cancelAndExit" | "forceExit" }) => Promise<{ ok: boolean; code?: string; message?: string; status?: string }>;
