@@ -3,7 +3,11 @@ import { validateAllowedJsonBody } from "../../../packages/collaboration/collabo
 import { CollaborationError, requireNonEmptyString } from "../../../packages/collaboration/contracts.ts";
 import type { DevelopmentLoopController } from "../../../packages/collaboration/development-loop.ts";
 import { readReview, saveFeedback } from "../../../packages/collaboration/review-workflow.ts";
-import { selectDirectBuildRole } from "../../../packages/collaboration/direct-build.ts";
+import { discardDirectBuild, selectDirectBuildRole } from "../../../packages/collaboration/direct-build.ts";
+import { requireCurrentReview } from "../../../packages/memory/review-links.ts";
+import { scanCandidateDirectoryFiles } from "../../../packages/workspace/apply-verified.ts";
+import { reviewDigest } from "../../../packages/workspace/candidate-diff.ts";
+import { getCandidate } from "../../../packages/workspace/candidates.ts";
 import { conversationTaskLinks } from "../../../packages/graph/conversation-links.ts";
 import { previewExecution } from "../../../packages/execution/execution-preview.ts";
 import { discussionGroupIssue } from "../../../packages/contracts/review.ts";
@@ -26,13 +30,48 @@ export async function reviewGet(loop: DevelopmentLoopController, url: URL, respo
 }
 
 export async function reviewPost(host: WorkspaceHost, loop: DevelopmentLoopController, url: URL,
-    data: Record<string, unknown>, binding: WorkspaceBinding | null, response: ServerResponse) {
+    data: Record<string, unknown>, getBinding: () => WorkspaceBinding | null, response: ServerResponse) {
   requireReviewOwner(url, data.viewerRoleId);
-  if (!bindingsEqual(binding, data.workspaceBinding)) {
+  if (!bindingsEqual(getBinding(), data.workspaceBinding)) {
     json(response, 409, { error: "项目已切换，请刷新后重试", code: "WORKSPACE_CHANGED" });
     return;
   }
   loop.store.assertWritable("review");
+  const discard = url.pathname.match(/^\/api\/reviews\/direct\/([^/]+)\/discard$/);
+  if (discard) {
+    const body = validateAllowedJsonBody(data, ["workspaceBinding", "viewerRoleId", "confirmed", "digest"], "放弃本次修改");
+    if (body.confirmed !== true || typeof body.digest !== "string" || !body.digest.trim()) {
+      throw new CollaborationError("invalid_input", "请确认要放弃的修改版本");
+    }
+    const id = decodePathParam(discard[1], "id");
+    const { snapshot } = await readReview(loop, "direct", id);
+    if (snapshot.state !== "ready" || !snapshot.canApply || !snapshot.canFeedback || snapshot.feedback.length ||
+        snapshot.conflicts.length || snapshot.applyHistory || snapshot.supersededByPlanId || snapshot.digest !== body.digest) {
+      throw new CollaborationError("stale_version", "修改内容、项目文件或处理状态已变化，请重新审查");
+    }
+    const store = loop.store;
+    const candidate = await getCandidate(store, snapshot.candidateId);
+    if (host.store !== store || !bindingsEqual(getBinding(), body.workspaceBinding)) {
+      return json(response, 409, { error: "项目已切换，请刷新后重试", code: "WORKSPACE_CHANGED" });
+    }
+    // Check again after the asynchronous preview. The legacy discard operation
+    // also accepts failed builds, which this review action must never do.
+    requireCurrentReview(store, "direct", id);
+    const current = store.db.prepare("SELECT state,candidate_id FROM direct_builds WHERE project_id=? AND id=?")
+      .get(store.projectId, id);
+    const feedback = store.hasTable("review_feedback") && store.db.prepare(
+      "SELECT 1 FROM review_feedback WHERE project_id=? AND kind='direct' AND owner_id=? LIMIT 1",
+    ).get(store.projectId, id);
+    const writing = store.hasTable("apply_snapshots") && store.db.prepare(
+      "SELECT 1 FROM apply_snapshots WHERE project=? AND kind='direct' AND owner=? LIMIT 1",
+    ).get(store.projectId, id);
+    if (current?.state !== "ready" || current.candidate_id !== snapshot.candidateId || feedback || writing ||
+        candidate.materialsCleaned || reviewDigest("direct", id, candidate, scanCandidateDirectoryFiles(candidate.sourcePath)) !== body.digest) {
+      throw new CollaborationError("stale_version", "本次修改已变化，请重新审查");
+    }
+    const updated = await discardDirectBuild(store, id);
+    return json(response, 200, { id, state: updated.state });
+  }
   if (url.pathname === "/api/execution/preview") {
     const direct = data.phase === "direct";
     const body = validateAllowedJsonBody(data,

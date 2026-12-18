@@ -287,6 +287,7 @@ test("a revision keeps previous feedback read-only, links by path and never clai
 test("Atelier adoption asks for confirmation and surfaces stale versions and baseline conflicts", async ({ page }) => {
   const data = snapshot();
   await open(page, data);
+  await expect(page.getByRole("button", { name: "放弃本次修改" })).toHaveCount(0);
   let count = 0;
   await page.route("**/api/development/rounds/round-1/apply", async route => {
     count++;
@@ -311,6 +312,44 @@ test("Atelier adoption asks for confirmation and surfaces stale versions and bas
   expect(count).toBe(1);
 });
 
+test("a stale, conflicted, partially written or non-owner direct review cannot be discarded", async ({ page }) => {
+  const data = snapshot();
+  data.kind = "direct";
+  data.state = "ready";
+  await open(page, data, "?direct");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const discard = button("放弃本次修改");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await expect(discard).toBeInViewport({ ratio: 1 });
+  await expect(button("采纳改动")).toBeInViewport({ ratio: 1 });
+  let requests = 0;
+  await page.route("**/api/reviews/direct/round-1/discard", async route => {
+    requests++;
+    expect(route.request().postDataJSON()).toMatchObject({ digest: data.digest, confirmed: true });
+    data.conflicts = ["src/reader/Reading.tsx"];
+    await route.fulfill({ status: 409, json: { error: "修改内容已变化，请重新审查" } });
+  });
+  await discard.click();
+  await button("确认放弃").click();
+  await expect(page.getByText("修改内容已变化，请重新审查")).toBeVisible();
+  await expect(discard).toHaveCount(0);
+  data.conflicts = [];
+  data.applyHistory = { status: "partial", paths: [data.files[0].path] };
+  await button("刷新审查").click();
+  await expect(button("回退已写入的文件")).toBeVisible();
+  await expect(discard).toHaveCount(0);
+  data.applyHistory = null;
+  for (const param of ["readOnly", "viewer=member"]) {
+    await page.evaluate(query => {
+      history.pushState({}, "", "/?direct&" + query);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, param);
+    await expect(page.getByText("当前视角只读")).toBeVisible();
+    await expect(discard).toHaveCount(0);
+  }
+  expect(requests).toBe(1);
+});
+
 test("Atelier fast changes stay unverified, warn about partial previews and preserve rollback scope", async ({ page }) => {
   const data = snapshot();
   Object.assign(data, { kind: "direct", state: "ready", acceptance: [], checks: [], reviewVerdict: null });
@@ -329,6 +368,7 @@ test("Atelier fast changes stay unverified, warn about partial previews and pres
   });
   await page.getByRole("button", { name: "采纳改动" }).click();
   await expect(page.getByRole("dialog")).toContainText("预览已截断");
+  await expect(page.getByRole("dialog")).toContainText("快速修改未经独立验收");
   await page.getByRole("button", { name: "确认采纳" }).click();
   await page.getByRole("button", { name: "专注审查" }).click();
   await page.getByRole("button", { name: "回退本次采纳" }).click();

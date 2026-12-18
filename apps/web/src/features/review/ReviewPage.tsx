@@ -61,37 +61,46 @@ function fileWarning(file: ReviewFile) {
   return "";
 }
 
-function AdoptionDialog({ review, onCancel, onConfirm, disabled }: {
+function ReviewDecisionDialog({ review, discard, onCancel, onConfirm, disabled }: {
+  discard: boolean;
   review: ReviewSnapshot; onCancel: () => void; onConfirm: () => void; disabled: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const node = dialog.current!;
     node.showModal();
+    cancel.current?.focus({ preventScroll: true });
     return () => node.close();
   }, []);
   return <dialog className="rv-dialog" ref={dialog} aria-labelledby="rv-confirm-title"
     onCancel={event => { event.preventDefault(); onCancel(); }}>
-    <h2 id="rv-confirm-title">确认采纳这 {review.files.length} 个文件？</h2>
-    <p>将以下改动写入本地项目</p>
+    <h2 id="rv-confirm-title">{discard ? "放弃本次修改？" : "确认采纳这 " + review.files.length + " 个文件？"}</h2>
+    {discard ? <p>放弃后无法再采纳这 {review.files.length} 个文件的改动。项目原件不会改变。</p>
+      : <>
+        {review.kind === "direct" && <p><strong>快速修改未经独立验收。</strong>请自行检查效果。</p>}
+        <p>将以下改动写入本地项目</p>
+      </>}
     <code className="rv-root">{review.targetRoot}</code>
     <details><summary>版本详情</summary><code>{review.digest}</code></details>
     <ul>{review.files.map(file => <li key={file.path}>
       <span>{fileLabel[file.status]}</span> <code>{file.path}</code>
       {fileWarning(file) && <strong> · {fileWarning(file)}</strong>}
     </li>)}</ul>
-    <p>{evidenceLimit(review)}</p>
-    {review.followUp && <p>上轮的 {review.followUp.comments.length} 条批注需自行复核。</p>}
-    <p className="rv-muted">若原文件已有其他改动，系统将停止写入。此操作不会提交或推送 Git。</p>
+    {!discard && review.kind === "round" && <p>{evidenceLimit(review)}</p>}
+    {!discard && review.followUp && <p>上轮的 {review.followUp.comments.length} 条批注需自行复核。</p>}
+    {!discard && <p className="rv-muted">若原文件已有其他改动，系统将停止写入。此操作不会提交或推送 Git。</p>}
     <div className="rv-actions">
-      <button type="button" className="btn btn-line" onClick={onCancel}>取消</button>
-      <button type="button" className="btn btn-primary" onClick={onConfirm} disabled={disabled}>确认采纳</button>
+      <button type="button" ref={cancel} className="btn btn-line" onClick={onCancel}>取消</button>
+      <button type="button" className={discard ? "btn btn-danger-soft" : "btn btn-primary"}
+        onClick={onConfirm} disabled={disabled}>{discard ? "确认放弃" : "确认采纳"}</button>
     </div>
   </dialog>;
 }
 
-function ReviewSheet({ review, scope, locked, onApply, onRollback, onSubmit, focused, onExit, ...props }: ReviewPageProps & {
+function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, onSubmit, focused, onExit, ...props }: ReviewPageProps & {
   review: ReviewSnapshot; scope: string; locked: boolean; onApply: () => void;
+  onDiscard: () => void;
   focused: boolean; onExit: () => void;
   onRollback: RollbackHandler;
   onSubmit: (comments: ReviewComment[], session: ReviewSession, onSaved: () => void) => void;
@@ -109,7 +118,7 @@ function ReviewSheet({ review, scope, locked, onApply, onRollback, onSubmit, foc
   const commentButton = useRef<HTMLButtonElement>(null);
   const [choosing, setChoosing] = useState(false);
   const [rollbackKey, setRollbackKey] = useState(0);
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<"apply" | "discard" | null>(null);
   const files = useMemo(() => review.files.map(file => {
     const lines = parseReviewDiff(file.diff);
     const additions = lines.filter(line => line.kind === "add").length;
@@ -124,6 +133,8 @@ function ReviewSheet({ review, scope, locked, onApply, onRollback, onSubmit, foc
   const hasAnchors = canComment && current && !current.file.binary && !current.file.unavailableReason &&
     current.lines.some(line => line.oldLine != null || line.newLine != null);
   const canApply = currentReview && review.canApply && files.length > 0;
+  const canDiscard = canApply && canComment && review.kind === "direct" && review.state === "ready" &&
+    !!review.digest && !review.applyHistory && !review.feedback.length;
   const pending = notes.length > 0;
   useLayoutEffect(() => { setEvidence(false); }, [focused]);
   useLayoutEffect(() => {
@@ -253,6 +264,8 @@ function ReviewSheet({ review, scope, locked, onApply, onRollback, onSubmit, foc
         </aside>
       </div>
       <footer className="rv-foot">
+        {canDiscard && <button type="button" className="btn btn-ghost rv-discard" disabled={locked || pending}
+          onClick={() => setConfirm("discard")}>放弃本次修改</button>}
         <div className="rv-guidance">
           {review.supersededByPlanId ? "新方案已保存，可在验收记录中查阅原批注。"
             : choosing && hasAnchors ? "点选一行，或用 ↑ ↓ 选择行号后按回车。"
@@ -269,13 +282,18 @@ function ReviewSheet({ review, scope, locked, onApply, onRollback, onSubmit, foc
           {canComment && pending && <button className="btn btn-primary" type="button" disabled={locked}
             onClick={() => onSubmit(notes, memory, () => updateComments([]))}>提交返修 · {notes.length}</button>}
           {canApply && <button className="btn btn-primary" type="button" disabled={locked || pending}
-            onClick={() => setConfirm(true)}>采纳改动</button>}
+            onClick={() => setConfirm("apply")}>采纳改动</button>}
           {review.applyHistory && <RollbackAction key={rollbackKey} kind={review.kind} id={review.id} history={review.applyHistory}
             disabled={locked || !writable} onRollback={onRollback} />}
         </div>
       </footer>
-      {canApply && confirm && <AdoptionDialog review={review} onCancel={() => setConfirm(false)}
-        disabled={locked || pending} onConfirm={() => { setConfirm(false); onApply(); }} />}
+      {confirm && (confirm === "discard" ? canDiscard : canApply) && <ReviewDecisionDialog review={review}
+        discard={confirm === "discard"} onCancel={() => setConfirm(null)} disabled={locked || pending}
+        onConfirm={() => {
+          setConfirm(null);
+          if (confirm === "discard") onDiscard();
+          else onApply();
+        }} />}
     </>
   );
 }
@@ -365,6 +383,9 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
       if (result.closureWarning) return "已采纳，收尾未完成。" + result.closureWarning;
     }
   });
+  const discard = () => perform(async () => {
+    await postJson(endpoint + "/discard", { ...identity, digest: snapshot!.digest, confirmed: true });
+  });
   const rollback: RollbackHandler = (_, __, paths) => perform(async () => {
     const resource = kind === "round" ? "rounds" : "direct-builds";
     await postJson("/api/development/" + resource + "/" + encoded + "/rollback", { ...identity, confirmed: true, paths });
@@ -398,7 +419,7 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
       {loading && !snapshot && <p className="rv-hint" role="status">正在读取文件差异…</p>}
       {snapshot && <ReviewSheet key={snapshot.candidateId + ":" + snapshot.digest} {...props} scope={scope} review={snapshot} locked={locked}
         focused={focused} onExit={exitFocus}
-        onApply={apply} onRollback={rollback} onSubmit={submit} />}
+        onApply={apply} onDiscard={discard} onRollback={rollback} onSubmit={submit} />}
     </section>
   );
 }

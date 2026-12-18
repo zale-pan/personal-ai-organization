@@ -9,6 +9,97 @@ import type { ReviewFeedback, ReviewSnapshot } from "../../packages/contracts/re
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
 test.use({ launchOptions: executablePath ? { executablePath } : {} });
 
+test("discard from a filtered inbox confirms only the current review and leaves the project and copy untouched", async ({ page }) => {
+  if (!process.env.PA_TEST_ROOT || !process.env.PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
+  const { startServer } = await import(moduleURL("apps/local-server/http.ts"));
+  const { WorkspaceStore } = await import(moduleURL("packages/workspace/project-store.ts"));
+  const { createSnapshotCandidate } = await import(moduleURL("packages/workspace/candidates.ts"));
+  const root = mkdtempSync(join(resolve(process.env.PA_TEST_ROOT), "atelier-discard-"));
+  const original = join(root, "input.txt");
+  writeFileSync(original, "initial");
+  const store = WorkspaceStore.initialize(root, "放弃示例", [
+    { id: "impl", name: "开发", kind: "implementation", backend: "none" },
+  ]);
+  const task = store.createDraftTask("调整排版");
+  const round = store.createDraftRound(task.id, "草稿");
+  const message = store.sendMessage({ author: "owner", body: "调整排版" });
+  const candidate = await createSnapshotCandidate(store, {
+    projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: "discard",
+    inputs: ["input.txt"], exclusions: [],
+  });
+  const copy = join(candidate.sourcePath, "input.txt");
+  writeFileSync(copy, "changed");
+  store.db.prepare(
+    "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+    " VALUES ('sample',?,'default',?,'impl',?,?,?,'ready','2026-12-01','2026-12-01')",
+  ).run(store.projectId, message.id, candidate.candidateId, task.id, round.id);
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "isolated-discard";
+  const server = await startServer(host, { token, staticDir: resolve(process.env.PA_BUILD_DIR) });
+  try {
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const writes: string[] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && /\/(discard|apply)$/.test(request.url())) writes.push(new URL(request.url()).pathname);
+    });
+    await page.addInitScript((value: string) => localStorage.setItem("pa_token", value), token);
+    await page.goto(server.url);
+    await page.getByRole("button", { name: /待我处理/ }).first().click();
+    const search = page.getByRole("searchbox", { name: "筛选任务" });
+    await search.fill("待采纳");
+    const entry = page.locator('[data-work-id="sample"]').getByRole("button", { name: "审查改动" });
+    const first = page.waitForResponse(/\/api\/reviews\/direct\/sample\?viewerRoleId=owner/);
+    await entry.click();
+    const snapshot = await (await first).json();
+    await button("专注审查").click();
+    await button("采纳改动").click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("快速修改未经独立验收");
+    await expect(dialog).toContainText(root);
+    await expect(dialog).toContainText("input.txt");
+    await button("取消").click();
+    const discard = button("放弃本次修改");
+    await discard.click();
+    await expect(dialog).toContainText("项目原件不会改变");
+    await expect(button("取消")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(discard).toBeFocused();
+    await expect(button("退出专注")).toBeVisible();
+    await discard.click();
+    await button("取消").click();
+    expect(writes).toEqual([]);
+    await button("← 返回").click();
+    await expect(search).toHaveValue("待采纳");
+    await expect(entry).toBeFocused();
+    await entry.click();
+    await discard.click();
+    const response = page.waitForResponse(/\/api\/reviews\/direct\/sample\/discard$/);
+    await button("确认放弃").click();
+    const sent = await response;
+    expect(sent.status()).toBe(200);
+    expect(sent.request().postDataJSON()).toMatchObject({ viewerRoleId: "owner", confirmed: true, digest: snapshot.digest,
+      workspaceBinding: { projectId: store.projectId, root } });
+    await expect(page.locator(".rv-status")).toHaveText("已放弃");
+    await expect(discard).toHaveCount(0);
+    await expect(button("采纳改动")).toHaveCount(0);
+    await button("← 返回").click();
+    await expect(search).toHaveValue("待采纳");
+    await expect(entry).toHaveCount(0);
+    await expect(search).toBeFocused();
+    expect(writes).toEqual(["/api/reviews/direct/sample/discard"]);
+    expect(readFileSync(original, "utf8")).toBe("initial");
+    expect(readFileSync(copy, "utf8")).toBe("changed");
+  } finally {
+    await server.close();
+    await host.developmentLoop?.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
 test("Atelier sends two file comments through local HTTP into a fresh revision plan without applying either candidate", async ({ page }) => {
   test.setTimeout(50_000);
   if (!process.env.PA_TEST_ROOT || !process.env.PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
@@ -88,6 +179,7 @@ test("Atelier sends two file comments through local HTTP into a fresh revision p
     await button("input.txt").click();
     await button("批注原文件第 1 行").click();
     await page.getByLabel("行批注").fill("保留原文件第一行。");
+    await expect(button("放弃本次修改")).toBeDisabled();
     await button("完成批注").click();
     await button("new.txt").click();
     await button("批注新文件第 1 行").click();
@@ -105,6 +197,7 @@ test("Atelier sends two file comments through local HTTP into a fresh revision p
     const draft = page.getByRole("dialog", { name: "确认返修方案" });
     await expect(draft.getByLabel("方案内容")).toHaveValue(feedback.draft.body);
     await draft.getByRole("button", { name: "关闭", exact: true }).click();
+    await expect(button("放弃本次修改")).toHaveCount(0);
     await page.getByText("2 条批注 · 当前版本").click();
     await button("打开返修草稿").click();
     await expect(draft.getByLabel("方案内容")).toHaveValue(feedback.draft.body);
@@ -138,6 +231,7 @@ test("Atelier sends two file comments through local HTTP into a fresh revision p
     expect(current.workSummary?.find(row => row.id === plan.planId)).toMatchObject({ group: "planned" });
     await originalCard.getByRole("button", { name: "查看原审查" }).click();
     await expect(page.getByText("新方案已保存", { exact: false })).toBeVisible();
+    await expect(button("放弃本次修改")).toHaveCount(0);
     await expect(button("采纳改动")).toHaveCount(0);
     await expect(button("打开返修草稿")).toHaveCount(0);
     const history: ReviewSnapshot = await (await page.request.get(response.url(), { headers: { "x-pa-token": token } })).json();

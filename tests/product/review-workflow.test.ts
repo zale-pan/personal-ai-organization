@@ -10,6 +10,7 @@ import { parseReviewDiff, type ReviewFeedback, type ReviewSnapshot } from "../..
 import { createBackup } from "../../packages/memory/workspace-backup.ts";
 import { reviewSuccessors } from "../../packages/memory/review-links.ts";
 import { restoreBackup } from "../../packages/memory/workspace-restore.ts";
+import { commitApplyFile, prepareApplyFile } from "../../packages/workspace/apply-history.ts";
 import { createSnapshotCandidate } from "../../packages/workspace/candidates.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { createTempTestDir } from "./test-root.ts";
@@ -98,6 +99,64 @@ test("diff anchors use old/new line numbers for header-like text, context and se
   ]);
 });
 
+for (const partial of [false, true]) test("discard checks project, owner, digest and exact direct state" +
+    (partial ? " after a partial write" : " before changing status only"), async t => {
+  const root = createTempTestDir("review-discard-");
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const store = project(root);
+  const { candidate, taskId, roundId, messageId } = await fixture(store);
+  const path = "/api/reviews/direct/b";
+  const discard = path + "/discard";
+  const original = join(root, "input.txt");
+  const copy = join(candidate.sourcePath, "input.txt");
+  store.db.prepare(
+    "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+    " VALUES ('b',?,'default',?,'dev',?,?,?,'ready','2026-12-01','2026-12-01')",
+  ).run(store.projectId, messageId, candidate.candidateId, taskId, roundId);
+  writeFileSync(copy, "beta\n");
+  const api = await serve(store);
+  const { request, owner } = api;
+  try {
+    const read = () => request(path + "?viewerRoleId=owner");
+    const { digest } = await read();
+    const action = { ...owner, confirmed: true, digest };
+    if (partial) {
+      prepareApplyFile(store, "direct", "b", "input.txt", sha256Hex("alpha\n"), sha256Hex("beta\n"));
+      await request(discard, action, 409);
+      writeFileSync(original, "beta\n");
+      commitApplyFile(store, "direct", "b", "input.txt", ["input.txt"]);
+      await request(discard, action, 409);
+      const unchanged = await read();
+      assert.equal(unchanged.state, "ready");
+      assert.equal(unchanged.applyHistory.status, "partial");
+      assert.equal(readFileSync(original, "utf8"), "beta\n");
+      return;
+    }
+    await request(discard, { ...action, viewerRoleId: "dev" }, 403);
+    await request(discard + "?roleId=dev", action, 403);
+    await request(discard, { ...action, workspaceBinding: { ...owner.workspaceBinding, epoch: -1 } }, 409);
+    await request(discard, { ...action, confirmed: false }, 400);
+    await request(discard, { ...action, digest: undefined }, 400);
+    await request(discard, { ...action, unexpected: true }, 400);
+    await request("/api/reviews/round/b/discard", action, 404);
+    writeFileSync(copy, "amended\n");
+    await request(discard, action, 409);
+    writeFileSync(copy, "beta\n");
+    writeFileSync(original, "user change\n");
+    await request(discard, action, 409);
+    assert.equal(readFileSync(original, "utf8"), "user change\n");
+    writeFileSync(original, "alpha\n");
+    store.db.prepare("UPDATE direct_builds SET state='failed' WHERE id='b'").run();
+    await request(discard, action, 409);
+    store.db.prepare("UPDATE direct_builds SET state='ready' WHERE id='b'").run();
+    assert.deepEqual(await request(discard, action), { id: "b", state: "discarded" });
+    await request(discard, action, 409);
+    assert.equal((await read()).state, "discarded");
+    assert.equal(readFileSync(original, "utf8"), "alpha\n");
+    assert.equal(readFileSync(copy, "utf8"), "beta\n");
+  } finally { await api.close(); }
+});
+
 test("multi-file direct feedback is private, durable, idempotent and tied to complete candidate bytes", async t => {
   const base = createTempTestDir("review-direct-");
   t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -144,6 +203,7 @@ test("multi-file direct feedback is private, durable, idempotent and tied to com
     }
     assert.equal(store.hasTable("review_feedback"), false);
     const result: ReviewFeedback = await request(submit, data);
+    await request(url + "/discard", { ...owner, digest: review.digest, confirmed: true }, 409);
     assert.equal(result.comments.length, 2);
     assert.equal(result.draft.sourceMessageId, messageId);
     assert.equal(result.draft.taskId, taskId);
@@ -196,6 +256,7 @@ test("multi-file direct feedback is private, durable, idempotent and tied to com
     assert.equal(oldReview.supersededByPlanId, saved.planId);
     assert.equal(oldReview.canApply, false);
     assert.equal(oldReview.canFeedback, false);
+    await request(url + "/discard", { ...owner, digest: review.digest, confirmed: true }, 409);
     await request(apply, adopt, 409);
     await request(submit, { ...data, requestId: "another" }, 409);
     assert.equal(readFileSync(join(root, "input.txt"), "utf8"), "alpha\n");
@@ -224,6 +285,7 @@ test("multi-file direct feedback is private, durable, idempotent and tied to com
     assert.ok(reopened.supersededByPlanId);
     assert.equal(reopened.canFeedback, false);
     await ro.request(url + "/feedback", ro.owner, 403);
+    await ro.request(url + "/discard", { ...ro.owner, digest: reopened.digest, confirmed: true }, 403);
     await ro.request(apply, ro.owner, 403);
   } finally { await ro.close(); }
 });

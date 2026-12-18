@@ -2643,8 +2643,9 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       if (url.pathname.startsWith("/api/reviews/") || url.pathname === "/api/execution/preview") {
-        await reviewPost(host, ensureDevelopmentLoop(host), url, data, getWorkspaceBinding(host), response);
+        await reviewPost(host, ensureDevelopmentLoop(host), url, data, () => getWorkspaceBinding(host), response);
         if (url.pathname.endsWith("/feedback") && response.statusCode === 200) sseHub.emitStateChanged("review_feedback");
+        if (url.pathname.endsWith("/discard") && response.statusCode === 200) sseHub.emitStateChanged("direct_build_discarded");
         return;
       }
       if (await handleQueuePost(host, url.pathname, data, response)) {

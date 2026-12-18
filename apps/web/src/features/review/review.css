@@ -226,6 +226,8 @@
 }
 .rv-actions { justify-content: flex-end; margin-inline-start: auto; flex-wrap: wrap; gap: 8px; }
 .rv-guidance:empty { display: none; }
+.rv-discard.btn { color: var(--ink-secondary); }
+.rv-discard.btn:hover:not(:disabled) { color: var(--err-ink); background: var(--err-bg); }
 .rv-start-note.btn { gap: 5px; }
 .rv-start-note[aria-pressed="true"] { color: var(--seal-text); }
 .rv-actions .rollback-confirm { max-height: 42dvh; overflow: auto; }
