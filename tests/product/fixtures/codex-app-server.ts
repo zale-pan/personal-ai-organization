@@ -627,6 +627,10 @@ function handleIncoming(msg: Record<string, unknown>): void {
         : "";
     const completeDelayMs = scenario === "budget-delay" ? 3000 : 30;
     let replyText = `Fixture reply (${scenario}) for thread ${currentThreadId}: ${promptText}`;
+    if (scenario === "watch-approved" && promptText.includes("USER CONFIRMATION: NONE") &&
+        promptText.includes("PLAN REVIEW APPROVED") && promptText.includes("[Collaboration Planning Turn")) {
+      replyText = "已核对逐文件范围和验收要求。\nUSER CONFIRMATION: NONE\nPLAN REVIEW APPROVED";
+    }
     if (promptText.includes("[Independent Read-Only Verification Review]")) {
       if (scenario === "review-rejected") {
         replyText = "REVIEW REJECTED: required acceptance criteria not met. Do not apply.";

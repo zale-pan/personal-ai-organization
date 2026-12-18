@@ -46,6 +46,7 @@ export class HostLifecycle {
 
   getActivity(): HostActivitySummary {
     const reasons: string[] = [];
+    if (this.host.delegations?.busy) reasons.push("active_delegation");
     const store = this.host.store;
     if (store) {
       try {
@@ -91,6 +92,7 @@ export class HostLifecycle {
         }
       };
 
+      await runStep("delegations", () => this.host.delegations?.close());
       await runStep("developmentLoop", async () => {
         await this.host.developmentLoop?.close();
         this.host.developmentLoop = undefined;

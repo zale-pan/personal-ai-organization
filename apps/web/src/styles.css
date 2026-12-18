@@ -4180,17 +4180,17 @@ button.onboarding-member-pill:hover:not(:disabled) {
 }
 .btn-primary,
 .btn-ink {
-  background: var(--ink-primary);
-  color: var(--ink-on-primary);
-  border: 1px solid var(--ink-primary);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  border: 1px solid var(--btn-primary-bg);
   font-weight: 500;
   padding: 5px 14px;
   border-radius: var(--radius-ctrl);
 }
 .btn-primary:hover:not(:disabled),
 .btn-ink:hover:not(:disabled) {
-  background: var(--ink-primary-hover);
-  border-color: var(--ink-primary-hover);
+  background: var(--btn-primary-hover);
+  border-color: var(--btn-primary-hover);
 }
 .btn-primary:disabled,
 .btn-ink:disabled {
@@ -5334,11 +5334,9 @@ button.onboarding-member-pill:hover:not(:disabled) {
   margin: 0;
 }
 
-/* Collapsible Project Switcher at bottom of Left Directory */
+/* The project name doubles as the switcher. */
 .toc-switcher-fold {
-  margin-top: auto;
-  padding-top: 10px;
-  border-top: 1px solid var(--rule-hair);
+  min-width: 0;
 }
 .toc-switcher-summary {
   list-style: none;
@@ -5347,33 +5345,32 @@ button.onboarding-member-pill:hover:not(:disabled) {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 4px 2px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
+  padding: 7px;
+  border-radius: 6px;
+  font-family: var(--font-sans);
+  font-size: 12px;
   font-weight: 500;
-  letter-spacing: 0.05em;
+  letter-spacing: normal;
   color: var(--ink-muted);
   user-select: none;
 }
 .toc-switcher-summary::-webkit-details-marker {
   display: none;
 }
-.toc-switcher-summary::before {
-  content: "▸";
-  font-size: 10px;
-  margin-right: 4px;
-  transition: transform 0.14s ease;
+.toc-switcher-summary > svg:first-child { color: var(--seal-text); }
+.toc-switcher-summary > :not(.toc-project-title) { flex: none; }
+.toc-switcher-summary .toc-project-title {
+  min-width: 0;
+  flex: 1;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.toc-switcher-fold[open] > .toc-switcher-summary::before {
-  content: "▾";
-}
+.toc-switcher-fold[open] > summary > svg:last-child { transform: rotate(180deg); }
 .toc-switcher-summary:hover {
   color: var(--ink-primary);
-}
-.toc-switcher-count {
-  margin-left: auto;
-  font-size: 10.5px;
-  color: var(--ink-muted);
+  background: var(--bg-pane-hover);
 }
 .toc-switcher-body {
   display: flex;
@@ -5451,7 +5448,7 @@ button.onboarding-member-pill:hover:not(:disabled) {
   max-width: none;
   margin: 0;
   padding: 8px 24px 10px;
-  border-top: 1px solid var(--rule-hair);
+  border-top: 0;
   background: var(--paper-surface);
 }
 .proofing-sheet .float-bottom-inner {
@@ -5879,23 +5876,10 @@ button.onboarding-member-pill:hover:not(:disabled) {
   margin-inline: auto;
   max-width: 680px;
 }
-.proof-reg-mark {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 4px;
-  color: var(--ink-muted);
-  pointer-events: none;
-}
-.proof-reg-cross {
-  font-family: var(--font-mono);
-  font-size: 14px;
-  line-height: 1;
-}
-.proof-reg-line {
-  width: 36px;
-  height: 1px;
-  background: var(--rule-strong);
+.studio-sketch {
+  width: 84px;
+  margin-bottom: 8px;
+  color: var(--seal-text);
 }
 .proof-empty-sheet .onboarding-title {
   font-family: var(--font-serif);
@@ -5908,25 +5892,24 @@ button.onboarding-member-pill:hover:not(:disabled) {
   color: var(--ink-muted);
 }
 .proof-empty-sheet .onboarding-prompts {
-  gap: 0;
-  border-top: 1px solid var(--rule-hair);
-  border-bottom: 1px solid var(--rule-hair);
+  width: min(100%, 454px);
+  margin: 7px auto 0;
+  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .proof-empty-sheet .studio-scenario-card {
-  border: 0;
-  border-bottom: 1px solid var(--rule-hair);
-  border-radius: 0;
-  background: transparent;
-  padding: 12px 10px;
+  justify-content: center;
+  border: 1px solid var(--rule-hair);
+  border-radius: 7px;
+  background: var(--paper-elevated);
+  padding: 8px 4px;
 }
-.proof-empty-sheet .studio-scenario-card:nth-child(odd) {
-  border-right: 1px solid var(--rule-hair);
-}
-.proof-empty-sheet .studio-scenario-card:nth-last-child(-n+2) {
-  border-bottom: 0;
+.proof-empty-sheet .studio-scenario-top {
+  justify-content: center;
 }
 .proof-empty-sheet .studio-scenario-card:hover:not(:disabled) {
-  background: var(--paper-ground);
+  background: var(--accent-soft);
+  border-color: var(--seal-line);
 }
 
 /* P4: Settings & TaskFlow Modal — Paper / Ink / Seal World */
@@ -6282,13 +6265,8 @@ button.onboarding-member-pill:hover:not(:disabled) {
     display: none;
   }
   .proof-empty-sheet .onboarding-prompts {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .proof-empty-sheet .studio-scenario-card:nth-child(odd) {
-    border-right: 0;
-  }
-  .proof-empty-sheet .studio-scenario-card:nth-last-child(2) {
-    border-bottom: 1px solid var(--rule-hair);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: 282px;
   }
 }
 

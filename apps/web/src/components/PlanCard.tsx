@@ -244,6 +244,7 @@ export function PlanCard({
       {plan.state === "approved" && (
         <>
           <div className="status-box" role="status">
+            {plan.decidedBy === "watch" && "值守助手已代为批准 · "}
             {hasDevelopmentRound
               ? "已进入实施流程"
               : "已批准范围，等待开始实施"}

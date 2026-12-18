@@ -746,6 +746,7 @@ export async function handleBackendsDelete(
     json(response, 400, { error: `unsupported credential backend '${targetBackend}'`, code: "INVALID_INPUT" });
     return true;
   }
+  host.delegations?.credentialChanged(targetBackend);
   if (targetBackend === OPENAI_API_BACKEND_ID) {
     const prev = { ...(host.openAiApiConfig ?? {}) };
     delete prev.apiKey;
@@ -811,16 +812,24 @@ export async function handleUnboundBackendsPost(
       rawBackend === OPENAI_API_BACKEND_ID
         ? { ...(host.openAiApiConfig ?? {}) }
         : { ...(host.deepSeekApiConfig ?? {}) };
+    // Changing destination must not silently forward a saved official key,
+    // or adopt an environment credential, for the new endpoint.
+    if (hasBaseUrl && !nextApiKey) {
+      const previous = resolveModelApiBaseUrl(rawBackend, existingCfg);
+      if (previous !== validatedBaseUrl || !resolveModelApiKey(rawBackend, existingCfg)) {
+        json(response, 400, { error: "更换模型地址时，请同时填写与新地址配对的 API Key。", code: "INVALID_INPUT" });
+        return true;
+      }
+    }
     if (nextApiKey !== undefined) {
       existingCfg.apiKey = nextApiKey;
     }
     if (hasBaseUrl) {
-      if (validatedBaseUrl === null) {
-        delete existingCfg.baseUrl;
-      } else {
-        existingCfg.baseUrl = validatedBaseUrl;
-      }
+      existingCfg.baseUrl = validatedBaseUrl;
+    } else if (nextApiKey && existingCfg.baseUrl === undefined) {
+      existingCfg.baseUrl = null;
     }
+    host.delegations?.credentialChanged(rawBackend);
     if (rawBackend === OPENAI_API_BACKEND_ID) {
       host.openAiApiConfig = existingCfg;
     } else {

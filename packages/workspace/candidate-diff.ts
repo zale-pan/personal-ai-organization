@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { sha256Hex } from "../collaboration/contracts.ts";
+import { checkDelegatedScope } from "../collaboration/delegation-store.ts";
 import type { ReviewKind } from "../contracts/review.ts";
 import { join, resolve } from "node:path";
 import { assertContained, type WorkspaceStore } from "./project-store.ts";
@@ -441,6 +442,7 @@ export async function buildCandidateDiffPreview(
   const contextLines = Math.max(0, options.contextLines ?? DEFAULT_CONTEXT_LINES);
 
   const record = await getCandidate(store, candidateId);
+  checkDelegatedScope(store, record);
   const comparison = await compareCandidate(store, candidateId);
   const application = candidateApplication(store, record.candidateId, options.reviewOwner);
   const baseline = JSON.parse(fs.readFileSync(record.baselinePath, "utf8")) as CandidateBaseline;

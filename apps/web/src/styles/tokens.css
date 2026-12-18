@@ -1,51 +1,51 @@
 /* ==========================================================================
-   Atelier Design Language v1.0 (Frozen)
-   Neutral Rag Paper (Light Default) + Night Studio (Dark Variant)
-   Material: Neutral Rag Paper + Atelier Ink + Seal Vermilion
-   Proofing Rule: Ink drives action; Seal Vermilion stamps & marks current.
+   Atelier workspace
+   Warm paper, neutral panel and pine accents
+   Pine marks action and current selection. Amber marks items awaiting a decision.
+   Vermilion is reserved for errors and destructive actions.
    ========================================================================== */
 
 :root,
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* Typography — Offline-first, >=20px Serif Hard Floor */
-  --font-serif: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
-  --font-sans: "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Segoe UI Variable", "Microsoft YaHei UI", system-ui, sans-serif;
+  /* Typography — Use local system fonts throughout the interface */
+  --font-serif: var(--font-sans);
+  --font-sans: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 
   --text-xs: 12px;
   --text-sm: 13px;
-  --text-base: 15px;
-  --text-md: 15px;
+  --text-base: 14px;
+  --text-md: 14px;
   --text-lg: 20px;
   --text-xl: 26px;
 
-  /* v1.0 Core Paper / Ink / Rule Palette (Neutral Rag Paper — WCAG AA >= 4.9:1) */
-  --paper-ground: #EFEFED;
-  --paper-surface: #F9F9F7;
+  /* Paper and ink */
+  --paper-ground: #F1F3F0;
+  --paper-surface: #FDFCF9;
   --paper-elevated: #FFFFFF;
-  --paper-code: #E7E7E4;
+  --paper-code: #EBEFEA;
 
-  --ink-primary: #191C1A;
+  --ink-primary: #202923;
   --ink-on-primary: #F9F9F7;
   --ink-primary-hover: #2C302D;
-  --ink-secondary: #525550;
-  --ink-muted: #61635C;
+  --ink-secondary: #4D5C55;
+  --ink-muted: #62706A;
 
-  --rule-hair: #D3D3CE;
-  --rule-strong: #B5B6B0;
+  --rule-hair: #DAE0DA;
+  --rule-strong: #BAC4BC;
 
-  /* Seal Vermilion (3-part split for WCAG AA across lines, text, solid fill) */
-  --seal-line: #A63D2F;
-  --seal-text: #A63D2F;
-  --seal-fill: #A63D2F;
+  /* Pine (3-part split for WCAG AA across lines, text, solid fill) */
+  --seal-line: #23715A;
+  --seal-text: #175E4A;
+  --seal-fill: #18644F;
   --seal-on-fill: #F9F9F7;
   --seal: var(--seal-line);
 
   /* Strict Semantic Colors (OK strictly for Execution Success, NEVER online presence) */
-  --ok: #445E43;
-  --warn: #82611E;
+  --ok: #21654F;
+  --warn: #855913;
   --danger: #933B35;
 
   /* v1.0 Unified Radii */
@@ -84,9 +84,9 @@
   --bg-backdrop: rgba(25, 28, 26, 0.28);
   --bg-backdrop-soft: rgba(25, 28, 26, 0.16);
   --bg-terminal: #141715;
-  --ink-terminal: #E8EAE5;
-  --atelier-mark-bg: var(--ink-primary);
-  --atelier-mark-fg: var(--ink-on-primary);
+  --ink-terminal: #E6ECE8;
+  --atelier-mark-bg: var(--seal-fill);
+  --atelier-mark-fg: var(--seal-on-fill);
 
   /* Legacy Hairline Border Aliases */
   --line-sidebar: var(--rule-hair);
@@ -95,17 +95,17 @@
   --line-strong: var(--rule-strong);
   --rim-highlight: none;
 
-  /* Legacy Ink & Accent Aliases (Zero Indigo — Seal Vermilion for focus/current) */
+  /* Legacy Ink & Accent Aliases (Zero Indigo — Pine for focus/current) */
   --ink-on-accent: var(--seal-on-fill);
   --accent: var(--seal-line);
   --accent-ink: var(--seal-text);
-  --accent-soft: rgba(166, 61, 47, 0.09);
+  --accent-soft: rgba(26, 105, 82, 0.095);
   --focus-ring: var(--seal-line);
 
-  /* Interactive Controls — Solid Ink Primary */
-  --btn-primary-bg: var(--ink-primary);
-  --btn-primary-ink: var(--ink-on-primary);
-  --btn-primary-hover: var(--ink-primary-hover);
+  /* Interactive Controls — Pine primary */
+  --btn-primary-bg: var(--seal-fill);
+  --btn-primary-ink: var(--seal-on-fill);
+  --btn-primary-hover: color-mix(in srgb, var(--seal-fill) 88%, var(--ink-primary));
   --btn-soft-bg: transparent;
   --btn-soft-hover: var(--paper-ground);
   --danger-bg: var(--danger);
@@ -195,30 +195,30 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Night Studio — Deep Ink Variant (WCAG AA >= 5.7:1) */
-  --paper-ground: #121513;
-  --paper-surface: #191C19;
-  --paper-elevated: #222622;
-  --paper-code: #151815;
+  /* Night studio */
+  --paper-ground: #141A18;
+  --paper-surface: #1A211F;
+  --paper-elevated: #222B28;
+  --paper-code: #141A18;
 
   --ink-primary: #E8EAE5;
   --ink-on-primary: #121513;
   --ink-primary-hover: #D4D7D0;
-  --ink-secondary: #A6A8A1;
-  --ink-muted: #9E9F97;
+  --ink-secondary: #BBC7C0;
+  --ink-muted: #A1AFA7;
 
-  --rule-hair: #343934;
-  --rule-strong: #4C524B;
+  --rule-hair: #353F3A;
+  --rule-strong: #54645C;
 
-  /* Seal Vermilion (Dark) */
-  --seal-line: #C25B4A;
-  --seal-text: #E68D7A;
-  --seal-fill: #A83E30;
-  --seal-on-fill: #F9F9F7;
+  /* Pine (Dark) */
+  --seal-line: #75C7A8;
+  --seal-text: #99DEBF;
+  --seal-fill: #90DABC;
+  --seal-on-fill: #112E23;
   --seal: var(--seal-line);
 
   /* Strict Semantic Colors (Dark) */
-  --ok: #8AA383;
+  --ok: #8FD2AD;
   --warn: #D4A755;
   --danger: #D96B61;
 
@@ -247,8 +247,8 @@
   --bg-backdrop-soft: rgba(0, 0, 0, 0.44);
   --bg-terminal: #0E110F;
   --ink-terminal: #E8EAE5;
-  --atelier-mark-bg: var(--ink-primary);
-  --atelier-mark-fg: var(--ink-on-primary);
+  --atelier-mark-bg: var(--seal-fill);
+  --atelier-mark-fg: var(--seal-on-fill);
 
   --line-sidebar: var(--rule-hair);
   --line-hair: var(--rule-hair);
@@ -259,12 +259,12 @@
   --ink-on-accent: var(--seal-on-fill);
   --accent: var(--seal-line);
   --accent-ink: var(--seal-text);
-  --accent-soft: rgba(194, 91, 74, 0.16);
+  --accent-soft: rgba(136, 221, 185, 0.13);
   --focus-ring: var(--seal-line);
 
-  --btn-primary-bg: var(--ink-primary);
-  --btn-primary-ink: var(--ink-on-primary);
-  --btn-primary-hover: var(--ink-primary-hover);
+  --btn-primary-bg: var(--seal-fill);
+  --btn-primary-ink: var(--seal-on-fill);
+  --btn-primary-hover: color-mix(in srgb, var(--seal-fill) 88%, var(--ink-primary));
   --btn-soft-bg: transparent;
   --btn-soft-hover: var(--paper-ground);
   --danger-bg: #A83E30;

@@ -1,3 +1,19 @@
+interface DesktopNavigation {
+  ok: boolean;
+  root?: string;
+  projectId?: string;
+  conversationId?: string;
+  draftIds?: string[];
+}
+
+interface DesktopRecentRecord {
+  path: string;
+  projectId?: string | null;
+  name?: string;
+  conversationId?: string;
+  viewer?: "owner";
+}
+
 export interface DesktopAppearance {
   theme: "light" | "dark" | "system";
   density: "compact" | "comfortable";
@@ -124,7 +140,8 @@ export interface DesktopBridge {
       legacyRecoveryNotice?: string | null;
       data?: RecentProjectItem[];
     }>;
-    record: (params: { path: string; projectId?: string | null; name?: string }) => Promise<{ ok: boolean; code?: string; message?: string }>;
+    record: (params: DesktopRecentRecord) => Promise<{ ok: boolean; code?: string; message?: string }>;
+    resume?: () => Promise<DesktopNavigation>;
   };
   quit: {
     request: (params: { intent: "cancelAndExit" | "forceExit" }) => Promise<{ ok: boolean; code?: string; message?: string; status?: string }>;
@@ -244,17 +261,19 @@ export async function listDesktopRecentProjects(): Promise<{
   };
 }
 
-export async function recordDesktopRecentProject(input: {
-  path: string;
-  projectId?: string | null;
-  name?: string;
-}): Promise<void> {
-  if (!isDesktopPlatform() || !window.desktopAPI) return;
+export async function readDesktopNavigation(): Promise<DesktopNavigation | null> {
   try {
-    await window.desktopAPI.recent.record(input);
+    const result = await window.desktopAPI?.recent.resume?.();
+    return result?.ok ? result : null;
   } catch {
-    // non-fatal metadata write
+    return null;
   }
+}
+
+export async function recordDesktopRecentProject(input: DesktopRecentRecord): Promise<void> {
+  if (!isDesktopPlatform() || !window.desktopAPI) return;
+  const result = await window.desktopAPI.recent.record(input);
+  if (!result.ok) throw new Error(result.message || "最近项目保存失败");
 }
 
 export async function getDesktopCredentialsStatus(): Promise<DesktopCredentialsStatusResult> {
@@ -293,6 +312,17 @@ function webDraftStorageKey(workspaceRoot: string, projectId: string, viewer: st
   const parts = [root, pid, v];
   if (conversationId !== "default") parts.push(conversationId);
   return "pa_composer_draft:v2:" + parts.map(encodeURIComponent).join(":");
+}
+
+export function browserDraftIds(root: string, projectId: string, ids: string[]) {
+  try {
+    return ids.filter(id => {
+      const key = webDraftStorageKey(root, projectId, "owner", id);
+      return !!key && localStorage.getItem(key) !== null;
+    });
+  } catch {
+    return [];
+  }
 }
 
 export async function readPlatformDraft(

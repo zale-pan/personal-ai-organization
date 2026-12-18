@@ -9,6 +9,7 @@ import { buildCandidateDiffPreview, reviewDigest } from "../workspace/candidate-
 import { getCandidate, type CandidateBaseline } from "../workspace/candidates.ts";
 import type { WorkspaceStore } from "../workspace/project-store.ts";
 import { CollaborationStore, validateAllowedJsonBody } from "./collaboration-store.ts";
+import { checkDelegatedScope } from "./delegation-store.ts";
 import {
   CollaborationError, type PlanVersion, requireNonEmptyString, sha256Hex, validatePositiveInt, validateRelativeFilePath,
 } from "./contracts.ts";
@@ -66,6 +67,7 @@ export async function readReview(loop: DevelopmentLoopController, kind: ReviewKi
   const state = round?.state ?? String(direct!.state);
   const candidateId = round?.candidateId ?? String(direct!.candidate_id);
   const candidate = await getCandidate(store, candidateId);
+  checkDelegatedScope(store, candidate);
   const applyHistory = getApplyHistory(store, kind, id);
   const feedback = feedbackHistory(store, kind, id);
   const conflicts = new Set<string>();

@@ -5,6 +5,7 @@ import test from "node:test";
 import { expect } from "@playwright/test";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import { createTempTestDir } from "./test-root.ts";
+import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 
 // Windows smoke for both the built renderer + dev shell and an unpacked release.
 // All launches share only this test's temporary desktop profile and sample project.
@@ -64,6 +65,11 @@ test("desktop exits before binding, flushes on close, restores appearance and dr
       await expect(input).toBeEnabled({ timeout: 12_000 });
       await expect(page.locator("html")).toHaveAttribute("data-density", "compact");
       await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+      await input.fill("默认对话的另一份草稿");
+      await page.getByRole("button", {name: "新建", exact: true}).click({timeout: 5_000});
+      await expect(page.locator(".nav-conv-row.active .nav-conv-title")).toHaveText("新对话");
+      await expect(input).toHaveValue("");
+      await expect(page.locator(".nav-conv-row:not(.active)")).toContainText("草稿");
       await page.route("**/api/messages", route => route.abort("failed"), { times: 1 });
       await input.fill("还没有送达的消息");
       await input.press("Enter");
@@ -89,9 +95,19 @@ test("desktop exits before binding, flushes on close, restores appearance and dr
       await page.getByRole("button", { name: "深色", exact: true }).click();
       await page.getByRole("button", { name: "舒展", exact: true }).click();
     });
+    // A different chat advances while the app is closed. A recency sort alone
+    // would resume the wrong conversation, hiding the unsent text.
+    const store = WorkspaceStore.open(project);
+    try {
+      store.sendMessage({author: "owner", conversationId: "default", body: "另一会话有新进展"});
+      assert.equal(store.listConversations()[0].id, "default");
+    } finally {
+      store.close();
+    }
     await launch(async (app, page) => {
       const input = page.getByTestId("message-body");
       await expect(input).toHaveValue("退出前刚输入的草稿", { timeout: 15_000 });
+      await expect(page.locator(".nav-conv-row:not(.active)")).toContainText("草稿");
       await expect(page.locator("html")).toHaveAttribute("data-density", "comfortable");
       await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
       const restored = await page.evaluate(async () => {
@@ -117,7 +133,13 @@ test("desktop exits before binding, flushes on close, restores appearance and dr
         if (!("sessionToken" in boot)) throw new Error("Desktop session unavailable");
         const state = await fetch("/api/state", { headers: { "x-pa-token": boot.sessionToken } });
         const { workspaceBinding } = await state.json();
-        const scope = { workspaceRoot: workspaceBinding.root, projectId: workspaceBinding.projectId, viewer: "owner" };
+        const navigation = await api.recent.resume!();
+        if (!navigation.conversationId || navigation.conversationId === "default") throw new Error("Wrong resumed conversation");
+        const invalid = await api.recent.record({path: workspaceBinding.root, projectId: "another-project",
+          viewer: "owner", conversationId: "default"});
+        if (invalid.ok || invalid.code !== "DESKTOP_WORKSPACE_MISMATCH") throw new Error("Cross-project selection accepted");
+        const scope = { workspaceRoot: workspaceBinding.root, projectId: workspaceBinding.projectId,
+          conversationId: navigation.conversationId, viewer: "owner" };
         const current = await api.draft.read(scope);
         return api.draft.write({ ...scope, expectedRevision: current.data!.revision, body: "其他窗口的新草稿",
           selectedRoleIds: [], hadAttachments: false });

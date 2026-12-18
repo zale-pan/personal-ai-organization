@@ -1,4 +1,5 @@
-import { TaskBoard, type Board } from "./features/tasks/TaskBoard.tsx";
+import { TaskBoard, type Board, type BoardBookmark } from "./features/tasks/TaskBoard.tsx";
+import { AssistantButton, type AssistantEntry } from "./features/delegation/AssistantButton.tsx";
 import type { ReviewDraft, ReviewKind } from "../../../packages/contracts/review.ts";
 import type { WorkSummary } from "../../../packages/graph/work-summary.ts";
 import { ReviewPage, type ReviewSession } from "./features/review/DeferredReview.tsx";
@@ -24,6 +25,7 @@ import {
 import type { LoadedRoundSummary } from "./components/TaskFlow.tsx";
 import {
   bootstrapDesktop,
+  browserDraftIds,
   clearDesktopCredential,
   formatShortcut,
   getDesktopCredentialsStatus,
@@ -34,6 +36,7 @@ import {
   isDesktopPlatform,
   listDesktopRecentProjects,
   pickNativeDirectory,
+  readDesktopNavigation,
   recordDesktopRecentProject,
   saveDesktopCredential,
   syncDesktopTitleBarTheme,
@@ -207,6 +210,7 @@ export function App() {
   const [tokenInput, setTokenInput] = useState(token);
   const [desktopBootstrapping, setDesktopBootstrapping] = useState(desktopMode);
   const [board, setBoard] = useState<Board | null>(null);
+  const [assistant, setAssistant] = useState<AssistantEntry | null>(null);
   const [review, setReview] = useState<{ kind: ReviewKind; id: string; initialPath?: string } | null>(null);
   const reviewSession = useRef(new Map<string, ReviewSession>());
   const [findOpen, setFindOpen] = useState(false);
@@ -330,6 +334,19 @@ export function App() {
   const spaceSeq = useRef(0);
   const queueSeq = useRef(0);
   const [loadedViewer, setLoadedViewer] = useState("owner");
+  const lastViewer = useRef("owner");
+  const lastSelection = useRef("");
+  const boardBookmark = useRef<BoardBookmark | null>(null);
+  const [draftIds, setDraftIds] = useState<ReadonlySet<string>>(new Set());
+  const flagDraft = useCallback((id: string, present: boolean) => {
+    setDraftIds(previous => {
+      if (previous.has(id) === present) return previous;
+      const updated = new Set(previous);
+      if (present) updated.add(id);
+      else updated.delete(id);
+      return updated;
+    });
+  }, []);
   const tokenRef = useRef(token);
   tokenRef.current = token;
   const api = useMemo(() => createApiClient(() => tokenRef.current), []);
@@ -369,6 +386,7 @@ export function App() {
     focusComposer();
   }, []);
   function resetNavigation() {
+    boardBookmark.current = null;
     focusAfterSwitch.current = false;
     setBoard(null);
     setReview(null);
@@ -430,10 +448,41 @@ export function App() {
     const { signal } = readController.current = new AbortController();
     loadInFlightRef.current = true;
     try {
-      const payload = await api.fetchState(role, activeToken, conversationId, signal);
-      if (signal.aborted || seq !== loadSeq.current || viewerRef.current !== role || tokenRef.current !== activeToken) return;
+      const stale = () => signal.aborted || seq !== loadSeq.current || viewerRef.current !== role || tokenRef.current !== activeToken;
+      const owner = role === "owner";
+      const changedViewer = lastViewer.current !== role;
+      const prefetch = desktopMode && owner && (!conversationId || changedViewer);
+      let navigation = prefetch ? await readDesktopNavigation() : null;
+      if (stale()) return;
+      const requested = navigation?.conversationId ?? conversationId;
+      let payload = await api.fetchState(role, activeToken, requested, signal);
+      if (stale()) return;
       const prevKey = bindingKey(bindingRef.current);
       const nextKey = bindingKey(payload.workspaceBinding ?? null);
+      if (prevKey !== nextKey || changedViewer) {
+        const binding = payload.workspaceBinding;
+        let drafts: string[] = [];
+        if (owner && payload.bound && binding?.workspaceMode === "read-write") {
+          const visible = new Set(payload.conversations?.map(c => c.id));
+          if (desktopMode) {
+            // The service can rebind between IPC and HTTP (also on reconnect).
+            // Only use the owner's saved selection and badges for this project.
+            if (!prefetch) navigation = await readDesktopNavigation();
+            if (stale()) return;
+            const matches = navigation?.projectId === binding.projectId && navigation?.root === binding.root;
+            const saved = matches ? navigation?.conversationId : undefined;
+            if (matches) drafts = navigation?.draftIds?.filter(id => visible.has(id)) ?? [];
+            const desired = saved && visible.has(saved) ? saved : undefined;
+            if (desired !== requested && (desired || (prevKey !== nextKey && requested && visible.has(requested)))) {
+              payload = await api.fetchState(role, activeToken, desired, signal);
+              if (stale()) return;
+              if (bindingKey(payload.workspaceBinding) !== nextKey) throw new Error("项目已切换，请重新加载。");
+            }
+          } else drafts = browserDraftIds(binding.root, binding.projectId, [...visible]);
+        }
+        setDraftIds(new Set(drafts));
+        lastViewer.current = role;
+      }
       bindingRef.current = payload.workspaceBinding ?? null;
       if (prevKey !== nextKey) {
         resetNavigation();
@@ -511,24 +560,30 @@ export function App() {
         setContextDeliveries({ available: true, items: [] });
         setMemberRuntime(null);
       }
+      const selected = payload.activeConversationId;
+      const selectionKey = JSON.stringify([nextKey, selected]);
+      if (payload.bound && desktopMode && owner && payload.workspaceBinding?.workspaceMode === "read-write" &&
+          selected && payload.conversations?.some(c => c.id === selected) &&
+          (prevKey !== nextKey || lastSelection.current !== selectionKey)) {
+        lastSelection.current = selectionKey;
+        void recordDesktopRecentProject({
+          path: payload.workspaceBinding.root, projectId: payload.workspaceBinding.projectId,
+          name: payload.workspace?.name, conversationId: selected, viewer: "owner",
+        }).then(async () => {
+          if (prevKey === nextKey) return;
+          const recent = await listDesktopRecentProjects();
+          if (bindingKey(bindingRef.current) !== nextKey) return;
+          setRecentProjects(recent.items);
+          if (recent.corrupted) setDesktopCorruptWarning(`桌面状态文件已损坏（${recent.corruptReason ?? "格式错误"}），已保留原文件。`);
+        }).catch(() => {
+          if (lastSelection.current !== selectionKey || bindingKey(bindingRef.current) !== nextKey) return;
+          lastSelection.current = "";
+          setDesktopCorruptWarning("无法保存最近打开的对话，下次可能需要手动选择。");
+        });
+      }
       if (payload.bound && prevKey !== nextKey) {
         if (payload.workspaceMode === "read-write" && payload.workspaceBinding?.root) {
           updateLocator({ originalRoot: payload.workspaceBinding.root });
-          if (desktopMode) {
-            void recordDesktopRecentProject({
-              path: payload.workspaceBinding.root,
-              projectId: payload.workspace?.projectId ?? null,
-              name: payload.workspace?.name,
-            }).then(() =>
-              listDesktopRecentProjects().then((r) => {
-                if (bindingKey(bindingRef.current) !== nextKey) return;
-                setRecentProjects(r.items);
-                if (r.corrupted) setDesktopCorruptWarning(`桌面状态文件已损坏（${r.corruptReason ?? "格式错误"}），已保留原文件。`);
-              }),
-            ).catch(() => {
-              if (bindingKey(bindingRef.current) === nextKey) setDesktopCorruptWarning("最近项目列表保存失败，仍可手动打开项目。");
-            });
-          }
         } else if (payload.workspaceMode === "restored-read-only" && payload.restoreInfo) {
           updateLocator({
             originalRoot: payload.restoreInfo.sourceRoot,
@@ -880,19 +935,19 @@ export function App() {
     setCredentialsBusy(true);
     setCredentialsMessage("");
     try {
+      const res = await api.saveBackendCredential(input);
+      if (!res.ok) {
+        setCredentialsMessage(`保存失败：${res.error ?? `HTTP ${res.status}`}`);
+        return false;
+      }
       let desktopNotice = "";
       if (desktopMode) {
         const deskRes = await saveDesktopCredential(input);
         if (!deskRes.ok) {
           desktopNotice = deskRes.message
-            ? `（未能持久化到桌面加密存储：${deskRes.message}；已仅应用到本次会话）`
-            : "（未能持久化到桌面加密存储，已仅应用到本次会话）";
+            ? `（${deskRes.message} 已仅应用到本次会话）`
+            : "（无法写入桌面加密存储，已仅应用到本次会话）";
         }
-      }
-      const res = await api.saveBackendCredential(input);
-      if (!res.ok) {
-        setCredentialsMessage(`保存失败：${res.error ?? `HTTP ${res.status}`}`);
-        return false;
       }
       if (res.backends) {
         setBackendCapabilities(res.backends);
@@ -2105,6 +2160,7 @@ export function App() {
 
   const changeViewer = (value: string) => {
     if (viewerRef.current === value) return;
+    setAssistant(null);
     resetNavigation();
     setLoadError("");
     setContextDeliveries({ available: true, items: [] });
@@ -2806,6 +2862,7 @@ export function App() {
   const work = loadedViewer === viewer ? state.workSummary ?? [] : [];
   const conversationWork = work.filter(w => w.conversations.includes(currentConversationId ?? "default"));
   const openBoard = (page: Board) => {
+    if (!review || board !== page) boardBookmark.current = null;
     setBoard(page); setReview(null); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
   };
   const openReview = (kind:ReviewKind,id:string,initialPath?:string) => {
@@ -2859,6 +2916,19 @@ export function App() {
             <AtelierLogo size={18} />
             <span className="atelier-topbar-title">ATELIER</span>
           </div>
+          {viewer === "owner" && !isRestoredReadOnly && <AssistantButton
+            entry={assistant} onEntry={setAssistant}
+            binding={state.workspaceBinding ?? null}
+            projectName={state.workspace?.name ?? ""} recent={validRecentProjects}
+            conversationId={currentConversationId ?? "default"}
+            changeSeq={state.changeSeq} settingsOpen={settings}
+            projectBusy={isHostBusy || bindingBusy || waitingForConversation || backupBusy}
+            api={api} onBind={bind}
+            onSettings={opener => openSettingsFrom(opener, {taskId: "", tab: "members"})}
+            onReview={id => { setAssistant(null); openReview("direct", id); }}
+            hasInbox={pendingApprovalsCount > 0 || work.some(item => item.group === "attention")}
+            onOpenBoard={inbox => { setAssistant(null); openBoard(inbox ? "inbox" : "tasks"); }}
+          />}
           <span className={`sse-dot ${sseTone}`} title={sseTooltip} aria-hidden="true" />
           {isBound && state.workspace?.name && (
             <span className="topbar-project-crumb" title={state.workspace.name}>
@@ -2924,6 +2994,7 @@ export function App() {
 
       <div className="workbench-body">
         {isBound && <ProjectNavigation
+          draftIds={viewer === "owner" ? draftIds : undefined}
           key={bindingKey(state.workspaceBinding)+viewer}
           page={review?"review":board ?? "chat"}
           work={work}
@@ -2968,6 +3039,7 @@ export function App() {
               onRevise={draft=>startPlan({id:draft.sourceMessageId ?? "", author:"owner",body:draft.body,
                 roleId:null,attachments:[],audience:draft.visibility},draft.taskId,draft)} /> :
             board && <TaskBoard key={board} page={board} state={state}
+              bookmark={boardBookmark}
               readOnly={isRestoredReadOnly || viewer!=="owner"} busy={collabBusy || queueBusy || codexBusy}
               decide={decideApproval} onWork={openWork} onGraph={openGraph}
               onCancel={cancelQueueJob} onChat={id=>selectConversationAction(id ?? currentConversationId ?? "default")}
@@ -3020,7 +3092,7 @@ export function App() {
                     <AtelierLogo size={32} />
                     <h2 className="unbound-title">Atelier</h2>
                   </div>
-                  <p className="unbound-tagline">打开一个本地项目，与 AI 成员讨论、实施和审查改动。</p>
+                  <p className="unbound-tagline">打开本地项目继续工作，或在左上角告诉助手要做什么。</p>
                 </div>
                 {desktopMode && <button
                   type="button"
@@ -3127,6 +3199,7 @@ export function App() {
               onOpenMembersSettings={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
               onDraftPlan={message => startPlan(message)}
               onHandoff={openHandoffDialog}
+              onDelegate={message => setAssistant({ message, scope: bindingKey(state.workspaceBinding), conversationId: currentConversationId ?? "default" })}
               onHandoffMessage={message => setHandoffDraft({ content: message.body, sourceMessageIds: [message.id], single: true })}
               onRetryPendingMessage={retryPendingMessage}
               onDismissPendingMessage={dismissPendingMessage}
@@ -3173,6 +3246,7 @@ export function App() {
         )}
 
         {isBound && <ChatComposer
+          onDraftPresence={flagDraft}
           workspaceBinding={state.workspaceBinding}
           previewPost={api.postJson}
           onReady={onComposerReady}
@@ -3185,7 +3259,7 @@ export function App() {
           workspaceRoot={isBound ? (state.workspaceBinding?.root ?? "") : ""}
           projectId={isBound ? (state.workspace?.projectId ?? "") : ""}
           conversationId={isBound ? currentConversationId : null}
-          overlayOpen={!chatVisible || (!isDesktopViewport && navOpen) || showDrawerInspector || settings || shortcutHelpOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
+          overlayOpen={!chatVisible || (!isDesktopViewport && navOpen) || showDrawerInspector || !!assistant || settings || shortcutHelpOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
           viewer={isBound ? viewer : "owner"}
           roles={isBound ? (state.roles ?? []) : []}
           readOnly={isRestoredReadOnly}

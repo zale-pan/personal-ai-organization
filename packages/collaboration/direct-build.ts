@@ -1,6 +1,7 @@
 import { applyFrozenCandidatePatch, assertNoDuplicateJsonKeys, parseCandidatePatchProposalJson, MAX_PATCH_PROPOSAL_BYTES } from "../workspace/candidate-patch.ts";
 import { assertNotReverting, checkApplyTarget, commitApplyFile, getApplyHistory, prepareApplyFile } from "../workspace/apply-history.ts";
 import { sha256Hex as hashApplyContent } from "./contracts.ts";
+import { assertDelegationDigest, checkDelegatedScope, delegatedRole } from "./delegation-store.ts";
 import { canReceiveChat, chatHistory } from "../graph/conversation-links.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -784,6 +785,7 @@ export async function applyDirectBuild(
   store: WorkspaceStore,
   buildId: string,
   expectedDigest?: string,
+  beforeManagedWrite?: () => void,
 ): Promise<DirectBuildRecord> {
   store.assertWritable("applyDirectBuild");
   if (!store.hasTable("direct_builds")) {
@@ -816,11 +818,18 @@ export async function applyDirectBuild(
     throw new CollaborationError("conflict", "该次写入未完成，请先回退已写入的文件");
   }
 
+  checkDelegatedScope(store, candidate);
   const baseline = JSON.parse(fs.readFileSync(candidate.baselinePath, "utf8")) as CandidateBaseline;
   const baselineMap = new Map(baseline.entries.map((entry) => [entry.path, entry]));
   const scanned = scanCandidateDirectoryFiles(candidate.sourcePath);
   if (expectedDigest !== undefined && expectedDigest !== reviewDigest("direct", buildId, candidate, scanned)) {
     throw new CollaborationError("stale_version", "快速修改的内容已变化，请重新审查后再采纳");
+  }
+  if (row.role_id === delegatedRole) {
+    assertDelegationDigest(store, buildId, candidateId, reviewDigest("direct", buildId, candidate, scanned));
+    beforeManagedWrite?.();
+  } else if (beforeManagedWrite) {
+    throw new CollaborationError("conflict", "仅可自动采纳本次托管的候选");
   }
   if (scanned.unsafePaths.length > 0) {
     throw new WorkspaceError("PATH_UNSAFE", `unsafe candidate paths detected: ${scanned.unsafePaths.join(", ")}`);

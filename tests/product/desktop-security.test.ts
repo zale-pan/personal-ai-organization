@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { createTempTestDir } from "./test-root.ts";
 
 const require = createRequire(import.meta.url);
 const {
@@ -15,7 +16,7 @@ const {
   validateDraftScope,
   validateRecentRecordRequest,
 } = require("../../apps/desktop/main.cjs");
-const { verifyPackagedResources, sha256File } = require("../../apps/desktop/service-host.cjs");
+const { DesktopServiceHost, verifyPackagedResources, sha256File } = require("../../apps/desktop/service-host.cjs");
 const {
   DesktopCredentialsStore,
   CREDENTIALS_FILENAME,
@@ -31,6 +32,65 @@ test("navigation guard allows only exact loopback service origin and rejects rem
   assert.equal(isAllowedNavigationUrl("https://example.com/", origin), false);
   assert.equal(isAllowedNavigationUrl("file:///C:/Windows/win.ini", origin), false);
   assert.equal(isAllowedNavigationUrl("javascript:alert(1)", origin), false);
+});
+
+test("desktop reload binds encrypted key to the saved endpoint, never falls back on address change or clear", async t => {
+  const root = createTempTestDir("desktop-paired-key-");
+  const backend = "deepseek-api";
+  const baseUrl = "https://127.0.0.1:50921";
+  const apiKey = "fake-key-5134";
+  const safeStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (value: string) => Buffer.from(value),
+    decryptString: (value: Buffer) => value.toString(),
+  };
+  const open = () => new DesktopCredentialsStore({ dataRoot: root, safeStorage });
+  const settings = open();
+  assert.equal(settings.save({ backend, apiKey, baseUrl }).ok, true);
+  assert.equal(settings.save({ backend, baseUrl: null }).ok, false);
+  assert.equal(settings.save({ backend, baseUrl: "http://localhost:5000" }).ok, false);
+  assert.equal(settings.save({ backend, baseUrl: baseUrl + "/" }).ok, true);
+  const host = new DesktopServiceHost({
+    isPackaged: false, nodeExecutable: process.execPath, serverRoot: process.cwd(), webDistDir: root,
+    extraEnv: { PA_DESKTOP_DATA_ROOT: root, PA_AUTO_DISCOVER_BACKENDS: "0", PA_AUTO_ENABLE_TAILSCALE: "0",
+      DEEPSEEK_API_KEY: "", DEEPSEEK_API_BASE_URL: "https://other.invalid", OPENAI_API_KEY: "" },
+    resolveCredentials: () => open().resolveEnvOverrides(),
+  });
+  t.after(async () => {
+    await host.stop({ force: true, timeoutMs: 5_000 });
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const started = await host.start();
+  assert.equal(started.ok, true, started.message);
+  assert(!host.child.spawnargs.join(" ").includes(apiKey));
+  const request = async (url: string, method = "GET", body?: object, expected = 200) => {
+    const res = await fetch(started.localUrl + url, {
+      method, headers: { "x-pa-token": started.sessionToken, origin: started.localUrl, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const result = await res.json();
+    assert.equal(res.status, expected, JSON.stringify(result).slice(0, 240));
+    assert(!JSON.stringify(result).includes(apiKey));
+    return result;
+  };
+  const endpoint = "/api/backends/credentials";
+  await request("/api/workspace", "POST", { path: path.join(root, "project") }, 201);
+  assert.equal((await request(endpoint)).credentials[backend].baseUrl, baseUrl);
+  const ready = async () => (await request("/api/delegations")).providers
+    .find((cfg: { backendId: string }) => cfg.backendId === backend).available;
+  assert.equal(await ready(), true);
+  await request(endpoint, "POST", { backend, baseUrl: null }, 400);
+  await request(endpoint, "POST", { backend, baseUrl: "http://localhost:5000" }, 400);
+  const saved = await request(endpoint, "POST", { backend, baseUrl: null, apiKey: "new-fake-4121" });
+  assert.equal(saved.credentials[backend].baseUrl, null);
+  assert.equal(await ready(), true);
+  await request(endpoint + "/" + backend, "DELETE");
+  assert.equal(await ready(), false);
+  const file = path.join(root, CREDENTIALS_FILENAME);
+  const disk = JSON.parse(fs.readFileSync(file, "utf8"));
+  disk.entries[backend].baseUrl = "http://localhost:6000";
+  fs.writeFileSync(file, JSON.stringify(disk));
+  assert.deepEqual(open().resolveEnvOverrides().env, {});
 });
 
 test("IPC sender guard accepts trusted main frame and rejects subframes, wrong windows, and untrusted origins", () => {

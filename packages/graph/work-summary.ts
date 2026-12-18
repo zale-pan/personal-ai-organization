@@ -142,7 +142,7 @@ export function summarizeWork(input: {
       kind: "round", id: r.id, title: p.title, taskId: r.taskId, roundId: r.roundId, jobId: job?.id,
       conversations: links(r.taskId, p.sourceMessageId), group, label, updatedAt: r.updatedAt,
       detail: r.supersededByPlanId ? revisionHint : group === "queued" ? queueHint :
-        (r.failureReason || "双人协作 · 方案 v" + p.version),
+        (r.failureReason || "方案 v" + p.version),
       supersededByPlanId: r.supersededByPlanId,
       review: ["verified", "failed", "apply_conflict", "applied"].includes(r.state),
     });

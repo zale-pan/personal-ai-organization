@@ -1,0 +1,247 @@
+import { createHash } from "node:crypto";
+import type { WatchScope, WatchTarget } from "../contracts/watch.ts";
+import { delegationDigests, safeText } from "../execution/delegation-model/files.ts";
+import { unsupportedReason } from "../execution/execution-preview.ts";
+import { reviewSuccessors } from "../memory/review-links.ts";
+import type { DevelopmentRoundRecord as Round, PlanVersion as Plan } from "./contracts.ts";
+import type { DevelopmentLoopController as Loop } from "./development-loop.ts";
+
+type Entry = { target: WatchTarget; plan?: Plan; round?: Round };
+type Step = [detail: string, operation?: "approve" | "freeze" | "dispatch" | "submit" | "verify"];
+
+function title(raw: string) {
+  // Task titles are user content. Never forward paths, secrets, message bodies,
+  // review text or diagnostic output to the supervising model.
+  try {
+    safeText(raw);
+    if (raw && raw.length <= 120 && !/[\\/\r\n]|(?:[\w.-]+\.[a-z0-9]{1,12}\b)|@|[\w-]{32,}/i.test(raw)) return raw;
+  } catch { /* redact */ }
+  return "项目任务";
+}
+
+function token(...parts: unknown[]) {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
+}
+
+function nextStep(loop: Loop, plan: Plan, round: Round | undefined, busy: boolean, declined: boolean): Step {
+  if (declined) return ["存在已拒绝的命令或文件审批，请人工检查范围并调整方案。"];
+  if (round) {
+    switch (round.state) {
+      case "verified": return ["独立验收通过，等待用户检查并采纳。"];
+      case "applying": return ["用户正在采纳。"];
+      case "applied": return ["已采纳。"];
+      case "failed": case "unknown": case "apply_conflict": return ["执行异常，请人工核查后决定如何继续。"];
+      case "verifying": return ["正在独立验收。"];
+      case "dispatched": case "running":
+        if (round.jobState !== "succeeded") return [["queued", "running", "starting"].includes(round.jobState ?? "")
+          ? "实施任务正在执行或排队。" : "实施结果不明确，请人工检查。"];
+    }
+  }
+  if (plan.state === "draft") return ["方案草稿尚未送审，请用户确认。"];
+  if (plan.state === "rejected") return ["方案已驳回。"];
+  if (plan.state === "review_pending") return ["正在审核方案。"];
+  if (loop.store.workspaceMode !== "read-write") return ["项目为只读。"];
+  if (plan.visibility.length) return ["受限任务请用户自行处理。"];
+  if (!plan.reviewResultMessageId || !plan.reviewDiscussionId || !plan.reviewRequestId) return ["需人工检查方案审核意见。"];
+  if (plan.state === "awaiting_user") {
+    const lines = plan.reviewBrief?.trimEnd().split(/\r?\n/) ?? [];
+    if (lines.at(-2) !== "USER CONFIRMATION: NONE" || lines.at(-1) !== "PLAN REVIEW APPROVED" ||
+        lines.length < 3 || !lines.slice(0, -2).join("").trim() ||
+        lines.slice(0, -2).some(line => /USER CONFIRMATION:|PLAN REVIEW|REVIEW REJECTED/i.test(line))) {
+      return ["方案评审未明确确认可独立推进，请用户检查交接内容并决定。"];
+    }
+  }
+  const config = loop.collabStore.getConfig();
+  const impl = config.implementationRoleId && loop.store.getRole(config.implementationRoleId);
+  const reviewer = config.reviewRoleId && loop.store.getRole(config.reviewRoleId);
+  if (!impl || !reviewer || impl.id === reviewer.id || plan.configRevision !== config.revision ||
+      unsupportedReason(impl, "implementation") || unsupportedReason(reviewer, "verification")) {
+    return ["请核对实施成员和独立审核成员的配置，并重新审核。"];
+  }
+  const configured = (backend: string) => {
+    switch (backend) {
+      case "openai-api": return loop.openAiApiBackend;
+      case "deepseek-api": return loop.deepSeekApiBackend;
+      case "deepseek-harness": return loop.dshBackend;
+      case "agy": return loop.agyBackend;
+      case "codex-app-server": return loop.codexBackend;
+      default: return null;
+    }
+  };
+  if (!configured(impl.backend) || !configured(reviewer.backend)) return ["请检查成员后端是否已接入。"];
+  const manifest = round?.manifest;
+  if (!plan.acceptance.length || plan.acceptance.some(a =>
+      !a.assertion.startsWith("[独立审查] ") || !a.assertion.slice("[独立审查] ".length).trim()) ||
+      round?.commands.length || manifest?.commands.length) return ["仅能跟进无外部命令的独立审查方案，请用户核对验收方式。"];
+  if (manifest && (manifest.projectId !== loop.store.projectId || manifest.taskId !== plan.taskId ||
+      manifest.planId !== plan.planId || manifest.planVersion !== plan.version || manifest.planFingerprint !== plan.fingerprint ||
+      manifest.configRevision !== config.revision || manifest.implementationRoleId !== impl.id || manifest.reviewRoleId !== reviewer.id ||
+      JSON.stringify(manifest.paths) !== JSON.stringify(plan.paths) || JSON.stringify(manifest.inputs) !== JSON.stringify(plan.inputs) ||
+      JSON.stringify(manifest.acceptance) !== JSON.stringify(plan.acceptance))) return ["执行范围已变化，请人工核对。"];
+  try {
+    const paths = [...new Set([...plan.paths, ...plan.inputs].map(file => file.path))];
+    const original = delegationDigests(loop.store.root, paths);
+    if (!plan.inputs.length || !plan.paths.length || plan.inputs.some(file => original[file.path] !== file.hash) ||
+        plan.paths.some(file => file.operation === "add" ? original[file.path] !== null :
+          file.operation !== "modify" || !plan.inputs.some(input => input.path === file.path))) {
+      return ["原文件或逐文件授权已变化，请重新核对方案。"];
+    }
+    if (!round || round.state === "frozen") loop.collabStore.verifyPlanBindingsCurrent(plan);
+  } catch {
+    return ["文件超出可跟进的文本范围或已变化，请人工核对。"];
+  }
+  if (busy) return ["项目队列仍有任务，请等待前序工作完成。"];
+  if (!round && plan.state === "awaiting_user") return ["方案已独立审核，可以批准。", "approve"];
+  if (plan.state !== "approved" || plan.decision !== "approve") return ["方案尚未批准。"];
+  if (!round) return ["方案已批准，可以固定范围。", "freeze"];
+  if (round.state === "frozen") return ["范围已固定，可以派发实施。", "dispatch"];
+  if (round.state === "submitted") return ["实施结果已提交，可以独立验收。", "verify"];
+  if (round.jobState === "succeeded" && (round.state === "running" || round.state === "dispatched")) {
+    return ["实施已完成，可以提交验收。", "submit"];
+  }
+  return ["请人工检查当前进度。"];
+}
+
+function latestPlans(loop: Loop) {
+  const latest = new Map<string, Plan>();
+  for (const plan of loop.collabStore.listPlans()) {
+    if ((latest.get(plan.planId)?.version ?? -1) < plan.version) latest.set(plan.planId, plan);
+  }
+  return [...latest.values()];
+}
+
+export function resolveWatchScope(loop: Loop, scope: WatchScope): WatchScope | undefined {
+  if (scope.taskId === undefined && scope.taskTitle === undefined) return {};
+  const plans = latestPlans(loop);
+  const selected = loop.store.listTasks().filter(task =>
+    (scope.taskId === undefined || scope.taskId === task.id) &&
+    (scope.taskTitle === undefined || task.title === scope.taskTitle ||
+      plans.some(p => p.taskId === task.id && p.title === scope.taskTitle)));
+  return selected.length === 1 ? { ...scope, taskId: selected[0].id } : undefined;
+}
+
+// Only collect state codes, never approval payloads, logs, draft bodies,
+// inferred chat titles, absolute paths or free-form failure messages.
+function observations(loop: Loop, taskId: string | undefined, rounds: Round[], plans: Plan[],
+    jobs: ReturnType<Loop["queue"]["list"]>, successors: Map<string, string>) {
+  const records: Entry[] = [];
+  const represented = new Set<string>();
+  const handled = new Set(rounds.flatMap(r => [r.jobId, r.reviewJobId]));
+  const include = (id: string) => taskId === undefined || id === taskId;
+  const observe = (task: string, type: string, id: string, state: string, detail: string) => {
+    if (!include(task)) return;
+    represented.add(task);
+    records.push({ target: { id: token(loop.store.projectId, type, id, state), title: type, state, detail, actions: [] } });
+  };
+  if (loop.store.hasTable("direct_builds")) {
+    const builds = loop.store.db.prepare("SELECT id, task_id, job_id, state FROM direct_builds WHERE project_id=? ORDER BY id")
+      .all(loop.store.projectId) as Array<{id: string; task_id: string; job_id: string | null; state: string}>;
+    for (const build of builds) {
+      handled.add(build.job_id);
+      if (successors.has("direct:" + build.id)) continue;
+      const detail = build.state === "running" ? "正在修改。" : build.state === "ready" ? "待用户检查并采纳。" :
+        build.state === "failed" ? "快速修改失败，请用户检查。" : undefined;
+      if (detail) observe(build.task_id, "快速修改", build.id, build.state, detail);
+    }
+  }
+  const reviews = new Set(plans.map(plan => plan.reviewDiscussionId));
+  for (const discussion of loop.collabStore.listDiscussions()) {
+    for (const step of discussion.steps ?? []) handled.add(step.jobId);
+    if (reviews.has(discussion.id) || ["completed", "cancelled"].includes(discussion.state)) continue;
+    const progressing = ["prepared", "running"].includes(discussion.state);
+    observe(discussion.taskId, "讨论", discussion.id, discussion.state,
+      progressing ? "正在讨论。" : "讨论已暂停或受阻，请人工检查。");
+  }
+  const pending = new Set<string>();
+  for (const approval of loop.providerStore.listApprovals("pending")) {
+    const job = jobs.find(job => job.id === approval.jobId);
+    if (!job && taskId !== undefined) continue;
+    if (job) pending.add(job.id);
+    observe(job?.taskId ?? "", "待审批", approval.id, "pending", "成员请求用户审批，请人工检查。");
+  }
+  for (const job of jobs) {
+    if (handled.has(job.id) || pending.has(job.id) || ["succeeded", "cancelled"].includes(job.state) ||
+        (job.state === "interrupted_unknown" && loop.queue.isUnknownAcknowledged(job.id))) continue;
+    const running = ["running", "queued", "starting"].includes(job.state);
+    observe(job.taskId, "项目队列", job.id, job.state, running ? "正在执行或排队。" : "任务异常，请核对执行状态。");
+  }
+  return { records, represented };
+}
+
+function entries(loop: Loop, scope: WatchScope): Entry[] {
+  const resolved = resolveWatchScope(loop, scope);
+  if (!resolved) return [];
+  const plans = latestPlans(loop);
+  const selected = loop.store.listTasks().filter(task => !resolved.taskId || task.id === resolved.taskId);
+  const rounds = loop.listRounds();
+  const parents = new Set(rounds.map(r => r.parentRoundId));
+  const jobs = loop.queue.list();
+  const successors = reviewSuccessors(loop.store);
+  const { records, represented } = observations(loop, resolved.taskId, rounds, plans, jobs, successors);
+  const busy = jobs.some(job => ["queued", "running", "starting"].includes(job.state));
+  const denied = new Set(loop.providerStore.listApprovals("decided")
+    .filter(a => a.decision !== "accept").map(a => a.jobId));
+  for (const task of selected) {
+    const work = plans.filter(p => p.taskId === task.id);
+    if (!work.length && !represented.has(task.id)) {
+      records.push({ target: { id: token(loop.store.projectId, task.id, task.state), title: title(task.title),
+        state: task.state, detail: "尚无可自动推进的方案。", actions: [] } });
+    }
+    for (const plan of work) {
+      const active = rounds.filter(r => r.planId === plan.planId && r.planVersion === plan.version && !parents.has(r.id));
+      const round = active[0];
+      if (round && successors.has("round:" + round.id)) continue;
+      const declined = [round?.jobId, round?.reviewJobId].some(id => id && denied.has(id));
+      const [detail, operation] = active.length > 1 ? ["存在多个执行轮次，请人工核对。"] : nextStep(loop, plan, round, busy, declined);
+      const state = round?.state ?? plan.state;
+      const id = token(loop.store.projectId, task.id, plan.planId, plan.version, plan.revision, plan.fingerprint,
+        round?.id, round?.revision, round?.manifestHash, round?.jobState, state, detail);
+      records.push({ plan, round, target: {
+        id, state, detail, title: plan.visibility.length ? "受限任务" : title(plan.title),
+        actions: operation ? [operation] : [],
+      } });
+    }
+  }
+  return records;
+}
+
+export function collectWatchTargets(loop: Loop, scope: WatchScope = {}): WatchTarget[] {
+  return entries(loop, scope).map(entry => entry.target);
+}
+
+export async function executeWatchAction(loop: Loop, target: WatchTarget, operation: string, requestId: string,
+    guard: () => void): Promise<string> {
+  guard();
+  const entry = entries(loop, {}).find(e => e.target.id === target.id);
+  if (!entry?.plan || !target.actions.includes(operation) || !entry.target.actions.includes(operation)) {
+    throw new Error("任务版本或可执行操作已变化，请重新检查。");
+  }
+  const { plan, round } = entry;
+  guard();
+  if (operation === "approve") {
+    loop.collabStore.decidePlan(plan.planId, {
+      requestId, version: plan.version, fingerprint: plan.fingerprint, expectedRevision: plan.revision,
+      decision: "approve", reason: "由用户授权的项目助手批准已审核方案。",
+    }, "watch");
+    return "已批准审核完成的方案。";
+  }
+  if (operation === "freeze") {
+    await loop.freezeRound({ requestId, planId: plan.planId, version: plan.version, fingerprint: plan.fingerprint, commands: [] });
+    return "已固定实施范围和独立验收要求。";
+  }
+  if (!round) throw new Error("找不到执行轮次。");
+  const action = { requestId, expectedRevision: round.revision, manifestHash: round.manifestHash };
+  if (operation === "dispatch") {
+    const updated = await loop.dispatchRound(round.id, action);
+    return updated.jobState === "succeeded" ? "实施成员已完成本次工作。" : "已派发实施，请核查执行状态。";
+  }
+  if (operation === "submit") {
+    const updated = await loop.submitRound(round.id, action);
+    return updated.state === "submitted" ? "已提交实施结果。" : "提交未完成，请核对执行结果。";
+  }
+  if (operation === "verify") {
+    const updated = await loop.verifyRound(round.id, action);
+    return updated.state === "verified" ? "独立验收通过，等待你检查并采纳。" : "验收未通过，请检查复核意见。";
+  }
+  throw new Error("不支持此操作。");
+}

@@ -170,7 +170,6 @@ function startDesktopApp() {
   const dataRoot = customDataRoot || app.getPath("userData");
   const stateStore = new DesktopStateStore(dataRoot);
   const credentialsStore = new DesktopCredentialsStore({ dataRoot, safeStorage });
-  const credOverrides = credentialsStore.resolveEnvOverrides();
   const serviceHost = new DesktopServiceHost({
     isPackaged: app.isPackaged,
     resourcesRoot: app.isPackaged ? process.resourcesPath : null,
@@ -183,8 +182,7 @@ function startDesktopApp() {
       : app.isPackaged
         ? undefined
         : path.resolve(__dirname, "..", "..", "dist"),
-    extraEnv: credOverrides.env,
-    redactedSecrets: credOverrides.secrets,
+    resolveCredentials: () => credentialsStore.resolveEnvOverrides(),
   });
 
   let mainWindow = null;
@@ -499,9 +497,31 @@ function startDesktopApp() {
 
     handleGuarded("desktop:recent:list", async () => stateStore.listRecentProjects());
 
+    handleGuarded("desktop:recent:resume", async () => {
+      const binding = await serviceHost.queryWorkspaceBinding();
+      if (!binding.ok || !binding.bound || binding.readOnly || binding.workspaceMode !== "read-write") {
+        return { ok: false };
+      }
+      return stateStore.readNavigation(binding);
+    });
+
+    let selection = 0;
     handleGuarded("desktop:recent:record", async (payload) => {
       const valid = validateRecentRecordRequest(payload);
       if (!valid.ok) return valid;
+      if (payload.conversationId !== undefined) {
+        const seq = ++selection;
+        const binding = await serviceHost.queryWorkspaceBinding();
+        if (seq !== selection) return { ok: true };
+        const scope = validateDraftScope({
+          workspaceRoot: valid.path, projectId: valid.projectId, viewer: payload.viewer, conversationId: payload.conversationId,
+        }, binding);
+        if (!scope.ok) return scope;
+        if (payload.viewer !== "owner" || binding.readOnly || binding.workspaceMode !== "read-write") {
+          return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "仅记录可写项目拥有者的对话。" };
+        }
+        valid.conversationId = scope.conversationId;
+      }
       return stateStore.recordRecentProject(valid);
     });
 

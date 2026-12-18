@@ -109,6 +109,9 @@ export function resolveModelApiBaseUrl(
   backendId: ModelApiBackendId,
   options?: Pick<ModelApiBackendOptions, "baseUrl" | "env">,
 ): string | null {
+  // An explicit reset selected the official endpoint. Never pick up an
+  // inherited custom destination for its newly supplied credential.
+  if (options?.baseUrl === null) return null;
   if (typeof options?.baseUrl === "string" && options.baseUrl.trim()) {
     return options.baseUrl.trim();
   }

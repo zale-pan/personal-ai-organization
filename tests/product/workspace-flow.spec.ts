@@ -43,7 +43,7 @@ test("Atelier handoff shares one task across two conversations, appends a round 
     await click("初始化或打开工作区");
     await page.getByRole("heading", { name: "Atelier demo" }).waitFor();
     await click("新建");
-    await page.locator("textarea").first().fill("调整按钮颜色");
+    await page.getByTestId("message-body").fill("调整按钮颜色");
     await click("发送");
     await click("整理为方案");
     await page.getByPlaceholder("项目内的相对文件路径").fill("src.ts");

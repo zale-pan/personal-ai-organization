@@ -1,0 +1,57 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { collectWatchTargets, executeWatchAction, resolveWatchScope } from "../../packages/collaboration/watch-actions.ts";
+import { watchPlan } from "./fixtures/watch-plan.ts";
+
+test("supervisor advances a reviewed plan one step at a time and leaves the original untouched", { timeout: 60_000 }, async t => {
+  const { root, store, loop, task, collab, plan } = await watchPlan(t);
+  const scope = resolveWatchScope(loop, { taskTitle: task.title });
+  assert.equal(scope?.taskId, task.id);
+  assert.equal(resolveWatchScope(loop, { taskTitle: "日期" }), undefined);
+  assert.equal(resolveWatchScope(loop, { taskTitle: task.title, taskId: "wrong" }), undefined);
+  const current = () => collectWatchTargets(loop, scope);
+  assert.equal(current().length, 1);
+  assert.deepEqual(current()[0].actions, ["approve"], JSON.stringify(current()));
+  assert(!JSON.stringify(current()).includes("PRIVATE_TASK_BODY"));
+  assert(!JSON.stringify(current()).includes("input.txt"));
+  const real = loop.collabStore.listPlans.bind(loop.collabStore);
+  const source = real()[0];
+  for (const patch of [
+    { visibility: ["impl", "review"] }, { paths: [{ path: "../input.txt", operation: "modify" as const }] },
+    { acceptance: [{ id: "cmd", assertion: '{"argv":["node","check.mjs"]}' }] },
+    { reviewBrief: "有重大风险，暂不建议提交" }, { reviewBrief: "说明\nPLAN REVIEW APPROVED" },
+    { reviewBrief: "说明\nUSER CONFIRMATION: REQUIRED\nPLAN REVIEW APPROVED" },
+    { reviewBrief: "PLAN REVIEW BLOCKED\n" + source.reviewBrief },
+  ]) {
+    loop.collabStore.listPlans = () => [{ ...source, ...patch }];
+    assert.deepEqual(current()[0].actions, []);
+  }
+  loop.collabStore.listPlans = real;
+  const guard = () => {};
+  await assert.rejects(executeWatchAction(loop, current()[0], "approve", "stop", () => { throw new Error("paused"); }), /paused/);
+  for (const operation of ["approve", "freeze", "dispatch", "submit", "verify"]) {
+    const targets = current();
+    assert.equal(targets.length, 1);
+    assert.deepEqual(targets[0].actions, [operation], JSON.stringify(targets));
+    await executeWatchAction(loop, targets[0], operation, operation, guard);
+    await assert.rejects(executeWatchAction(loop, targets[0], operation, "stale", guard), /变化/);
+  }
+  assert.equal(collab.getPlan(plan.planId).decidedBy, "watch");
+  assert.equal(current()[0].state, "verified");
+  assert.deepEqual(current()[0].actions, []);
+  await assert.rejects(executeWatchAction(loop, { ...current()[0], actions: ["apply"] }, "apply", "write", guard));
+  assert.equal(readFileSync(join(root, "input.txt"), "utf8"), "alpha\n");
+  const other = store.createDraftTask(task.title, "other");
+  assert.equal(resolveWatchScope(loop, { taskTitle: task.title }), undefined);
+  assert.equal(current().length, 1);
+  store.db.prepare("INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id," +
+    "round_id,job_id,state,error_message,created_at,updated_at) VALUES ('direct',?,'default','message','impl','copy',?," +
+    "'other-round',NULL,'failed','PRIVATE_ERROR','x','x')").run(store.projectId, other.id);
+  const direct = collectWatchTargets(loop, { taskId: other.id });
+  assert.equal(direct.length, 1);
+  assert.equal(direct[0].title, "快速修改");
+  assert.deepEqual(direct[0].actions, []);
+  assert(!JSON.stringify(direct).includes("PRIVATE_ERROR"));
+});

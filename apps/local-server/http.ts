@@ -24,6 +24,7 @@ import { checkFeedbackSource } from "../../packages/collaboration/review-workflo
 import { unsupportedReason } from "../../packages/execution/execution-preview.ts";
 import { requireReviewOwner, reviewGet, reviewPost } from "./routes/reviews.ts";
 import { messageLimit, readTimeline } from "./routes/timeline.ts";
+import { delegationRoute } from "./routes/delegations.ts";
 import {
   applyDirectBuild,
   discardDirectBuild,
@@ -1976,7 +1977,11 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       remoteStore.setEnabled(false);
     },
   };
+  let pendingProjectWrites = 0;
+  let changingProject = 0;
   const requestListener = async (request: IncomingMessage, response: ServerResponse) => {
+    let projectWrite = false;
+    let switching = false;
     try {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
       if (request.method === "GET" && !url.pathname.startsWith("/api/")) {
@@ -2029,6 +2034,12 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       } else if (!authorized(request, effectiveOptions, isExtraTokenValid)) {
         const authStatus = isBackupOrRestoreRoute(url.pathname) ? 403 : 401;
         json(response, authStatus, { error: "missing or invalid local session token" });
+        return;
+      }
+      if (url.pathname === "/api/delegations" || url.pathname.startsWith("/api/delegations/")) {
+        await delegationRoute(host, request, response, url, effectiveOptions.token, () => getWorkspaceBinding(host),
+          { loop: () => ensureDevelopmentLoop(host), busy: () => changingProject > 0 || !!getHostRuntime(host).busyOperation,
+            otherWrites: () => pendingProjectWrites > 0 }, () => sseHub.emitStateChanged("delegation"));
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/events") {
@@ -2104,6 +2115,20 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       if (request.method !== "GET" && host.hostLifecycle?.isStoppingOrStopped()) {
         json(response, 503, { error: "service is shutting down", code: "SERVICE_STOPPING" });
         return;
+      }
+      if (request.method !== "GET" &&
+          /^\/api\/(?:workspace|queue|runs|development|collaboration|direct-builds|conversations|backups|storage|candidates|restores?|agent-requests|agent-sessions|agent-approvals|reviews)(?:\/|$)/.test(url.pathname)) {
+        const switchingWorkspace = /^\/api\/(workspace|backups|storage|restores?)(?:\/|$)/.test(url.pathname);
+        if (switchingWorkspace ? host.delegations?.busy : host.delegations?.exclusive &&
+            !url.pathname.startsWith("/api/agent-approvals/") && !url.pathname.endsWith("/cancel")) {
+          json(response, 409, { code: "ACTIVE_RUN", error: "助手正在工作，请先暂停或取消托管再切换或执行其他任务。" });
+          return;
+        }
+        if (switchingWorkspace) { switching = true; changingProject++; }
+        // Keep the gap between request validation, asynchronous project
+        // switching or backend discovery, and durable queue admission closed.
+        pendingProjectWrites++;
+        projectWrite = true;
       }
       if (request.method === "GET" && (await handleBackendsGet(host, request, url, effectiveOptions, response))) {
         return;
@@ -2462,6 +2487,15 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       const data = await readJson(request);
+      if (url.pathname === "/api/messages" &&
+          (data.mode === "build" || data.autoDispatch || (Array.isArray(data.mentions) && data.mentions.length))) {
+        if (host.delegations?.exclusive) {
+          json(response, 409, { code: "ACTIVE_RUN", error: "托管进行中，请等本次任务结束后再派发。" });
+          return;
+        }
+        pendingProjectWrites++;
+        projectWrite = true;
+      }
       if (url.pathname === "/api/remote/tailscale/enable") {
         const result = await remoteRuntime.enableTailscale({
           port: typeof data.port === "number" ? data.port : undefined,
@@ -2545,6 +2579,8 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
             ? WorkspaceStore.open(root)
             : WorkspaceStore.initialize(root, name, []);
         if (prevStore && prevStore !== nextStore) {
+          host.delegations?.close();
+          host.delegations = undefined;
           await host.developmentLoop?.close();
           await host.orchestrator?.close();
           await host.queue?.close();
@@ -2986,12 +3022,16 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       json(response, 404, { error: "not found" });
     } catch (error) {
       sendDomainError(response, error);
+    } finally {
+      if (projectWrite) pendingProjectWrites--;
+      if (switching) changingProject--;
     }
   };
   const server = createWorkspaceServer(requestListener);
   serverSseHubMap.set(server, sseHub);
   serverRemoteRuntimeMap.set(server, remoteRuntime);
   server.on("close", () => {
+    host.delegations?.close();
     sseHub.close();
     host.supervisor?.close();
     void remoteRuntime.closeTailscaleListener().catch(() => undefined);
@@ -3032,6 +3072,7 @@ export function startServer(host: WorkspaceHost | WorkspaceStore, options: Serve
           }
         },
         close: async () => {
+          effective.delegations?.close();
           serverSseHubMap.get(server)?.close();
           effective.supervisor?.close();
           await serverRemoteRuntimeMap.get(server)?.closeTailscaleListener();

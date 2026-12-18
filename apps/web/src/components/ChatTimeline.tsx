@@ -212,6 +212,7 @@ export function ChatTimeline({
   onOpenMembersSettings,
   onDraftPlan,
   onHandoff,
+  onDelegate,
   onHandoffMessage,
   onRetryPendingMessage,
   onDismissPendingMessage,
@@ -268,6 +269,7 @@ export function ChatTimeline({
   onOpenMembersSettings?: (opener: HTMLElement | null) => void;
   onDraftPlan?: (message: TimelineMessage) => void;
   onHandoff?: () => void;
+  onDelegate?: (message: TimelineMessage) => void;
   onHandoffMessage?: (message: TimelineMessage) => void;
   onRetryPendingMessage?: (tempId: string) => void;
   onDismissPendingMessage?: (tempId: string) => void;
@@ -497,13 +499,18 @@ export function ChatTimeline({
             <div className="empty center-blank proof-empty-sheet">
               <div className="onboarding-card studio-hero">
                 <div className="onboarding-head studio-hero-head">
-                  <div className="proof-reg-mark" aria-hidden="true">
-                    <span className="proof-reg-cross">+</span>
-                    <span className="proof-reg-line" />
-                  </div>
-                  <h2 className="onboarding-title">想在这个项目里做什么？</h2>
+                  <svg className="studio-sketch" viewBox="0 0 88 72" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+                    <rect x="20" y="13" width="37" height="48" rx="5" transform="rotate(-14 38 37)" fill="var(--accent-soft)" opacity=".7"/>
+                    <rect x="28" y="11" width="37" height="48" rx="5" transform="rotate(6 46 35)" fill="var(--paper-elevated)"/>
+                    <path d="m38 23 16 2m-17 5 10 1m-11 6 7 1" opacity=".62"/>
+                    <path d="M48 48l2-8 20-20q2-2 4 0l2 2q2 2 0 4L56 46z" fill="var(--paper-surface)"/>
+                    <path d="m50 40 6 6m10-22 6 6m-19 13 16-16" strokeWidth="2"/>
+                    <path d="M15 6v8m-4-4h8m51 39v6m-3-3h6" opacity=".64"/>
+                  </svg>
+                  <h2 className="onboarding-title">今天想做点什么？</h2>
                   <p className="onboarding-tagline">
-                    选择一个起点，或在下方直接描述你的想法。
+                    {readOnly ? "当前项目只读。" : roles.length ? "直接描述需求，或选择一个话题开始讨论。" :
+                      "在下方记录想法，添加 AI 成员后可以一起讨论和修改。"}
                   </p>
                 </div>
 
@@ -551,7 +558,6 @@ export function ChatTimeline({
                     })
                   ) : (
                     <div className="timeline-invite">
-                      <span>添加一位 AI 成员，一起讨论需求或修改项目。</span>
                       {onOpenMembersSettings && !readOnly && viewer === "owner" && (
                         <button type="button" className="btn btn-primary onboarding-config-btn"
                           onClick={e => onOpenMembersSettings(e.currentTarget)}>
@@ -571,6 +577,7 @@ export function ChatTimeline({
                         key={item.id}
                         type="button"
                         className="onboarding-prompt-chip studio-scenario-card"
+                        title={item.prompt}
                         disabled={readOnly}
                         onClick={() => onPickStarterPrompt?.(item.prompt)}
                       >
@@ -579,9 +586,7 @@ export function ChatTimeline({
                             <ScenarioIcon size={14} className="studio-scenario-icon" />
                             <span>{item.label}</span>
                           </span>
-                          <span className="onboarding-prompt-arrow" aria-hidden="true">→</span>
                         </span>
-                        <span className="studio-scenario-preview">{item.prompt}</span>
                       </button>
                     );
                   })}
@@ -731,6 +736,10 @@ export function ChatTimeline({
                           >
                             整理为方案
                           </button>
+                        )}
+                        {viewer === "owner" && !readOnly && onDelegate && !message.audience?.length && message.body.trim() && (
+                          <button type="button" className="msg-action-btn" disabled={busy} onClick={() => onDelegate(message)}
+                            title="带入这条消息的文字，确认后再交办">交给助手</button>
                         )}
                         {!readOnly && onHandoffMessage && (
                           <button

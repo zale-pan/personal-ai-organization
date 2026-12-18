@@ -55,9 +55,7 @@
   .proof-empty-sheet .studio-hero-head {
     gap: 6px;
   }
-  .proof-empty-sheet .proof-reg-mark {
-    display: none;
-  }
+  .studio-sketch { width: 60px; margin-bottom: 3px; }
   .proof-empty-sheet .timeline-invite {
     gap: 8px;
   }
@@ -81,6 +79,9 @@
     padding: 0 8px 0 12px;
     white-space: nowrap;
   }
+}
+@media (max-height: 620px) {
+  .studio-sketch { display: none; }
 }
 
 .timeline-outline {

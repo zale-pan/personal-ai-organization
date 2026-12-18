@@ -20,7 +20,7 @@ export function unsupportedReason(role: Role, phase: ExecutionPhase): string | n
     return "请选择独立审核成员";
   }
   if (phase === "direct" && backend !== "codex-app-server" && backend !== "deepseek-harness") {
-    return "快速修改仅支持 Codex 或 DeepSeek Harness 实施成员，请改用双人协作或更换成员";
+    return "快速修改仅支持 Codex 或 DeepSeek Harness 实施成员，请切换到讨论后整理为方案，或更换实施成员";
   }
   if (phase === "verification" && backend === "deepseek-harness") {
     return "DeepSeek Harness 暂不支持独立验收，请更换审核成员";

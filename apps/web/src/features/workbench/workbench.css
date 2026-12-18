@@ -22,21 +22,22 @@
 .at-workspace .masthead-right-col > :is(.proofing-toggle-chip,[role=status]) {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .conversation-handoff-btn {
   display:inline-flex;align-items:center;gap:6px;flex:none;min-height:30px;
-  white-space:nowrap;color:var(--ink-primary);font-size:13px;
-  padding:2px 9px;background:transparent;border:1px solid var(--rule-hair);border-radius:var(--radius-ctrl)
+  white-space:nowrap;color:var(--seal-text);font-size:13px;font-weight:550;
+  padding:2px 10px;background:var(--accent-soft);border:1px solid transparent;border-radius:6px
 }
 .conversation-handoff-btn:hover:enabled {background:var(--paper-ground);border-color:var(--rule-strong)}
 .at-workspace .atelier-topbar-title {font:700 17px/1.1 Georgia,serif;letter-spacing:.03em}
-.at-workspace .sidebar-fixed {flex:0 0 236px;width:236px;background:var(--paper-ground)}
+.at-workspace .sidebar-fixed {flex:0 0 236px;width:236px;background:var(--paper-ground);padding:5px 2px 0}
 .at-workspace .sidebar-scroll {padding:16px 12px 10px;gap:12px}
 .at-workspace .toc-project-title {font:600 15px/1.55 var(--font-sans)}
-.at-workspace .toc-brand {border:0;padding:0 3px}
-.at-workspace .sidebar-workspace-path {font-size:11px}
+.at-workspace .sidebar-workspace-path {display:block;font-size:12px;padding:3px 7px;overflow-wrap:anywhere;white-space:normal}
 .at-workspace .nav-search-input {height:34px;border-radius:6px}
 .at-workspace .nav-section {min-width:0}
-.at-workspace .nav-section-head {font-size:12px;letter-spacing:normal}
+.at-workspace .nav-section-head {font:550 12px/1.5 var(--font-sans);padding:6px 8px 0;letter-spacing:normal}
 .at-workspace .nav-conv-row {border:0;border-radius:5px;position:relative;margin:2px 0}
-.at-workspace .nav-conv-row.active,.at-nav button[aria-current] {background:color-mix(in srgb,var(--ink-primary) 7%,var(--paper-ground));box-shadow:inset 3px 0 var(--seal-line)}
+.at-workspace .nav-conv-row.active,.at-nav button[aria-current] {background:var(--accent-soft);box-shadow:none;color:var(--seal-text)}
+.at-workspace .nav-conv-row.active .nav-conv-title {font-weight:600;color:var(--seal-text)}
+.at-workspace .nav-conv-row.active .at-signal.rest {background:var(--seal-line);border-color:var(--seal-line)}
 .at-workspace .nav-conv-row.active::before {display:none}
 .at-workspace .nav-conv-row .nav-conv-main {display:flex;gap:9px;min-height:37px;align-items:center;min-width:0;padding:7px 9px;width:100%;border:0}
 .at-workspace .nav-conv-title {flex:1;text-align:left;font:500 13px/1.5 var(--font-sans);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -47,13 +48,14 @@
 .at-nav .at-start-chat {margin-bottom:6px;background:var(--paper-elevated);border:1px solid var(--rule-hair);font-weight:550}
 .at-nav button:hover,.at-nav .kbd-active,.at-files button:hover:not(:disabled),.at-references button:hover {background:color-mix(in srgb,var(--ink-primary) 7%,var(--paper-ground))}
 .at-count {margin-left:auto;font:12px var(--font-mono);color:var(--ink-secondary)}
-.at-count.hot,.at-warning {color:var(--seal-text)}
+.at-count.hot,.at-warning {color:var(--warn)}
+.at-count.hot:not([hidden]) {background:var(--warn-bg);border-radius:6px;padding:1px 6px}
 .at-hits {font-size:12px;max-height:32%;overflow:auto;flex:none}
 .at-hits strong {padding:0 10px;color:var(--ink-muted)}
 .at-signal {width:8px;height:8px;border:1.5px solid var(--ink-muted);flex-shrink:0;display:inline-block;border-radius:50%}
-.at-signal.attention {background:var(--seal-line);border:0;border-radius:1px;transform:rotate(45deg)}
+.at-signal.attention {background:var(--warn);border:0;border-radius:1px;transform:rotate(45deg)}
 .at-signal.done {background:var(--ink-muted)}
-.at-signal.running {border-top-color:transparent;border-width:2px;border-right-color:var(--ink-primary)}
+.at-signal.running {border-color:var(--seal-line);border-top-color:transparent;border-width:2px}
 .at-signal.planned {border-radius:1px}
 .at-signal.queued {border-style:dashed}
 .at-head,.at-tools,.at-line,.at-references,.at-row,.at-search {display:flex;align-items:center;flex-wrap:wrap;gap:10px;min-width:0}
@@ -99,16 +101,50 @@
 .task-draft-tools .dep-picker {display:flex;flex-wrap:wrap;gap:10px;font-size:13px;align-items:center}
 .at-workspace.welcome .proofing-desk,.at-workspace.welcome .proofing-sheet,.at-workspace.welcome .messages.stream-scroll {background:var(--paper-surface)}
 .at-workspace.welcome .stream-inner {min-height:100%;display:grid;align-items:center;justify-items:center}
-.at-workspace .unbound-canvas {margin:0;width:min(100%,570px);padding:20px 0 9vh;align-items:flex-start}
+.at-workspace .unbound-canvas {margin:0;width:min(100%,500px);padding:20px 0 7vh;align-items:flex-start;gap:24px}
 .at-workspace .unbound-head {align-items:flex-start;text-align:left}
 .at-workspace .unbound-brand {gap:12px}
 .at-workspace .unbound-title {font:700 35px Georgia,serif}
-.at-workspace .unbound-tagline {font-size:15px;line-height:1.7;text-align:left}
+.at-workspace .unbound-tagline {font-size:14px;line-height:1.6;text-align:left}
+.at-workspace .unbound-recent {align-items:stretch;width:100%;gap:8px}
+.at-workspace .unbound-recent-label {font:550 13px/1.5 var(--font-sans)}
+.at-workspace .unbound-recent-grid {grid-template-columns:1fr;gap:0}
+.at-workspace .unbound-recent-card {border:0;border-top:1px solid var(--rule-hair);border-radius:0;padding:10px 2px;background:transparent}
+.at-workspace .unbound-recent-card:hover:enabled {background:var(--accent-soft)}
+.at-workspace .unbound-recent-icon {color:var(--seal-text)}
 .at-workspace .unbound-open-pill {font-size:14px;padding:10px 18px;min-height:42px;border-radius:6px}
 .at-workspace .unbound-browser-bar {display:grid;grid-template-columns:1fr;gap:12px;width:100%;padding:0;border:0;background:transparent}
 .at-workspace .unbound-browser-bar .ctrl {width:100%;height:42px}
 .at-workspace .unbound-browser-bar button {justify-self:start;padding:10px 18px}
 .at-workspace.welcome .mobile-nav-trigger {display:none!important}
+.at-workspace .studio-inspector {background:color-mix(in srgb,var(--paper-ground) 56%,var(--paper-surface))}
+.at-workspace .studio-inspector .inspector-card-title {font:600 13px/1.55 var(--font-sans);letter-spacing:normal;color:var(--ink-primary)}
+.at-workspace .studio-inspector .inspector-meta-row dt {font:12px/1.5 var(--font-sans)}
+.at-workspace .inspector-empty-team .inspector-full-btn {border:0;background:transparent;color:var(--seal-text);justify-content:flex-start;padding:0 2px;font-size:13px}
+.at-workspace .inspector-empty-team .inspector-full-btn:hover {text-decoration:underline}
+.at-workspace .inspector-handoff-link {color:var(--seal-text)}
+.handoff-dialog .plan-dialog-header,.handoff-dialog .plan-dialog-footer {padding-block:14px}
+.handoff-dialog .plan-dialog-body {padding-block:16px}
+.handoff-dialog .plan-dialog-fieldset,.handoff-dialog .plan-dialog-section {gap:10px}
+.handoff-dialog .plan-dialog-section + .plan-dialog-section {padding-top:10px}
+.handoff-dialog .handoff-new-fields {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end}
+.handoff-dialog .plan-field-label {min-width:0}
+.handoff-dialog .plan-field-label .ctrl {min-width:0;width:100%}
+.handoff-dialog .mode-seg-btn {border-radius:5px;min-height:30px;padding-inline:10px;font-size:13px}
+.handoff-dialog .handoff-segmented {padding:3px;background:var(--paper-ground);border-radius:7px;gap:2px}
+.handoff-dialog .handoff-segmented .mode-seg-btn {border:1px solid transparent}
+.handoff-dialog .handoff-segmented .mode-seg-btn.active {color:var(--seal-text);background:var(--paper-elevated);border-color:var(--rule-hair);font-weight:600}
+.handoff-dialog .handoff-segmented .mode-seg-btn:focus-within {outline:2px solid var(--seal-line);outline-offset:-1px}
+.handoff-dialog .handoff-content-input {min-height:108px;font:14px/1.6 var(--font-sans)}
+.handoff-dialog .handoff-source-hint {color:var(--ink-secondary);min-width:0}
+@media(max-width:560px){
+  .handoff-dialog .handoff-new-fields {grid-template-columns:minmax(0,1fr)}
+  .handoff-dialog .handoff-segmented {max-width:100%}
+  .handoff-dialog .handoff-source-hint {width:100%;max-width:100%}
+  .handoff-dialog .plan-dialog-header,.handoff-dialog .plan-dialog-footer,.handoff-dialog .plan-dialog-body {padding-block:10px}
+  .handoff-dialog .plan-dialog-fieldset,.handoff-dialog .plan-dialog-section,.handoff-dialog .handoff-new-fields {gap:6px}
+  .handoff-dialog .handoff-content-input {height:96px;min-height:76px}
+}
 @media(max-width:760px) {
   .at-workspace .proofing-sheet .messages.stream-scroll,.at-workspace .proofing-pinned-head,.at-head,.at-board-body {padding:13px 15px}
   .at-workspace .masthead-title {font-size:15px}

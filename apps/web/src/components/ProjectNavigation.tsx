@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
-import { TasksIcon, AtelierLogo, CloseIcon, FolderIcon, KeyboardIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./Icons.tsx";
+import { TasksIcon, AtelierLogo, ChevronDownIcon, CloseIcon, FolderIcon, KeyboardIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./Icons.tsx";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { formatShortcut, isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
 import type { ConversationItem } from "../types.ts";
@@ -35,10 +35,11 @@ export function ProjectNavigation({
   onRenameConversation,
   onDeleteConversation,
   onOpenShortcutHelp,
-  page, work, approvalCount, onBoard, onWork,
+  page, work, approvalCount, onBoard, onWork, draftIds,
 }: {
   page: "chat" | "review" | "tasks" | "inbox";
   work: WorkSummary[];
+  draftIds?: ReadonlySet<string>;
   approvalCount: number;
   onBoard: (target:"tasks"|"inbox")=>void;
   onWork: (item:WorkSummary)=>void;
@@ -315,30 +316,146 @@ export function ProjectNavigation({
     }
   };
 
+  const unfinishedCount = work.filter(w => w.group !== "done").length;
   const navBody = (
     <div className={pinned ? "sidebar-scroll" : "nav-drawer-body"}>
       <div className="nav-section nav-top-section">
-        {bound ? (
-          <div className="sidebar-workspace-row toc-brand">
-            <div className="toc-brand-head">
-              <h2 className="sidebar-workspace-name toc-project-title" title={currentName}>
-                {currentName}
-                {currentMode === "restored-read-only" ? "（恢复只读）" : ""}
-              </h2>
+        <details
+          className="toc-switcher-fold"
+          open={Boolean(normalizedQuery && filteredRecent.length > 0) || manualOpen || undefined}
+        >
+          <summary className="toc-switcher-summary" title={currentRoot}>
+            <FolderIcon size={16} />
+            <h2 className="sidebar-workspace-name toc-project-title">
+              {bound ? currentName : "尚未打开项目"}
+            </h2>
+            <span>切换项目</span>
+            <ChevronDownIcon size={12} />
+          </summary>
+          {currentRoot && <span className="sidebar-workspace-path" title={currentRoot}>{currentRoot}</span>}
+          <div className="toc-switcher-body">
+            <div className="toc-switcher-tools">
+              {desktop && (
+                <button
+                  type="button"
+                  className="nav-section-action"
+                  disabled={switching || busy}
+                  onClick={() => void handleNativePick()}
+                >
+                  <FolderIcon size={12} />
+                  <span>打开文件夹</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className={`nav-section-action${manualOpen ? " active" : ""}`}
+                aria-expanded={manualOpen}
+                onClick={() => setManualOpen((prev) => !prev)}
+              >
+                <span>输入路径</span>
+              </button>
+              {onOpenShortcutHelp && (
+                <button
+                  type="button"
+                  className="nav-section-action toc-shortcut-link"
+                  onClick={onOpenShortcutHelp}
+                >
+                  <KeyboardIcon size={12} />
+                  <span>快捷键</span>
+                </button>
+              )}
             </div>
-            {currentRoot && (
-              <span className="sidebar-workspace-path" title={currentRoot}>
-                {currentRoot}
-              </span>
+
+            {manualOpen && (
+              <div className="sidebar-path-drawer toc-path-form" role="region" aria-label="通过路径打开项目">
+                <input
+                  type="text"
+                  className="ctrl sidebar-path-input"
+                  aria-label="switch-project-path"
+                  placeholder="输入项目目录绝对路径，按 Enter 打开"
+                  autoFocus
+                  disabled={switching}
+                  value={manualPath}
+                  onChange={(e) => setManualPath(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && manualPath.trim()) {
+                      e.preventDefault();
+                      void handleOpenPath(manualPath, manualName);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setManualOpen(false);
+                    }
+                  }}
+                />
+                <input
+                  type="text"
+                  className="ctrl sidebar-path-input"
+                  aria-label="switch-project-name"
+                  placeholder="项目名称（可选）"
+                  disabled={switching}
+                  value={manualName}
+                  onChange={(e) => setManualName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && manualPath.trim()) {
+                      e.preventDefault();
+                      void handleOpenPath(manualPath, manualName);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setManualOpen(false);
+                    }
+                  }}
+                />
+                <div className="sidebar-path-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    disabled={switching || !manualPath.trim()}
+                    onClick={() => void handleOpenPath(manualPath, manualName)}
+                  >
+                    {switching ? "切换中…" : "打开目录"}
+                  </button>
+                  <button
+                    type="button"
+                    className="nav-section-action"
+                    disabled={switching}
+                    onClick={() => setManualOpen(false)}
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {filteredRecent.length === 0 ? (
+              <p className="meta nav-recent-empty">{normalizedQuery ? "无匹配项目" : "暂无最近项目"}</p>
+            ) : (
+              <div className="nav-recent-list" aria-label="最近项目列表">
+                {filteredRecent.map((item, idx) => {
+                  const isKbdActive = filteredConversations.length + matches.length + idx === kbdIndex;
+                  const displayName = item.name?.trim() || item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path;
+                  return (
+                    <button
+                      key={item.path}
+                      type="button"
+                      className={`nav-recent-item ${isKbdActive ? "kbd-active" : ""}`}
+                      disabled={switching}
+                      onClick={() => void handleOpenPath(item.path, item.name)}
+                    >
+                      <FolderIcon size={14} className="nav-recent-icon" />
+                      <span className="nav-recent-text">
+                        <span className="nav-recent-name">{displayName}</span>
+                        <span className="nav-recent-path" title={item.path}>{item.path}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
-        ) : (
-          <div className="sidebar-workspace-row unbound toc-brand">
-            <div className="toc-brand-head">
-              <span className="sidebar-workspace-name toc-project-title muted">尚未打开本地项目</span>
-            </div>
-          </div>
-        )}
+        </details>
+        {currentMode === "restored-read-only" && <span className="at-warning">恢复只读</span>}
         <div className="nav-search-wrap">
           <SearchIcon size={14} className="nav-search-icon" />
           <input
@@ -346,7 +463,7 @@ export function ProjectNavigation({
             type="search"
             className="nav-search-input"
             aria-label="搜索对话或项目"
-            placeholder="搜索对话、任务…"
+            placeholder="搜索对话、任务"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={handleSearchKeyDown}
@@ -373,9 +490,9 @@ export function ProjectNavigation({
           onClick={()=>void handleCreateConversation()}><PlusIcon/> 新对话</button>}
         <button type="button" aria-current={page==="inbox"?"page":undefined} onClick={()=>{onBoard("inbox");closeIfOverlay();}}>
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M3 14l4-10h10l4 10v5H3zM3 14h5l2 2h4l2-2h5"/></svg>
-          待我处理 <span aria-hidden="true" className={count?"at-count hot":"at-count"}>{count}</span></button>
+          待我处理 <span aria-hidden="true" hidden={!count} className="at-count hot">{count}</span></button>
         <button type="button" aria-current={page==="tasks"?"page":undefined} onClick={()=>{onBoard("tasks");closeIfOverlay();}}><TasksIcon/>项目任务
-          <span aria-hidden="true" className="at-count">{work.filter(w=>w.group!=="done").length}</span></button>
+          <span aria-hidden="true" hidden={!unfinishedCount} className="at-count">{unfinishedCount}</span></button>
       </div>}
       {bound && (
         <div className="nav-section nav-conv-section" aria-label="对话列表区域">
@@ -450,6 +567,7 @@ export function ProjectNavigation({
                         <span className="nav-conv-title" title={conv.title}>
                           {conv.title}
                         </span>
+                        {draftIds?.has(conv.id) && <small className="at-nav-status" title="有未发送的草稿">草稿</small>}
                         {status && <small className="at-nav-status">{status.label}</small>}
                       </button>
                       {!readOnly && (
@@ -513,138 +631,6 @@ export function ProjectNavigation({
           className={kbdIndex===filteredConversations.length+i?"kbd-active":""}
           onClick={()=>{setSearchQuery("");onWork(w);closeIfOverlay();}}>{w.title} · {w.label}</button>)}
       </div>}
-      <details
-        className="toc-switcher-fold"
-        open={Boolean(normalizedQuery && filteredRecent.length > 0) || manualOpen || undefined}
-      >
-        <summary className="toc-switcher-summary">
-          <span>切换项目</span>
-          {filteredRecent.length > 0 && (
-            <span className="toc-switcher-count tabular-nums">{filteredRecent.length}</span>
-          )}
-        </summary>
-        <div className="toc-switcher-body">
-          <div className="toc-switcher-tools">
-            {desktop && (
-              <button
-                type="button"
-                className="nav-section-action"
-                disabled={switching || busy}
-                onClick={() => void handleNativePick()}
-              >
-                <FolderIcon size={12} />
-                <span>打开文件夹</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className={`nav-section-action${manualOpen ? " active" : ""}`}
-              aria-expanded={manualOpen}
-              onClick={() => setManualOpen((prev) => !prev)}
-            >
-              <span>输入路径</span>
-            </button>
-            {onOpenShortcutHelp && (
-              <button
-                type="button"
-                className="nav-section-action toc-shortcut-link"
-                onClick={onOpenShortcutHelp}
-              >
-                <KeyboardIcon size={12} />
-                <span>快捷键</span>
-              </button>
-            )}
-          </div>
-
-          {manualOpen && (
-            <div className="sidebar-path-drawer toc-path-form" role="region" aria-label="通过路径打开项目">
-              <input
-                type="text"
-                className="ctrl sidebar-path-input"
-                aria-label="switch-project-path"
-                placeholder="输入项目目录绝对路径，按 Enter 打开"
-                autoFocus
-                disabled={switching}
-                value={manualPath}
-                onChange={(e) => setManualPath(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && manualPath.trim()) {
-                    e.preventDefault();
-                    void handleOpenPath(manualPath, manualName);
-                  } else if (e.key === "Escape") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setManualOpen(false);
-                  }
-                }}
-              />
-              <input
-                type="text"
-                className="ctrl sidebar-path-input"
-                aria-label="switch-project-name"
-                placeholder="项目名称（可选）"
-                disabled={switching}
-                value={manualName}
-                onChange={(e) => setManualName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && manualPath.trim()) {
-                    e.preventDefault();
-                    void handleOpenPath(manualPath, manualName);
-                  } else if (e.key === "Escape") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setManualOpen(false);
-                  }
-                }}
-              />
-              <div className="sidebar-path-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-xs"
-                  disabled={switching || !manualPath.trim()}
-                  onClick={() => void handleOpenPath(manualPath, manualName)}
-                >
-                  {switching ? "切换中…" : "打开目录"}
-                </button>
-                <button
-                  type="button"
-                  className="nav-section-action"
-                  disabled={switching}
-                  onClick={() => setManualOpen(false)}
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          )}
-
-          {filteredRecent.length === 0 ? (
-            <p className="meta nav-recent-empty">{normalizedQuery ? "无匹配项目" : "暂无最近项目"}</p>
-          ) : (
-            <div className="nav-recent-list" aria-label="最近项目列表">
-              {filteredRecent.map((item, idx) => {
-                const isKbdActive = filteredConversations.length + matches.length + idx === kbdIndex;
-                const displayName = item.name?.trim() || item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path;
-                return (
-                  <button
-                    key={item.path}
-                    type="button"
-                    className={`nav-recent-item ${isKbdActive ? "kbd-active" : ""}`}
-                    disabled={switching}
-                    onClick={() => void handleOpenPath(item.path, item.name)}
-                  >
-                    <FolderIcon size={14} className="nav-recent-icon" />
-                    <span className="nav-recent-text">
-                      <span className="nav-recent-name">{displayName}</span>
-                      <span className="nav-recent-path" title={item.path}>{item.path}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </details>
     </div>
   );
 

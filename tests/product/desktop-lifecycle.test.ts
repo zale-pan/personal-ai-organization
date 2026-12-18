@@ -361,6 +361,36 @@ test("desktop appearance allows only three settings, preserves old state and rol
   }
 });
 
+test("Desktop navigation persists only the matching project selection and owner draft identifiers", () => {
+  const tmp = makeTempDir("pa-navigation-");
+  const root = path.join(tmp, "project");
+  fs.mkdirSync(root);
+  try {
+    const store = new DesktopStateStore(tmp);
+    const scope = { root, projectId: "id" };
+    const recent = { path: root, projectId: "id" };
+    assert.ok(store.recordRecentProject({ ...recent, conversationId: "chosen" }).ok);
+    assert.ok(store.recordRecentProject(recent).ok);
+    const draft = { workspaceRoot: root, projectId: "id", viewer: "owner", expectedRevision: 0, body: "private" };
+    assert.ok(store.writeDraft(draft).ok);
+    assert.ok(store.writeDraft({ ...draft, viewer: "member", conversationId: "other" }).ok);
+    assert.ok(store.writeDraft({ ...draft, conversationId: "empty", body: "" }).ok);
+    assert.ok(store.writeDraft({ ...draft, conversationId: "attachment", body: "", hadAttachments: true }).ok);
+    const persisted = new DesktopStateStore(tmp);
+    const expected = { ...scope, ok: true, conversationId: "chosen", draftIds: ["default", "attachment"] };
+    assert.deepEqual(persisted.readNavigation(scope), expected);
+    assert.ok(!("conversationId" in persisted.listRecentProjects().data[0]));
+    for (const other of [{ ...scope, root: tmp }, { ...scope, projectId: "new-id" }]) {
+      assert.deepEqual(persisted.readNavigation(other), { ...other, ok: true, conversationId: undefined, draftIds: [] });
+    }
+    persisted.persistAtomic = () => ({ ok: false });
+    assert.equal(persisted.recordRecentProject({ ...recent, conversationId: "lost" }).ok, false);
+    assert.deepEqual(persisted.readNavigation(scope), expected);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("DESK-F02: DesktopStateStore binds drafts to canonical workspaceRoot, rejects invalid expectedRevision, and preserves legacy v1 & corrupt files", () => {
   const tmp = makeTempDir("pa-desktop-state-");
   const rootA = path.join(tmp, "WorkspaceA");

@@ -154,7 +154,16 @@ function hiddenDirectTasks(store: WorkspaceStore, viewerRoleId?: string): Set<st
     "WHERE b.project_id = ? AND (m.id IS NULL OR " +
     "(m.audience != '' AND instr(',' || m.audience || ',', ',' || ? || ',') = 0))",
   ).all(store.projectId, viewerRoleId);
-  return new Set(rows.map(row => String(row.task_id)));
+  const hidden = new Set(rows.map(row => String(row.task_id)));
+  // An assistant's drafts and blocked attempts have no direct build yet.
+  // Their candidates are private even before a review is published.
+  if (hasTable(store, "requests")) {
+    for (const row of store.db.prepare(
+      "SELECT json_extract(result, '$.taskId') AS id FROM requests " +
+      "WHERE key GLOB '__pa_internal__:delegation:v1:*' AND json_valid(result)",
+    ).all()) if (row.id) hidden.add(String(row.id));
+  }
+  return hidden;
 }
 
 export function isRoundVisibleToViewer(

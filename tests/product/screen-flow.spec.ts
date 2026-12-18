@@ -56,6 +56,12 @@ test("empty projects support attached and modal inspectors; header, messages and
     const hide = page.getByRole("button", { name: "隐藏右侧栏" });
     const input = page.getByTestId("message-body");
     await expect(panel.getByRole("button", { name: "添加第一位 AI 成员" })).toBeVisible();
+    await expect(page.locator(".studio-hero .btn-primary")).toHaveCount(1);
+    await expect(page.locator(".at-count:visible")).toHaveCount(0);
+    await expect(page.locator(".studio-scenario-card")).toHaveCount(4);
+    await page.getByRole("button", { name: "架构讨论", exact: true }).click();
+    await expect(input).toHaveValue(/目录结构/);
+    await input.clear();
     await expectCentered(page);
     await hide.click();
     await expect(panel).toHaveCount(0);

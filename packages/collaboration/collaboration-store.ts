@@ -1192,11 +1192,14 @@ export class CollaborationStore {
     });
   }
 
-  decidePlan(planId: string, input: DecidePlanInput): PlanVersion {
+  decidePlan(planId: string, input: DecidePlanInput, actor: "owner" | "watch" = "owner"): PlanVersion {
     if (input.viewerRoleId !== undefined && input.viewerRoleId !== "owner") {
       throw new CollaborationError("forbidden", "only the workspace owner can make plan decisions");
     }
     this.assertWritable("CollaborationStore.decidePlan");
+    if (actor === "watch" && input.decision !== "approve") {
+      throw new CollaborationError("forbidden", "值守助手不能驳回方案");
+    }
     const targetPlanId = requireNonEmptyString(planId, "planId");
     const requestId = requireNonEmptyString(input.requestId, "requestId");
     const version = validatePositiveInt(input.version, "version", 1, Number.MAX_SAFE_INTEGER);
@@ -1218,7 +1221,8 @@ export class CollaborationStore {
           existing.version !== version ||
           existing.fingerprint !== fingerprint ||
           existing.decision !== input.decision ||
-          existing.decisionReason !== reason
+          existing.decisionReason !== reason ||
+          existing.decidedBy !== actor
         ) {
           throw new CollaborationError("conflict", "decision requestId reused with different plan or decision");
         }
@@ -1283,13 +1287,14 @@ export class CollaborationStore {
       const timestamp = nowIso();
       const res = this.workspace.db.prepare(
         "UPDATE collaboration_plans SET state = ?, decision = ?, decision_reason = ?, decision_request_id = ?, " +
-        "decided_by = 'owner', decided_at = ?, revision = revision + 1, updated_at = ? " +
+        "decided_by = ?, decided_at = ?, revision = revision + 1, updated_at = ? " +
         "WHERE plan_id = ? AND version = ? AND project_id = ? AND revision = ? AND state = 'awaiting_user'",
       ).run(
         nextState,
         input.decision,
         reason,
         requestId,
+        actor,
         timestamp,
         timestamp,
         targetPlanId,

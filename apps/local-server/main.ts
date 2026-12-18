@@ -9,6 +9,26 @@ import { autoDiscoverAndProbeHostBackends } from "./routes/backends.ts";
 const token = process.env.PA_SESSION_TOKEN ?? randomUUID();
 const configuredRoot = process.env.PA_PROJECT_ROOT;
 const host: WorkspaceHost = { store: null };
+if (process.env.PA_DESKTOP_CREDENTIAL_IPC === "1" && typeof process.send === "function") {
+  delete process.env.PA_DESKTOP_CREDENTIAL_IPC;
+  const values = await new Promise<Record<string, string>>((accept, reject) => {
+    process.once("message", (message: unknown) => {
+      const data = message as { type?: string; values?: Record<string, string> };
+      if (data?.type === "credentials" && data.values) accept(data.values);
+      else reject(new Error("桌面凭据初始化失败"));
+    });
+    process.send!({ type: "request-credentials", pid: process.pid });
+  });
+  for (const provider of ["OPENAI", "DEEPSEEK"]) {
+    const apiKey = values[provider + "_API_KEY"];
+    if (!apiKey) continue;
+    const baseUrl = values[provider + "_API_BASE_URL"];
+    // Do not inherit a conflicting address or fall back to a cleared key.
+    const config = { apiKey, baseUrl, env: {} };
+    if (provider === "OPENAI") host.openAiApiConfig = config;
+    else host.deepSeekApiConfig = config;
+  }
+}
 if (configuredRoot && existsSync(join(resolve(configuredRoot), ".personal-agent"))) {
   host.store = WorkspaceStore.open(configuredRoot);
   configureHostBackends(host);

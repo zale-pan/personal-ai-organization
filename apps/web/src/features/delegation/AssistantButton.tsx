@@ -1,0 +1,436 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { Delegation, DelegationBackend } from "../../../../../packages/contracts/delegation.ts";
+import type { WatchState } from "../../../../../packages/contracts/watch.ts";
+import type { WorkspaceBinding } from "../../types.ts";
+import { isDesktopPlatform, pickNativeDirectory } from "../../platform.ts";
+import { ChevronDownIcon, CloseIcon, FolderIcon, PlusIcon, RefreshIcon, SendIcon } from "../../components/Icons.tsx";
+import { basename, chatWindow, findProjects, messageBytes, needsAttention, pathKey, projectAddress, running, scopeKey,
+  statusLabel, suggestedPaths, useDelegations, type Api, type Destination, type Draft, type Turn } from "./assistant.ts";
+import { Authorization, Report, type Control } from "./DelegationCards.tsx";
+import { WatchCard, watchLabel, type WatchControl } from "./WatchCard.tsx";
+import "./assistant.css";
+
+export interface AssistantEntry {
+  message?: { id: string; body: string };
+  scope?: string;
+  conversationId?: string;
+}
+
+interface Props {
+  entry: AssistantEntry | null;
+  onEntry: (entry: AssistantEntry | null) => void;
+  binding: WorkspaceBinding | null;
+  projectName: string;
+  recent: Destination[];
+  conversationId: string;
+  changeSeq?: number;
+  settingsOpen: boolean;
+  projectBusy: boolean;
+  api: Api;
+  onBind: (path: string, name?: string) => Promise<void>;
+  onSettings: (opener: HTMLElement) => void;
+  onReview: (directId: string) => void;
+  hasInbox: boolean;
+  onOpenBoard: (inbox: boolean) => void;
+}
+
+type Submit = "send" | "manual";
+type Transfer = { path: string; text: string; submit?: Submit; fromMessage: boolean };
+type Screen = "talk" | "authorize" | "history" | "report";
+
+export function AssistantButton(props: Props) {
+  // A switch can carry only the explicitly submitted text for this target.
+  // All other state, including approvals, is scoped to the old project.
+  const transfer = useRef<Transfer | null>(null);
+  const scope = scopeKey(props.binding);
+  useLayoutEffect(() => { transfer.current = null; }, [scope]);
+  return <Session key={scope} {...props}
+    carry={transfer.current?.path === pathKey(props.binding?.root ?? "") ? transfer.current : undefined}
+    onSwitch={async (target, next) => {
+      transfer.current = { path: pathKey(target.path), ...next };
+      try { await props.onBind(target.path, target.name); }
+      catch (err) { transfer.current = null; throw err; }
+    }}/>;
+}
+
+function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conversationId,
+  changeSeq, recent, onSettings, onReview, hasInbox, onOpenBoard, projectBusy, onSwitch, carry }: Props & {
+    carry?: Transfer; onSwitch: (target: Destination, next: Omit<Transfer,"path">) => Promise<void>;
+  }) {
+  const visible = !!entry && !settingsOpen;
+  const { list, error: readError, refresh, accept, acceptWatch, active } = useDelegations(api, binding, visible, changeSeq);
+  const watch = list?.watch;
+  const watchStatus = watch && !["done","stopped"].includes(watch.status) ? watchLabel[watch.status] : "";
+  const [screen, setScreen] = useState<Screen>("talk");
+  const [selectedId, setSelectedId] = useState("");
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [text, setText] = useState(carry?.text ?? "");
+  const continuation = useRef(carry?.submit);
+  const [fromMessage, setFromMessage] = useState(!!carry?.fromMessage);
+  const [reply, setReply] = useState("");
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [providerId, setProviderId] = useState<DelegationBackend>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [targets, setTargets] = useState<Destination[] | null>(null);
+  const [manualPath, setManualPath] = useState("");
+  const [requestedText, setRequestedText] = useState("");
+  const [transferText, setTransferText] = useState(false);
+  const [confirmedName, setConfirmedName] = useState(carry?.text ?? "");
+  const [afterPick, setAfterPick] = useState<Submit>();
+  const posting = useRef(false);
+  const unconfirmed = useRef<{ key: string; requestId: string; previous?: string; value: string } | null>(null);
+  const source = useRef<{ id: string; conversationId: string } | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const lastEntry = useRef<AssistantEntry | null>(null);
+  const live = useRef(true);
+  const selected = list?.items.find(item => item.id === selectedId);
+  const provider = list?.providers.find(p => p.backendId === providerId)
+    ?? list?.providers.find(p => p.available) ?? list?.providers[0];
+  const current = binding ? { name: projectName, path: binding.root } : undefined;
+  const allProjects = [...(current ? [current] : []), ...recent.filter(p => pathKey(p.path) !== pathKey(binding?.root ?? ""))];
+  const records = list?.items ?? [];
+  const highlight = records.find(running) ?? records.find(needsAttention) ?? records[0];
+  const locked = !!active || projectBusy;
+  const noModel = !provider?.available;
+  const inTalk = screen === "talk";
+  const canUseMessage = source.current?.conversationId === conversationId;
+  const working = pending || !!readError;
+  const prompt = text.trim();
+  const matching = prompt && prompt !== confirmedName.trim() ? findProjects(allProjects, prompt) : [];
+  const unknown = prompt !== confirmedName.trim() && !matching.length ? projectAddress(prompt) : undefined;
+  const other = matching.some(p => pathKey(p.path) !== pathKey(binding?.root ?? ""));
+  const needsProject = !binding || other || !!unknown;
+  const reviewDraft = (next: Draft) => {
+    setDraft(next);
+    setError("");
+    setScreen("authorize");
+  };
+  const selectReport = (item: Delegation) => {
+    setError("");
+    setTargets(null);
+    setSelectedId(item.id);
+    setScreen("report");
+  };
+  const fresh = () => {
+    setText(""); setTurns([]); setReply(""); setDraft(null); setError("");
+    setTargets(null); setRequestedText(""); setTransferText(false);
+    setScreen("talk"); setConfirmedName(""); source.current = null;
+    setFromMessage(false); continuation.current = undefined;
+    unconfirmed.current = null;
+    requestAnimationFrame(() => input.current?.focus());
+  };
+  useLayoutEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
+  useLayoutEffect(() => {
+    if (!entry || lastEntry.current === entry) return;
+    lastEntry.current = entry;
+    if (entry.message && entry.scope === scopeKey(binding) && entry.conversationId === conversationId) {
+      fresh();
+      setText(entry.message.body);
+      setFromMessage(true);
+      setConfirmedName(entry.message.body);
+      source.current = { id: entry.message.id, conversationId };
+      setReply("已带入这条消息的文字。你可以修改目标或补充文件范围，附件不会被带入。");
+    }
+  }, [entry, binding, conversationId]);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const panel = dialog.current!;
+    panel.showModal();
+    if (inTalk) input.current?.focus();
+    return () => panel.close();
+  }, [visible]);
+  useEffect(() => {
+    if (!visible || !scroll.current) return;
+    scroll.current.scrollTop = inTalk ? scroll.current.scrollHeight : 0;
+  }, [turns, reply, screen, targets, visible, watch?.id]);
+  useEffect(() => {
+    if (!entry && screen === "authorize") setScreen("talk");
+  }, [entry, screen]);
+
+  const chooseTarget = (matches: Destination[], value = "", submit?: Submit) => {
+    setTargets(matches);
+    setAfterPick(submit);
+    setError("");
+    setRequestedText(value);
+    setTransferText(!!value && (!binding || !!submit));
+    setManualPath("");
+  };
+  const confirmTarget = async (target: Destination, value = transferText ? requestedText : "", submit = afterPick) => {
+    if (pending) return;
+    if (pathKey(target.path) === pathKey(binding?.root ?? "")) {
+      setConfirmedName(requestedText);
+      setTargets(null);
+      if (submit && value) void send(submit === "manual", true);
+      input.current?.focus();
+      return;
+    }
+    if (locked) { setError("当前项目仍在执行，请等任务结束或先暂停。"); return; }
+    setPending(true); setError("");
+    try {
+      await onSwitch(target, { text: value, submit: value ? submit : undefined, fromMessage });
+    } catch {
+      setError("未能打开该目录，请检查路径、当前项目的执行状态和未保存的草稿。");
+    } finally { if (live.current) setPending(false); }
+  };
+  const pickFolder = async () => {
+    setPending(true);
+    try {
+      const result = await pickNativeDirectory("project");
+      if (!result.ok) setError("无法选择目录，请重试。");
+      else if (!result.cancelled && result.path) setTargets([{ name: basename(result.path), path: result.path }]);
+    } catch { setError("无法选择目录，请重试。"); }
+    finally { if (live.current) setPending(false); }
+  };
+  const started = (item: Delegation) => {
+    accept(item);
+    selectReport(item);
+    setDraft(null); setText(""); setFromMessage(false); setReply("");
+    source.current = null;
+  };
+  const send = async (manual: boolean, picked = false) => {
+    if (pending || posting.current) return;
+    const value = prompt;
+    if (!binding || (!picked && needsProject)) {
+      chooseTarget(matching.length ? matching : allProjects, value, manual ? "manual" : "send");
+      return;
+    }
+    if (!list || working) return;
+    const sourceMessageId = canUseMessage ? source.current?.id : undefined;
+    if (manual || fromMessage) {
+      const goal = value || draft?.goal || turns.filter(t => t.role === "user").at(-1)?.content || "";
+      reviewDraft({ goal, paths: value ? suggestedPaths(value) : draft?.paths ?? suggestedPaths(goal), sourceMessageId });
+      return;
+    }
+    if (noModel) {
+      if (input.current) onSettings(input.current);
+      return;
+    }
+    if (!value || !provider) return;
+    if (value.length > 2000 || messageBytes(value) > 2200) { setError("请精简到 2000 字符且不超过 2200 字节。"); return; }
+    if (/(?:[a-z]:[\\/]|\\\\[^\\]+\\|(?:^|\s)\/[\w.-]+\/)/i.test(value)) {
+      setError("请选择项目后使用相对路径，避免发送本机目录。"); return;
+    }
+    setError(""); setPending(true); posting.current = true;
+    const payload = { workspaceBinding: binding, viewerRoleId: "owner",
+      backendId: provider.backendId, messages: chatWindow(turns, value) };
+    const key = JSON.stringify(payload);
+    const requestId = unconfirmed.current?.key === key ? unconfirmed.current.requestId : crypto.randomUUID();
+    try {
+      const result = await api.postJson<{ reply: string; goal?: string; paths?: string[]; watch?: WatchState }>("/api/delegations/chat", {
+        ...payload, requestId,
+      });
+      if (!live.current) return;
+      unconfirmed.current = null;
+      const history: Turn[] = [...turns, {role:"user", content:value}];
+      if (result.reply !== result.watch?.summary) history.push({role:"assistant", content:result.reply});
+      setTurns(history);
+      setText(""); setReply("");
+      const paths = result.paths?.length ? result.paths : suggestedPaths(value);
+      setDraft(!result.watch && result.goal?.trim() ? { goal: result.goal, paths, sourceMessageId } : null);
+      if (result.watch) acceptWatch(result.watch);
+    } catch (err) {
+      if (live.current) {
+        const status = (err as {status?: number})?.status;
+        unconfirmed.current = !status || status >= 500 ? { key, requestId, previous: watch?.id, value } : null;
+        setError("未收到确认，请先核对跟进状态与模型配置。重发可能另计费用。");
+        void refresh();
+      }
+    } finally { posting.current = false; if (live.current) setPending(false); }
+  };
+  // Only a prior Send can schedule a continuation.
+  useEffect(() => {
+    if (!visible || readError) { continuation.current = undefined; return; }
+    if (pending || !list || !inTalk || !binding) return;
+    const attempt = unconfirmed.current;
+    if (attempt && watch && watch.id !== attempt.previous && watch.goal === attempt.value) {
+      unconfirmed.current = null;
+      if (prompt === attempt.value) setText("");
+      setTurns(current => [...current, { role: "user", content: attempt.value }]);
+      setError(""); setDraft(null);
+      return;
+    }
+    const submit = continuation.current;
+    if (!submit) return;
+    continuation.current = undefined;
+    if (noModel && submit === "send") return;
+    void send(submit === "manual", true);
+  }, [visible, pending, list, inTalk, readError]);
+  async function controlWatch(action: WatchControl) {
+    if (working || !watch || !binding || posting.current) return;
+    posting.current = true; setPending(true); setError("");
+    try {
+      const update = await api.postJson<WatchState>("/api/delegations/watch/" + action, {
+        workspaceBinding: binding, viewerRoleId: "owner", requestId: crypto.randomUUID(),
+        id: watch.id, expectedRevision: watch.revision,
+      });
+      if (live.current) acceptWatch(update);
+    } catch {
+      if (live.current) { setError("操作未确认，请先核对最新跟进状态。"); void refresh(); }
+    } finally { posting.current = false; if (live.current) setPending(false); }
+  }
+  async function control(item: Delegation, action: Control) {
+    if (working || !binding) return;
+    setPending(true); setError("");
+    try {
+      const update = await api.postJson<Delegation>("/api/delegations/" + encodeURIComponent(item.id) + "/" + action,
+        { workspaceBinding: binding, viewerRoleId:"owner", requestId: crypto.randomUUID(), expectedRevision: item.revision });
+      if (live.current) accept(update);
+    } catch {
+      if (live.current) { setError("操作未确认，请刷新后核对最新进度。"); void refresh(); }
+    } finally { if (live.current) setPending(false); }
+  }
+  const label = watchStatus || (highlight && (running(highlight) || needsAttention(highlight)) ? statusLabel[highlight.status] : "");
+  const sendOnPick = afterPick === "send" && !!requestedText && !fromMessage;
+  const configure = !!binding && !!list && noModel && !fromMessage && !needsProject;
+  return <>
+    <button className="da-trigger" type="button" aria-label="助手" aria-haspopup="dialog" aria-expanded={visible}
+      title={label ? "助手 · " + label : "打开助手，跟进项目任务"} disabled={pending && !entry}
+      aria-description={label || undefined}
+      onClick={() => { if (watchStatus) { setScreen("talk"); setTargets(null); } onEntry({}); }}>
+      <span className="da-orbit" aria-hidden="true"/>助手
+      {label && <span className={watch?.status === "watching" || !watchStatus && active ? "da-badge" : "da-badge attention"}>{label}</span>}
+    </button>
+    <dialog ref={dialog} className="da" aria-label="助手"
+      onCancel={event => { event.preventDefault(); if (!pending) onEntry(null); }}
+      onClick={event => {
+        if (event.target !== event.currentTarget || pending) return;
+        const r = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) onEntry(null);
+      }}>
+      <header className="da-top">
+        <h2><span className="da-orbit" aria-hidden="true"/>助手</h2>
+        <button type="button" className="da-link" disabled={!records.length || pending} onClick={() => {
+          setScreen("history"); setTargets(null); setError("");
+        }}>托管记录{records.length ? " · " + records.length : ""}</button>
+          <button type="button" className="da-icon" aria-label="新建助手对话" title="新建助手对话" disabled={pending} onClick={fresh}><PlusIcon/></button>
+        <button type="button" className="da-icon" aria-label="关闭助手" title="关闭助手 (Esc)"
+          disabled={pending} onClick={() => onEntry(null)}><CloseIcon/></button>
+      </header>
+      <div className="da-project">
+        <button type="button" className="da-link" disabled={pending} title={binding?.root ?? "选择项目"}
+          aria-expanded={!!targets} onClick={() => {
+            if (targets) setTargets(null);
+            else { setScreen("talk"); chooseTarget(allProjects, text.trim()); }
+          }}>
+          <FolderIcon size={15}/><span>{current?.name || "选择项目"}</span><ChevronDownIcon size={13}/>
+        </button>
+        {binding && <button className="da-icon" type="button" aria-label="刷新托管记录" title="刷新托管记录"
+          disabled={pending} onClick={() => void refresh()}><RefreshIcon size={14}/></button>}
+      </div>
+      {(readError || error) && <p className="da-warn" role="alert">{readError || error}</p>}
+      <div className={"da-body" + (screen === "authorize" ? " authorizing" : "")} ref={scroll}>
+        {inTalk && <>
+          {!turns.length && !watchStatus && <div className="da-intro">
+            <h3>想让我跟进什么？</h3>
+            <p>我可以盯着项目，遇到需要你决定的事就提醒你。也可以只聊聊。</p>
+          </div>}
+          {!targets && highlight && <button type="button" className="da-latest" disabled={pending} onClick={() => selectReport(highlight)}>
+            <strong>{statusLabel[highlight.status]}</strong><span>{highlight.goal}</span><span>→</span>
+          </button>}
+          {turns.map((turn,i) => <p key={i} className={"da-turn " + turn.role}>{turn.content}</p>)}
+          {reply && <p className="da-turn assistant">{reply}</p>}
+          {!targets && !turns.length && !watchStatus && !reply && !text && <div className="da-samples">
+            <span>试试这样说</span>
+            {["帮我盯着这个项目，方案通过后安排实施，遇到风险再叫我。", "只观察进度，需要我决定时提醒我。"].map(sample =>
+              <button type="button" disabled={pending} key={sample} onClick={() => { setText(sample); input.current?.focus(); }}>{sample}</button>)}
+          </div>}
+          {!targets && draft && <button type="button" disabled={pending} className="da-suggestion" onClick={() => reviewDraft(draft)}>
+            <strong>核对托管范围 →</strong><span>{draft.goal}</span>
+            <small>{draft.paths.length ? draft.paths.join(" · ") : "待补充文件"}</small>
+          </button>}
+          {!targets && watch && <WatchCard key={watch.id + watch.status} item={watch} disabled={working} hasInbox={hasInbox}
+            available={!!list?.providers.find(p => p.backendId === watch.backendId)?.available}
+            onOpen={onOpenBoard} onControl={action => void controlWatch(action)} onSettings={onSettings}/>}
+          {targets && <div className="da-picker">
+            <h3>{unknown && requestedText ? "未找到「" + unknown + "」，请选择项目" :
+              targets.length > 1 ? "请选择项目" : targets.length ? "确认项目" : "先打开要处理的项目"}</h3>
+            {sendOnPick ? <>
+              <p className="da-turn user">{requestedText}</p>
+              <p>选择后仅发送本次输入。明确交办可启动目标项目的跟进，切换后原项目跟进将暂停。</p>
+            </> : requestedText && <p>尚未发送。打开项目不会启动托管。</p>}
+            {binding && requestedText && !afterPick && <label className="da-check">
+              <input type="checkbox" checked={transferText} onChange={e => setTransferText(e.target.checked)}/>
+              仅带入本次输入，不带入之前的对话或授权
+            </label>}
+            {locked && <p>当前项目正在执行。请等待结束，或从托管记录中暂停。</p>}
+            {targets.map(p => {
+              const here = pathKey(p.path) === pathKey(binding?.root ?? "");
+              return <button type="button" key={p.path} className="da-choice" disabled={pending || (locked && !here)}
+                onClick={() => void confirmTarget(p)}>
+                <span><strong>{p.name || basename(p.path)}</strong><small>{p.path}</small></span>
+                <span>{sendOnPick ? (here ? "在此发送" : "打开并发送") : here ? "使用当前项目" : "确认打开"}</span>
+              </button>;
+            })}
+            {isDesktopPlatform() ? <button type="button" className="da-secondary" disabled={pending || locked}
+              onClick={() => void pickFolder()}>选择其他目录…</button> : <div className="da-inline">
+              <input className="ctrl" aria-label="助手项目目录" placeholder="本机项目目录" value={manualPath} onChange={e => setManualPath(e.target.value)}/>
+              <button type="button" className="da-secondary" disabled={!manualPath.trim() || pending || locked}
+                onClick={() => void confirmTarget({path:manualPath.trim(), name:basename(manualPath.trim())})}>{sendOnPick ? "打开并发送" : "确认打开"}</button>
+            </div>}
+            <button className="da-link" type="button" onClick={() => setTargets(null)} disabled={pending}>返回</button>
+          </div>}
+          {pending && <p className="da-hint" role="status">{targets ? "正在打开项目…" : "助手正在整理…"}</p>}
+        </>}
+        {screen === "authorize" && draft && binding && <Authorization key={conversationId}
+          api={api} binding={binding} conversationId={conversationId} draft={draft} provider={provider}
+          disabled={working || locked || noModel} pending={pending} setPending={setPending}
+          onStart={item => { if (live.current) started(item); }}
+          onBack={() => { setScreen("talk"); setError(""); }}
+          onSettings={onSettings} reportError={message => { setError(message); void refresh(); }}/>}
+        {screen === "history" && <>
+          <h3>托管记录</h3>
+          {records.map(item => <button key={item.id} type="button" className="da-choice" onClick={() => selectReport(item)}>
+            <span><strong>{item.goal}</strong><small>{new Date(item.updatedAt).toLocaleString()} · {item.model}</small></span>
+            <span>{statusLabel[item.status]}</span></button>)}
+          <button type="button" className="da-link" onClick={() => setScreen("talk")}>返回助手</button>
+        </>}
+        {screen === "report" && (selected ? <Report item={selected} disabled={working} providerReady={!!list?.providers.find(p => p.backendId===selected.backendId)?.available}
+          onControl={action => void control(selected, action)} onSettings={onSettings} onReview={onReview}
+          onRepeat={() => reviewDraft({ goal: selected.goal, paths: selected.paths })} onBack={() => setScreen("talk")}/> :
+          <p>未找到该托管记录，请刷新后重试。</p>)}
+      </div>
+      {inTalk && !targets && <footer className="da-compose">
+        {binding && <div className="da-provider">
+          <select aria-label="助手模型" disabled={pending || !list} value={provider?.backendId ?? ""}
+            onChange={e => { setProviderId(e.target.value as DelegationBackend); setTurns([]); setDraft(null); }}>
+            {list?.providers.map(p => <option key={p.backendId} value={p.backendId}>
+              {p.backendId === "openai-api" ? "OpenAI" : "DeepSeek"} · {p.available ? p.model : "未配置"}
+            </option>)}
+          </select>
+          <button type="button" className="da-link" disabled={pending} onClick={e => onSettings(e.currentTarget)}>
+            {noModel ? "配置 API Key" : "模型设置"}
+          </button>
+        </div>}
+        <textarea rows={2} ref={input} value={text} aria-label="告诉助手" disabled={pending}
+          placeholder={binding ? "告诉我想跟进的任务，或直接提问…" : "告诉我项目名和想做的事…"}
+          onChange={e => setText(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && text.trim()) {
+              e.preventDefault(); void send(false);
+            }
+          }}/>
+        {!configure && !fromMessage && <details className="da-limits">
+          <summary>明确交办会跟进 24 小时，写回项目仍需你确认</summary>
+          <p>经你授权推进时，模型可决定通过方案、安排实施与验收。只观察时不操作任务。请保持应用运行，切换项目或重启后需继续跟进。</p>
+          <p>项目任务摘要会发送给模型。跟进最多 24 次决策，预算上限 $0.10，成员执行费用另计。</p>
+        </details>}
+        <div className="da-compose-actions">
+          <span className="da-hint" title="实际费用由服务商收取。">
+            {configure ? "输入会保留，配置后再发送" : fromMessage ? "先核对范围" : "发送调用 1 次 · 预算上限 $0.10"}
+          </span>
+          {binding && !fromMessage && !noModel && <button type="button" className="da-link" disabled={pending} onClick={() => void send(true)}>手动交办</button>}
+          <button type="button" className="da-primary" disabled={pending || (!!binding && (!list || (!noModel && (!text.trim() || working))))}
+            onClick={() => void send(false)}>
+            {needsProject ? "选项目" : fromMessage ? "填写交办" : configure ? "去配置" : <><SendIcon size={14}/>发送</>}
+          </button>
+        </div>
+      </footer>}
+    </dialog>
+  </>;
+}

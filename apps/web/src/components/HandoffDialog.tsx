@@ -43,7 +43,7 @@ export function HandoffDialog({
   const [targetKind, setTargetKind] = useState<"new" | "existing">("new");
   const [targetTitle, setTargetTitle] = useState(() => defaultNewTitle);
   const [targetMode, setTargetMode] = useState<"plan" | "build">(
-    () => (suggestedTaskId || fromConversation.mode === "build" ? "plan" : "build"),
+    () => (!suggestedTaskId && fromConversation.mode === "build" ? "build" : "plan"),
   );
   const [existingModeChoice, setExistingModeChoice] = useState<"keep" | "plan" | "build">("keep");
   const [selectedExistingId, setSelectedExistingId] = useState(
@@ -329,11 +329,11 @@ export function HandoffDialog({
                 id="handoff-content-textarea"
                 required
                 className="ctrl handoff-content-input"
-                rows={8}
+                rows={5}
                 value={content}
                 disabled={!current}
                 onChange={e => setDrafts(new Map(drafts).set(taskId, { ...current, content: e.target.value }))}
-                placeholder="整理需要交给目标对话的定稿结论、约束与下一步任务…"
+                placeholder="已确认的结论、需要保留的约束，以及下一步…"
               />
             </section>
           </fieldset>

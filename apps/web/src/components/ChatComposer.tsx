@@ -80,6 +80,7 @@ export function ChatComposer({
   previewPost,
   onMembers,
   onReady,
+  onDraftPresence,
   projectId = "",
   conversationId = null,
   tasks = [],
@@ -102,6 +103,7 @@ export function ChatComposer({
   previewPost?: PreviewPost;
   onMembers?: (opener: HTMLElement) => void;
   onReady?: () => void;
+  onDraftPresence?: (id: string, present: boolean) => void;
   projectId?: string;
   conversationId?: string | null;
   tasks?: { id: string; label: string }[];
@@ -123,6 +125,12 @@ export function ChatComposer({
   const { draft, content, warning, loading } =
     useComposerDraft(workspaceRoot, projectId, viewer, conversationId ?? "default", readOnly);
   const { body, files, missing } = content;
+  const hasDraft = Boolean(body || files.length || missing || content.selected.length);
+  useEffect(() => {
+    if (viewer === "owner" && conversationId && !loading && !readOnly && !switching) {
+      onDraftPresence?.(conversationId, hasDraft);
+    }
+  }, [viewer, conversationId, loading, readOnly, switching, hasDraft, onDraftPresence]);
   const [taskChoices, setTaskChoices] = useState<Record<string, string>>({});
   const choiceKey = JSON.stringify([workspaceRoot, projectId, conversationId, viewer]);
   const choice = taskChoices[choiceKey];

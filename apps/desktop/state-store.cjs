@@ -294,6 +294,33 @@ class DesktopStateStore {
     };
   }
 
+  // Navigation belongs to the owner in a bound writable project. Return only
+  // identifiers here; loading a conversation's private draft is a separate IPC.
+  readNavigation({ root, projectId }) {
+    const canonical = canonicalizePath(root);
+    if (!canonical || !projectId || this.corrupted) return { ok: false };
+    const recent = this.state.recentProjects.find(item =>
+      item?.canonicalPath === canonical && item.projectId === projectId);
+    const id = recent?.conversationId;
+    const draftIds = [];
+    for (const [key, draft] of Object.entries(this.state.drafts)) {
+      if (draft?.projectId !== projectId || draft.viewer !== "owner" ||
+          !(draft.body || draft.hadAttachments || draft.selectedRoleIds?.length)) continue;
+      let parts;
+      try { parts = JSON.parse(key); } catch { continue; }
+      if (!Array.isArray(parts) || parts.length < 3 || parts.length > 4 ||
+          parts[0] !== canonical || parts[1] !== projectId || parts[2] !== "owner") continue;
+      const conversationId = parts.length === 3 ? "default" : parts[3];
+      if (typeof conversationId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(conversationId)) {
+        draftIds.push(conversationId);
+      }
+    }
+    return {
+      ok: true, projectId, root, draftIds,
+      conversationId: typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : undefined,
+    };
+  }
+
   recordRecentProject(input) {
     if (!input || typeof input.path !== "string" || !input.path.trim()) {
       return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "project path is required" };
@@ -305,20 +332,31 @@ class DesktopStateStore {
     const normalized = path.resolve(input.path.trim());
     const name = typeof input.name === "string" && input.name.trim() ? input.name.trim() : path.basename(normalized);
     const projectId = typeof input.projectId === "string" && input.projectId.trim() ? input.projectId.trim() : null;
-    const filtered = this.state.recentProjects.filter((item) => item.canonicalPath !== canonical);
+    const previous = this.state.recentProjects;
+    const filtered = previous.filter((item) => item.canonicalPath !== canonical);
+    const conversationId = input.conversationId ??
+      previous.find(item => item.canonicalPath === canonical && item.projectId === projectId)?.conversationId;
+    if (conversationId !== undefined &&
+        (!projectId || typeof conversationId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(conversationId))) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid conversation id" };
+    }
     this.state.recentProjects = [
       {
         path: normalized,
         canonicalPath: canonical,
         projectId,
+        conversationId,
         name,
         lastOpenedAt: new Date().toISOString(),
       },
       ...filtered,
     ].slice(0, MAX_RECENT_PROJECTS);
     const saved = this.persistAtomic();
-    if (!saved.ok) return saved;
-    return { ok: true, data: this.state.recentProjects };
+    if (!saved.ok) {
+      this.state.recentProjects = previous;
+      return saved;
+    }
+    return this.listRecentProjects();
   }
 
   readDraft(arg1, arg2, arg3) {

@@ -151,15 +151,15 @@ export function StudioInspector({
         <header className="inspector-card-head">
           <div className="inspector-card-title-row">
             <h2 className="inspector-card-title">团队成员</h2>
-            <span className="inspector-count">{roles.length}</span>
+            {!!roles.length && <span className="inspector-count">{roles.length}</span>}
           </div>
-          <button
+          {!!roles.length && <button
             type="button"
             className="inspector-link-btn"
             onClick={(e) => onOpenMembers(e.currentTarget)}
           >
             管理
-          </button>
+          </button>}
         </header>
 
         {roles.length === 0 ? (
@@ -255,10 +255,10 @@ export function StudioInspector({
                 : "只读讨论 · 不修改项目文件"}
             </dd>
           </div>
-          <div className="inspector-meta-row">
+          {!!messageCount && <div className="inspector-meta-row">
             <dt>消息数</dt>
             <dd className="tabular-nums">{messageCount} 条</dd>
-          </div>
+          </div>}
         </dl>
 
         <button

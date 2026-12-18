@@ -71,6 +71,7 @@ class DesktopServiceHost {
     this.webDistDir = options.webDistDir ? path.resolve(options.webDistDir) : null;
     this.projectRoot = options.projectRoot ? path.resolve(options.projectRoot) : null;
     this.extraEnv = options.extraEnv || {};
+    this.resolveCredentials = options.resolveCredentials;
     this.redactedSecrets = new Set(
       Array.isArray(options.redactedSecrets)
         ? options.redactedSecrets.filter((s) => typeof s === "string" && s.length > 0)
@@ -180,6 +181,14 @@ class DesktopServiceHost {
       PA_WEB_DIST: resolved.webDistDir,
       PA_BUILD_DIR: resolved.webDistDir,
     };
+    // safeStorage becomes available after app.ready. Bootstrap the server on
+    // its private IPC channel without handing desktop keys to CLI children.
+    let credentials = this.resolveCredentials?.();
+    delete childEnv.PA_DESKTOP_CREDENTIAL_IPC;
+    if (credentials) {
+      childEnv.PA_DESKTOP_CREDENTIAL_IPC = "1";
+      for (const secret of credentials.secrets) this.addRedactedSecret(secret);
+    }
     if (this.projectRoot) {
       childEnv.PA_PROJECT_ROOT = this.projectRoot;
     } else {
@@ -227,6 +236,13 @@ class DesktopServiceHost {
 
       child.on("message", (msg) => {
         if (!msg || typeof msg !== "object") return;
+        if (msg.type === "request-credentials" && credentials && msg.pid === child.pid && !settled) {
+          child.send({ type: "credentials", values: credentials.env }, (err) => {
+            if (err) child.kill();
+          });
+          credentials = null;
+          return;
+        }
         if (msg.type === "ready" && msg.protocolVersion === 1 && msg.pid === child.pid && typeof msg.url === "string") {
           if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(msg.url)) {
             this.status = "failed";
@@ -342,7 +358,7 @@ class DesktopServiceHost {
     }
     if (this.localUrl && this.sessionToken) {
       try {
-        const resp = await fetch(new URL("/api/state", this.localUrl), {
+        const resp = await fetch(new URL("/api/state?messages=active&limit=1", this.localUrl), {
           headers: { "x-pa-token": this.sessionToken },
         });
         if (resp.ok) {

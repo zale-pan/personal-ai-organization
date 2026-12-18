@@ -7,6 +7,7 @@ const path = require("node:path");
 const CREDENTIALS_SCHEMA_VERSION = 1;
 const CREDENTIALS_FILENAME = "credentials.enc.json";
 const ALLOWED_BACKENDS = new Set(["openai-api", "deepseek-api"]);
+const PAIR_PREFIX = "atelier:provider:v1:";
 
 function maskApiKey(key) {
   if (typeof key !== "string") return null;
@@ -194,13 +195,19 @@ class DesktopCredentialsStore {
     }
   }
 
-  decryptEntryKey(entry) {
+  decryptEntryKey(entry, backend) {
     if (!entry || typeof entry.apiKeyEnc !== "string" || !entry.apiKeyEnc) return null;
     if (!this.isEncryptionAvailable()) return null;
     try {
       const buf = Buffer.from(entry.apiKeyEnc, "base64");
       const plain = this.safeStorage.decryptString(buf);
-      return typeof plain === "string" && plain.trim() ? plain.trim() : null;
+      if (typeof plain !== "string" || !plain.trim()) return null;
+      // Legacy entries encrypted just the key. New entries bind it to the
+      // provider and normalized destination inside the same protected value.
+      if (!plain.startsWith(PAIR_PREFIX)) return plain.trim();
+      const pair = JSON.parse(plain.slice(PAIR_PREFIX.length));
+      if (pair.backend !== backend || pair.baseUrl !== (entry.baseUrl ?? null)) return null;
+      return typeof pair.apiKey === "string" && pair.apiKey.trim() ? pair.apiKey.trim() : null;
     } catch {
       return null;
     }
@@ -211,7 +218,7 @@ class DesktopCredentialsStore {
     const credentials = {};
     for (const backend of ALLOWED_BACKENDS) {
       const entry = this.entries[backend];
-      const plainKey = entry ? this.decryptEntryKey(entry) : null;
+      const plainKey = entry ? this.decryptEntryKey(entry, backend) : null;
       const hasEncryptedKey = Boolean(entry && entry.apiKeyEnc);
       credentials[backend] = {
         configured: Boolean(plainKey || (hasEncryptedKey && !encryptionAvailable)),
@@ -241,16 +248,26 @@ class DesktopCredentialsStore {
 
     const prev = this.entries[valid.backend] ? { ...this.entries[valid.backend] } : {};
     const next = { ...prev };
+    const destination = valid.hasBaseUrl ? valid.baseUrl : (prev.baseUrl ?? null);
+    if (!valid.apiKey && destination !== (prev.baseUrl ?? null)) {
+      return {
+        ok: false,
+        code: "DESKTOP_INVALID_INPUT",
+        message: "更换模型地址时，请同时填写与新地址配对的 API Key。",
+      };
+    }
 
     if (valid.apiKey !== undefined) {
       let encrypted;
       try {
-        encrypted = this.safeStorage.encryptString(valid.apiKey);
-      } catch (err) {
+        encrypted = this.safeStorage.encryptString(PAIR_PREFIX + JSON.stringify({
+          backend: valid.backend, baseUrl: destination, apiKey: valid.apiKey,
+        }));
+      } catch {
         return {
           ok: false,
           code: "DESKTOP_ENCRYPTION_UNAVAILABLE",
-          message: err instanceof Error ? err.message : "safeStorage.encryptString failed",
+          message: "系统安全存储无法加密此凭据。",
         };
       }
       next.apiKeyEnc = Buffer.from(encrypted).toString("base64");
@@ -317,13 +334,13 @@ class DesktopCredentialsStore {
     for (const item of mapping) {
       const entry = this.entries[item.backend];
       if (!entry) continue;
-      const plainKey = this.decryptEntryKey(entry);
+      const plainKey = this.decryptEntryKey(entry, item.backend);
       if (plainKey) {
         env[item.keyEnv] = plainKey;
         secrets.push(plainKey);
-      }
-      if (typeof entry.baseUrl === "string" && entry.baseUrl.trim()) {
-        env[item.baseEnv] = entry.baseUrl.trim();
+        if (typeof entry.baseUrl === "string" && entry.baseUrl.trim()) {
+          env[item.baseEnv] = entry.baseUrl.trim();
+        }
       }
     }
     return { env, secrets };
