@@ -2756,7 +2756,9 @@ export class DevelopmentLoopController {
             effort: revEffort,
             configVersion: revConfigVersion,
           });
-        const reusableReviewSession = this.providerStore.findReusablePlanningSession({
+        // A Codex plan-review thread can still have an active writer. Give the
+        // final verifier its own thread and deliver only the scoped context below.
+        const reusableReviewSession = resolvedReviewBackend === CODEX_BACKEND_ID ? null : this.providerStore.findReusablePlanningSession({
           roleId: reviewRole.id,
           roleKind: reviewRole.kind,
           candidateId: round.candidateId,
@@ -3357,11 +3359,55 @@ export class DevelopmentLoopController {
     });
   }
 
+  // Codex verifiers no longer reuse the plan-review thread. Retire its local
+  // candidate lease only when a single completed, dedicated review owns it.
+  private closeDedicatedCodexReview(round: DevelopmentRoundRecord, sid: string, jobId: string, resultId?: string): void {
+    if (sid === round.reviewSessionId || sid === round.implementationSessionId) return;
+    const session = this.providerStore.getSession(sid);
+    if (session?.status !== "active" || session.backend !== CODEX_BACKEND_ID || session.purpose !== "planning" ||
+        session.roleId !== round.manifest.reviewRoleId || session.candidateId !== round.candidateId) return;
+    const attempts = this.store.db.prepare(
+      "SELECT a.job_id, a.state, a.mode, a.thread_id, a.result_message_id, j.state AS job_state, r.request_id FROM agent_attempts a " +
+      "LEFT JOIN run_queue_jobs j ON j.project_id = a.project_id AND j.id = a.job_id AND j.agent_request_id = a.agent_request_id " +
+      "LEFT JOIN agent_requests r ON r.id = a.agent_request_id AND r.project_id = a.project_id AND r.session_id IS NULL " +
+      "AND r.task_id = ? AND r.round_id = ? AND r.candidate_id = ? AND r.role_id = ? AND r.purpose = 'planning' AND r.backend = ? " +
+      "WHERE a.project_id = ? AND a.session_id = ?",
+    ).all(round.taskId, round.roundId, round.candidateId, session.roleId, CODEX_BACKEND_ID, this.store.projectId, sid);
+    const [attempt] = attempts;
+    if (attempts.length !== 1 || !attempt.request_id || attempt.job_id !== jobId || attempt.mode !== "start" ||
+        attempt.state !== "succeeded" || attempt.job_state !== "succeeded" || attempt.thread_id !== session.threadId ||
+        !attempt.result_message_id || (resultId && attempt.result_message_id !== resultId)) return;
+    // A queued continuation or an existing member binding can own this session
+    // even without an additional attempt.
+    if (this.store.db.prepare(
+      "SELECT 1 FROM agent_requests WHERE project_id = :project AND session_id = :sid " +
+      "UNION ALL SELECT 1 FROM member_bindings WHERE project_id = :project AND session_id = :sid " +
+      "UNION ALL SELECT 1 FROM run_queue_jobs WHERE project_id = :project AND session_id = :sid AND id <> :job " +
+      "UNION ALL SELECT 1 FROM collaboration_steps WHERE project_id = :project AND session_id = :sid AND job_id IS NOT :job " +
+      "UNION ALL SELECT 1 FROM development_rounds WHERE project_id = :project " +
+      "AND (implementation_session_id = :sid OR (review_session_id = :sid AND review_job_id IS NOT :job)) LIMIT 1",
+    ).get({ project: this.store.projectId, sid, job: jobId })) return;
+    this.providerStore.closeSession(sid);
+  }
+
   // A retry shares its parent's candidate. Once adopted, an earlier completed
   // implementation turn must not pin that candidate forever. Leave unrelated
   // discussions, investigative pins and any unfinished attempts alone.
-  private closeSupersededImplementations(round: DevelopmentRoundRecord): void {
+  private closeSupersededSessions(round: DevelopmentRoundRecord): void {
     if (round.state !== "applied") return;
+    const reviews = this.store.db.prepare(
+      "SELECT s.session_id, s.job_id FROM collaboration_plans p " +
+      "JOIN collaboration_discussions d ON d.id = p.review_discussion_id AND d.project_id = p.project_id " +
+      "JOIN collaboration_steps s ON s.discussion_id = d.id AND s.project_id = p.project_id " +
+      "WHERE p.project_id = ? AND p.plan_id = ? AND p.version = ? AND p.fingerprint = ? AND p.state = 'approved' " +
+      "AND p.review_request_id = ? AND p.review_result_message_id = ? AND d.state = 'completed' AND d.max_turns = 1 " +
+      "AND s.role_id = ? AND s.state = 'succeeded' AND s.result_message_id = p.review_result_message_id",
+    ).all(this.store.projectId, round.planId, round.planVersion, round.planFingerprint, round.manifest.reviewRequestId,
+      round.manifest.reviewResultMessageId, round.manifest.reviewRoleId);
+    const [review] = reviews;
+    if (reviews.length === 1 && typeof review.session_id === "string" && typeof review.job_id === "string") {
+      this.closeDedicatedCodexReview(round, review.session_id, review.job_id, round.manifest.reviewResultMessageId);
+    }
     const seen = new Set([round.id]);
     let id = round.parentRoundId;
     while (id && !seen.has(id)) {
@@ -3370,6 +3416,10 @@ export class DevelopmentLoopController {
       if (parent.state !== "failed" || parent.writePermission || parent.candidateId !== round.candidateId ||
           parent.taskId !== round.taskId || parent.planId !== round.planId || parent.roundId !== round.roundId) break;
       id = parent.parentRoundId;
+      if (parent.planVersion === round.planVersion && parent.planFingerprint === round.planFingerprint &&
+          parent.reviewSessionId && parent.reviewJobId) {
+        this.closeDedicatedCodexReview(round, parent.reviewSessionId, parent.reviewJobId);
+      }
       const sid = parent.implementationSessionId;
       if (!sid || !parent.jobId || sid === round.implementationSessionId) continue;
       const session = this.providerStore.getSession(sid);
@@ -3522,7 +3572,7 @@ export class DevelopmentLoopController {
 
       // Stage 3: references_released (also re-evaluates whenever blockedResources remain)
       if (closureStageRank(closure.stage) < 3 || closure.blockedResources.length > 0) {
-        this.closeSupersededImplementations(round);
+        this.closeSupersededSessions(round);
         const resStore = new ResourceStore(this.store);
         const allResources = resStore.list();
         const ownConsumerId = `dev-round-${round.id}`;
