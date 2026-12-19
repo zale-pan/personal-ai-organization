@@ -143,7 +143,7 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
       const input = page.getByTestId("message-body");
       await expect(input).toBeEnabled({ timeout: 12_000 });
       await expect(page.locator("html")).toHaveAttribute("data-density", "compact");
-      await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+      await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
       await page.locator(".nav-conv-row.active").hover();
       await page.getByRole("button", {name: "置顶对话 默认对话"}).click();
       await expect(page.locator(".nav-conv-row.active")).toHaveAttribute("data-pinned", "true");
@@ -189,7 +189,7 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
       // Do not wait for a debounce, close the window immediately after the last click.
       await page.getByRole("button", { name: "应用设置", exact: true }).click();
       await page.getByRole("tab", { name: "外观", exact: true }).click();
-      await page.getByRole("button", { name: "深色", exact: true }).click();
+      await page.getByRole("button", { name: "浅色", exact: true }).click();
       await page.getByRole("button", { name: "舒展", exact: true }).click();
     });
     // A different chat advances while the app is closed. A recency sort alone
@@ -213,10 +213,10 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
       await expect(first).toHaveAttribute("data-unread", "1");
       await expect(page.locator(".nav-conv-row:not(.active)")).toContainText("草稿");
       await expect(page.locator("html")).toHaveAttribute("data-density", "comfortable");
-      await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+      await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
       const restored = await page.evaluate(async () => {
         const api = window.desktopAPI!;
-        const invalid = { theme: "light", density: "compact", inspectorOpen: false, body: "forbidden" } as const;
+        const invalid = { theme: "dark", density: "compact", inspectorOpen: false, body: "forbidden" } as const;
         const rejected = await api.saveAppearance!(invalid);
         const boot = await api.bootstrap();
         return {
@@ -227,7 +227,7 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
       });
       assert.deepEqual(restored, {
         rejected: "DESKTOP_INVALID_INPUT",
-        appearance: { density: "comfortable", theme: "dark", inspectorOpen: true },
+        appearance: { density: "comfortable", theme: "light", inspectorOpen: true },
         browserStorage: [null, null, null],
       });
       // Simulate a newer on-disk revision through the same guarded desktop API.

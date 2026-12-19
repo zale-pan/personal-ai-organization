@@ -24,7 +24,7 @@ function validMarks(value) {
   return value.pins.every(id => ids.delete(id));
 }
 
-const DEFAULT_APPEARANCE = Object.freeze({ theme: "light", density: "compact", inspectorOpen: true });
+const DEFAULT_APPEARANCE = Object.freeze({ theme: "dark", density: "compact", inspectorOpen: true });
 
 // Keep the desktop preference boundary narrow. No free text or renderer storage.
 function validAppearance(value) {

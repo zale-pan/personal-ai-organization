@@ -45,6 +45,8 @@ test("Atelier conversation marks follow visible counts across navigation, scope 
     await page.setViewportSize({ width: 1320, height: 820 });
     await page.goto(server.url);
     await expect(nav.locator(".nav-conv-row")).toHaveCount(102);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.getByTitle("切换到浅色主题").click();
     await expect(nav.locator("[data-unread]")).toHaveCount(0);
     const first = row("正文");
     await first.locator(".nav-conv-main").focus();
@@ -95,6 +97,7 @@ test("Atelier conversation marks follow visible counts across navigation, scope 
     }
     await page.reload();
     await expect(first).toHaveAttribute("data-pinned", "true");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     await expect(row("附录修订")).toHaveAttribute("data-unread", "1");
     await button("应用设置").click();
     await page.getByRole("switch", { name: "开发者模式" }).click();

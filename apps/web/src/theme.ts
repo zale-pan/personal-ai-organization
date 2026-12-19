@@ -13,17 +13,17 @@ const INSPECTOR_STORAGE_KEY = "pao-inspector-open-v2";
 function initialAppearance(): DesktopAppearance {
   // The desktop loopback port changes between launches. Never trust a previous
   // occupant of this origin for preferences, or migrate other renderer data.
-  if (isDesktopPlatform()) return { theme: "light", density: "compact", inspectorOpen: true };
+  if (isDesktopPlatform()) return { theme: window.desktopAPI?.initialTheme ?? "dark", density: "compact", inspectorOpen: true };
   try {
     const theme = localStorage.getItem(THEME_STORAGE_KEY);
     const inspector = localStorage.getItem(INSPECTOR_STORAGE_KEY);
     return {
-      theme: theme === "dark" || theme === "system" ? theme : "light",
+      theme: theme === "light" || theme === "system" ? theme : "dark",
       density: localStorage.getItem(DENSITY_STORAGE_KEY) === "comfortable" ? "comfortable" : "compact",
       inspectorOpen: inspector !== "0" && inspector !== "false",
     };
   } catch {
-    return { theme: "light", density: "compact", inspectorOpen: false };
+    return { theme: "dark", density: "compact", inspectorOpen: false };
   }
 }
 
@@ -31,7 +31,7 @@ function readSystemTheme(): ResolvedTheme {
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   }
-  return "light";
+  return "dark";
 }
 
 export function resolveTheme(preference: ThemePreference): ResolvedTheme {

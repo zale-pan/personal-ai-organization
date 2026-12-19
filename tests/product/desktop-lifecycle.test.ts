@@ -456,11 +456,11 @@ test("HostLifecycle rejects new mutations during shutdown and is idempotent", as
 test("desktop appearance allows only three settings, preserves old state and rolls back failed writes", () => {
   const root = makeTempDir("pa-desktop-appearance-");
   const file = path.join(root, STATE_FILENAME);
-  const defaults = { theme: "light", density: "compact", inspectorOpen: true };
+  const defaults = { theme: "dark", density: "compact", inspectorOpen: true };
   const changed = { theme: "system", density: "comfortable", inspectorOpen: false };
   const legacy = { version: 2, recentProjects: [], drafts: { example: { body: "existing draft" } } };
   try {
-    for (const appearance of [undefined, { ...changed, body: "forbidden" }, { theme: "invalid" }]) {
+    for (const appearance of [undefined, { ...changed, body: "forbidden" }, { ...changed, theme: "invalid" }]) {
       fs.writeFileSync(file, JSON.stringify({ ...legacy, appearance }));
       const store = new DesktopStateStore(root);
       assert.equal(store.getStatus().corrupted, false);

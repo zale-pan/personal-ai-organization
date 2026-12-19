@@ -120,6 +120,7 @@ export interface DesktopCredentialsStatusResult {
 }
 
 export interface DesktopBridge {
+  initialTheme?: DesktopAppearance["theme"];
   onProjectDrop?: (listener: (event: DirectoryPickResult | { checking: true }) => void) => () => void;
   saveAppearance?: (appearance: DesktopAppearance) => Promise<{ ok: boolean; code?: string; message?: string }>;
   bootstrap: () => Promise<DesktopBootstrapInfo | { ok: false; code?: string; message?: string }>;

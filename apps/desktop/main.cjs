@@ -252,8 +252,16 @@ function taskbarReminder(getWindow, platform = process.platform) {
   };
 }
 
+function titleBarOverlay(dark) {
+  return {
+    color: dark ? "#121513" : "#EFEFED",
+    symbolColor: dark ? "#E8EAE5" : "#191C1A",
+    height: 42,
+  };
+}
+
 function startDesktopApp() {
-  const { app, BrowserWindow, dialog, ipcMain, safeStorage } = require("electron");
+  const { app, BrowserWindow, dialog, ipcMain, safeStorage, nativeTheme } = require("electron");
 
   const customDataRoot = process.env.PA_DESKTOP_DATA_ROOT ? path.resolve(process.env.PA_DESKTOP_DATA_ROOT) : null;
   if (customDataRoot) {
@@ -651,11 +659,7 @@ function startDesktopApp() {
         return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid title bar theme" };
       }
       if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setTitleBarOverlay === "function") {
-        mainWindow.setTitleBarOverlay({
-          color: theme === "dark" ? "#121513" : "#EFEFED",
-          symbolColor: theme === "dark" ? "#E8EAE5" : "#191C1A",
-          height: 42,
-        });
+        mainWindow.setTitleBarOverlay(titleBarOverlay(theme === "dark"));
       }
       return { ok: true };
     });
@@ -686,6 +690,8 @@ function startDesktopApp() {
 
     serviceOrigin = new URL(started.localUrl).origin;
     const savedBounds = stateStore.getWindowBounds();
+    const { theme } = stateStore.getAppearance();
+    const dark = theme === "system" ? nativeTheme.shouldUseDarkColors : theme === "dark";
     const iconPath = path.join(__dirname, "icon.png");
 
     mainWindow = new BrowserWindow({
@@ -697,18 +703,11 @@ function startDesktopApp() {
       icon: fs.existsSync(iconPath) ? iconPath : undefined,
       show: true,
       autoHideMenuBar: true,
-      backgroundColor: "#EFEFED",
+      backgroundColor: dark ? "#1D1C1A" : "#FAFAF7",
       titleBarStyle: "hidden",
-      ...(process.platform !== "darwin"
-        ? {
-            titleBarOverlay: {
-              color: "#EFEFED",
-              symbolColor: "#191C1A",
-              height: 42,
-            },
-          }
-        : {}),
+      ...(process.platform !== "darwin" ? { titleBarOverlay: titleBarOverlay(dark) } : {}),
       webPreferences: {
+        additionalArguments: [`--atelier-theme=${theme}`],
         preload: path.join(__dirname, "preload.cjs"),
         nodeIntegration: false,
         contextIsolation: true,

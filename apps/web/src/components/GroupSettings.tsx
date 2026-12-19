@@ -498,7 +498,7 @@ export function GroupSettings({
   hasModalAbove = false,
   showTechnicalDetails = false,
   onShowTechnicalDetails,
-  themePreference = "light",
+  themePreference = "dark",
   onThemeChange,
   viewer,
   onViewer,

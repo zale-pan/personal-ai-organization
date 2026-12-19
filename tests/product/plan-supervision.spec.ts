@@ -270,8 +270,8 @@ test("two plan requests stay independently folded, searchable and readable in bo
     await second.locator("summary").click();
     await expect(first.locator("pre")).toHaveCount(0);
     expect(await second.locator("pre").textContent()).toBe(originals[1].body);
-    for (const theme of ["light", "dark"]) {
-      if (theme === "dark") await page.getByRole("button", { name: "切换深浅主题" }).click();
+    for (const theme of ["dark", "light"]) {
+      if (theme === "light") await page.getByRole("button", { name: "切换深浅主题" }).click();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect.poll(() => second.locator("pre").evaluate(el => {
         const style = getComputedStyle(el);

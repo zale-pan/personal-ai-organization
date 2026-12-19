@@ -38,6 +38,8 @@ function onProjectDrop(listener) {
 }
 
 const desktopAPI = Object.freeze({
+  initialTheme: process.argv.includes("--atelier-theme=light") ? "light"
+    : process.argv.includes("--atelier-theme=system") ? "system" : "dark",
   bootstrap: () => ipcRenderer.invoke("desktop:bootstrap"),
   ...(process.platform === "win32" && typeof webUtils?.getPathForFile === "function" ? { onProjectDrop } : {}),
   saveAppearance: (appearance) => ipcRenderer.invoke("desktop:appearance:save", appearance),
