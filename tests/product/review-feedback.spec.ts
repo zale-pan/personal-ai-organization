@@ -9,6 +9,140 @@ import type { ReviewFeedback, ReviewSnapshot } from "../../packages/contracts/re
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
 test.use({ launchOptions: executablePath ? { executablePath } : {} });
 
+test("task board finds visible task titles, states and cross-conversation files and restores filters and focus", async ({ page }) => {
+  test.setTimeout(60_000);
+  if (!process.env.PA_TEST_ROOT || !process.env.PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
+  const { startServer } = await import(moduleURL("apps/local-server/http.ts"));
+  const { WorkspaceStore } = await import(moduleURL("packages/workspace/project-store.ts"));
+  const { createSnapshotCandidate } = await import(moduleURL("packages/workspace/candidates.ts"));
+  const root = mkdtempSync(join(resolve(process.env.PA_TEST_ROOT), "atelier-board-"));
+  const store = WorkspaceStore.initialize(root, "游记", [
+    { id: "impl", name: "编辑", kind: "implementation", backend: "none" },
+    { id: "guest", name: "游客", kind: "review", backend: "none" },
+  ]);
+  const conversation = "游记阅读页";
+  const title = "日期分组与手机排版";
+  const details = "请按日期分组，保留原始文字和插图。";
+  store.renameConversation("default", conversation);
+  const other = store.createConversation({ title: "路线草案" });
+  const add = async (id: string, name: string, conversationId = "default", privateTask = false) => {
+    const task = store.createDraftTask("Direct Build: " + name.replace(/\s+/g, " "));
+    const round = store.createDraftRound(task.id, "草稿");
+    const message = store.sendMessage({ author: "owner", body: name, conversationId, audience: privateTask ? ["impl"] : [] });
+    const candidate = await createSnapshotCandidate(store, {
+      projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: id, inputs: ["base.txt"], exclusions: [],
+    });
+    mkdirSync(join(candidate.sourcePath, "src"));
+    writeFileSync(join(candidate.sourcePath, "src", id + ".txt"), "file contents never indexed");
+    store.db.prepare(
+      "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+      " VALUES (?,?,?,?,'impl',?,?,?,?,'2026-12-01','2026-12-01')",
+    ).run(id, store.projectId, conversationId, message.id, candidate.candidateId, task.id, round.id, id === "old" ? "discarded" : "ready");
+  };
+  writeFileSync(join(root, "base.txt"), "sample");
+  await add("days", title + "\n\n" + details);
+  await add("old", "旧版目录");
+  await add("map", "地图路线", other.id);
+  await add("secret", "保密内容", other.id, true);
+  for (let i = 1; i <= 6; i++) await add("note-" + i, "第 " + i + " 篇 · 校对图注");
+  store.createDraftTask("整理拍摄笔记和沿岸路线");
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "isolated-board";
+  const server = await startServer(host, { token, staticDir: resolve(process.env.PA_BUILD_DIR) });
+  try {
+    const read = async (url: string) => {
+      const result = await fetch(server.url + url, { headers: { "x-pa-token": token, origin: server.url } });
+      expect(result.status).toBe(200);
+      return await result.json() as State;
+    };
+    const owner = await read("/api/state?conversationId=default");
+    expect(owner.taskFilePaths?.map.paths).toEqual(["src/map.txt"]);
+    expect(owner.taskFilePaths?.days).toBeUndefined();
+    expect(JSON.stringify(owner.taskFilePaths)).not.toContain("file contents");
+    for (const url of ["/api/state?roleId=guest", "/api/workbench?roleId=guest", "/api/state?roleId=impl"]) {
+      const state = await read(url);
+      expect(state.taskFilePaths).toBeUndefined();
+      if (url.endsWith("guest")) expect(JSON.stringify(state)).not.toMatch(/保密内容|secret\.txt/);
+    }
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.setViewportSize({ width: 1210, height: 620 });
+    await page.goto(server.url);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("项目任务").click();
+    const rows = page.locator("[data-work-id]");
+    const task = page.locator('[data-work-id="days"]');
+    const search = page.getByRole("searchbox", { name: "筛选任务" });
+    const filter = button("待处理");
+    await expect(task.locator("strong")).toHaveText(title);
+    await expect(task).not.toContainText("Direct Build");
+    await page.keyboard.press("Control+k");
+    const nav = page.getByLabel("搜索对话或项目");
+    await nav.fill("日期分组");
+    await expect(page.getByRole("group", { name: "匹配任务" })).toContainText(title);
+    await expect(page.getByLabel("匹配消息")).toContainText(title);
+    await nav.fill("");
+    await page.keyboard.press("Control+f");
+    await expect(search).toBeFocused();
+    for (const query of ["待我处理", "待采纳", conversation, "日期分组", "src\\DAYS.txt"]) {
+      await search.fill(query);
+      await expect(task).toBeVisible();
+    }
+    await search.fill("src/map.txt");
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText("地图路线");
+    await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+    await expect(search).toBeFocused();
+    await search.press("Enter");
+    await expect(page.getByRole("heading", { name: "地图路线" })).toBeVisible();
+    await button("← 返回").click();
+    await expect(search).toHaveValue("src/map.txt");
+    await expect(rows.getByRole("button", { name: "审查改动" })).toBeFocused();
+    await filter.click();
+    await search.fill("旧版");
+    await expect(rows).toHaveCount(0);
+    await button("清除筛选").click();
+    await expect(search).toBeFocused();
+    await expect(button("全部")).toHaveAttribute("aria-pressed", "true");
+    await page.screenshot({ path: test.info().outputPath("board-desktop.png") });
+    await button("历史").click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText("旧版目录");
+    await filter.click();
+    await search.fill("待我处理");
+    await search.press("ArrowUp");
+    const last = rows.last();
+    const action = last.getByRole("button", { name: "审查改动" });
+    await expect(action).toBeFocused();
+    await last.locator(".at-title button").click();
+    await expect(last.locator(".at-paths")).toBeVisible();
+    await action.scrollIntoViewIfNeeded();
+    const scroll = () => page.locator(".at-board-body").evaluate(body => body.scrollTop);
+    const before = await scroll();
+    expect(before).toBeGreaterThan(100);
+    await action.click();
+    await button("← 返回").click();
+    await expect(filter).toHaveAttribute("aria-pressed", "true");
+    await expect(search).toHaveValue("待我处理");
+    await expect(action).toBeFocused();
+    await expect(last.locator(".at-paths")).toBeVisible();
+    expect(Math.abs(await scroll() - before)).toBeLessThanOrEqual(2);
+    await search.press("Escape");
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.evaluate(() => document.documentElement.dataset.theme = "dark");
+    await page.screenshot({ path: test.info().outputPath("board-mobile.png"), animations: "disabled" });
+    expect(await page.locator(".at-board,.at-board-body,.at-row").evaluateAll(nodes =>
+      nodes.filter(n => n.scrollWidth > n.clientWidth + 1).length)).toBe(0);
+  } finally {
+    await server.close();
+    await host.developmentLoop?.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
 test("discard from a filtered inbox confirms only the current review and leaves the project and copy untouched", async ({ page }) => {
   if (!process.env.PA_TEST_ROOT || !process.env.PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
   const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;

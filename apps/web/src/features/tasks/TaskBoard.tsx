@@ -1,23 +1,23 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { State } from "../../types.ts";
 import type { WorkSummary, WorkGroup } from "../../../../../packages/graph/work-summary.ts";
 import { PendingApprovalsCard } from "../../components/settings/PendingApprovalsCard.tsx";
-import { CheckIcon, SearchIcon, TasksIcon } from "../../components/Icons.tsx";
-import { workProgressText } from "../../components/reviewMessage.ts";
+import { CheckIcon, ChevronDownIcon, SearchIcon, TasksIcon } from "../../components/Icons.tsx";
+import { formatShortcut } from "../../platform.ts";
+import { boardRows, filterLabels, groupLabels, groups, matchRows } from "./boardRows.ts";
 import "./TaskBoard.css";
 
 export type Board = "tasks" | "inbox";
 export interface BoardBookmark {
   page: Board;
   search: string;
+  filter?: WorkGroup;
+  expanded: Set<string>;
   group: WorkGroup;
   order: string[];
   index: number;
   offset: number;
 }
-const labels: Record<WorkGroup,string> = {
-  attention: "待我处理", running: "进行中", queued: "排队中", planned: "已规划", done: "历史记录",
-};
 
 function Updated({ value }: { value: string }) {
   const date = new Date(value);
@@ -46,12 +46,60 @@ export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat,
 }) {
   const [saved] = useState(() => bookmark.current?.page === page ? bookmark.current : null);
   const [search,setSearch] = useState(saved?.search ?? "");
+  const [filter, setFilter] = useState(saved?.filter);
+  const [expanded, setExpanded] = useState<Set<string>>(() => saved?.expanded ?? new Set());
+  const field = useRef<HTMLInputElement>(null);
   const body = useRef<HTMLDivElement>(null);
+  const inbox = page === "inbox";
+  const all = useMemo(() => boardRows(state), [state]);
+  const categories = groups.filter(group => group === filter || all.some(row => row.item.group === group));
+  const rows = matchRows(all, search, inbox ? "attention" : filter);
+  const pending = state.agentApprovals?.some(a=>a.state==="pending");
+  const filtered = !!search.trim() || !!filter;
+  const reset = () => {
+    setSearch("");
+    setFilter(undefined);
+    field.current?.focus();
+    body.current?.scrollTo(0, 0);
+  };
+  useEffect(() => {
+    function find(event: globalThis.KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.shiftKey || event.altKey ||
+          !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f" ||
+          document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
+      event.preventDefault();
+      field.current?.focus();
+      field.current?.select();
+    }
+    document.addEventListener("keydown", find);
+    return () => document.removeEventListener("keydown", find);
+  }, []);
+  const navigate = (event: KeyboardEvent<HTMLInputElement | HTMLButtonElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey ||
+        event.shiftKey || !body.current) return;
+    const input = event.currentTarget === field.current;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (input) reset();
+      else field.current?.focus();
+      return;
+    }
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown" && !(input && event.key === "Enter")) return;
+    event.preventDefault();
+    const buttons = Array.from(body.current.querySelectorAll<HTMLButtonElement>("[data-board-key]"));
+    if (event.key === "Enter") {
+      buttons[0]?.click();
+      return;
+    }
+    const index = buttons.findIndex(button => button === event.currentTarget);
+    const next = event.key === "ArrowDown" ? index + 1 : input ? buttons.length - 1 : index - 1;
+    (buttons[next] ?? field.current)?.focus();
+  };
   const open = (item: WorkSummary, trigger: HTMLButtonElement) => {
     if (item.review && body.current) {
       const buttons = Array.from(body.current.querySelectorAll<HTMLButtonElement>("[data-board-key]"));
       bookmark.current = {
-        page, search, group: item.group, index: buttons.indexOf(trigger),
+        page, search, filter, expanded, group: item.group, index: buttons.indexOf(trigger),
         order: buttons.map(button => button.dataset.boardKey!),
         offset: trigger.getBoundingClientRect().top - body.current.getBoundingClientRect().top,
       };
@@ -72,79 +120,92 @@ export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat,
       list.scrollTop += target.getBoundingClientRect().top - list.getBoundingClientRect().top - saved.offset;
       target.focus({ preventScroll: true });
       target.scrollIntoView({ block: "nearest" });
-    } else list.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+    } else field.current?.focus();
   }, [saved]);
-  const inbox = page === "inbox";
-  const query = search.trim().toLowerCase();
-  const sources = new Map(state.conversations?.map(c => [c.id, c.title]));
-  const rounds = new Map((state.developmentRounds ?? state.collaboration?.developmentRounds ?? []).map(r => [r.id, r]));
-  const rows = (state.workSummary ?? []).filter(row => {
-    if (inbox && row.group !== "attention") return false;
-    const progress = workProgressText(row, rounds.get(row.id));
-    return !query || [row.title,progress.label,progress.detail, ...row.conversations.map(id => sources.get(id) ?? "")]
-      .some(text => text.toLowerCase().includes(query));
-  });
-  const pending = state.agentApprovals?.some(a=>a.state==="pending");
-  const tasks = new Map(state.graph?.nodes.filter(n=>n.kind==="task").map(n=>[n.id,n.label]));
   return <section className="at-board" aria-label={inbox ? "待我处理" : "项目任务"}>
     <header className="at-head">
       <h1>{inbox ? "待我处理" : "项目任务"}</h1>
-      <button className="btn btn-ghost" onClick={()=>onChat()}>返回对话</button>
+      <button type="button" className="btn btn-ghost" onClick={()=>onGraph()}><TasksIcon />任务图</button>
+      <button type="button" className="btn btn-ghost" onClick={()=>onChat()}>返回对话</button>
     </header>
+    <div className="at-tools">
+      <label className="at-filter" title={"查找任务（" + formatShortcut("F") + "）"}>
+        <SearchIcon/><input ref={field} type="search" aria-label="筛选任务" value={search}
+          autoComplete="off" spellCheck={false} onKeyDown={navigate}
+          onChange={event => { setSearch(event.target.value); body.current?.scrollTo(0, 0); }}
+          placeholder="搜索任务、状态、对话或文件" />
+      </label>
+      {!inbox && (categories.length > 1 || filter) && <div className="at-groups" role="group" aria-label="按状态筛选">
+        {[undefined, ...categories].map(group => <button type="button" key={group ?? "all"}
+          aria-pressed={filter === group} onClick={() => {
+            setFilter(group);
+            body.current?.scrollTo(0, 0);
+          }}>{group ? filterLabels[group] : "全部"}</button>)}
+      </div>}
+    </div>
     <div className="at-board-body" ref={body}>
-      <div className="at-tools">
-        <label className="at-filter"><SearchIcon/><input type="search" aria-label="筛选任务" value={search}
-          onChange={e=>setSearch(e.target.value)} placeholder="搜索任务、状态或对话" /></label>
-        <button className="btn btn-soft" onClick={()=>onGraph()}><TasksIcon />任务图</button>
-      </div>
       <PendingApprovalsCard approvals={state.agentApprovals} roles={state.roles} isRestoredReadOnly={readOnly}
         busy={busy} onDecideApproval={decide}/>
-      {!rows.length && (!pending || query) && <div className="at-empty">
-        <CheckIcon size={22}/><h2>{query ? "未找到匹配项" : inbox ? "暂时没有需要你处理的事项" : "项目还没有任务"}</h2>
-        {query ? <button className="btn btn-soft" onClick={()=>setSearch("")}>清除搜索</button> :
+      {!rows.length && (!pending || filtered) && <div className="at-empty">
+        {filtered ? <SearchIcon size={22}/> : <CheckIcon size={22}/>}
+        <h2>{filtered ? "未找到匹配项" : inbox ? "暂时没有需要你处理的事项" : "项目还没有任务"}</h2>
+        {filtered ? <button className="btn btn-soft" onClick={reset}>{filter ? "清除筛选" : "清除搜索"}</button> :
          !readOnly && <button className="btn btn-soft" disabled={!onNew} onClick={onNew}>从新对话开始</button>}
       </div>}
-      {(Object.keys(labels) as WorkGroup[]).map(group => {
-        const items = rows.filter(item=>item.group===group);
+      {groups.map(group => {
+        const items = rows.filter(row => row.item.group === group);
         if (!items.length) return null;
         return <section className="at-group" key={group}>
-          {!inbox && <h2>{labels[group]} <small>{items.length}</small></h2>}
-          {items.map(item=>{
-            const conv = item.conversations.filter(id=>sources.has(id));
-            const progress = workProgressText(item, rounds.get(item.id));
-            const detail = progress.detail === "查看任务关系与历史轮次" ? "查看任务关系与执行记录" : progress.detail;
-            const targets = state.graph?.edges.filter(e=>e.kind==="depends_on" && e.to===item.taskId).map(e=>tasks.get(e.from)).filter(Boolean);
-            const job = state.queue?.find(q=> (item.kind==="job" ? item.id===q.id : item.jobId===q.id) &&
-              ["queued","running","starting"].includes(q.state));
-            return <article key={item.kind+item.id} data-work-id={item.id} className="at-row">
+          {!inbox && <h2>{groupLabels[group]} <small>{items.length}</small></h2>}
+          {items.map(({ item, key, title, label, detail, sources, required, job, paths, matchedPath }) => {
+            const more = paths.length > 0 || required.length > 0 || sources.length > 1 ||
+              title.length > 18 || detail.length > 24 || sources.some(source => source.name.length > 12);
+            const show = more && expanded.has(key);
+            const primary = item.review ? "审查改动" : item.kind === "plan" ? "查看方案" :
+              item.kind === "task" || item.kind === "job" || !sources.length ? "查看详情" : "定位对话";
+            const dependency = required.length ? "前置任务 · " + required.join("、") : "";
+            const summary = show ? detail : matchedPath || dependency || detail;
+            const heading = !show && title.length > 38 ? [...title].slice(0, 36).join("") + "…" : title;
+            return <article key={key} data-work-id={item.id} className="at-row" data-expanded={show || undefined}>
               <div className="at-info">
-                <div className="at-line"><i className={"at-signal "+group}/><strong>{item.title}</strong><span>{progress.label}</span></div>
-                {detail && detail !== item.title && <p>{detail}</p>}
-                {targets?.length ? <p>前置任务 · {targets.join("、")}</p> : null}
-                {(conv.length > 0 || item.updatedAt) && <div className="at-references">
+                <div className="at-line at-title">
+                  <i className={"at-signal " + group} aria-hidden="true"/>
+                  {more ? <button type="button" aria-expanded={show}
+                    title={show ? "收起任务信息" : title} onClick={() => setExpanded(current => {
+                      const next = new Set(current);
+                      if (next.has(key)) next.delete(key); else next.add(key);
+                      return next;
+                    })}><strong>{heading}</strong><ChevronDownIcon size={14}/></button> : <strong>{title}</strong>}
+                  <span>{label}</span>
+                </div>
+                {(summary || sources.length > 0 || item.updatedAt) && <div className="at-references">
+                  {summary && summary !== title && <span title={summary}>{summary}</span>}
+                  {sources.slice(0, show ? sources.length : 1).map(({ id, name }, i) =>
+                    <button type="button" key={id} onClick={() => onChat(id)} title={name}>
+                      <span aria-hidden="true">↗</span>
+                      <span>{name !== title ? name : sources.length === 1 ? "来源对话" : "来源对话 " + (i + 1)}</span>
+                    </button>)}
                   <Updated value={item.updatedAt} />
-                  {conv.map((id,index) => {
-                    const name = sources.get(id)!;
-                    const label = name !== item.title ? name : conv.length === 1 ? "来源对话" : "来源对话 " + (index+1);
-                    return <button type="button" key={id} onClick={()=>onChat(id)} title={name}>
-                      <span aria-hidden="true">↗</span> {label}
-                    </button>;
-                  })}
+                </div>}
+                {show && <div className="at-extra">
+                  {dependency && <p>{dependency}</p>}
+                  {paths.length > 0 && <div className="at-paths">
+                    {paths.map((path, index) => <code key={index} data-found={path === matchedPath || undefined}>{path}</code>)}
+                  </div>}
                 </div>}
               </div>
               <div className="at-line at-board-actions">
                 {job && !readOnly && <button type="button" className="btn btn-ghost" disabled={busy}
                  onClick={()=>{ if (window.confirm("取消当前执行？已写入的项目文件不会自动撤销。")) void onCancel(job.id); }}>取消执行</button>}
                 {item.roundId && item.review && <button type="button" className="btn btn-ghost" onClick={()=>onGraph(item)}>任务记录</button>}
-                <button type="button" className={"btn "+(group==="attention"?"btn-primary":"btn-soft")}
-                  data-board-key={item.kind+":"+item.id} data-group={group} onClick={e=>open(item,e.currentTarget)}>
-                  {item.review ? "审查改动" : item.kind==="plan" ? "查看方案" :
-                    item.kind==="task" || item.kind==="job" || !conv.length ? "查看详情" : "定位对话"}
+                <button type="button" className={"btn "+(group==="attention"?"btn-primary":"btn-soft")} onKeyDown={navigate}
+                  data-board-key={key} data-group={group} aria-description={title} onClick={event => open(item, event.currentTarget)}>
+                  {primary}
                 </button>
               </div>
             </article>;
           })}
-        </section>
+        </section>;
       })}
     </div>
   </section>;

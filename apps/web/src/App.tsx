@@ -3082,6 +3082,7 @@ export function App() {
           key={bindingKey(state.workspaceBinding)+viewer}
           page={review?"review":board ?? "chat"}
           work={work}
+          taskData={loadedViewer === viewer ? { graph: state.graph, messages: state.messages, directBuilds: state.directBuilds } : undefined}
           approvalCount={pendingApprovalsCount}
           onWork={openWork}
           onBoard={openBoard}

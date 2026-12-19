@@ -176,6 +176,7 @@ export interface State {
   activeConversationId?: string | null;
   handoffs?: ConversationHandoffItem[];
   directBuilds?: DirectBuildItem[];
+  taskFilePaths?: Record<string, { updatedAt: string; paths: string[] }>;
   tasks?: Task[];
   graph?: Graph;
   runs?: Run[];

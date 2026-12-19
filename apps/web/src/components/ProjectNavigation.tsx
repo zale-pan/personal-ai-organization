@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
 import { workProgressText } from "./reviewMessage.ts";
+import { boardTaskTitles, boardTitle, type BoardTitleData } from "../features/tasks/boardRows.ts";
 import { TasksIcon, AtelierLogo, ChevronDownIcon, CloseIcon, FolderIcon, KeyboardIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./Icons.tsx";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { useConversationMarks } from "../hooks/useConversationMarks.ts";
@@ -53,7 +54,7 @@ export function ProjectNavigation({
   onRenameConversation,
   onDeleteConversation,
   onOpenShortcutHelp,
-  page, work, approvalCount, onBoard, onWork, draftIds,
+  page, work, taskData, approvalCount, onBoard, onWork, draftIds,
 }: {
   binding?: WorkspaceBinding | null;
   api: ReturnType<typeof createApiClient>;
@@ -61,6 +62,7 @@ export function ProjectNavigation({
   canRead: boolean;
   page: "chat" | "review" | "tasks" | "inbox";
   work: WorkSummary[];
+  taskData?: BoardTitleData;
   draftIds?: ReadonlySet<string>;
   approvalCount: number;
   onBoard: (target:"tasks"|"inbox")=>void;
@@ -151,7 +153,9 @@ export function ProjectNavigation({
     });
   }, [recentProjects, bound, currentRoot, normalizedQuery]);
 
-  const matches = normalizedQuery ? work.filter(w => w.title.toLowerCase().includes(normalizedQuery)).slice(0, 12) : [];
+  const taskTitles = useMemo(() => boardTaskTitles(taskData ?? {}), [taskData?.graph, taskData?.messages, taskData?.directBuilds]);
+  const matches = normalizedQuery ? work.filter(w => w.title.toLowerCase().includes(normalizedQuery) ||
+    boardTitle(w, taskTitles).toLowerCase().includes(normalizedQuery)).slice(0, 12) : [];
   const term = composing || !bound || (!pinned && !open) ? "" : searchQuery.trim();
   const body = useProjectMessageSearch(api, binding, viewer, term, cursors.at(-1));
   // Look titles up in the current, already viewer-filtered navigation.
@@ -753,10 +757,10 @@ export function ProjectNavigation({
         </div>
       )}
 
-      {!!matches.length && <div className="at-nav at-hits"><strong>匹配任务</strong>
+      {!!matches.length && <div className="at-nav at-hits" role="group" aria-label="匹配任务"><strong>匹配任务</strong>
         {matches.map((w,i)=><button type="button" key={w.kind+w.id}
           className={kbdIndex===filteredConversations.length+i?"kbd-active":""}
-          onClick={()=>{setSearchQuery("");onWork(w);closeIfOverlay();}}>{w.title} · {workProgressText(w).label}</button>)}
+          onClick={()=>{setSearchQuery("");onWork(w);closeIfOverlay();}}>{boardTitle(w, taskTitles)} · {workProgressText(w).label}</button>)}
       </div>}
       {term && <section className="nav-message-results" aria-label="匹配消息" aria-busy={body.pending}>
         <div className="nav-section-head" role="status">

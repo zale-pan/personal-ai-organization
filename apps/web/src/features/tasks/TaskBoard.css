@@ -1,22 +1,107 @@
+.at-board {
+  container: task-board / inline-size;
+  --board-pad: max(24px, calc((100% - 930px) / 2));
+}
+.at-board .at-head h1 { margin-right: auto; }
+.at-board .at-head { padding-inline: var(--board-pad); }
+.at-board .at-tools {
+  margin: 0;
+  padding: 16px var(--board-pad) 12px;
+  flex-shrink: 0;
+}
+.at-board .at-filter:focus-within {
+  border-color: var(--seal-line);
+  box-shadow: 0 0 0 1px var(--seal-line);
+}
+.at-board .at-filter input:focus-visible { outline: 0; }
+.at-board .at-groups {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+}
+.at-groups button {
+  font-size: 13px;
+  color: var(--ink-secondary);
+  background: transparent;
+  padding: 5px 3px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+}
+.at-groups button:hover { color: var(--ink-primary); }
+.at-groups button[aria-pressed="true"] { color: var(--seal-text); border-color: currentColor; font-weight: 600; }
+.at-board .at-board-body { padding: 4px var(--board-pad) 44px; flex: 1; }
 .at-board .at-group:first-of-type { margin-top: 0; }
-.at-board .at-tools { margin-bottom: 18px; }
-.at-board .at-references { margin-top: 6px; gap: 4px 12px; }
-.at-board .at-references time {
-  color: var(--ink-muted);
-  font: 400 12px/1.6 var(--font-sans);
-  font-variant-numeric: tabular-nums;
+.at-board .at-group h2 { padding-bottom: 8px; }
+.at-board .at-row { padding-block: 14px; gap: 12px; }
+.at-board .at-row:focus-within { border-bottom-color: var(--rule-strong); }
+.at-title {
+  flex-wrap: nowrap;
+  gap: 9px;
 }
+.at-title > button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+}
+.at-title > button svg { flex: none; color: var(--ink-muted); }
+.at-title > button:hover svg { color: var(--ink-primary); }
+.at-title > button[aria-expanded="true"] svg { transform: rotate(180deg); }
+.at-title > span { flex: none; max-width: 42%; }
+.at-title > .at-signal { flex: none; }
+.at-board .at-title strong {
+  min-width: 0;
+  font: 600 14px/1.6 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+.at-board .at-title > button[aria-expanded="false"] strong,
+.at-board .at-row:not([data-expanded]) .at-references span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.at-board .at-references {
+  color: var(--ink-secondary);
+  font: 13px/1.6 var(--font-sans);
+  margin: 3px 0 0 17px;
+  gap: 3px 14px;
+}
+.at-board .at-row:not([data-expanded]) .at-references { flex-wrap: nowrap; }
+.at-board .at-references time { color: var(--ink-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .at-board .at-references button {
-  gap: 3px;
+  min-width: 0;
   max-width: min(100%, 320px);
-  padding: 2px 4px;
-  text-wrap: pretty;
+  padding: 1px 0;
+  gap: 4px;
+  font: inherit;
 }
+.at-references > button > span:first-child { flex: none; }
 .at-board .at-references button:hover { text-decoration: underline; text-underline-offset: 3px; }
-.at-board .at-board-actions { justify-content: flex-end; margin-left: auto; }
-.at-board .at-info strong { overflow-wrap: anywhere; min-width: 0; }
-@media (max-width: 520px) {
-  .at-board .at-board-actions { gap: 6px; }
-  .at-board .at-row { padding-block: 16px; }
+.at-board .at-extra { margin-left: 17px; }
+.at-paths { display: grid; gap: 4px; padding-block: 8px 2px; }
+.at-paths code { color: var(--ink-secondary); font: 13px/1.5 var(--font-mono); overflow-wrap: anywhere; }
+.at-paths code[data-found] { color: var(--seal-text); }
+.at-board .at-board-actions { justify-content: flex-end; margin-left: auto; gap: 6px; }
+:root[data-density="compact"] .at-workspace .at-board .at-tools { margin-bottom: 0; }
+:root[data-density="compact"] .at-workspace .at-board .at-board-body { padding-top: 2px; }
+:root[data-density="compact"] .at-workspace .at-board .at-group:first-of-type { margin-top: 0; }
+@container task-board (max-width: 710px) {
+  .at-board .at-head { padding-inline: 15px; }
+  .at-board .at-tools { padding: 12px 15px 8px; }
+  .at-board .at-board-body { padding-inline: 15px; }
+  .at-board .at-filter { flex: 1 0 100%; max-width: none; }
+  .at-board .at-groups { gap: 0 8px; }
+}
+@container task-board (max-width: 560px) {
+  .at-board .at-head { gap: 4px; }
+  .at-board .at-info { flex-basis: 100%; }
+  .at-board .at-title { gap: 6px; }
+  .at-board .at-references { margin-left: 0; gap: 4px 8px; }
   .at-board .at-references button { min-height: 32px; }
 }
