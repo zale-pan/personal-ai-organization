@@ -113,7 +113,9 @@ test("Atelier excludes private, system, file submissions, mixed selections, IME 
     const selected = page.getByRole("button", { name: "引用选段" });
     const actions = page.getByRole("button", { name: "引用", exact: true });
     await expect(actions).toHaveCount(2);
-    await expect(page.getByText("私密邀请", { exact: true })).toBeVisible();
+    await expect(page.locator(".stream-scroll").getByText("私密邀请", { exact: true })).toBeVisible();
+    const outline = page.getByRole("region", { name: "对话目录" });
+    await expect(outline.getByRole("button", { name: "定位提问 私密 私密邀请" })).toBeVisible();
     for (const text of ["私密邀请", "系统记录"]) {
       const row = page.locator(".proof-entry").filter({ hasText: text });
       await expect(row.getByRole("button", { name: "引用", exact: true })).toHaveCount(0);
@@ -139,6 +141,7 @@ test("Atelier excludes private, system, file submissions, mixed selections, IME 
     await expect(quote).toHaveCount(0);
     await expect(actions).toHaveCount(0);
     await expect(page.getByText("私密邀请", { exact: true })).toHaveCount(0);
+    await expect(outline).not.toContainText("私密邀请");
   }, false, quoteMessages);
 });
 
