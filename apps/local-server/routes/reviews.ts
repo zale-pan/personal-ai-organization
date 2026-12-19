@@ -1,6 +1,6 @@
 import type { ServerResponse } from "node:http";
 import { validateAllowedJsonBody } from "../../../packages/collaboration/collaboration-store.ts";
-import { CollaborationError, requireNonEmptyString } from "../../../packages/collaboration/contracts.ts";
+import { CollaborationError, requireNonEmptyString, validateRelativeFilePath } from "../../../packages/collaboration/contracts.ts";
 import type { DevelopmentLoopController } from "../../../packages/collaboration/development-loop.ts";
 import { readReview, saveFeedback } from "../../../packages/collaboration/review-workflow.ts";
 import { discardDirectBuild, selectDirectBuildRole } from "../../../packages/collaboration/direct-build.ts";
@@ -10,7 +10,7 @@ import { reviewDigest } from "../../../packages/workspace/candidate-diff.ts";
 import { getCandidate } from "../../../packages/workspace/candidates.ts";
 import { conversationTaskLinks } from "../../../packages/graph/conversation-links.ts";
 import { previewExecution } from "../../../packages/execution/execution-preview.ts";
-import { discussionGroupIssue } from "../../../packages/contracts/review.ts";
+import { discussionGroupIssue, type ReviewFileResponse } from "../../../packages/contracts/review.ts";
 import { bindingsEqual, decodePathParam, json, type WorkspaceBinding, type WorkspaceHost } from "../http-utils.ts";
 import { ensureBackendsReadyForIds, hostCapabilities } from "./backends.ts";
 
@@ -25,8 +25,36 @@ export async function reviewGet(loop: DevelopmentLoopController, url: URL, respo
   const match = url.pathname.match(/^\/api\/reviews\/(round|direct)\/([^/]+)$/);
   if (!match) throw new CollaborationError("not_found", "未找到指定的审查记录");
   requireReviewOwner(url, url.searchParams.get("viewerRoleId"));
-  const { snapshot } = await readReview(loop, match[1] === "round" ? "round" : "direct", decodePathParam(match[2], "id"));
-  json(response, 200, snapshot);
+  const kind = match[1] === "round" ? "round" : "direct";
+  const id = decodePathParam(match[2], "id");
+  const query = url.searchParams;
+  if (query.has("file") || query.has("digest")) {
+    const path = query.get("file"), digest = query.get("digest");
+    if (!path || !digest || query.getAll("file").length !== 1 || query.getAll("digest").length !== 1) {
+      throw new CollaborationError("invalid_input", "请指定一个变更文件和审查版本。");
+    }
+    try { validateRelativeFilePath(path, "变更文件"); }
+    catch { throw new CollaborationError("invalid_input", "文件路径无效。"); }
+    const { snapshot } = await readReview(loop, kind, id, { paths: new Set([path]), digest, only: true })
+      .catch(error => {
+        if (error instanceof CollaborationError && error.code === "forbidden") {
+          throw new CollaborationError("forbidden", "无权查看该文件。");
+        }
+        throw new CollaborationError("stale_version", "无法核对当前文件，请刷新审查。");
+      });
+    if (digest !== snapshot.digest) throw new CollaborationError("stale_version", "审查版本已变化，请刷新审查。");
+    const file = snapshot.files.find(item => item.path === path);
+    if (!file) throw new CollaborationError("not_found", "本次审查未包含该文件。");
+    const targetChanged = snapshot.conflicts.includes(path) && !snapshot.applyHistory?.paths.includes(path);
+    if (!file.truncated && (file.unavailableReason || targetChanged)) {
+      throw new CollaborationError("stale_version", "原件或采纳快照已变化，无法显示完整内容。");
+    }
+    return json(response, 200, { id, kind, candidateId: snapshot.candidateId, digest, file } satisfies ReviewFileResponse);
+  }
+  const { snapshot, source } = await readReview(loop, kind, id);
+  // The owner can open a review outside the active chat. Only return the link,
+  // leaving message content and visibility checks to the timeline endpoint.
+  json(response, 200, { ...snapshot, fullFileAvailable: true, sourceMessageId: source?.id, conversationId: source?.conversationId });
 }
 
 export async function reviewPost(host: WorkspaceHost, loop: DevelopmentLoopController, url: URL,

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import { resolve } from "node:path";
 import type { ReviewSnapshot } from "../../packages/contracts/review.ts";
 
@@ -45,13 +45,22 @@ function snapshot(): ReviewSnapshot {
   };
 }
 
-async function open(page: Page, data: ReviewSnapshot, params = "") {
+async function open(page: Page, data: ReviewSnapshot, params = "", readFile?: (route: Route, path: string) => Promise<void>) {
   page.on("pageerror", error => { throw error; });
   await page.route("http://localhost/**", route => {
     const url = new URL(route.request().url());
     if (url.pathname === "/") return route.fulfill({ contentType: "text/html",
       body: '<!doctype html><html lang="zh-CN"><body><div style="height:100dvh" id="root"></div></body></html>' });
-    if (url.pathname === "/api/reviews/" + data.kind + "/" + data.id) return route.fulfill({ json: data });
+    if (url.pathname === "/api/reviews/" + data.kind + "/" + data.id) {
+      const file = url.searchParams.get("file");
+      if (file && readFile) {
+        expect(url.searchParams.get("viewerRoleId")).toBe("owner");
+        expect(url.searchParams.get("digest")).toBe(data.digest);
+        return readFile(route, file);
+      }
+      return route.fulfill({ json: data });
+    }
+    if (url.pathname.startsWith("/api/conversations/")) return route.fallback();
     return route.abort();
   });
   await page.goto("http://localhost/" + params);
@@ -59,6 +68,219 @@ async function open(page: Page, data: ReviewSnapshot, params = "") {
   await page.addScriptTag({ type: "module", content: js });
   await expect(page.getByRole("heading", { name: data.title })).toBeVisible();
 }
+
+function completeFile(review: ReviewSnapshot, path: string) {
+  const { kind, id, digest, candidateId } = review;
+  const file = review.files.find(item => item.path === path)!;
+  const first = path === review.files[0].path;
+  const before = first ? 9 : 23;
+  const lines = Array.from({ length: before }, (_, i) => " " + path + " · context " + (i + 1));
+  const header = `@@ -1,${before + 3} +1,${before + (first ? 4 : 3)} @@`;
+  const diff = file.diff.replace(/@@ .* @@/, [header, ...lines].join("\n"));
+  return { kind, id, digest, candidateId, file: { ...file, diff } };
+}
+
+test("complete review loads one file, preserves notes and search across views, and locates a full-file line", async ({ page }) => {
+  const data = snapshot();
+  data.fullFileAvailable = true;
+  const paths = data.files.map(file => file.path);
+  const calls: string[] = [];
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await open(page, data, "", async (route, path) => {
+    calls.push(path);
+    await route.fulfill({ json: completeFile(data, path) });
+  });
+  const area = page.getByRole("region", { name: "文件差异" });
+  await expect(area).toContainText("context 1");
+  await expect(area.locator(".rv-split")).toBeVisible();
+  expect(calls).toEqual([paths[0]]);
+  await button("批注新文件第 2 行").click();
+  await page.getByLabel("行批注").fill("补充说明");
+  await button("完成批注").click();
+  await page.keyboard.press("Control+f");
+  const find = page.getByLabel("差异关键词");
+  await find.fill("context 2");
+  await button("单栏").click();
+  await expect(area.locator(".rv-split")).toHaveCount(0);
+  await expect(find).toHaveValue("context 2");
+  await button("只看改动").click();
+  await expect(area).not.toContainText("context 2");
+  await expect(button("提交返修 · 1")).toBeVisible();
+  await button("并排").click();
+  await expect(find).toHaveValue("context 2");
+  await expect(area.locator("mark[aria-current]")).toBeVisible();
+  expect(calls).toHaveLength(1);
+  await button("只看改动").click();
+  await button(paths[1]).click();
+  await expect(area).toContainText("order: 2");
+  expect(calls).toHaveLength(1);
+  await button("单栏").click();
+  await expect(area).toContainText("context 23");
+  await page.getByRole("region", { name: "待提交批注" }).getByRole("button").click();
+  await expect(area.locator(".rv-line:focus")).toContainText("context 2");
+  expect(calls).toEqual([paths[0], paths[1], paths[0]]);
+  await page.setViewportSize({ width: 320, height: 740 });
+  await expect(button("并排")).toBeHidden();
+  await expect(area).toContainText("context 2");
+  expect(await page.locator(".rv-page,.rv-grid,.rv-meta").evaluateAll(nodes =>
+    nodes.filter(n => n.scrollWidth > n.clientWidth + 1).length)).toBe(0);
+});
+
+test("complete review defers Ctrl+F until the full file is mounted in a narrow window", async ({ page }) => {
+  const data = snapshot();
+  data.fullFileAvailable = true;
+  await page.setViewportSize({ width: 375, height: 740 });
+  let resume!: () => void;
+  const waiting = new Promise<void>(resolve => { resume = resolve; });
+  await open(page, data, "", async (route, path) => {
+    await waiting;
+    await route.fulfill({ json: completeFile(data, path) });
+  });
+  await expect(page.getByText("正在读取完整文件…")).toBeVisible();
+  await expect(page.locator(".rv-lines")).toHaveCount(0);
+  await page.keyboard.press("Control+f");
+  resume();
+  await expect(page.getByLabel("差异关键词")).toBeFocused();
+  await expect(page.getByRole("button", { name: "单栏" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByLabel("差异关键词").fill("context 8");
+  await expect(page.locator("mark[aria-current]")).toBeVisible();
+  await expect(page.locator(".rv-split")).toHaveCount(0);
+});
+
+test("complete review ignores late reads and blocks decisions on a mismatched version until refresh", async ({ page }) => {
+  const data = snapshot();
+  data.fullFileAvailable = true;
+  let resume!: () => void;
+  const waiting = new Promise<void>(resolve => { resume = resolve; });
+  let calls = 0;
+  let mismatch = true;
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await open(page, data, "", async (route, path) => {
+    const result = completeFile(data, path);
+    if (++calls === 1) await waiting;
+    else if (mismatch) result.digest = "stale";
+    await route.fulfill({ json: result });
+  });
+  await expect.poll(() => calls).toBe(1);
+  await expect(page.getByText("正在读取完整文件…")).toBeVisible();
+  await expect(button("采纳改动")).toBeDisabled();
+  await button(data.files[1].path).click();
+  await expect(page.getByRole("alert")).toContainText("审查版本不一致");
+  resume();
+  await expect(page.locator(".rv-scroll")).not.toContainText("context");
+  await expect(button("采纳改动")).toHaveCount(0);
+  await button(data.files[0].path).click();
+  await expect(button("采纳改动")).toHaveCount(0);
+  mismatch = false;
+  await button("刷新审查").click();
+  await expect(page.locator(".rv-scroll")).toContainText("context 1");
+  await expect(button("采纳改动")).toBeEnabled();
+});
+
+test("complete review keeps the preview for oversized files and retries failed reads", async ({ page }) => {
+  const data = snapshot();
+  data.fullFileAvailable = true;
+  let attempts = 0;
+  await open(page, data, "", async (route, path) => {
+    if (++attempts === 1) return route.abort();
+    const result = completeFile(data, path);
+    if (path === data.files[1].path) {
+      result.file.truncated = true;
+      result.file.unavailableReason = "too large";
+    }
+    await route.fulfill({ json: result });
+  });
+  await expect(page.getByText(/完整文件加载失败/)).toBeVisible();
+  await expect(page.locator(".rv-scroll")).toContainText("groupByDay");
+  await page.getByRole("button", { name: "重试" }).click();
+  await expect(page.locator(".rv-scroll")).toContainText("context 1");
+  await page.getByRole("button", { name: data.files[1].path }).click();
+  await expect(page.getByText(/文件过大/)).toBeVisible();
+  await expect(page.locator(".rv-scroll")).toContainText("order: 2");
+  await expect(page.locator(".rv-scroll")).not.toContainText("context");
+});
+
+test("parallel review preserves code space and jumps to this version's pending annotations", async ({ page }) => {
+  const data = snapshot();
+  await open(page, data);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const diff = page.getByRole("region", { name: "文件差异" });
+  const initial = await diff.evaluate(node => node.clientWidth);
+  expect(initial).toBeGreaterThan(page.viewportSize()!.width * 0.65);
+  await button("批注新文件第 11 行").click();
+  await page.getByLabel("行批注").fill("检查分组");
+  await button("完成批注").click();
+  await button("收起审阅栏").click();
+  await expect(page.getByLabel("验收详情")).toBeHidden();
+  expect(await diff.evaluate(node => node.clientWidth)).toBeGreaterThan(initial);
+  await button(data.files[1].path).click();
+  await button("展开审阅栏").click();
+  await page.getByRole("region", { name: "待提交批注" }).getByRole("button").click();
+  await expect(page.locator(".rv-line:focus")).toContainText("groupByDay");
+  await expect(button("提交返修 · 1")).toBeVisible();
+  await expect(button("采纳改动")).toBeDisabled();
+  await page.screenshot({ path: test.info().outputPath("review-parallel.png") });
+});
+
+test("direct review outside the active chat resolves the snapshot source without a local build card", async ({ page }) => {
+  const data = snapshot();
+  data.kind = "direct";
+  data.conversationId = "other";
+  data.sourceMessageId = "original";
+  const context = { id: "active", messages: [], directBuilds: [] };
+  await page.route("**/api/conversations/other/messages?around=original&limit=1", route => route.fulfill({ json: {
+    conversationId: "other",
+    workspaceBinding: { root: "/demo", instanceId: "fixture", projectId: "demo", epoch: 1, workspaceMode: "read-write" },
+    messages: [{ id: "original", body: "按天分组显示游记", author: "user", conversationId: "other" }],
+  } }));
+  await open(page, data, "?direct&conversation=" + encodeURIComponent(JSON.stringify(context)));
+  await expect(page.getByRole("region", { name: "相关对话" })).toContainText("按天分组显示游记");
+});
+
+test("review reads only linked messages and rejects stale workspaces, chats and owner responses", async ({ page }) => {
+  const data = snapshot();
+  data.kind = "direct";
+  const params = (chat: string) => "?direct&conversation=" + encodeURIComponent(JSON.stringify({
+    id: "active", messages: [], directBuilds: [{ id: data.id, projectId: "demo", candidateId: data.candidateId,
+      conversationId: chat, messageId: "request", summaryMessageId: "answer" }],
+  }));
+  const binding = { root: "/demo", instanceId: "fixture", projectId: "demo", epoch: 1, workspaceMode: "read-write" };
+  const reads: string[] = [];
+  let resume!: () => void;
+  const deferred = new Promise<void>(resolve => { resume = resolve; });
+  await page.route("**/api/conversations/**", async route => {
+    const url = new URL(route.request().url());
+    const conversationId = url.pathname.split("/")[3], id = url.searchParams.get("around");
+    expect(url.searchParams.get("limit")).toBe("1");
+    reads.push(conversationId + "/" + id);
+    if (conversationId === "first" && id === "answer") await deferred;
+    const stale = conversationId === "second";
+    await route.fulfill({ json: {
+      conversationId, workspaceBinding: stale && id === "answer" ? { ...binding, epoch: 2 } : binding,
+      messages: [{ id, body: conversationId + "/" + id, author: "user",
+        conversationId: stale && id === "request" ? "unrelated" : conversationId }],
+    } }).catch(() => {});
+  });
+  await open(page, data, params("first"));
+  const chat = page.getByRole("region", { name: "相关对话" });
+  await expect(chat).toContainText("first/request");
+  const navigate = (params: string) => page.evaluate(query => {
+    history.pushState({}, "", "/" + query);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, params);
+  const stale = Promise.all(["request", "answer"].map(id =>
+    page.waitForResponse(response => response.url().includes("/second/messages?around=" + id))));
+  await navigate(params("second"));
+  await expect(chat).toHaveCount(0);
+  await stale;
+  resume();
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(chat).toHaveCount(0);
+  await navigate(params("third") + "&viewer=member");
+  await expect(page.getByText("当前视角只读")).toBeVisible();
+  await expect(chat).toHaveCount(0);
+  expect(reads.sort()).toEqual(["first/answer", "first/request", "second/answer", "second/request"]);
+});
 
 test("review finds literal matches in displayed code only, without changing comments, marks or shortcuts", async ({ page }) => {
   const data = snapshot();

@@ -1,5 +1,6 @@
 import fs from "node:fs";
-import { sha256Hex } from "../collaboration/contracts.ts";
+import { isUtf8 } from "node:buffer";
+import { CollaborationError, sha256Hex } from "../collaboration/contracts.ts";
 import { checkDelegatedScope } from "../collaboration/delegation-store.ts";
 import type { ReviewKind } from "../contracts/review.ts";
 import { join, resolve } from "node:path";
@@ -62,6 +63,15 @@ export interface CandidateDiffPreviewOptions {
   contextLines?: number;
   includeUnscopedCandidateFiles?: boolean;
   reviewOwner?: { kind: ReviewKind; id: string };
+  // Internal only. Expand already-listed changes without growing the ordinary
+  // preview, its shared byte budget, or the draft sent for revision.
+  fullContext?: {
+    paths: ReadonlySet<string>;
+    only?: boolean;
+    digest: string;
+    manifestHash?: string;
+    collect: (file: CandidateDiffFile) => void;
+  };
 }
 
 const DEFAULT_MAX_TOTAL_BYTES = 128 * 1024;
@@ -69,6 +79,7 @@ const DEFAULT_MAX_FILE_BYTES = 32 * 1024;
 const DEFAULT_MAX_FILE_LINES = 400;
 const DEFAULT_MAX_INPUT_FILE_BYTES = 512 * 1024;
 const DEFAULT_CONTEXT_LINES = 3;
+const FULL_CONTEXT_LINES = 12_000;
 const BINARY_PROBE_BYTES = 8 * 1024;
 const MAX_LCS_CELLS = 250_000;
 
@@ -104,6 +115,7 @@ function readSafeWorkspaceFile(
   rootDir: string,
   relPath: string,
   maxInputFileBytes: number,
+  expectedHash?: string,
 ): SafeFileReadResult {
   const segments = validateSafeRelativePath(relPath);
   if (fs.lstatSync(rootDir).isSymbolicLink()) {
@@ -149,6 +161,9 @@ function readSafeWorkspaceFile(
       if (!st.isFile()) {
         throw new WorkspaceError("PATH_UNSAFE", `expected regular file at ${relPath}`);
       }
+      if (expectedHash && st.nlink !== 1) {
+        throw new CollaborationError("stale_version", "无法安全核对文件。");
+      }
       const totalSize = st.size;
       const toRead = Math.min(totalSize, maxInputFileBytes);
       const fd = fs.openSync(current, "r");
@@ -161,9 +176,6 @@ function readSafeWorkspaceFile(
             return { exists: true, binary: true, truncatedInput: false, text: "" };
           }
         }
-        if (toRead === 0) {
-          return { exists: true, binary: false, truncatedInput: false, text: "" };
-        }
         const buf = Buffer.allocUnsafe(toRead);
         let offset = 0;
         while (offset < toRead) {
@@ -172,6 +184,14 @@ function readSafeWorkspaceFile(
           offset += n;
         }
         const slice = buf.subarray(0, offset);
+        if (expectedHash && totalSize <= maxInputFileBytes) {
+          if (sha256Hex(slice) !== expectedHash) {
+            throw new CollaborationError("stale_version", "文件已变化，请刷新审查。");
+          }
+          if (slice.includes(0) || !isUtf8(slice)) {
+            return { exists: true, binary: true, truncatedInput: false, text: "" };
+          }
+        }
         if (slice.subarray(0, Math.min(slice.length, BINARY_PROBE_BYTES)).includes(0)) {
           return { exists: true, binary: true, truncatedInput: false, text: "" };
         }
@@ -206,6 +226,51 @@ function splitLines(text: string): string[] {
     lines.pop();
   }
   return lines;
+}
+
+// Bounded Myers search for sparse changes separated by long unchanged runs.
+// Limit both the stored frontiers and the total work on repetitive inputs.
+function sparseLineOps(a: string[], b: string[]): DiffOp[] | undefined {
+  const limit = 128;
+  if (Math.abs(a.length - b.length) > limit) return;
+  const offset = limit + 1;
+  const frontier = new Int32Array(offset * 2 + 1);
+  const trace: Int32Array[] = [];
+  let remaining = MAX_LCS_CELLS;
+  const fromInsertion = (row: Int32Array, k: number, d: number) =>
+    k === -d || (k !== d && row[offset + k - 1] < row[offset + k + 1]);
+  for (let d = 0; d <= limit; d++) {
+    trace.push(frontier.slice());
+    for (let k = -d; k <= d; k += 2) {
+      if (--remaining < 0) return;
+      let x = fromInsertion(frontier, k, d) ? frontier[offset + k + 1] : frontier[offset + k - 1] + 1;
+      let y = x - k;
+      while (x < a.length && y < b.length && a[x] === b[y]) {
+        if (--remaining < 0) return;
+        x++; y++;
+      }
+      frontier[offset + k] = x;
+      if (x !== a.length || y !== b.length) continue;
+
+      const reversed: DiffOp[] = [];
+      for (let edit = d; edit > 0; edit--) {
+        const row = trace[edit];
+        const diagonal = x - y;
+        const insert = fromInsertion(row, diagonal, edit);
+        const prevK = diagonal + (insert ? 1 : -1);
+        const prevX = row[offset + prevK];
+        const prevY = prevX - prevK;
+        while (x > prevX && y > prevY) {
+          reversed.push({ type: "equal", line: a[--x] });
+          y--;
+        }
+        if (insert) reversed.push({ type: "add", line: b[--y] });
+        else reversed.push({ type: "del", line: a[--x] });
+      }
+      while (x > 0) reversed.push({ type: "equal", line: a[--x] });
+      return reversed.reverse();
+    }
+  }
 }
 
 function computeLineOps(beforeLines: string[], afterLines: string[]): DiffOp[] {
@@ -277,8 +342,13 @@ function computeLineOps(beforeLines: string[], afterLines: string[]): DiffOp[] {
       j += 1;
     }
   } else {
-    for (const line of midA) ops.push({ type: "del", line });
-    for (const line of midB) ops.push({ type: "add", line });
+    const sparse = sparseLineOps(midA, midB);
+    if (sparse) {
+      for (const op of sparse) ops.push(op);
+    } else {
+      for (const line of midA) ops.push({ type: "del", line });
+      for (const line of midB) ops.push({ type: "add", line });
+    }
   }
 
   for (let i = beforeLines.length - suffix; i < beforeLines.length; i += 1) {
@@ -317,6 +387,13 @@ function formatUnifiedDiff(
   }
 
   const ops = computeLineOps(beforeLines, afterLines);
+  if (contextLines === Infinity) {
+    // Even a line-ending-only change must show the entire file in this view.
+    const start = (count: number) => (count ? "1," : "0,") + count;
+    return [`--- a/${relPath}`, `+++ b/${relPath}`,
+      `@@ -${start(beforeLines.length)} +${start(afterLines.length)} @@`,
+      ...ops.map(op => (op.type === "equal" ? " " : op.type === "del" ? "-" : "+") + op.line)];
+  }
   const annotated: Array<{ op: DiffOp; oldLine: number; newLine: number }> = [];
   let oldLine = 1;
   let newLine = 1;
@@ -430,6 +507,23 @@ function mapOperationToStatus(operation: CandidateChange["operation"]): Candidat
   return "modified";
 }
 
+function fullContextFile(path: string, status: CandidateDiffStatus, before: SafeFileReadResult,
+    after: SafeFileReadResult): CandidateDiffFile {
+  const file = { path, status, binary: before.binary || after.binary, truncated: false, diff: "" };
+  if (file.binary) return file;
+  if (before.exists !== (status !== "added") || after.exists !== (status !== "deleted")) {
+    throw new CollaborationError("stale_version", "文件已变化，请刷新审查。");
+  }
+  const tooLarge = { ...file, truncated: true, unavailableReason: "文件过大，无法显示完整内容。请查看差异片段。" };
+  if (before.truncatedInput || after.truncatedInput) return tooLarge;
+  for (const { text } of [before, after]) {
+    let lines = 0;
+    for (const _ of text.matchAll(/\r\n?|\n/g)) if (++lines > FULL_CONTEXT_LINES) return tooLarge;
+  }
+  const lines = formatUnifiedDiff(path, status, before.text, after.text, Infinity);
+  return lines.length > FULL_CONTEXT_LINES + 3 ? tooLarge : { ...file, diff: lines.join("\n") };
+}
+
 export async function buildCandidateDiffPreview(
   store: WorkspaceStore,
   candidateId: string,
@@ -450,6 +544,11 @@ export async function buildCandidateDiffPreview(
   const sourceChanges = new Set(comparison.sourceChanges.map(change => change.path));
   const scanned = options.includeUnscopedCandidateFiles || application
     ? scanCandidateDirectoryFiles(record.sourcePath) : undefined;
+  const full = options.fullContext;
+  const owner = options.reviewOwner;
+  if (full && (!owner || !scanned || reviewDigest(owner.kind, owner.id, record, scanned, full.manifestHash) !== full.digest)) {
+    throw new CollaborationError("stale_version", "候选内容已变化，请刷新审查。");
+  }
   let effectiveCandidateChanges = comparison.candidateChanges;
   if (scanned && options.includeUnscopedCandidateFiles) {
     const allPaths = Array.from(new Set([...baselineMap.keys(), ...scanned.files.keys()])).sort();
@@ -483,6 +582,8 @@ export async function buildCandidateDiffPreview(
   let anyTruncated = false;
 
   for (const change of effectiveCandidateChanges) {
+    const expand = full?.paths.has(change.path);
+    if (full?.only && !expand) continue;
     let before: SafeFileReadResult;
     let unavailableReason: string | undefined;
     if (application && (application.applied || application.paths.has(change.path))) {
@@ -493,6 +594,9 @@ export async function buildCandidateDiffPreview(
           unavailableReason = "候选文件与采纳时不同，无法还原历史差异。";
         }
         before = previewBytes(prior.before, maxInputFileBytes);
+        if (expand && prior.before && !before.truncatedInput && (prior.before.includes(0) || !isUtf8(prior.before))) {
+          before.binary = true;
+        }
       } catch {
         unavailableReason = "采纳前快照缺失或校验失败，无法还原历史差异。";
         before = previewBytes(null, maxInputFileBytes);
@@ -503,7 +607,8 @@ export async function buildCandidateDiffPreview(
       unavailableReason = "项目中的原文件已变化，无法核对原始差异。";
       before = previewBytes(null, maxInputFileBytes);
     } else {
-      before = readSafeWorkspaceFile(store.root, change.path, maxInputFileBytes);
+      before = readSafeWorkspaceFile(store.root, change.path, maxInputFileBytes,
+        expand ? baselineMap.get(change.path)?.sha256 : undefined);
     }
     const status = mapOperationToStatus(change.operation);
     summary[status] += 1;
@@ -515,7 +620,17 @@ export async function buildCandidateDiffPreview(
     const after =
       status === "deleted"
         ? { exists: false, binary: false, truncatedInput: false, text: "" }
-        : readSafeWorkspaceFile(record.sourcePath, change.path, maxInputFileBytes);
+        : readSafeWorkspaceFile(record.sourcePath, change.path, maxInputFileBytes,
+          expand ? scanned?.files.get(change.path)?.sha256 : undefined);
+
+    if (expand && full) {
+      const file = fullContextFile(change.path, status, before, after);
+      full.collect(file);
+      if (full.only) {
+        files.push(file);
+        continue;
+      }
+    }
 
     if (before.binary || after.binary) {
       files.push({

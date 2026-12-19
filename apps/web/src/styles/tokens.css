@@ -20,19 +20,19 @@
   --text-xl: 26px;
 
   /* Paper and ink */
-  --paper-ground: #F3F1EC;
-  --paper-surface: #FAF8F4;
+  --paper-ground: #ECECE8;
+  --paper-surface: #FAFAF7;
   --paper-elevated: #FFFFFF;
-  --paper-code: #ECE9E3;
+  --paper-code: #EFEFEB;
 
-  --ink-primary: #1C1B19;
-  --ink-on-primary: #FAF8F4;
-  --ink-primary-hover: #35332F;
-  --ink-secondary: #514F49;
-  --ink-muted: #67635B;
+  --ink-primary: #242421;
+  --ink-on-primary: #FAFAF7;
+  --ink-primary-hover: #393A36;
+  --ink-secondary: #50524E;
+  --ink-muted: #616360;
 
-  --rule-hair: #E5E1D8;
-  --rule-strong: #BEB9AE;
+  --rule-hair: #DEDED8;
+  --rule-strong: #B7B8B1;
 
   /* Vermilion */
   --seal-line: #9E3B33;
@@ -63,11 +63,11 @@
   --bg-header: var(--paper-ground);
   --bg-pane: var(--paper-ground);
   --bg-pane-hover: rgba(25, 28, 26, 0.045);
-  --bg-pane-active: rgba(25, 28, 26, 0.075);
+  --bg-pane-active: #DEDFD9;
   --bg-recessed: rgba(25, 28, 26, 0.04);
   --bg-surface: var(--paper-elevated);
   --bg-surface-subtle: var(--paper-ground);
-  --bg-surface-hover: #EAE6DE;
+  --bg-surface-hover: #E5E6E0;
   --bg-user-bubble: var(--paper-ground);
 
   --bg-sidebar: var(--paper-ground);
@@ -180,12 +180,12 @@
   --role-tone-5-bg: var(--paper-surface);
   --role-tone-5-border: var(--rule-strong);
 
-  /* Elevation — Shadows ONLY for floating overlays (dialogs/popovers/drawers) */
+  /* Elevation */
   --shadow-sheet: none;
   --shadow-card: none;
   --shadow-seg: none;
   --shadow-pill: none;
-  --shadow-composer: none;
+  --shadow-composer: 0 2px 6px #16151308;
   --shadow-float: 0 12px 32px rgba(25, 28, 26, 0.12), 0 2px 6px rgba(25, 28, 26, 0.06);
   --shadow-drawer: 0 16px 40px rgba(25, 28, 26, 0.16), 0 2px 8px rgba(25, 28, 26, 0.08);
 }

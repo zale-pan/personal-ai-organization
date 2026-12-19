@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts";
 import { CollaborationStore } from "../../packages/collaboration/collaboration-store.ts";
 import { sha256Hex, type PlanVersion } from "../../packages/collaboration/contracts.ts";
-import { parseReviewDiff, type ReviewFeedback, type ReviewSnapshot } from "../../packages/contracts/review.ts";
+import { parseReviewDiff, type ReviewFeedback, type ReviewFileResponse, type ReviewSnapshot } from "../../packages/contracts/review.ts";
 import { createBackup } from "../../packages/memory/workspace-backup.ts";
 import { reviewSuccessors } from "../../packages/memory/review-links.ts";
 import { restoreBackup } from "../../packages/memory/workspace-restore.ts";
@@ -99,6 +99,85 @@ test("diff anchors use old/new line numbers for header-like text, context and se
   ]);
 });
 
+test("owner expands only listed changes, preserving distant edits and validating full-file references", async t => {
+  const root = createTempTestDir("review-context-");
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const store = project(root);
+  const original = join(root, "input.txt");
+  const before = ["first", "old A", ...Array(2500).fill("same"), "old B", "last"];
+  const after = before.map(line => line.replace("old ", "new "));
+  writeFileSync(original, before.join("\n"));
+  writeFileSync(join(root, "other.txt"), "unlisted private text");
+  const { candidate, taskId, roundId, messageId } = await fixture(store);
+  store.db.prepare(
+    "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+    " VALUES ('b',?,'default',?,'dev',?,?,?,'ready','2026-12-01','2026-12-01')",
+  ).run(store.projectId, messageId, candidate.candidateId, taskId, roundId);
+  const copy = join(candidate.sourcePath, "input.txt");
+  writeFileSync(copy, after.join("\n"));
+  writeFileSync(join(candidate.sourcePath, "binary.bin"), Buffer.from([0, 23]));
+  writeFileSync(join(candidate.sourcePath, "added.txt"), "candidate file");
+  writeFileSync(join(candidate.sourcePath, "large.txt"), "z".repeat(512 * 1024 + 1));
+  writeFileSync(join(candidate.sourcePath, "many.txt"), "z\n".repeat(12001));
+  const api = await serve(store);
+  const { request, owner } = api;
+  try {
+    const base = "/api/reviews/direct/b";
+    const read = base + "?viewerRoleId=owner";
+    const snapshot: ReviewSnapshot = await request(read);
+    assert.equal(snapshot.fullFileAvailable, true);
+    const summary = parseReviewDiff(snapshot.files.find(file => file.path === "input.txt")!.diff);
+    assert.equal(summary.filter(row => row.kind === "hunk").length, 2);
+    assert.equal(summary.some(row => row.newLine === 1000), false);
+    const url = read + "&digest=" + snapshot.digest + "&file=";
+    const path = url + "input.txt";
+    const response: ReviewFileResponse = await request(path);
+    assert.deepEqual(Object.keys(response).sort(), ["candidateId", "digest", "file", "id", "kind"]);
+    assert.equal(response.digest, snapshot.digest);
+    assert.equal(response.candidateId, snapshot.candidateId);
+    assert.equal(response.file.truncated, false);
+    const rows = parseReviewDiff(response.file.diff);
+    assert.deepEqual(rows.filter(r => r.oldLine).map(r => r.text.slice(1)), before);
+    assert.deepEqual(rows.filter(r => r.newLine).map(r => r.text.slice(1)), after);
+    assert.equal(rows.filter(r => r.kind === "add").length, 2);
+    assert.equal(rows.filter(r => r.kind === "delete").length, 2);
+    for (const file of ["large.txt", "many.txt"]) {
+      const { file: limit } = await request(url + file);
+      assert.equal(limit.truncated, true);
+      assert.equal(limit.diff, "");
+      assert.ok(limit.unavailableReason);
+    }
+    const { file: binary } = await request(url + "binary.bin");
+    assert.equal(binary.binary, true);
+    assert.equal(binary.diff, "");
+    await request(path.replace("owner", "dev"), undefined, 403);
+    await request(path + "&roleId=dev", undefined, 403);
+    await request(path + "&file=input.txt", undefined, 400);
+    await request(path + "&digest=other", undefined, 400);
+    await request(read + "&file=input.txt", undefined, 400);
+    await request(url + "..%2Finput.txt", undefined, 400);
+    const denied = await request(url + "other.txt", undefined, 404);
+    assert.ok(!JSON.stringify(denied).includes("unlisted private text"));
+    assert.match((await request(url + "added.txt")).file.diff, /\+candidate file/);
+    const submit = base + "/feedback";
+    const comment = { path: "input.txt", side: "new", line: 1000, endLine: 1002, text: "核对上下文" };
+    const batch = { ...owner, requestId: "full-note", digest: snapshot.digest, comments: [comment] };
+    await request(submit, { ...batch, comments: [{ ...comment, endLine: after.length + 1 }] }, 400);
+    const saved = await request(submit, batch);
+    assert.equal(saved.comments[0].contextHash, sha256Hex(JSON.stringify([" same", " same", " same"])));
+    assert.equal(saved.draft.body.includes(" same\n".repeat(20)), false);
+    writeFileSync(join(root, "added.txt"), "local file");
+    await request(url + "added.txt", undefined, 409);
+    writeFileSync(original, "changed source");
+    await request(path, undefined, 409);
+    writeFileSync(original, before.join("\n"));
+    writeFileSync(copy, "changed candidate");
+    const stale = await request(path, undefined, 409);
+    assert.ok(!JSON.stringify(stale).includes("changed candidate"));
+    await request(submit, batch, 409);
+  } finally { await api.close(); }
+});
+
 for (const partial of [false, true]) test("discard checks project, owner, digest and exact direct state" +
     (partial ? " after a partial write" : " before changing status only"), async t => {
   const root = createTempTestDir("review-discard-");
@@ -129,6 +208,8 @@ for (const partial of [false, true]) test("discard checks project, owner, digest
       const unchanged = await read();
       assert.equal(unchanged.state, "ready");
       assert.equal(unchanged.applyHistory.status, "partial");
+      const history = await request(path + "?viewerRoleId=owner&file=input.txt&digest=" + digest);
+      assert.match(history.file.diff, /-alpha\n\+beta/);
       assert.equal(readFileSync(original, "utf8"), "beta\n");
       return;
     }
@@ -185,6 +266,8 @@ test("multi-file direct feedback is private, durable, idempotent and tied to com
     await request(url + "?roleId=other", undefined, 403);
     await request(get + "&roleId=other", undefined, 403);
     const review: ReviewSnapshot = await request(get);
+    assert.equal(review.sourceMessageId, messageId);
+    assert.equal(review.conversationId, "default");
     assert.equal(review.canApply, true);
     assert.equal(review.canFeedback, true);
     assert.equal(review.files.length, 3);

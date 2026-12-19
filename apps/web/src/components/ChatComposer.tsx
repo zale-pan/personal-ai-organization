@@ -1,5 +1,5 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
-import { AtIcon, BuildIcon, CloseIcon, PaperclipIcon, PencilIcon, PlanIcon, SendIcon, TasksIcon } from "./Icons.tsx";
+import { AtIcon, CloseIcon, PaperclipIcon, PencilIcon, SendIcon, TasksIcon } from "./Icons.tsx";
 import { formatShortcut } from "../platform.ts";
 import { discussionGroupIssue } from "../../../../packages/contracts/review.ts";
 import { draftText, emptyContent, type DraftContent } from "./composer-draft.ts";
@@ -570,13 +570,13 @@ export function ChatComposer({
                   tabIndex={workMode === "plan" ? 0 : -1}
                   title={"讨论需求、整理方案，不修改文件 (" + formatShortcut(".") + ")"}
                   onClick={() => onWorkModeChange?.("plan")}>
-                  <PlanIcon size={14} />讨论
+                  讨论
                 </button>
                 <button type="button" role="radio" data-mode="build" disabled={disabled} aria-checked={workMode === "build"}
                   tabIndex={workMode === "build" ? 0 : -1}
                   title={"一位成员在副本中修改，你确认后应用 (" + formatShortcut(".") + ")"}
                   onClick={() => onWorkModeChange?.("build")}>
-                  <BuildIcon size={14} />快速修改
+                  快速修改
                 </button>
               </div>
               {canPlan && !!body.trim() && (

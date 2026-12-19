@@ -3192,12 +3192,17 @@ export function App() {
             <button type="button" className="btn btn-ghost" onClick={clearErrors}>关闭</button></div>}
           {review && state.workspaceBinding && viewer==="owner" ?
             <ReviewPage key={review.kind+review.id} {...review} session={reviewSession.current}
+              conversation={waitingForConversation ? undefined : {
+                id: currentConversationId ?? "default", messages: timeline.messages, roles: state.roles,
+                directBuilds, rounds: developmentRounds, plans: state.collaboration?.plans,
+                sourceId: work.find(item => item.kind === review.kind && item.id === review.id)?.conversations[0],
+              }}
               viewerRoleId={viewer} workspaceBinding={state.workspaceBinding} readOnly={isRestoredReadOnly}
               busy={collabBusy} fetchJson={api.fetchJson} postJson={api.postJson} onRefresh={()=>load()}
               onBack={()=>setReview(review.back ?? null)}
               onRevise={draft=>startPlan({id:draft.sourceMessageId ?? "", author:"owner",body:draft.body,
                 roleId:null,attachments:[],audience:draft.visibility},draft.taskId,draft)} /> :
-            board && <TaskBoard key={board} page={board} state={state}
+            board && <TaskBoard key={board} page={board} state={state} onBoard={openBoard}
               bookmark={boardBookmark}
               readOnly={isRestoredReadOnly || viewer!=="owner"} busy={collabBusy || queueBusy || codexBusy}
               decide={decideApproval} onWork={openWork} onGraph={openGraph}

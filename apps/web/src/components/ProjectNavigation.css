@@ -1,4 +1,8 @@
 .at-workspace .nav-conv-section .nav-section-head { min-height: 24px; }
+.at-workspace .nav-conv-section .nav-day-heading {
+  flex: none;
+  margin: 10px 0 4px;
+}
 .nav-conv-section .nav-unread-filter {
   border: 0;
   border-radius: 4px;

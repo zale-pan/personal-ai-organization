@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { parseReviewDiff, type ReviewDraft, type ReviewFeedback, type ReviewFollowUp, type ReviewKind, type ReviewSnapshot } from "../contracts/review.ts";
+import { parseReviewDiff, type ReviewDraft, type ReviewFeedback, type ReviewFile, type ReviewFollowUp, type ReviewKind, type ReviewSnapshot } from "../contracts/review.ts";
 import { workTaskForMessage } from "../graph/conversation-links.ts";
 import { truncateUtf8Safe } from "../memory/context.ts";
 import { requireCurrentReview, reviewSuccessor } from "../memory/review-links.ts";
@@ -51,7 +51,8 @@ function reviewFollowUp(loop: DevelopmentLoopController, collab: CollaborationSt
   };
 }
 
-export async function readReview(loop: DevelopmentLoopController, kind: ReviewKind, id: string) {
+export async function readReview(loop: DevelopmentLoopController, kind: ReviewKind, id: string,
+    context?: { digest: unknown; paths: ReadonlySet<string>; only?: boolean }) {
   const store = loop.store;
   const collab = new CollaborationStore(store);
   const round = kind === "round" ? loop.getRound(id) : null;
@@ -73,15 +74,23 @@ export async function readReview(loop: DevelopmentLoopController, kind: ReviewKi
   const conflicts = new Set<string>();
   let digest = sha256Hex(JSON.stringify([store.projectId, kind, id, candidateId, "cleaned"]));
   let files: ReviewSnapshot["files"] = [];
+  const complete = new Map<string, ReviewFile>();
   if (candidate.materialsCleaned) {
     conflicts.add("候选文件已清理，仅保留历史记录");
   } else {
     const scanned = scanCandidateDirectoryFiles(candidate.sourcePath);
     digest = reviewDigest(kind, id, candidate, scanned, round?.manifestHash);
+    if (context && context.digest !== digest) {
+      throw new CollaborationError("stale_version", "候选内容已变化，请刷新审查。");
+    }
     const baseline = JSON.parse(readFileSync(candidate.baselinePath, "utf8")) as CandidateBaseline;
     const original = new Map(baseline.entries.map(entry => [entry.path, entry.sha256]));
     const preview = await buildCandidateDiffPreview(store, candidateId, {
       includeUnscopedCandidateFiles: true, reviewOwner: { kind, id },
+      fullContext: context && {
+        paths: context.paths, only: context.only, digest, manifestHash: round?.manifestHash,
+        collect: file => complete.set(file.path, file),
+      },
     });
     files = preview.files;
     for (const file of files) if (file.unavailableReason) conflicts.add(file.path);
@@ -126,7 +135,7 @@ export async function readReview(loop: DevelopmentLoopController, kind: ReviewKi
       (state === "verified" || state === "failed") && !round?.closure.operationId),
     feedback, applyHistory,
   };
-  return { snapshot, taskId, sourceMessageId, plan, source, roundId: round?.roundId ?? direct?.round_id };
+  return { snapshot, complete, taskId, sourceMessageId, plan, source, roundId: round?.roundId ?? direct?.round_id };
 }
 
 type Review = Awaited<ReturnType<typeof readReview>>;
@@ -137,7 +146,7 @@ function assertCurrent(snapshot: ReviewSnapshot, digest: unknown) {
   }
 }
 
-function validateComments(snapshot: ReviewSnapshot, raw: unknown): ReviewFeedback["comments"] {
+function validateComments({ snapshot, complete }: Review, raw: unknown): ReviewFeedback["comments"] {
   if (!Array.isArray(raw) || !raw.length || raw.length > 50) {
     throw new CollaborationError("invalid_input", "一次请提交 1 至 50 条批注");
   }
@@ -145,7 +154,8 @@ function validateComments(snapshot: ReviewSnapshot, raw: unknown): ReviewFeedbac
   return raw.map(item => {
     const c = validateAllowedJsonBody(item, ["path", "side", "line", "endLine", "text", "acceptanceId"], "批注");
     const path = validateRelativeFilePath(c.path, "批注文件");
-    const file = files.get(path);
+    const expanded = complete.get(path);
+    const file = expanded && !expanded.truncated ? expanded : files.get(path);
     const text = requireNonEmptyString(c.text, "批注内容");
     const side = c.side;
     if (!file || file.binary || (side !== "old" && side !== "new") || text.length > 1000) {
@@ -202,10 +212,15 @@ export async function saveFeedback(loop: DevelopmentLoopController, kind: Review
   store.assertWritable("saveFeedback");
   const requestId = requireNonEmptyString(input.requestId, "requestId");
   if (requestId.length > 128) throw new CollaborationError("invalid_input", "批注请求标识过长");
-  const review = await readReview(loop, kind, id);
+  const raw = input.comments;
+  const paths = new Set<string>();
+  if (Array.isArray(raw) && raw.length <= 50) {
+    for (const note of raw) if (typeof note?.path === "string") paths.add(note.path);
+  }
+  const review = await readReview(loop, kind, id, { paths, digest: input.digest });
   assertCurrent(review.snapshot, input.digest);
   const { digest } = review.snapshot;
-  const comments = validateComments(review.snapshot, input.comments);
+  const comments = validateComments(review, raw);
   return new CollaborationStore(store).withTx(() => {
     requireCurrentReview(store, kind, id);
     // Older and restored workspaces need no migration. Only a valid first

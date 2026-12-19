@@ -69,22 +69,34 @@ export function boardRows(state: State) {
     });
     const required = dependencies.get(item.taskId) ?? [];
     const job = jobs.get(item.kind === "job" ? item.id : item.jobId ?? "");
+    const changes = new Map<string, string>();
     let paths: string[] = [];
     if (item.kind === "direct") {
       const build = builds.get(item.id);
       const index = state.taskFilePaths?.[item.id];
       // Queue-only refreshes may update a row before the next full snapshot.
-      if (build && build.updatedAt === item.updatedAt) paths = build.files.map(file => file.path);
-      else if (index && index.updatedAt === item.updatedAt) paths = index.paths;
+      if (build && build.updatedAt === item.updatedAt) {
+        paths = build.files.map(file => file.path);
+        for (const file of build.files) {
+          changes.set(file.path, file.unavailableReason ? "差异不可用" : `+${file.additions} −${file.deletions}`);
+        }
+      } else if (index && index.updatedAt === item.updatedAt) paths = index.paths;
     } else if (round) {
       paths = round.submission?.files.map(file => file.path) ?? round.appliedPaths ?? [];
+      for (const file of round.submission?.files ?? []) {
+        if (file.operation === "add") changes.set(file.path, "新增");
+        if (file.operation === "modify") changes.set(file.path, "修改");
+      }
     } else if (item.kind === "plan") {
       paths = plans.get(item.id)?.paths.map(file => file.path) ?? [];
     }
     const fields = [title, task ?? "", item.title, label, raw, groupLabels[item.group], filterLabels[item.group],
       ...sources.map(c => c.name), ...required];
     const search = fields.map(t => t.toLowerCase());
-    return { item, title, label, detail, required, sources, paths, job, search, key: item.kind + ":" + item.id };
+    const checks = round?.checks ?? [];
+    const failed = checks.filter(check => check.exitCode !== 0).length;
+    const checkSummary = !checks.length ? "" : failed ? `${failed} 项检查未通过` : `${checks.length} 项检查通过`;
+    return { item, title, label, detail, required, sources, paths, changes, checkSummary, job, search, key: item.kind + ":" + item.id };
   });
 }
 

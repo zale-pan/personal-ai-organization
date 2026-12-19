@@ -1,0 +1,64 @@
+.rv-changes {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.rv-file-head .rv-changes .btn {
+  padding: 4px;
+  min-width: 28px;
+  margin: 0;
+}
+.rv-split-head, .rv-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.rv-split-head {
+  flex: none;
+  margin-inline: var(--rv-pad);
+  border: 1px solid var(--rule-hair);
+  border-bottom: 0;
+  border-radius: var(--radius-code) var(--radius-code) 0 0;
+  background: var(--paper-ground);
+  color: var(--ink-secondary);
+  font: 550 13px/1.55 var(--font-sans);
+}
+.rv-split-head span { padding: 5px 12px; }
+.rv-split-head { overflow: hidden; scrollbar-gutter: stable; }
+.rv-split-head + .rv-scroll { scrollbar-gutter: stable; border-start-start-radius: 0; border-start-end-radius: 0; }
+.rv-split-head span + span, .rv-pair > :nth-child(2) { border-left: 1px solid var(--rule-hair); }
+.rv-split .rv-pair .rv-line {
+  grid-template-columns: minmax(4ch, auto) 2ch minmax(0, 1fr);
+  min-width: 0;
+}
+.rv-pair .rv-gap {
+  background: repeating-linear-gradient(135deg, var(--bg-recessed) 0 1px, transparent 1px 5px);
+}
+.rv-split.rv-nowrap .rv-line code { overflow-x: auto; }
+.rv-pair .rv-old-note { grid-column: 1; }
+.rv-pair .rv-new-note { grid-column: 2; }
+.rv-end-line { display: flex; align-items: center; gap: 5px; font-weight: 600; }
+.rv-end-line input {
+  width: 8ch;
+  font: inherit;
+  padding: 4px;
+  border-radius: var(--radius-ctrl);
+  border: 1px solid var(--rule-strong);
+  background: var(--paper-elevated);
+  color: var(--ink-primary);
+}
+.rv-line .rv-mirror-hit, .rv-line .rv-mirror-current {
+  background: color-mix(in srgb, var(--seal-line) 18%, var(--paper-elevated));
+  border-bottom: 1px solid var(--seal-line);
+}
+.rv-line .rv-mirror-current { scroll-margin-inline: 20px; }
+.rv-line .syntax-keyword { color: var(--seal-text); font-weight: 600; }
+.rv-line :is(.syntax-string, .syntax-value) { color: var(--ok); }
+.rv-line :is(.syntax-key, .syntax-call) { color: var(--ink-secondary); font-weight: 600; }
+.rv-line .syntax-comment { color: var(--ink-muted); }
+
+/* Defer layout and paint of distant blocks, while preserving all line anchors. */
+.rv-lines:has(.rv-block:nth-child(4)):is(.rv-split, :not(.rv-nowrap)) .rv-block { content-visibility: auto; }

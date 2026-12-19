@@ -62,6 +62,14 @@ export interface ReviewFile {
   unavailableReason?: string;
 }
 
+export interface ReviewFileResponse {
+  id: string;
+  kind: ReviewKind;
+  candidateId: string;
+  digest: string;
+  file: ReviewFile;
+}
+
 export interface ReviewDiffLine {
   kind: "header" | "hunk" | "context" | "add" | "delete" | "notice";
   text: string;
@@ -93,6 +101,9 @@ export function parseReviewDiff(diff: string): ReviewDiffLine[] {
 export interface ReviewSnapshot {
   kind: ReviewKind;
   id: string;
+  fullFileAvailable?: boolean;
+  sourceMessageId?: string;
+  conversationId?: string;
   candidateId: string;
   digest: string;
   targetRoot: string;

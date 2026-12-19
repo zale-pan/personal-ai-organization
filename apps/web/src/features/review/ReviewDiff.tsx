@@ -1,25 +1,39 @@
-import { Fragment, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ReviewComment, ReviewDiffLine, ReviewFile, ReviewFollowUpComment, ReviewSnapshot } from "../../../../../packages/contracts/review.ts";
-import { CheckIcon, TrashIcon } from "../../components/Icons.tsx";
+import { CheckIcon, ChevronDownIcon, TrashIcon } from "../../components/Icons.tsx";
 import { criterionLabel, PreviousComment } from "./ReviewEvidence.tsx";
 import { useDiffFind } from "./useDiffFind.tsx";
+import { reviewRows } from "./splitRows.ts";
+import { locationLabel, SplitBlock } from "./SplitBlock.tsx";
+import "./split.css";
 
 type Side = ReviewComment["side"];
 
-function locationLabel(side: Side, line: number) {
-  return (side === "old" ? "原文件" : "新文件") + "第 " + line + " 行";
-}
-
 // Keep long diffs a single Tab stop. Arrow keys move between visible anchors.
-function moveAnchor(event: KeyboardEvent<HTMLButtonElement>) {
+function moveAnchor(event: KeyboardEvent<HTMLDivElement>) {
+  const button = event.target;
+  if (!(button instanceof HTMLButtonElement) || !button.matches(".rv-anchor")) return;
+  const pair = button.closest(".rv-pair");
+  if (pair && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+    const side = event.key === "ArrowLeft" ? "old" : "new";
+    pair.querySelector<HTMLButtonElement>('[data-side="' + side + '"] .rv-anchor:enabled')?.focus();
+    event.preventDefault();
+    return;
+  }
   const offset = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
   if (!offset) return;
-  const buttons = event.currentTarget.closest(".rv-lines")!.querySelectorAll<HTMLButtonElement>(".rv-anchor");
-  const next = buttons[Array.prototype.indexOf.call(buttons, event.currentTarget) + offset];
+  const side = button.closest<HTMLElement>(".rv-line")?.dataset.side;
+  const selector = side ? '[data-side="' + side + '"] .rv-anchor:enabled' : ".rv-anchor:enabled";
+  const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>(selector);
+  const next = buttons[Array.prototype.indexOf.call(buttons, button) + offset];
   if (next) {
     event.preventDefault();
     next.focus();
   }
+}
+
+function showChange(area: HTMLElement, index: number) {
+  area.querySelector<HTMLElement>('[data-diff-index="' + index + '"]')?.scrollIntoView({ block: "center", inline: "nearest" });
 }
 
 function CommentEditor({ comment, lines, acceptance, disabled, onChange, onClose }: {
@@ -55,6 +69,18 @@ function CommentEditor({ comment, lines, acceptance, disabled, onChange, onClose
     }}>
       <div className="rv-row">
         {lastLine === comment.line ? <strong>{locationLabel(comment.side, comment.line)}</strong> :
+          lastLine - comment.line > 250 ? <label className="rv-end-line">
+            {locationLabel(comment.side, comment.line)} 至
+            <input type="number" aria-label="批注结束行" disabled={disabled} min={comment.line} max={lastLine}
+              defaultValue={comment.endLine ?? comment.line}
+              onChange={event => {
+                const end = event.target.valueAsNumber;
+                if (Number.isInteger(end) && end >= comment.line && end <= lastLine) {
+                  onChange({ ...comment, endLine: end > comment.line ? end : undefined });
+                }
+              }}
+              onBlur={event => { event.target.value = String(comment.endLine ?? comment.line); }} /> 行
+          </label> :
           <select className="rv-range" aria-label="批注结束行" value={comment.endLine ?? comment.line}
             disabled={disabled} onChange={event => {
               const last = Number(event.target.value);
@@ -100,7 +126,7 @@ function CommentEditor({ comment, lines, acceptance, disabled, onChange, onClose
 }
 
 export function ReviewDiff({ file, lines, comments, onComments, acceptance, enabled, locked, positions, previous,
-  controls, choosing, onChoice }: {
+  controls, choosing, onChoice, full = false, split = false }: {
   file: ReviewFile;
   lines: ReviewDiffLine[];
   comments: ReviewComment[];
@@ -113,21 +139,30 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
   controls: ReactNode;
   choosing: boolean;
   onChoice: () => void;
+  full?: boolean;
+  split?: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const previousPanel = useRef<HTMLDetailsElement>(null);
   const [editing, setEditing] = useState("");
   const [active, setActive] = useState("");
   const [wrap, setWrap] = useState(true);
+  const [change, setChange] = useState(0);
+  const layout = useMemo(() => reviewRows(lines, split, full), [lines, split, full]);
+  const { changes } = layout;
+  const positionKey = full ? file.path + "\0full" : file.path;
   const byAnchor = useMemo(() => new Map(comments
     .filter(comment => comment.path === file.path)
     .map(comment => [comment.side + comment.line, comment])), [comments, file.path]);
 
   useLayoutEffect(() => {
     const scroll = container.current!;
-    scroll.scrollTop = positions.get(file.path) ?? 0;
-    return () => { positions.set(file.path, scroll.scrollTop); };
-  }, [file.path, positions]);
+    const top = positions.get(positionKey);
+    if (top !== undefined) scroll.scrollTop = top;
+    else if (full && changes.length) showChange(scroll, changes[0]);
+    else scroll.scrollTop = 0;
+    return () => { positions.set(positionKey, scroll.scrollTop); };
+  }, [positionKey, positions, full, lines]);
 
   useLayoutEffect(() => {
     if (previousPanel.current) previousPanel.current.open = true;
@@ -137,8 +172,12 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
     if (!choosing || !container.current) return;
     setEditing("");
     if (previousPanel.current) previousPanel.current.open = false;
-    const top = container.current.getBoundingClientRect().top;
-    const anchors = Array.from(container.current.querySelectorAll<HTMLButtonElement>(".rv-anchor:enabled"));
+    const area = container.current;
+    const top = area.getBoundingClientRect().top;
+    const blocks = Array.from(area.querySelectorAll<HTMLElement>(".rv-block"));
+    const startAt = Math.max(0, blocks.findIndex(block => block.getBoundingClientRect().bottom > top));
+    const anchors = blocks.slice(startAt, startAt + 2).flatMap(block =>
+      Array.from(block.querySelectorAll<HTMLButtonElement>(".rv-anchor:enabled")));
     const anchor = anchors.find(button => button.getBoundingClientRect().top >= top) ?? anchors.at(-1);
     anchor?.focus();
   }, [choosing]);
@@ -154,18 +193,19 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
   }
 
   const firstLine = lines.find(line => line.oldLine != null || line.newLine != null);
-  const find = useDiffFind(container, lines, !!firstLine && !file.binary && !file.unavailableReason, wrap);
-  const focusAnchor = active || (firstLine?.oldLine != null ? "old" + firstLine.oldLine : "new" + firstLine?.newLine);
+  const available = !!firstLine && !file.binary && !file.unavailableReason;
+  const find = useDiffFind(container, lines, available, wrap, layout.order);
+  const initial = (full ? lines[changes[change]] : undefined) ?? firstLine;
+  const focusAnchor = layout.anchorBlock.has(active) ? active :
+    initial?.oldLine != null ? "old" + initial.oldLine : "new" + initial?.newLine;
+  const noteBlocks = new Set(Array.from(byAnchor.keys(), anchor => layout.anchorBlock.get(anchor)));
+  const hitBlocks = new Set(Array.from(find.highlightedLines, index => layout.lineBlock.get(index)));
 
-  function gutter(side: Side, number?: number) {
-    const anchor = side + number;
-    if (!enabled || !number) return <span className="rv-num">{number}</span>;
-    return <button type="button" disabled={locked || (!byAnchor.has(anchor) && comments.length >= 50)}
-      tabIndex={focusAnchor === anchor ? 0 : -1} data-anchor={anchor}
-      className="rv-num rv-anchor" aria-label={"批注" + locationLabel(side, number)}
-      aria-pressed={byAnchor.has(anchor)} title="点击批注，按 ↑ ↓ 切换行号"
-      onFocus={() => setActive(anchor)} onKeyDown={moveAnchor}
-      onClick={() => start(side, number)}>{number}</button>;
+  function moveChange(delta: number) {
+    const next = (change + delta + changes.length) % changes.length;
+    setActive("");
+    setChange(next);
+    if (container.current) showChange(container.current, changes[next]);
   }
 
   function inlineComment(side: Side, number?: number) {
@@ -199,6 +239,13 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
       <div className="rv-row rv-file-head">
         <code>{file.path}</code>
         {controls}
+        {full && available && changes.length > 0 && <div className="rv-changes" role="group" aria-label="文件内改动">
+          <button className="btn btn-ghost" type="button" aria-label="上一处改动" title="上一处改动"
+            onClick={() => moveChange(-1)}><ChevronDownIcon style={{ transform: "rotate(180deg)" }} /></button>
+          <span aria-live="polite">{change + 1} / {changes.length}</span>
+          <button className="btn btn-ghost" type="button" aria-label="下一处改动" title="下一处改动"
+            onClick={() => moveChange(1)}><ChevronDownIcon /></button>
+        </div>}
         {firstLine && <button type="button" className="btn btn-ghost" aria-pressed={wrap}
           onClick={() => setWrap(!wrap)}>自动换行</button>}
         {find.button}
@@ -208,33 +255,39 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
         <summary>上轮批注</summary>
         <PreviousComment note={previous} />
       </details>}
+      {split && available && <div className="rv-split-head">
+        <span>原文件</span><span>修改后</span>
+      </div>}
       <div className="rv-scroll" ref={container} aria-label="文件差异" role="region" tabIndex={0}>
         {file.unavailableReason ? <p className="rv-hint">{file.unavailableReason}</p>
           : file.binary ? <p className="rv-hint">二进制文件，无法预览文本差异。</p>
           : !firstLine ? <p className="rv-hint">没有可预览的文本行。</p> : (
-          <div className={"rv-lines" + (wrap ? "" : " rv-nowrap") + (choosing ? " rv-picking" : "")}>
-            {lines.map((line, index) => {
-              if (line.kind === "header" || line.kind === "notice") return null;
-              if (line.kind === "hunk") return <div className="rv-hunk" key={index}>{line.text}</div>;
-              return <Fragment key={index}>
-                <div className={"rv-line rv-" + line.kind} onClick={choosing ? event => {
-                  if ((event.target as HTMLElement).closest("button") || locked) return;
-                  const side = line.newLine != null ? "new" : "old";
-                  const number = line.newLine ?? line.oldLine;
-                  if (number) start(side, number);
-                } : undefined}>
-                  {gutter("old", line.oldLine)}
-                  {gutter("new", line.newLine)}
-                  <span className="rv-sign">{line.text[0]}</span>
-                  <code>{find.highlight(index, line.text.slice(1))}</code>
-                </div>
-                {inlineComment("old", line.oldLine)}
-                {inlineComment("new", line.newLine)}
-              </Fragment>;
-            })}
+          <div className={"rv-lines" + (split ? " rv-split" : "") + (wrap ? "" : " rv-nowrap") + (choosing ? " rv-picking" : "")}
+            onKeyDown={moveAnchor}
+            onFocus={event => {
+              if (event.target.matches(".rv-anchor")) setActive(event.target.dataset.anchor!);
+            }}
+            onClick={event => {
+              if (locked || !enabled || !(event.target instanceof Element)) return;
+              const row = event.target.closest(".rv-line");
+              if (!row) return;
+              const clicked = event.target.closest<HTMLButtonElement>(".rv-anchor");
+              const button = clicked ?? (choosing && (row.querySelector<HTMLButtonElement>('[data-anchor^="new"]')
+                ?? row.querySelector<HTMLButtonElement>(".rv-anchor")));
+              if (!button || button.disabled || !button.dataset.anchor) return;
+              const anchor = button.dataset.anchor;
+              start(anchor.startsWith("old") ? "old" : "new", Number(anchor.slice(3)));
+            }}>
+            {layout.blocks.map((rows, index) => <SplitBlock key={index}
+              rows={rows} lines={lines} split={split} locked={locked} enabled={enabled} limit={comments.length >= 50}
+              language={full ? file.path.split(".").at(-1) : undefined}
+              focusAnchor={layout.anchorBlock.get(focusAnchor) === index ? focusAnchor : undefined}
+              notes={noteBlocks.has(index) ? byAnchor : undefined}
+              annotate={noteBlocks.has(index) ? inlineComment : undefined}
+              highlight={hitBlocks.has(index) ? find.highlight : undefined} />)}
           </div>
         )}
-        {file.truncated && <p className="rv-hint">差异已截断，未显示的部分无法批注。</p>}
+        {!full && file.truncated && <p className="rv-hint">差异已截断，未显示的部分无法批注。</p>}
       </div>
     </div>
   );

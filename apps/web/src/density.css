@@ -27,9 +27,9 @@
 
 :root[data-density="compact"] {
   --timeline-font: 14px;
-  --timeline-leading: 1.58;
-  --timeline-spacing: 16px;
-  --timeline-padding: 12px;
+  --timeline-leading: 1.68;
+  --timeline-spacing: 18px;
+  --timeline-padding: 14px;
 }
 :root[data-density="compact"] .at-workspace .proofing-sheet .messages.stream-scroll {
   padding-block: var(--timeline-padding);
@@ -48,16 +48,16 @@
   line-height: var(--timeline-leading);
 }
 :root[data-density="compact"] .at-workspace .md-reading > :is(p,ol,ul,blockquote):not(:last-child) {
-  margin-bottom: .46em;
+  margin-bottom: .6em;
 }
 :root[data-density="compact"] .at-workspace .md-reading > :is(p,ol,ul,blockquote):not(:first-child) {
-  margin-top: .46em;
+  margin-top: .6em;
 }
 :root[data-density="compact"] .at-workspace .proofing-sheet .msg-user-body {
-  padding: 7px 12px;
+  padding: 9px 14px;
 }
 :root[data-density="compact"] .at-workspace .proofing-sheet :is(.msg-user-block, .msg-agent-col) {
-  gap: 3px;
+  gap: 5px;
 }
 :root[data-density="compact"] .at-workspace .msg-agent-meta {
   margin-bottom: 0;
@@ -73,20 +73,20 @@
   gap: 4px;
 }
 :root[data-density="compact"] .at-workspace .proofing-pinned-head {
-  padding-block: 6px;
+  padding-block: 14px 5px;
 }
 :root[data-density="compact"] .at-workspace .proofing-pinned-head .proofing-masthead.compact-context-header {
   min-height: 30px;
 }
 :root[data-density="compact"] .at-workspace .masthead-title {
-  font-size: 15px;
+  font-size: 17px;
 }
 :root[data-density="compact"] .at-workspace .proofing-sheet .composer.float-bottom-wrap {
-  padding-block: 6px;
+  padding-block: 8px 16px;
 }
 :root[data-density="compact"] .at-workspace .composer .composer-editor {
-  padding-block: 8px;
-  gap: 5px;
+  padding-block: 10px;
+  gap: 7px;
 }
 :root[data-density="compact"] .at-workspace .composer-editor .composer-input {
   font-size: var(--timeline-font);
@@ -94,15 +94,15 @@
 }
 :root[data-density="compact"] .at-workspace .sidebar-scroll {
   padding-block: 10px;
-  gap: 8px;
+  gap: 12px;
 }
 :root[data-density="compact"] .at-workspace .at-nav button {
-  min-height: 32px;
-  padding-block: 5px;
+  min-height: 34px;
+  padding-block: 6px;
 }
 :root[data-density="compact"] .at-workspace .nav-conv-row .nav-conv-main {
-  min-height: 32px;
-  padding-block: 5px;
+  min-height: 34px;
+  padding-block: 6px;
 }
 :root[data-density="compact"] .at-workspace .inspector-card {
   padding: 13px 14px;
@@ -149,6 +149,9 @@
   }
 }
 @media (max-width: 759px) {
+  :root[data-density="compact"] .at-workspace .proofing-pinned-head { padding-block: 7px 3px; }
+  :root[data-density="compact"] .at-workspace .masthead-title { font-size: 15px; }
+  :root[data-density="compact"] .at-workspace .proofing-sheet .composer.float-bottom-wrap { padding-block: 6px 10px; }
   :root[data-density="compact"] {
     --timeline-font: 15px;
     --timeline-spacing: 10px;

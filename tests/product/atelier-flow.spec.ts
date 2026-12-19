@@ -153,6 +153,56 @@ test("Atelier conversation marks follow visible counts across navigation, scope 
   }
 });
 
+test("Atelier task selection keeps a readable preview when switching boards and narrowing the window", async ({ page }) => {
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
+  const { startServer } = await import(moduleURL("apps/local-server/http.ts"));
+  const { WorkspaceStore } = await import(moduleURL("packages/workspace/project-store.ts"));
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "atelier-tasks-"));
+  const store = WorkspaceStore.initialize(root, "书稿", []);
+  const first = store.createDraftTask("核对页码");
+  const title = "补齐每一章的插图出处和脚注。".repeat(8);
+  const second = store.createDraftTask(title, undefined, [first.id]);
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "synthetic-tasks";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  try {
+    await page.addInitScript((value: string) => localStorage.setItem("pa_token", value), token);
+    await page.setViewportSize({ width: 1320, height: 760 });
+    await page.goto(server.url);
+    await page.getByRole("button", { name: "待我处理", exact: true }).click();
+    await page.getByRole("button", { name: "全部任务" }).click();
+    const choose = (id: string) => page.locator(`[data-work-id="${id}"] .at-title button`);
+    const preview = page.getByRole("region", { name: "任务详情", exact: true });
+    await choose(first.id).click();
+    await expect(preview.getByRole("heading")).toHaveText("核对页码");
+    await choose(second.id).click();
+    await expect(preview.getByRole("heading")).toHaveText(title);
+    await expect(preview).toContainText("前置任务 · 核对页码");
+    const heading = preview.getByRole("heading");
+    const headingLines = () => heading.evaluate(node => Math.round(node.clientHeight / parseFloat(getComputedStyle(node).lineHeight)));
+    await expect.poll(headingLines).toBe(2);
+    const expand = preview.getByRole("button", { name: "展开全文" });
+    await expect(expand).toBeVisible();
+    await expand.click();
+    await expect.poll(headingLines).toBeGreaterThan(2);
+    await expect(preview.getByRole("button", { name: "收起全文" })).toBeVisible();
+    await page.setViewportSize({ width: 320, height: 640 });
+    await preview.getByRole("button", { name: "收起详情" }).click();
+    await expect(preview).toBeHidden();
+    await expect(choose(second.id)).toBeFocused();
+    await choose(first.id).click();
+    await expect(preview).toBeVisible();
+    await expect(choose(first.id)).toHaveAttribute("aria-pressed", "true");
+    expect(await page.locator(".at-board-body").evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  } finally {
+    await server.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
 test("Atelier dual agents stop before adoption and rollback survives closure", async ({ page }) => {
   test.setTimeout(90_000);
   if (!process.env.PA_TEST_ROOT || !process.env.PA_BUILD_DIR) throw new Error("Requires isolated test root and build");

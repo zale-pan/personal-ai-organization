@@ -33,13 +33,13 @@ import {
 import type { DiscussionSummary } from "./GroupSettings.tsx";
 import { providerStatusLabel } from "./settings/providerStatus.ts";
 import { discussionStateLabel, formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
-import { avatarInitial, roleToneIndex } from "../role-tone.ts";
+import { roleToneIndex } from "../role-tone.ts";
 
 function HandoffIcon() {
   return (
     <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none"
       stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M3 5v6a5 5 0 0 0 5 5h12m-5-5 5 5-5 5"/>
+      <path d="M3 7h18l-4-4M21 17H3l4 4"/>
     </svg>
   );
 }
@@ -498,7 +498,6 @@ export function ChatTimeline({
     <div className={`proofing-stage-col ${hasBanner ? "has-banner" : ""}`}>
       <div className="proofing-pinned-head">
         <div className="proofing-pinned-inner">
-          {/* Compact Context Header (~54–60px) */}
           <header className="proofing-masthead compact-context-header" aria-label="当前对话">
             <div className="folio-num masthead-folio" aria-hidden="true">
               {folioNumber}
@@ -917,17 +916,10 @@ export function ChatTimeline({
                   className={`message left msg-agent-row role-tone-${toneIndex}${isGroupedContinuation ? " is-grouped" : ""}`}
                   data-role-tone={toneIndex}
                 >
-                {isGroupedContinuation ? (
-                  <div className="msg-agent-avatar-spacer" aria-hidden="true" />
-                ) : (
-                  <div className="msg-agent-avatar" aria-hidden="true">
-                    {avatarInitial(displayAuthor)}
-                  </div>
-                )}
                 <div className="msg-agent-col">
                   {!isGroupedContinuation && (
                     <div className="msg-agent-meta">
-                      <strong className="msg-agent-name">{displayAuthor}</strong>
+                      <strong className="msg-agent-name"><SparklesIcon size={15} />{displayAuthor}</strong>
                       {kindLabel && displayAuthor !== kindLabel && (
                         <span className="role-kind-pill tinted">{kindLabel}</span>
                       )}

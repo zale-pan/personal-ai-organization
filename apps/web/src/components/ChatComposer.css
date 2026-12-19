@@ -6,14 +6,16 @@
   gap: 8px;
   min-width: 0;
   border-color: var(--rule-strong);
-  border-radius: var(--radius-panel);
+  border-radius: 12px;
   background: var(--paper-elevated);
-  box-shadow: none;
+  box-shadow: var(--shadow-composer);
   transition: border-color 140ms ease;
 }
 .composer .composer-editor:focus-within {
   border-color: var(--ink-primary);
-  box-shadow: none;
+}
+:root:not([data-theme="dark"]) .composer .composer-editor:focus-within {
+  border-color: var(--seal-line);
 }
 .composer .composer-editor.is-dragging {
   outline: 2px dashed var(--seal-line);
@@ -130,6 +132,7 @@
   min-height: 34px;
   padding: 0 12px;
   font-size: 13px;
+  border-radius: 7px;
 }
 .composer-editor .send-circle.is-empty {
   opacity: 1;
@@ -247,7 +250,7 @@
 @container compose (max-width: 452px) {
   .composer .composer-editor { padding: 9px 8px; }
   .composer-editor .composer-modes button, .composer-editor .composer-plan { padding: 0 6px; font-size: 12px; }
-  .composer-editor .composer-modes svg, .composer-editor .composer-plan svg, .composer-editor .send-circle span { display: none; }
+  .composer-editor .composer-plan svg, .composer-editor .send-circle span { display: none; }
   .composer-editor .composer-toolbar { gap: 4px; }
   .composer-editor .send-circle { width: 34px; min-width: 34px; padding: 0; }
   .composer-editor .composer-input { font-size: 16px; }

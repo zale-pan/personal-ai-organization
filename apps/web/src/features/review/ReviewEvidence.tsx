@@ -1,4 +1,4 @@
-import type { ReviewFollowUpComment, ReviewSnapshot } from "../../../../../packages/contracts/review.ts";
+import type { ReviewComment, ReviewFollowUpComment, ReviewSnapshot } from "../../../../../packages/contracts/review.ts";
 import { CheckIcon, CloseIcon, ShieldIcon } from "../../components/Icons.tsx";
 
 type Criterion = ReviewSnapshot["acceptance"][number];
@@ -80,8 +80,10 @@ function FollowUp({ review, onInspect }: { review: ReviewSnapshot; onInspect: (n
   );
 }
 
-export function ReviewEvidence({ review, onRevise, onInspect }: {
+export function ReviewEvidence({ review, notes, onLocate, onRevise, onInspect }: {
   review: ReviewSnapshot;
+  notes: ReviewComment[];
+  onLocate: (note: ReviewComment) => void;
   onRevise?: (draft: ReviewSnapshot["feedback"][number]["draft"]) => void;
   onInspect: (note: ReviewFollowUpComment) => void;
 }) {
@@ -90,8 +92,17 @@ export function ReviewEvidence({ review, onRevise, onInspect }: {
     : reviewVerdict === "rejected" ? "独立审查未通过"
     : reviewVerdict === "ambiguous" ? "独立审查结论不明确" : "暂无独立审查结论";
   const extraChecks = checks.filter(check => !acceptance.some(entry => entry.id === check.id));
+  const reference = (note: ReviewComment) => <button type="button" className="rv-reference"
+    title={note.text} onClick={() => onLocate(note)}>
+    <code>{note.path}</code>
+    <span>↵ {note.side === "old" ? "原文件" : "新文件"} · {note.line}{note.endLine && "–" + note.endLine}</span>
+  </button>;
   return (
     <>
+      {notes.length > 0 && <section aria-label="待提交批注">
+        <h3>待提交批注 · {notes.length}</h3>
+        {notes.map((note, index) => <div key={index}>{reference(note)}</div>)}
+      </section>}
       <section>
         <h3><ShieldIcon /> 验收记录</h3>
         {(review.implementationName || review.reviewerName) && <div className="rv-members">
@@ -134,7 +145,10 @@ export function ReviewEvidence({ review, onRevise, onInspect }: {
             <time className="rv-muted" dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString("zh-CN")}</time>
             {item.comments.map((comment, index) =>
               <div key={index} className="rv-past-comment">
-                <code>{comment.path} · {comment.side === "old" ? "原" : "新"} {comment.line}{comment.endLine && comment.endLine !== comment.line ? "–" + comment.endLine : ""}{comment.acceptanceId && " · " + comment.acceptanceId}</code>
+                {item.digest === review.digest && review.digest && review.files.some(file => file.path === comment.path)
+                  ? reference(comment)
+                  : <code>{comment.path} · {comment.side === "old" ? "原" : "新"} {comment.line}{comment.endLine && comment.endLine !== comment.line ? "–" + comment.endLine : ""}</code>}
+                {comment.acceptanceId && <code> · {comment.acceptanceId}</code>}
                 <p>{comment.text}</p>
               </div>)}
             {onRevise && item.digest === review.digest &&

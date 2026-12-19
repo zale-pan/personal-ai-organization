@@ -45,9 +45,15 @@
 }
 
 .proof-empty-sheet .studio-hero .onboarding-title {
-  font-size: clamp(20px, 2vw, 24px);
-  letter-spacing: .02em;
+  font: 600 clamp(20px, 3cqi, 24px)/1.45 var(--font-sans);
+  letter-spacing: normal;
 }
+.proof-empty-sheet .studio-hero .onboarding-tagline {
+  font-size: 14px;
+  line-height: 1.65;
+}
+.proof-empty-sheet .studio-hero-head { gap: 6px; }
+.proof-empty-sheet .studio-hero { gap: 17px; }
 .proof-empty-sheet .studio-hero-members {
   min-width: 0;
   max-height: 8rem;
@@ -65,7 +71,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.proof-empty-sheet .studio-hero .onboarding-prompts { max-width: 560px; }
+.proof-empty-sheet .studio-hero .onboarding-prompts { max-width: 560px; margin-top: 4px; }
+.proof-empty-sheet .studio-hero .studio-scenario-card { padding: 13px 16px; gap: 4px; }
+.proof-empty-sheet .studio-hero .studio-scenario-label { font-weight: 550; }
 .proof-empty-sheet .studio-scenario-card .studio-scenario-icon { color: var(--seal-text); }
 .proof-empty-sheet .studio-scenario-card .studio-scenario-preview { padding-left: 21px; }
 .proof-empty-sheet .studio-scenario-card:is(:focus-visible, :hover) .onboarding-prompt-arrow {
@@ -80,9 +88,6 @@
 @media (max-width: 679px) {
   .proof-empty-sheet .studio-hero {
     gap: 14px;
-  }
-  .proof-empty-sheet .studio-hero-head {
-    gap: 6px;
   }
   .proof-empty-sheet .timeline-invite {
     gap: 8px;
@@ -108,8 +113,20 @@
     white-space: nowrap;
   }
 }
+@container chat (max-width: 520px) {
+  .proof-empty-sheet .studio-hero .onboarding-prompts { grid-template-columns: minmax(0,1fr); }
+  .proof-empty-sheet .studio-hero .studio-scenario-card {
+    padding: 9px 10px;
+    gap: 2px;
+    border-right: none;
+  }
+  .proof-empty-sheet .studio-hero .studio-scenario-card + .studio-scenario-card {
+    border-top: 1px solid var(--rule-hair);
+  }
+}
 @media (max-height: 620px) {
-  .proof-empty-sheet .studio-hero { gap: 14px; }
+  .proof-empty-sheet .studio-hero { gap: 10px; }
+  .proof-empty-sheet .studio-hero .studio-scenario-card { padding-block: 6px; }
 }
 
 .timeline-outline {
@@ -191,9 +208,23 @@
 }
 .msg-selection-quote:hover { background: var(--ink-secondary); }
 
-.proof-entry .msg-user-block { max-width: min(48em, 88%); min-width: 0; }
+.proof-entry .msg-user-block { max-width: min(48em, 91%); min-width: 0; }
 .proof-entry .msg-user-body { min-width: 0; }
-.proof-entry .msg-agent-meta .msg-agent-name { font-size: 14px; font-weight: 600; }
+.proof-entry :is(.msg-user-meta, .msg-agent-meta) {
+  min-width: 0;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.proof-entry .msg-agent-meta .msg-agent-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.proof-entry .msg-agent-name svg { flex: none; }
+:root:not([data-theme="dark"]) .proof-entry .msg-agent-row .msg-agent-name { color: var(--seal-text); }
 .proof-entry .msg-agent-meta .role-model-pill {
   overflow: hidden;
   text-overflow: ellipsis;

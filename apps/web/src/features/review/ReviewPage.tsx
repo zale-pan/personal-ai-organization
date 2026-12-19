@@ -3,13 +3,15 @@ import {
   parseReviewDiff, type ReviewComment, type ReviewDraft, type ReviewFeedback, type ReviewFile,
   type ReviewFollowUpComment, type ReviewKind, type ReviewSnapshot,
 } from "../../../../../packages/contracts/review.ts";
-import { CheckIcon, ChevronDownIcon, CloseIcon, CodeIcon, PencilIcon, RefreshIcon, SearchIcon, ShieldIcon } from "../../components/Icons.tsx";
+import { CheckIcon, ChevronDownIcon, CloseIcon, CodeIcon, PanelRightIcon, PencilIcon, RefreshIcon, SearchIcon, ShieldIcon } from "../../components/Icons.tsx";
 import { reviewDecisionLabel } from "../../components/reviewMessage.ts";
 import { RollbackAction, type RollbackHandler } from "../../components/RollbackAction.tsx";
 import type { WorkspaceBinding } from "../../types.ts";
 import { ReviewDiff } from "./ReviewDiff.tsx";
 import { ReviewEvidence, evidenceLimit } from "./ReviewEvidence.tsx";
+import { ReviewConversation, type ReviewContext } from "./ReviewConversation.tsx";
 import { useReviewProgress } from "./useReviewProgress.ts";
+import { useReviewFile } from "./useReviewFile.ts";
 import "./review.css";
 
 export interface ReviewSession {
@@ -34,9 +36,12 @@ export interface ReviewPageProps {
   onBack: () => void;
   onRevise: (draft: ReviewDraft) => void;
   session?: Map<string, ReviewSession>;
+  conversation?: ReviewContext;
 }
 
 const fileLabel = { added: "新增", modified: "修改", deleted: "删除" };
+const views = { split: "并排", single: "单栏", changes: "只看改动" };
+type View = keyof typeof views;
 
 function stateLabel(review: ReviewSnapshot) {
   if (review.applyHistory?.status === "reverted") return "已回退";
@@ -118,6 +123,7 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
   const { path, index, seen, next, count, toggle, select } = useReviewProgress(review, props, memory);
   const [comments, setComments] = useState(memory.comments);
   const [evidence, setEvidence] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [previous, setPrevious] = useState<ReviewFollowUpComment>();
   const grid = useRef<HTMLDivElement>(null);
   const evidenceButton = useRef<HTMLButtonElement>(null);
@@ -135,15 +141,59 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
     return { file, lines, additions, deletions };
   }), [review.files]);
   const current = files[index];
+  const [view, setView] = useState<View>();
+  const [width, setWidth] = useState(0);
+  const [jump, setJump] = useState<ReviewComment>();
+  const fileRead = useReviewFile(review, current?.file, view === "changes", props);
+  const { complete, loading, stale } = fileRead;
+  const display = complete ?? current;
+  const findAfterLoad = useRef(false);
   const searchable = files.length >= 5;
+  const narrow = width <= 675;
+  const limited = !focused && width > 940 && width < (searchable ? 1190 : 988);
+  const split = !narrow && (view === "split" || (!view && (!limited || collapsed)));
+  const mode: View = view === "changes" || (!complete && !loading) ? "changes" : split ? "split" : "single";
+  const changeView = (next: View) => {
+    if (next === "split" && limited) setCollapsed(true);
+    if (next !== "changes") fileRead.retry?.();
+    setEvidence(false);
+    setView(next);
+  };
+  useLayoutEffect(() => {
+    if (!fileRead.supported || !grid.current) return;
+    const node = grid.current;
+    const measure = () => setWidth(node.clientWidth);
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    measure();
+    return () => observer.disconnect();
+  }, [fileRead.supported]);
+  useLayoutEffect(() => {
+    if (!loading) {
+      if (findAfterLoad.current) grid.current?.querySelector<HTMLButtonElement>(".rv-find-toggle")?.click();
+      findAfterLoad.current = false;
+      return;
+    }
+    const deferFind = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.defaultPrevented ||
+          event.key.toLowerCase() !== "f" || event.isComposing || event.keyCode === 229 ||
+          document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') ||
+          !grid.current?.querySelector<HTMLElement>(".rv-loading")?.offsetWidth ||
+          (event.target !== document.body && !grid.current.closest(".rv-page")?.contains(event.target as Node))) return;
+      event.preventDefault();
+      findAfterLoad.current = true;
+    };
+    document.addEventListener("keydown", deferFind);
+    return () => document.removeEventListener("keydown", deferFind);
+  }, [loading]);
   const query = searchable ? filter.trim().replaceAll("\\", "/").toLowerCase() : "";
   const matches = query ? files.filter(entry => entry.file.path.toLowerCase().includes(query)) : files;
   const notes = comments.filter(note => note.text.trim());
   const writable = !props.readOnly && props.viewerRoleId === "owner" && props.workspaceBinding.workspaceMode === "read-write";
-  const currentReview = writable && !review.closed && !review.supersededByPlanId && !review.conflicts.length;
+  const currentReview = writable && !stale && !review.closed && !review.supersededByPlanId && !review.conflicts.length;
   const canComment = currentReview && review.canFeedback;
-  const hasAnchors = canComment && current && !current.file.binary && !current.file.unavailableReason &&
-    current.lines.some(line => line.oldLine != null || line.newLine != null);
+  const hasAnchors = canComment && !loading && display && !display.file.binary && !display.file.unavailableReason &&
+    display.lines.some(line => line.oldLine != null || line.newLine != null);
   const canApply = currentReview && review.canApply && files.length > 0;
   const canDiscard = canApply && canComment && review.kind === "direct" && review.state === "ready" &&
     !!review.digest && !review.applyHistory && !review.feedback.length;
@@ -211,18 +261,66 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
   };
   const switchFile = (next: string) => {
     dismissPicker();
+    findAfterLoad.current = false;
+    setJump(undefined);
     setPrevious(undefined);
     setChoosing(false);
     select(next);
     setEvidence(false);
     setComments(notes);
   };
+  const locate = (note: ReviewComment) => {
+    switchFile(note.path);
+    const preview = files.find(item => item.file.path === note.path);
+    if (view === "changes" && !preview?.lines.some(line => (note.side === "old" ? line.oldLine : line.newLine) === note.line)) {
+      setView(undefined);
+    }
+    setJump(note);
+  };
+  useLayoutEffect(() => {
+    if (!jump || jump.path !== path || loading) return;
+    const frame = requestAnimationFrame(() => {
+      const area = grid.current?.querySelector<HTMLElement>(".rv-scroll");
+      const line = area?.querySelector<HTMLElement>('[data-anchor="' + jump.side + jump.line + '"]')?.closest<HTMLElement>(".rv-line");
+      (line ?? area)?.focus({ preventScroll: true });
+      line?.scrollIntoView({ block: "center", inline: "nearest" });
+      setJump(undefined);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [jump, loading, path]);
   const fileOption = ({ file }: typeof files[number]) => {
     const count = notes.filter(note => note.path === file.path).length;
     return file.path + (count ? " · " + count + " 条批注" : "") + (seen.has(file.path) ? " · 已看" : "");
   };
+  const controls = current && <>
+      {searchable ? <button type="button" className="rv-file-picker rv-picker-button"
+        aria-label="选择审查文件" aria-haspopup="dialog" title={path}
+        onClick={() => { setFilter(""); setPicker(true); }}>
+        <span>{fileOption(current)}</span>
+        {fileWarning(current.file) && <strong>{fileWarning(current.file)}</strong>}
+        <ChevronDownIcon />
+      </button> : <select className="rv-file-picker" aria-label="选择审查文件" value={path}
+        onChange={event => {
+          switchFile(event.target.value);
+          requestAnimationFrame(() => grid.current?.querySelector<HTMLSelectElement>(".rv-file-picker")?.focus());
+        }}>
+        {files.map(entry => <option key={entry.file.path} value={entry.file.path}>
+          {fileOption(entry)}{fileWarning(entry.file) && " · " + fileWarning(entry.file)}
+        </option>)}
+      </select>}
+      {review.digest && <button type="button" className="btn btn-line rv-mark" aria-pressed={seen.has(path)}
+        title={seen.has(path) ? "取消此文件的已看标记" : "仅在当前窗口记下已看，不会采纳文件"} onClick={toggle}>
+        {seen.has(path) && <CheckIcon />} {seen.has(path) ? "已看" : "标为已看"}
+      </button>}
+      {review.digest && files.length > 1 && <button type="button" className="btn btn-ghost rv-next"
+        disabled={!next} onClick={() => {
+          if (next) switchFile(next);
+          requestAnimationFrame(() => grid.current?.querySelector<HTMLElement>(".rv-scroll")?.focus());
+        }}>下一未看 →</button>}
+
+  </>;
   const fileList = (
-    <nav className="rv-files" aria-label="变更文件">
+    <nav className={"rv-files" + (searchable ? "" : " rv-tabs")} aria-label="变更文件">
       {!picker && <h3>变更文件</h3>}
       {searchable && <label className="rv-file-filter">
         <SearchIcon />
@@ -248,7 +346,7 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
         const { file, additions, deletions } = entry;
         const count = notes.filter(note => note.path === file.path).length;
         const split = file.path.lastIndexOf("/") + 1;
-        return <button type="button" key={file.path} aria-label={fileOption(entry)}
+        return <button type="button" key={file.path} aria-label={fileOption(entry)} title={file.path}
           aria-current={file.path === path ? "true" : undefined} onClick={() => switchFile(file.path)}>
           <span className="rv-row">
             <strong>{seen.has(file.path) ? <CheckIcon /> : <CodeIcon />} {file.path.slice(split)}</strong>
@@ -268,12 +366,26 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
   return (
     <>
       <div className="rv-meta">
-        <span className="rv-status">{stateLabel(review)}</span>
+        <span className="rv-status">{stale ? "待刷新" : stateLabel(review)}</span>
         <span>{review.kind === "direct" ? "快速修改 · 未经独立验收"
           : "按方案实施" + (review.planVersion ? " · 方案 v" + review.planVersion : "")}</span>
         {files.length > 0 && <span className="rv-progress" role="status" aria-live="polite">
           {review.digest ? "我已看 " + count + " / " + files.length : files.length + " 个文件"}
         </span>}
+        {files.length > 0 && !files.some(({ file }) => fileWarning(file)) && <span className="rv-totals">
+          <span className="rv-positive">+{files.reduce((sum, file) => sum + file.additions, 0)}</span>
+          <span className="rv-negative">−{files.reduce((sum, file) => sum + file.deletions, 0)}</span>
+        </span>}
+        {fileRead.supported && !stale && <div className="rv-views" role="group" aria-label="差异视图">
+          {(Object.keys(views) as View[]).map(option => (option !== "split" || !narrow) &&
+            <button type="button" key={option} aria-pressed={mode === option}
+              disabled={option !== "changes" && !!fileRead.warning && !fileRead.retry}
+              onClick={() => changeView(option)}>{views[option]}</button>)}
+        </div>}
+        <button type="button" className="btn btn-ghost rv-side-toggle" aria-expanded={!collapsed}
+          aria-controls="rv-context" onClick={() => setCollapsed(!collapsed)}>
+          <PanelRightIcon />{collapsed ? "展开审阅栏" : "收起审阅栏"}
+        </button>
         <button type="button" ref={evidenceButton} className="btn btn-line rv-evidence-toggle" aria-pressed={evidence}
           onClick={() => {
             setChoosing(false);
@@ -283,6 +395,10 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
           {evidence ? "文件差异" : review.followUp ? "验收与批注 · " + review.followUp.comments.length : "验收记录"}
         </button>
       </div>
+      {fileRead.warning && <div className={stale ? "rv-alert" : "rv-file-warning"} role={stale ? "alert" : "status"}>
+        {fileRead.warning}
+        {fileRead.retry && <button type="button" className="btn btn-ghost" onClick={fileRead.retry}>重试</button>}
+      </div>}
       {review.conflicts.length > 0 && <div className="rv-alert" role="alert">
         <strong>检测到冲突，请核对项目文件后重新审查。</strong>
         <ul>{review.conflicts.map((reason, i) => <li key={i}>{reason}</li>)}</ul>
@@ -295,40 +411,23 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
         </div>
         {fileList}
       </dialog>}
-      <div ref={grid} className={"rv-grid" + (evidence ? " rv-show-evidence" : "")}>
+      <div ref={grid} data-complete={fileRead.supported || undefined}
+        className={"rv-grid" + (evidence ? " rv-show-evidence" : "") + (collapsed ? " rv-collapsed" : "")}>
         {!picker && fileList}
-        {current ? <ReviewDiff key={path} file={current.file} lines={current.lines} positions={memory.positions} previous={previous}
+        {loading ? <div className="rv-diff rv-loading" aria-busy="true">
+          <div className="rv-row rv-file-head"><code>{path}</code>{controls}</div>
+          <p role="status" className="rv-hint">正在读取完整文件…</p>
+        </div> : display ? <ReviewDiff key={path} file={display.file} lines={display.lines} full={!!complete} split={!!complete && split}
+          positions={memory.positions} previous={previous}
           choosing={Boolean(choosing && hasAnchors)} onChoice={() => setChoosing(false)}
-          controls={<>
-            {searchable ? <button type="button" className="rv-file-picker rv-picker-button"
-              aria-label="选择审查文件" aria-haspopup="dialog" title={path}
-              onClick={() => { setFilter(""); setPicker(true); }}>
-              <span>{fileOption(current)}</span>
-              {fileWarning(current.file) && <strong>{fileWarning(current.file)}</strong>}
-              <ChevronDownIcon />
-            </button> : <select className="rv-file-picker" aria-label="选择审查文件" value={path}
-              onChange={event => {
-                switchFile(event.target.value);
-                requestAnimationFrame(() => grid.current?.querySelector<HTMLSelectElement>(".rv-file-picker")?.focus());
-              }}>
-              {files.map(entry => <option key={entry.file.path} value={entry.file.path}>
-                {fileOption(entry)}{fileWarning(entry.file) && " · " + fileWarning(entry.file)}
-              </option>)}
-            </select>}
-            {review.digest && <button type="button" className="btn btn-line rv-mark" aria-pressed={seen.has(path)}
-              title={seen.has(path) ? "取消此文件的已看标记" : "仅在当前窗口记下已看，不会采纳文件"} onClick={toggle}>
-              {seen.has(path) && <CheckIcon />} {seen.has(path) ? "已看" : "标为已看"}
-            </button>}
-            {review.digest && files.length > 1 && <button type="button" className="btn btn-ghost rv-next"
-              disabled={!next} onClick={() => {
-                if (next) switchFile(next);
-                requestAnimationFrame(() => grid.current?.querySelector<HTMLElement>(".rv-scroll")?.focus());
-              }}>下一未看 →</button>}
-          </>}
+          controls={controls}
           comments={comments} onComments={updateComments} acceptance={review.acceptance} enabled={canComment} locked={locked} />
           : <div className="rv-hint">没有可显示的文件差异。</div>}
-        <aside className="rv-evidence" aria-label="验收详情">
-          <ReviewEvidence review={review} onRevise={canComment && !locked ? props.onRevise : undefined}
+        <aside className="rv-evidence" id="rv-context" aria-label="验收详情">
+          {props.viewerRoleId === "owner" && props.conversation && <ReviewConversation review={review}
+            context={props.conversation} binding={props.workspaceBinding} fetchJson={props.fetchJson} />}
+          <ReviewEvidence review={review} notes={notes} onLocate={locate}
+            onRevise={canComment && !locked ? props.onRevise : undefined}
             onInspect={note => {
               // Prior line numbers describe another candidate. Open the file without inventing a line match.
               switchFile(note.path);
@@ -338,7 +437,7 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
         </aside>
       </div>
       <footer className="rv-foot">
-        {canDiscard && <button type="button" className="btn btn-ghost rv-discard" disabled={locked || pending}
+        {canDiscard && <button type="button" className="btn btn-ghost rv-discard" disabled={locked || loading || pending}
           onClick={() => setConfirm("discard")}>放弃本次修改</button>}
         <div className="rv-guidance">
           {review.supersededByPlanId ? "新方案已保存，可在验收记录中查阅原批注。"
@@ -353,16 +452,16 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
               setEvidence(false);
               setChoosing(!choosing);
             }}><PencilIcon />{choosing ? "取消选行" : "添加批注"}</button>}
-          {canComment && pending && <button className="btn btn-primary" type="button" disabled={locked}
+          {canComment && pending && <button className="btn btn-primary" type="button" disabled={locked || loading}
             onClick={() => onSubmit(notes, memory, () => updateComments([]))}>提交返修 · {notes.length}</button>}
-          {canApply && <button className="btn btn-primary" type="button" disabled={locked || pending}
+          {canApply && <button className="btn btn-primary" type="button" disabled={locked || loading || pending}
             onClick={() => setConfirm("apply")}>采纳改动</button>}
           {review.applyHistory && <RollbackAction key={rollbackKey} kind={review.kind} id={review.id} history={review.applyHistory}
-            disabled={locked || !writable} onRollback={onRollback} />}
+            disabled={locked || loading || stale || !writable} onRollback={onRollback} />}
         </div>
       </footer>
       {confirm && (confirm === "discard" ? canDiscard : canApply) && <ReviewDecisionDialog review={review}
-        discard={confirm === "discard"} onCancel={() => setConfirm(null)} disabled={locked || pending}
+        discard={confirm === "discard"} onCancel={() => setConfirm(null)} disabled={locked || loading || pending}
         onConfirm={() => {
           setConfirm(null);
           if (confirm === "discard") onDiscard();

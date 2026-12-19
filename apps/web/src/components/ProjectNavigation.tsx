@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
 import { workProgressText } from "./reviewMessage.ts";
 import { boardTaskTitles, boardTitle, type BoardTitleData } from "../features/tasks/boardRows.ts";
@@ -10,6 +10,18 @@ import type { createApiClient } from "../api.ts";
 import { formatShortcut, isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
 import type { ConversationItem, WorkspaceBinding } from "../types.ts";
 import "./ProjectNavigation.css";
+
+// Use local calendar days, including days with a daylight-saving transition.
+function useConversationDay() {
+  const [day, setDay] = useState(() => new Date());
+  useEffect(() => {
+    const midnight = new Date(day);
+    midnight.setHours(24, 0, 0, 0);
+    const timer = window.setTimeout(() => setDay(new Date()), midnight.getTime() - Date.now());
+    return () => window.clearTimeout(timer);
+  }, [day]);
+  return day;
+}
 
 function PinIcon({ filled = false }: { filled?: boolean }) {
   return <svg width="14" height="14" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"}
@@ -136,6 +148,22 @@ export function ProjectNavigation({
     return !pinOrder.size ? items : items.sort((a,b) =>
       (pinOrder.get(a.id) ?? pinOrder.size) - (pinOrder.get(b.id) ?? pinOrder.size));
   }, [bound, conversations, normalizedQuery, marks.pins, marks.unread, onlyUnread]);
+
+  const day = useConversationDay();
+  const conversationGroups = useMemo(() => {
+    const today = day.toDateString();
+    const previous = new Date(day);
+    previous.setDate(day.getDate() - 1);
+    const yesterday = previous.toDateString();
+    const pins = new Set(marks.pins);
+    return filteredConversations.map(item => {
+      if (pins.has(item.id)) return "置顶";
+      const updated = new Date(item.updatedAt).toDateString();
+      if (updated === today) return "今天";
+      if (updated === yesterday) return "昨天";
+      return "更早";
+    });
+  }, [day, filteredConversations, marks.pins]);
 
   const filteredRecent = useMemo(() => {
     const normalizePathKey = (raw: string) =>
@@ -583,11 +611,11 @@ export function ProjectNavigation({
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M3 14l4-10h10l4 10v5H3zM3 14h5l2 2h4l2-2h5"/></svg>
           待我处理 <span aria-hidden="true" hidden={!count} className="at-count hot">{count}</span></button>
         <button type="button" aria-current={page==="tasks"?"page":undefined} onClick={()=>{onBoard("tasks");closeIfOverlay();}}><TasksIcon/>项目任务
-          <span aria-hidden="true" hidden={!unfinishedCount} className="at-count">{unfinishedCount}</span></button>
+          <span aria-hidden="true" hidden={!unfinishedCount} className="at-count" title="未完成任务">{unfinishedCount}</span></button>
       </div>}
       {bound && (!normalizedQuery || filteredConversations.length > 0 || onlyUnread) && (
         <div className="nav-section nav-conv-section" aria-label="对话列表区域">
-          <div className="nav-section-head"><span>项目对话</span>
+          <div className="nav-section-head"><span>{conversationGroups[0] ?? "项目对话"}</span>
             {marks.unread.size > 0 && <button type="button" className="nav-unread-filter"
               aria-pressed={onlyUnread} title={onlyUnread ? "显示全部对话" : "只看有新消息的对话"}
               onClick={() => { setOnlyUnread(!onlyUnread); setKbdIndex(-1); }}>
@@ -610,8 +638,11 @@ export function ProjectNavigation({
               const isExpanded = expanded === conv.id;
               const pinLabel = isPinned ? "取消置顶" : "置顶对话";
               return (
+                <Fragment key={conv.id}>
+                {idx > 0 && conversationGroups[idx] !== conversationGroups[idx - 1] && (
+                  <div className="nav-section-head nav-day-heading">{conversationGroups[idx]}</div>
+                )}
                 <div
-                  key={conv.id}
                   data-unread={unread}
                   data-pinned={isPinned || undefined}
                   data-expanded={isExpanded || undefined}
@@ -677,7 +708,7 @@ export function ProjectNavigation({
                       >
                         {isPinned
                           ? <span className="nav-pin-mark" title="已置顶"><PinIcon filled /></span>
-                          : <i className={"at-signal "+(status?.group ?? "rest")} title={statusLabel} aria-hidden="true"/>}
+                          : status && <i className={"at-signal "+status.group} title={statusLabel} aria-hidden="true"/>}
                         <span className="nav-conv-title" title={conv.title}>
                           {conv.title}
                         </span>
@@ -751,6 +782,7 @@ export function ProjectNavigation({
                     </>
                   )}
                 </div>
+                </Fragment>
               );
             })}
           </div>

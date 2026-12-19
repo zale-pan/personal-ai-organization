@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import type { State } from "../../types.ts";
 import type { WorkSummary, WorkGroup } from "../../../../../packages/graph/work-summary.ts";
 import { PendingApprovalsCard } from "../../components/settings/PendingApprovalsCard.tsx";
-import { CheckIcon, ChevronDownIcon, SearchIcon, TasksIcon } from "../../components/Icons.tsx";
+import { CheckIcon, CodeIcon, SearchIcon, TasksIcon } from "../../components/Icons.tsx";
 import { formatShortcut } from "../../platform.ts";
 import { boardRows, filterLabels, groupLabels, groups, matchRows } from "./boardRows.ts";
 import "./TaskBoard.css";
@@ -12,7 +12,6 @@ export interface BoardBookmark {
   page: Board;
   search: string;
   filter?: WorkGroup;
-  expanded: Set<string>;
   group: WorkGroup;
   order: string[];
   index: number;
@@ -31,8 +30,43 @@ function Updated({ value }: { value: string }) {
     {day} {pad(date.getHours())}:{pad(date.getMinutes())}
   </time>;
 }
-export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat, onGraph, onCancel, onNew, bookmark }: {
+function PreviewCopy({ title, detail, required }: { title: string; detail: string; required: string[] }) {
+  const copy = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const container = copy.current;
+    if (!container || expanded) return;
+    const blocks = Array.from(container.querySelectorAll("h2, p"));
+    // The list title doubles as the preview heading on narrow screens.
+    const heading = container.closest("article")?.querySelector(".at-title strong");
+    if (heading) blocks.push(heading);
+    const measure = () => setClipped(blocks.some(block => {
+      if (!block.clientHeight) return false;
+      if (block.scrollHeight > block.clientHeight + 1) return true;
+      // A clamped box may report only the visible height during layout.
+      const text = document.createRange();
+      text.selectNodeContents(block);
+      return text.getBoundingClientRect().height > block.clientHeight + 1;
+    }));
+    const observer = new ResizeObserver(measure);
+    blocks.forEach(block => observer.observe(block));
+    measure();
+    const frame = requestAnimationFrame(measure);
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); };
+  }, [expanded, title, detail, required]);
+  return <div className="at-preview-copy" ref={copy} data-expanded={expanded || undefined}>
+    <h2>{title}</h2>
+    {detail && detail !== title && <p>{detail}</p>}
+    {required.length > 0 && <p>前置任务 · {required.join("、")}</p>}
+    {(clipped || expanded) && <button className="btn btn-ghost" type="button" aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}>{expanded ? "收起全文" : "展开全文"}</button>}
+  </div>;
+}
+
+export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork, onChat, onGraph, onCancel, onNew, bookmark }: {
   page: Board;
+  onBoard: (page: Board) => void;
   bookmark: { current: BoardBookmark | null };
   state: State;
   readOnly: boolean;
@@ -47,16 +81,24 @@ export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat,
   const [saved] = useState(() => bookmark.current?.page === page ? bookmark.current : null);
   const [search,setSearch] = useState(saved?.search ?? "");
   const [filter, setFilter] = useState(saved?.filter);
-  const [expanded, setExpanded] = useState<Set<string>>(() => saved?.expanded ?? new Set());
+  const [selection, setSelection] = useState(saved?.order[saved.index]);
+  const [collapsed, setCollapsed] = useState(false);
+  const select = (key?: string) => {
+    setSelection(key);
+    setCollapsed(false);
+  };
   const field = useRef<HTMLInputElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const inbox = page === "inbox";
   const all = useMemo(() => boardRows(state), [state]);
   const categories = groups.filter(group => group === filter || all.some(row => row.item.group === group));
   const rows = matchRows(all, search, inbox ? "attention" : filter);
-  const pending = state.agentApprovals?.some(a=>a.state==="pending");
+  const pending = state.agentApprovals?.filter(a => a.state === "pending").length ?? 0;
+  const count = all.filter(row => row.item.group === "attention").length + pending;
+  const selected = rows.find(row => row.key === selection) ?? rows[0];
   const filtered = !!search.trim() || !!filter;
   const reset = () => {
+    select();
     setSearch("");
     setFilter(undefined);
     field.current?.focus();
@@ -91,15 +133,17 @@ export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat,
       buttons[0]?.click();
       return;
     }
-    const index = buttons.findIndex(button => button === event.currentTarget);
+    const current = event.currentTarget.closest("article");
+    const index = buttons.findIndex(button => current?.contains(button));
     const next = event.key === "ArrowDown" ? index + 1 : input ? buttons.length - 1 : index - 1;
     (buttons[next] ?? field.current)?.focus();
   };
-  const open = (item: WorkSummary, trigger: HTMLButtonElement) => {
+  const open = (item: WorkSummary, key: string) => {
     if (item.review && body.current) {
       const buttons = Array.from(body.current.querySelectorAll<HTMLButtonElement>("[data-board-key]"));
-      bookmark.current = {
-        page, search, filter, expanded, group: item.group, index: buttons.indexOf(trigger),
+      const trigger = buttons.find(button => button.dataset.boardKey === key);
+      if (trigger) bookmark.current = {
+        page, search, filter, group: item.group, index: buttons.indexOf(trigger),
         order: buttons.map(button => button.dataset.boardKey!),
         offset: trigger.getBoundingClientRect().top - body.current.getBoundingClientRect().top,
       };
@@ -117,35 +161,45 @@ export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat,
     const sequence = [...saved.order.slice(saved.index), ...saved.order.slice(0, saved.index).reverse()];
     const target = available.get(sequence.find(key => available.has(key)) ?? "") ?? group[0] ?? buttons[0];
     if (target) {
+      setSelection(target.dataset.boardKey);
       list.scrollTop += target.getBoundingClientRect().top - list.getBoundingClientRect().top - saved.offset;
       target.focus({ preventScroll: true });
       target.scrollIntoView({ block: "nearest" });
     } else field.current?.focus();
   }, [saved]);
-  return <section className="at-board" aria-label={inbox ? "待我处理" : "项目任务"}>
+  return <section className="at-board at-task-board" aria-label={inbox ? "待我处理" : "项目任务"}>
     <header className="at-head">
-      <h1>{inbox ? "待我处理" : "项目任务"}</h1>
-      <button type="button" className="btn btn-ghost" onClick={()=>onGraph()}><TasksIcon />任务图</button>
+      <div className="at-switch">
+        {inbox ? <h1>待我处理</h1> :
+          <button type="button" onClick={() => onBoard("inbox")}>待我处理 {count || ""}</button>}
+        {inbox ? <button type="button" onClick={() => onBoard("tasks")}>全部任务</button> : <h1>项目任务</h1>}
+      </div>
+      {readOnly && <span className="at-readonly">只读</span>}
+      <button type="button" className="btn btn-ghost" aria-label="任务图" title="任务图" onClick={()=>onGraph()}><TasksIcon /><span>任务图</span></button>
       <button type="button" className="btn btn-ghost" onClick={()=>onChat()}>返回对话</button>
     </header>
     <div className="at-tools">
       <label className="at-filter" title={"查找任务（" + formatShortcut("F") + "）"}>
         <SearchIcon/><input ref={field} type="search" aria-label="筛选任务" value={search}
           autoComplete="off" spellCheck={false} onKeyDown={navigate}
-          onChange={event => { setSearch(event.target.value); body.current?.scrollTo(0, 0); }}
+          onChange={event => { select(); setSearch(event.target.value); body.current?.scrollTo(0, 0); }}
           placeholder="搜索任务、状态、对话或文件" />
       </label>
       {!inbox && (categories.length > 1 || filter) && <div className="at-groups" role="group" aria-label="按状态筛选">
         {[undefined, ...categories].map(group => <button type="button" key={group ?? "all"}
           aria-pressed={filter === group} onClick={() => {
+            select();
             setFilter(group);
             body.current?.scrollTo(0, 0);
           }}>{group ? filterLabels[group] : "全部"}</button>)}
       </div>}
     </div>
-    <div className="at-board-body" ref={body}>
+    {pending > 0 && <div className="at-approvals">
       <PendingApprovalsCard approvals={state.agentApprovals} roles={state.roles} isRestoredReadOnly={readOnly}
         busy={busy} onDecideApproval={decide}/>
+    </div>}
+    <div className="at-board-layout" data-split={!!rows.length || undefined}>
+      <div className="at-board-body" ref={body}>
       {!rows.length && (!pending || filtered) && <div className="at-empty">
         {filtered ? <SearchIcon size={22}/> : <CheckIcon size={22}/>}
         <h2>{filtered ? "未找到匹配项" : inbox ? "暂时没有需要你处理的事项" : "项目还没有任务"}</h2>
@@ -157,56 +211,70 @@ export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat,
         if (!items.length) return null;
         return <section className="at-group" key={group}>
           {!inbox && <h2>{groupLabels[group]} <small>{items.length}</small></h2>}
-          {items.map(({ item, key, title, label, detail, sources, required, job, paths, matchedPath }) => {
-            const more = paths.length > 0 || required.length > 0 || sources.length > 1 ||
-              title.length > 18 || detail.length > 24 || sources.some(source => source.name.length > 12);
-            const show = more && expanded.has(key);
+          {items.map(({ item, key, title, label, detail, sources, required, job, paths, changes, checkSummary, matchedPath }) => {
+            const active = key === selected?.key;
             const primary = item.review ? "审查改动" : item.kind === "plan" ? "查看方案" :
               item.kind === "task" || item.kind === "job" || !sources.length ? "查看详情" : "定位对话";
-            const dependency = required.length ? "前置任务 · " + required.join("、") : "";
-            const summary = show ? detail : matchedPath || dependency || detail;
-            const heading = !show && title.length > 38 ? [...title].slice(0, 36).join("") + "…" : title;
-            return <article key={key} data-work-id={item.id} className="at-row" data-expanded={show || undefined}>
-              <div className="at-info">
-                <div className="at-line at-title">
-                  <i className={"at-signal " + group} aria-hidden="true"/>
-                  {more ? <button type="button" aria-expanded={show}
-                    title={show ? "收起任务信息" : title} onClick={() => setExpanded(current => {
-                      const next = new Set(current);
-                      if (next.has(key)) next.delete(key); else next.add(key);
-                      return next;
-                    })}><strong>{heading}</strong><ChevronDownIcon size={14}/></button> : <strong>{title}</strong>}
-                  <span>{label}</span>
-                </div>
-                {(summary || sources.length > 0 || item.updatedAt) && <div className="at-references">
-                  {summary && summary !== title && <span title={summary}>{summary}</span>}
-                  {sources.slice(0, show ? sources.length : 1).map(({ id, name }, i) =>
-                    <button type="button" key={id} onClick={() => onChat(id)} title={name}>
-                      <span aria-hidden="true">↗</span>
-                      <span>{name !== title ? name : sources.length === 1 ? "来源对话" : "来源对话 " + (i + 1)}</span>
-                    </button>)}
-                  <Updated value={item.updatedAt} />
-                </div>}
-                {show && <div className="at-extra">
-                  {dependency && <p>{dependency}</p>}
-                  {paths.length > 0 && <div className="at-paths">
-                    {paths.map((path, index) => <code key={index} data-found={path === matchedPath || undefined}>{path}</code>)}
-                  </div>}
-                </div>}
-              </div>
-              <div className="at-line at-board-actions">
-                {job && !readOnly && <button type="button" className="btn btn-ghost" disabled={busy}
-                 onClick={()=>{ if (window.confirm("取消当前执行？已写入的项目文件不会自动撤销。")) void onCancel(job.id); }}>取消执行</button>}
-                {item.roundId && item.review && <button type="button" className="btn btn-ghost" onClick={()=>onGraph(item)}>任务记录</button>}
-                <button type="button" className={"btn "+(group==="attention"?"btn-primary":"btn-soft")} onKeyDown={navigate}
-                  data-board-key={key} data-group={group} aria-description={title} onClick={event => open(item, event.currentTarget)}>
-                  {primary}
+            return <article key={key} data-work-id={item.id} className="at-row" data-active={active || undefined}>
+              <div className="at-title">
+                <button type="button" title={title} aria-pressed={active} onKeyDown={navigate}
+                  onClick={event => {
+                    select(key);
+                    const trigger = event.currentTarget;
+                    requestAnimationFrame(() => trigger.scrollIntoView({ block: "nearest" }));
+                  }}>
+                  <strong>{title}</strong>
+                  <span className="at-meta">
+                    <span>{label}</span>
+                    <Updated value={item.updatedAt} />
+                  </span>
                 </button>
               </div>
+              <button type="button" className="at-open" data-board-key={key} data-group={group}
+                aria-label={primary} title={primary} aria-description={title} onKeyDown={navigate}
+                onFocus={event => {
+                  // A pointer press must not move the row before click on narrow screens.
+                  if (event.currentTarget.matches(":focus-visible")) select(key);
+                }} onClick={() => open(item, key)}>→</button>
+              {active && <section className="at-preview" aria-label="任务详情" data-collapsed={collapsed || undefined}>
+                <div className="at-preview-page">
+                  <div className="at-preview-status">
+                    <i className={"at-signal " + group} aria-hidden="true"/>{label}
+                    <button type="button" className="btn btn-ghost at-fold" onClick={event => {
+                      setCollapsed(true);
+                      event.currentTarget.closest("article")?.querySelector<HTMLButtonElement>(".at-title button")?.focus();
+                    }}>收起详情</button>
+                  </div>
+                  <PreviewCopy title={title} detail={detail} required={required}/>
+                  {!!paths.length && <div className="at-paths" aria-label="涉及文件">
+                    {paths.map(path => <div key={path} data-found={path === matchedPath || undefined}>
+                      <CodeIcon size={15}/><code>{path}</code>
+                      {changes.has(path) && <span>{changes.get(path)}</span>}
+                    </div>)}
+                  </div>}
+                  {checkSummary && <p>{checkSummary}</p>}
+                  {sources.length > 0 && <div className="at-references">
+                    {sources.map(({ id, name }, index) =>
+                      <button type="button" key={id} onClick={() => onChat(id)} title={name}>
+                        <span aria-hidden="true">↗</span>
+                        {index === 0 ? "原对话" : "关联对话"}{name !== title && " · " + name}
+                      </button>)}
+                  </div>}
+                  <div className="at-line at-board-actions">
+                    {job && !readOnly && <button type="button" className="btn btn-ghost" disabled={busy}
+                      onClick={() => { if (window.confirm("取消当前执行？已写入的项目文件不会自动撤销。")) void onCancel(job.id); }}>取消执行</button>}
+                    {item.roundId && item.review && <button type="button" className="btn btn-ghost" onClick={() => onGraph(item)}>任务记录</button>}
+                    <button type="button" className="btn btn-primary" onClick={() => open(item, key)}>
+                      {item.review ? "查看改动" : primary}
+                    </button>
+                  </div>
+                </div>
+              </section>}
             </article>;
           })}
         </section>;
       })}
+      </div>
     </div>
   </section>;
 }
