@@ -40,7 +40,7 @@ interface Props {
 
 type Submit = "send" | "manual";
 type Transfer = { path: string; text: string; submit?: Submit; fromMessage: boolean };
-type Screen = "talk" | "authorize" | "history" | "report";
+type Screen = "talk" | "authorize" | "history" | "report" | "activity";
 const followExample = "帮我盯着这个项目，有问题告诉我。";
 
 export function AssistantButton(props: Props) {
@@ -65,7 +65,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const visible = !!entry && !settingsOpen;
   const { list, error: readError, refresh, accept, acceptWatch, active } = useDelegations(api, binding, visible, changeSeq);
   const watch = list?.watch;
-  const links = watchLinks(watch, work);
+  const links = readError ? [] : watchLinks(watch, work);
   const watchStatus = watch && !["done","stopped"].includes(watch.status) ? watchLabel[watch.status] : "";
   const currentWatch = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -73,6 +73,21 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     else if (watchStatus) currentWatch.current = watch?.id;
   }, [visible, watchStatus, watch?.id]);
   const [screen, setScreen] = useState<Screen>("talk");
+  // A closing bookmark is local to this open project and window. Never
+  // persist event bodies, goals or task names for this comparison.
+  const [departure, setDeparture] = useState<{ id: string; count: number; at: string }>();
+  const [seenActivity, setSeenActivity] = useState(false);
+  const wasOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (!entry && wasOpen.current) {
+      const at = watch?.events.at(-1)?.at;
+      setDeparture(watch && at ? { id: watch.id, count: watch.events.length, at } : undefined);
+      setSeenActivity(false);
+    }
+    wasOpen.current = !!entry;
+  }, [entry, watch]);
+  const since = watch && departure?.id === watch.id && watch.events[departure.count - 1]?.at === departure.at
+    ? watch.events.length - departure.count : 0;
   const [details, setDetails] = useState(false);
   const [showFees, setShowFees] = useState(false);
   const [selectedId, setSelectedId] = useState("");
@@ -115,6 +130,9 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     node.setSelectionRange(saved?.start ?? node.value.length, saved?.end ?? node.value.length);
   };
   const scroll = useRef<HTMLDivElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const reading = useRef(false);
+  const savedScroll = useRef<number | undefined>(undefined);
   const lastEntry = useRef<AssistantEntry | null>(null);
   const live = useRef(true);
   const selected = list?.items.find(item => item.id === selectedId);
@@ -127,6 +145,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const locked = !!active || projectBusy;
   const noModel = !provider?.available;
   const inTalk = screen === "talk" && !details;
+  const inActivity = screen === "activity";
   const canUseMessage = source.current?.conversationId === conversationId;
   const working = pending || !!readError;
   const prompt = text.trim();
@@ -187,17 +206,25 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     if (inTalk) focusComposer();
     return () => panel.close();
   }, [visible]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!visible || !scroll.current) return;
-    scroll.current.scrollTop = inTalk && !targets ? scroll.current.scrollHeight : 0;
-    if (inTalk && !targets) focusComposer();
+    const chat = inTalk && !targets;
+    const restore = savedScroll.current;
+    reading.current = chat && restore !== undefined;
+    scroll.current.scrollTop = chat ? restore ?? scroll.current.scrollHeight : 0;
+    if (chat) focusComposer();
+    if (inActivity) back.current?.focus();
+    else savedScroll.current = undefined;
   }, [turns, reply, progressQuestion, screen, targets, visible, details]);
   useEffect(() => {
-    if (visible && inTalk && !targets && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+    if (visible && inTalk && !targets && scroll.current && !reading.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [watch?.id, watch?.status, watch?.summary]);
   useEffect(() => {
-    if (!entry && screen === "authorize") setScreen("talk");
-  }, [entry, screen]);
+    if ((!entry && screen === "authorize") || (inActivity && (!entry || !watch))) {
+      savedScroll.current = undefined;
+      setScreen("talk");
+    }
+  }, [entry, screen, watch]);
 
   const chooseTarget = (matches: Destination[], value = "", submit?: Submit) => {
     setScreen("talk");
@@ -350,9 +377,10 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const liveUpdate = !!watch && (!!watchStatus || currentWatch.current === watch.id);
   const recentWatch = !reply && !draft && !progressQuestion &&
     (!turns.length || last?.role === "user" || watch?.goal === turns.at(-2)?.content);
-  const showWatch = !!watch && (details || (!targets && (liveUpdate || recentWatch)));
+  const showWatch = !!watch && (inActivity || details || (!targets && (liveUpdate || recentWatch)));
   const watchCard = showWatch && <WatchCard key={watch.id + watch.status} item={watch} disabled={working}
     compact={!!last || !!progressQuestion || !!reply || screen === "authorize"}
+    activity={inActivity} since={since}
     details={details} answered={answered} hasInbox={hasInbox} links={links} onOpenWork={onOpenWork}
     available={!!list?.providers.find(p => p.backendId === watch.backendId)?.available}
     onOpen={onOpenBoard} onControl={action => void controlWatch(action)} onSettings={onSettings}/>;
@@ -368,7 +396,8 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
       onCancel={event => {
         event.preventDefault();
         if (pending) return;
-        if (details) setDetails(false);
+        if (inActivity) setScreen("talk");
+        else if (details) setDetails(false);
         else if (targets) setTargets(null);
         else onEntry(null);
       }}
@@ -386,7 +415,22 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
           }}>
           <span>{current?.name || "选择项目"}</span><ChevronDownIcon size={13}/>
         </button>
-        {screen !== "authorize" && <button type="button" className="da-icon"
+        {inTalk && showWatch && !fromMessage && <button type="button" className="da-watch-open"
+          disabled={pending} aria-label="跟进动态" aria-description={since && !seenActivity ? "上次离开后有 " + since + " 条动态" : undefined}
+          onClick={() => {
+            if (reading.current) savedScroll.current = scroll.current?.scrollTop;
+            setSeenActivity(true);
+            setScreen("activity");
+          }}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 4v5h5M3.7 9a9 9 0 1 1 .8 8M12 7v5l3 2"/>
+          </svg>
+          <span><span className="da-follow">跟进</span>动态</span>{since > 0 && !seenActivity && <span className="da-count" aria-hidden="true">{since}</span>}
+        </button>}
+        {inActivity && <button type="button" className="da-action" disabled={pending}
+          ref={back} onClick={() => setScreen("talk")}><span aria-hidden="true">←</span>返回对话</button>}
+        {!inActivity && screen !== "authorize" && <button type="button" className="da-icon"
           title={details ? "返回" : "助手详情"} aria-label={details ? "返回" : "助手详情"}
           aria-expanded={details} disabled={pending} onClick={() => { setShowFees(false); setDetails(!details); }}>
           {details ? "←" : <svg width="19" height="18" viewBox="0 0 19 18" fill="currentColor" aria-hidden="true">
@@ -399,7 +443,14 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
       {(readError || error) && <p className="da-warn" role="alert">{readError || error}</p>}
       {screen === "authorize" && liveUpdate && watchCard &&
         <div style={{ flex: "none", maxHeight: "24dvh", overflowY: "auto", paddingInline: 16 }}>{watchCard}</div>}
-      <div className={"da-body" + (screen === "authorize" ? " authorizing" : "")} ref={scroll}>
+      <div className={"da-body" + (screen === "authorize" ? " authorizing" : "")} ref={scroll}
+        onScroll={event => {
+          if (inTalk && !targets) {
+            const node = event.currentTarget;
+            reading.current = node.scrollHeight - node.clientHeight - node.scrollTop > 24;
+          }
+        }}>
+        {inActivity && watchCard}
         {details && <div className="da-tools">
           {watchCard}
           <div className="da-tools-row">

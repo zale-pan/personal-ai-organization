@@ -109,8 +109,26 @@
 .da-watch-controls { gap: 4px; flex-wrap: wrap; margin: 10px 0; }
 .da-watch-controls .da-action { font-size: 13px; }
 .da-watch-controls .da-danger { color: var(--danger); }
-.da-watch li { display: grid; gap: 8px; grid-template-columns: auto minmax(0,1fr); padding-block: 5px; }
-.da-watch time { font-variant-numeric: tabular-nums; color: var(--ink-muted); }
+.da .da-watch-open { color: var(--ink-secondary); flex: none; font-size: 14px; }
+.da-watch-open .da-count { color: var(--seal-text); font-variant-numeric: tabular-nums; font-weight: 600; }
+.da .da-activity { padding: 0; border: 0; }
+.da-activity .da-scope { margin-block: 2px 10px; }
+.da-activity .da-terms { border-block: 1px solid var(--rule-hair); margin-block: 12px; }
+.da-activity .da-terms summary { padding-block: 9px; cursor: pointer; color: var(--ink-secondary); }
+.da-activity .da-terms[open] { padding-bottom: 12px; }
+.da-activity .da-terms[open] summary { padding-bottom: 0; }
+.da .da-timeline { list-style: none; color: var(--ink-secondary); }
+.da-date { font-size: 13px; font-weight: 600; margin-block: 16px 8px; }
+.da-marker { display: flex; align-items: center; gap: 8px; margin-block: 8px; font-size: 13px; color: var(--seal-text); }
+.da-marker::after { content: ""; flex: 1; border-top: 1px dashed var(--rule-strong); }
+.da-event { position: relative; display: grid; grid-template-columns: auto minmax(0,1fr); gap: 12px; padding: 6px 0 8px 19px; }
+.da-event time { font-variant-numeric: tabular-nums; }
+.da-event::before { content: ""; position: absolute; top: 14px; left: 2px; width: 6px; height: 6px; border-radius: 50%; background: var(--rule-strong); }
+.da-timeline li:has(+ li > .da-event:only-child) .da-event::after {
+  content: ""; position: absolute; top: 22px; bottom: -12px; left: 4.5px; border-left: 1px solid var(--rule-hair);
+}
+.da-timeline li:first-child .da-event { color: var(--ink-primary); font-weight: 550; }
+.da-timeline li:first-child .da-event::before { background: var(--seal-line); }
 .da-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .da-trigger:focus-visible { outline-color: var(--seal-line); }
 .da .da-warn { margin: 6px 16px; padding: 8px 10px; background: var(--paper-ground); border-radius: 6px; font-size: 13px; }
@@ -153,6 +171,7 @@
   .da-trigger { margin-inline: 0; padding: 0 7px; gap: 4px; }
 }
 @media(max-width: 400px) {
+  .da-watch-open :is(.da-follow,svg) { display:none; }
   .at-workspace .atelier-topbar-left:has(.da-trigger) .atelier-topbar-brand { display:none; }
   .at-workspace .atelier-topbar-right:has(.header-offline-pill) .header-offline-pill { display:none; }
   .at-workspace .atelier-topbar-left:has(.da-badge) :is(.sse-dot,.da-orbit) { display:none; }

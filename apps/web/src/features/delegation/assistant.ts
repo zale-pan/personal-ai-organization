@@ -130,6 +130,24 @@ export function useDelegations(api: Api, binding: WorkspaceBinding | null, visib
     window.addEventListener("online", reconnect);
     return () => { clearInterval(timer); window.removeEventListener("online", reconnect); };
   }, [active, watching, visible, refresh]);
+  // A sleeping laptop can miss events without going offline. Refresh the
+  // local snapshot on return, including watches already waiting on the owner.
+  useEffect(() => {
+    if (!binding || (!visible && !active && !list?.watch && !error)) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const wake = () => {
+      if (document.hidden) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void refresh(), 120);
+    };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+    };
+  }, [scope, active, visible, !!list?.watch, !!error, refresh]);
   const accept = (item: Delegation) => {
     flight.current?.abort();
     setList(old => old && ({ ...old, items: [item, ...old.items.filter(previous => previous.id !== item.id)] }));

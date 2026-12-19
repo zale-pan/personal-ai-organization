@@ -217,6 +217,14 @@ test("one assistant message starts a project watch, survives the panel closing, 
     await page.setViewportSize({width:320,height:568});
     await expect(trigger).toBeInViewport({ratio:0.99});
     await trigger.click();
+    await dialog.getByRole("button",{name:"跟进动态"}).click();
+    const progress = dialog.getByRole("region",{name:"跟进动态"});
+    await expect(progress).toContainText("整个项目");
+    await progress.getByRole("button",{name:"暂停跟进"}).click();
+    await expect(progress.getByRole("status")).toHaveText("跟进暂停");
+    await progress.getByRole("button",{name:"继续跟进"}).click();
+    await expect(progress.getByRole("status")).toHaveText("跟进中");
+    await dialog.getByRole("button",{name:"返回对话"}).click();
     await card.getByRole("button",{name:"暂停跟进"}).click();
     await expect(card.getByRole("status")).toHaveText("跟进暂停");
     await card.getByRole("button",{name:"继续跟进"}).click();
@@ -324,6 +332,129 @@ test("work links reject changes in identity, version, ambiguity, completed work,
   expect(watchLinks({...watch,expiresAt:"2000-01-01T00:00:00Z"},[row])).toEqual([]);
   expect(watchLinks({...watch,status:"stopped"},[row])).toEqual([]);
   expect(watchLinks({...watch,taskId:"other"},[row])).toEqual([]);
+});
+
+test("returning to a watch shows dated updates, keeps the draft, and opens only the live handoff", async ({page}) => {
+  await withProject(page, async ({host,calls,newProject}) => {
+    await draftPlan(page);
+    const state = await page.request.get(new URL("/api/state?messages=active&limit=50",page.url()).href,
+      {headers:{"x-pa-token":"assistant-ui-fixture"}});
+    const rows: WorkSummary[] = (await state.json()).workSummary;
+    const project = host.store!.projectId;
+    const watch = watchFixture([]);
+    watch.taskTitle = "核对封面标题";
+    watch.taskId = rows[0].taskId;
+    watch.summary = "我会留意进度。";
+    const day = 86400000;
+    const start = Date.now() - day;
+    watch.events = [{at:new Date(start).toISOString(),text:watch.summary}];
+    let failed = false;
+    await page.route("**/api/delegations?*", async route => {
+      if (failed) return route.abort();
+      const response = await route.fetch();
+      const data = await response.json();
+      await route.fulfill({response,json:data.workspaceBinding?.projectId === project ? {...data,watch} : data});
+    });
+    await page.getByRole("button",{name:"切换深浅主题"}).click();
+    await page.setViewportSize({width:320,height:568});
+    const dialog = await openAssistant(page);
+    const input = dialog.getByLabel("告诉助手");
+    const entry = dialog.getByRole("button",{name:"跟进动态",exact:true});
+    const activity = dialog.getByRole("region",{name:"跟进动态"});
+    await expect(entry).toBeVisible();
+    await input.fill("接着写");
+    await input.press("Home");
+    await input.press("ArrowRight");
+    await page.keyboard.press("Escape");
+    const now = new Date().toISOString();
+    watch.summary = "请检查封面后再安排下一步。";
+    watch.status = "attention";
+    watch.pendingItems = watchFixture(rows).pendingItems;
+    watch.events.push(
+      {at:new Date(start + 1000).toISOString(),text:"正在等待审核。"},
+      {at:now,text:"正在核对任务。"},
+      {at:now,text:watch.summary},
+    );
+    watch.revision++;
+    const writes:string[] = [];
+    page.on("request",req=>{ if (req.method()==="POST") writes.push(req.url()); });
+    await openAssistant(page);
+    await expect(dialog.getByRole("region",{name:"项目跟进"})).toContainText(watch.summary);
+    await expect(entry).toHaveAccessibleDescription(/3 条/);
+    await entry.press("Enter");
+    await expect(activity).toBeVisible();
+    await expect(activity).toContainText("仅观察");
+    await expect(activity).toContainText("核对封面标题");
+    await expect(activity).toContainText("上次离开");
+    await expect(activity.getByText(watch.summary,{exact:true})).toHaveCount(1);
+    const events = activity.getByRole("list",{name:"跟进记录"});
+    await expect(events.locator("time")).toHaveCount(4);
+    await expect(events.locator("time").first()).toHaveAttribute("datetime",now);
+    await expect(events.getByRole("listitem")).toHaveCount(4);
+    await expect(events).toContainText(/请检查封面后再安排下一步。.*正在核对任务。.*正在等待审核。.*我会留意进度。/s);
+    await expect(activity.getByRole("button",{name:"继续跟进"})).toBeInViewport({ratio:.99});
+    await expect(dialog.getByRole("button",{name:"返回对话"})).toBeFocused();
+    expect(await dialog.locator(".da-body").evaluate(el=>el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await page.keyboard.press("Escape");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("接着写");
+    await expect.poll(() => input.evaluate(el=>(el as HTMLTextAreaElement).selectionStart)).toBe(1);
+    await expect(entry).not.toHaveAttribute("aria-description");
+    await entry.click();
+    failed = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(dialog.getByRole("alert")).toContainText("无法更新");
+    await expect(activity.getByRole("button",{name:/查看方案/})).toHaveCount(0);
+    failed = false;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await activity.getByRole("button",{name:/查看方案.*核对封面标题/}).click();
+    await expect(page.locator(".proof-entry-card:focus")).toContainText("核对封面标题");
+    expect(writes).toEqual([]);
+    await openAssistant(page);
+    await expect(input).toHaveValue("接着写");
+    await entry.click();
+    await dialog.getByRole("button",{name:"漫游手记"}).click();
+    await dialog.getByLabel("助手项目目录").fill(newProject());
+    await dialog.getByRole("button",{name:"确认打开"}).click();
+    await expect(dialog.getByRole("button",{name:/assistant-switch-/})).toBeVisible();
+    await expect(entry).toHaveCount(0);
+    await expect(dialog).not.toContainText(watch.summary);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+test("a background watch update does not pull readers away from an earlier assistant reply", async ({page}) => {
+  await withProject(page, async ({responses,calls}) => {
+    const watch = watchFixture([]);
+    watch.summary = "我会关注进展。";
+    await page.route("**/api/delegations?*", async route => {
+      const response = await route.fetch();
+      await route.fulfill({response,json:{...await response.json(),watch}});
+    });
+    const dialog = await openAssistant(page);
+    await selectProvider(dialog);
+    const input = dialog.getByLabel("告诉助手");
+    for (const question of ["先说说封面","再说说目录","正文呢"]) {
+      responses.push({reply:question+"。"+"颜色要清晰，注意版心宽度。".repeat(10)});
+      await input.fill(question);
+      await input.press("Enter");
+      await expect(dialog.locator(".da-turn.assistant").last()).toContainText(question);
+    }
+    const body = dialog.locator(".da-body");
+    expect(await body.evaluate(el=>el.scrollHeight - el.clientHeight)).toBeGreaterThan(80);
+    await body.evaluate(el=>{el.scrollTop=24;});
+    watch.summary = "需要你检查新方案。";
+    watch.status = "attention";
+    watch.revision++;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(dialog.getByRole("region",{name:"项目跟进"})).toContainText(watch.summary);
+    await expect.poll(()=>body.evaluate(el=>el.scrollTop)).toBe(24);
+    await dialog.getByRole("button",{name:"跟进动态"}).click();
+    await expect(dialog.getByRole("region",{name:"跟进动态"})).toContainText(watch.summary);
+    await page.keyboard.press("Escape");
+    await expect.poll(()=>body.evaluate(el=>el.scrollTop)).toBe(24);
+    expect(calls).toHaveLength(3);
+  });
 });
 
 test("one-off progress opens a real plan and keeps its local answer out of subsequent messages and other projects", async ({page}) => {

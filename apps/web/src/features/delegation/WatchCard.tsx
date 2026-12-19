@@ -13,6 +13,33 @@ function shortTime(value: string) {
   });
 }
 
+const day = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric" });
+const clock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+
+// The controller appends events in order. Several transitions can share a
+// timestamp, including the result of an operation and the next model call.
+function ActivityLog({ item, since = 0, earlierOnly = false }: { item: WatchState; since?: number; earlierOnly?: boolean }) {
+  const hasSummary = item.events.at(-1)?.text === item.summary;
+  const events = item.events.slice(0, earlierOnly && hasSummary ? -1 : undefined).reverse();
+  return <>
+    {!earlierOnly && !hasSummary && <p className="da-important" aria-live="polite">{item.summary}</p>}
+    {!!events.length && <ol className="da-timeline" aria-label="跟进记录">
+      {events.map(({ at, text }, i) => {
+        const date = day.format(new Date(at));
+        const firstOfDay = !i || date !== day.format(new Date(events[i-1].at));
+        return <li key={events.length - i}>
+          {since > 0 && since === i && <div className="da-marker">上次离开</div>}
+          {firstOfDay && <div className="da-date">{date}</div>}
+          <div className="da-event">
+            <time dateTime={at} title={shortTime(at)}>{clock.format(new Date(at))}</time>
+            <span>{text}</span>
+          </div>
+        </li>;
+      })}
+    </ol>}
+  </>;
+}
+
 function actionFor(row: WorkSummary): string {
   if (row.review && (row.kind === "round" || row.kind === "direct")) return "审查改动";
   if (!row.conversations.length) return "查看任务";
@@ -23,8 +50,9 @@ function actionFor(row: WorkSummary): string {
   return "查看任务";
 }
 
-export function WatchCard({ item, disabled, available, hasInbox, details, answered, compact, links, onOpenWork, onControl, onSettings, onOpen }: {
+export function WatchCard({ item, disabled, available, hasInbox, details, activity, since, answered, compact, links, onOpenWork, onControl, onSettings, onOpen }: {
   item: WatchState; disabled: boolean; available: boolean; hasInbox: boolean;
+  activity: boolean; since: number;
   details: boolean; answered: boolean; compact: boolean;
   links: WorkSummary[];
   onOpenWork: (row: WorkSummary) => void;
@@ -57,7 +85,7 @@ export function WatchCard({ item, disabled, available, hasInbox, details, answer
       <rect x="2" y="1.5" width="2.5" height="9" rx=".8"/><rect x="7.5" y="1.5" width="2.5" height="9" rx=".8"/>
     </svg>暂停跟进
   </button>;
-  if (!details) return <section className="da-current" aria-label="项目跟进">
+  if (!details && !activity) return <section className="da-current" aria-label="项目跟进">
     <span role="status" className="da-sr">{links.length ? watchLabel.attention : watchLabel[item.status]}</span>
     {!answered && <p aria-live="polite" className={compact ? "da-important" : "da-turn assistant"}>
       {item.summary || "我会留意项目的进展。"}
@@ -68,10 +96,18 @@ export function WatchCard({ item, disabled, available, hasInbox, details, answer
       {running ? pause : resumable ? resume : null}
     </div>
   </section>;
-  return <section className="da-watch" aria-label="跟进详情">
-    <h3><span role="status">{watchLabel[item.status]}</span> · {item.mode === "advance" ? "可推进任务" : "仅观察"}</h3>
-    {item.taskTitle && <p>{item.taskTitle}</p>}
-    <p>{item.summary}</p>
+  const mode = item.mode === "advance" ? "可推进任务" : "仅观察";
+  const scope = item.taskTitle || (item.taskId ? "指定任务" : "整个项目");
+  const terms = <details className="da-terms">
+    <summary>{activity ? "我的要求和时限" : "跟进记录"}</summary>
+    <p>你的要求 · {item.goal}</p>
+    <p>{shortTime(item.expiresAt)} 截止{item.lastCheckedAt && " · 上次检查 " + shortTime(item.lastCheckedAt)}</p>
+    <p>{item.backendId === "openai-api" ? "OpenAI" : "DeepSeek"} · {item.usage.requests} / {WATCH_MAX_REQUESTS} 次决策 · 上限 ${WATCH_MAX_COST_USD.toFixed(2)}</p>
+    {!activity && <ActivityLog item={item} earlierOnly/>}
+  </details>;
+  return <section className={activity ? "da-watch da-activity" : "da-watch"} aria-label={activity ? "跟进动态" : "跟进详情"}>
+    <h3><span role="status">{watchLabel[item.status]}</span>{!activity && " · " + mode}</h3>
+    {activity ? <p className="da-scope">{mode} · {scope}</p> : <>{item.taskTitle && <p>{item.taskTitle}</p>}<p>{item.summary}</p></>}
     {actions}
     <div className="da-watch-controls">
       {confirmStop ? <>
@@ -83,14 +119,8 @@ export function WatchCard({ item, disabled, available, hasInbox, details, answer
         {active && <button type="button" className="da-danger" disabled={disabled} onClick={() => setConfirmStop(true)}>停止</button>}
       </>}
     </div>
-    {active && item.mode === "advance" && <p>暂停或停止跟进不会取消已派发的任务。</p>}
-    <details>
-      <summary>跟进记录</summary>
-      <p>你的要求 · {item.goal}</p>
-      <p>{item.backendId === "openai-api" ? "OpenAI" : "DeepSeek"} · {item.usage.requests} / {WATCH_MAX_REQUESTS} 次决策 · 上限 ${WATCH_MAX_COST_USD.toFixed(2)}</p>
-      <p>{shortTime(item.expiresAt)} 截止{item.lastCheckedAt && " · 上次检查 " + shortTime(item.lastCheckedAt)}</p>
-      <ol className="da-log">{item.events.slice().reverse().map(({ at, text }, i) =>
-        <li key={i}><time dateTime={at}>{shortTime(at)}</time>{text}</li>)}</ol>
-    </details>
+    {active && item.mode === "advance" && (!activity || confirmStop) && <p>暂停或停止跟进不会取消已派发的任务。</p>}
+    {terms}
+    {activity && <ActivityLog item={item} since={since}/>}
   </section>;
 }
