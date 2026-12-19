@@ -65,28 +65,23 @@ function memberSubtitle(role: Role): string {
 }
 
 function isMemberReady(role: Role): boolean {
-  return role.configValid !== false && (role.providerStatus === "ready" || role.providerStatus === "running");
+  return role.configValid !== false && ["ready", "running", "configured"].includes(role.providerStatus);
 }
 
 function memberStatusDotClass(role: Role): "ready" | "warn" | "muted" {
   if (role.configValid === false) return "warn";
   if (role.providerStatus === "ready" || role.providerStatus === "running") return "ready";
-  if (
-    role.providerStatus === "unconfigured" ||
-    role.providerStatus === "error" ||
-    role.providerStatus === "auth_required" ||
-    role.providerStatus === "disconnected"
-  ) {
-    return "warn";
-  }
+  if (role.providerStatus === "configured") return "muted";
   return "warn";
 }
 
 function memberStatusTooltip(role: Role): string {
   if (role.configValid === false) return "未就绪";
   switch (role.providerStatus) {
+    case "configured":
+      return "已配置";
     case "ready":
-      return "在线";
+      return "可连接";
     case "running":
       return "运行中";
     case "auth_required":
@@ -209,7 +204,7 @@ export function StudioInspector({
                     disabled={isReady && readOnly}
                     title={
                       isReady
-                        ? `点击 @ 提及 ${role.name}（${statusText}）`
+                        ? `点击 @ 提及 ${role.name}（${role.providerStatus === "configured" ? "已配置，尚未测试连接" : statusText}）`
                         : `配置未就绪（${statusText}），点击前往配置`
                     }
                     onClick={(e) => {

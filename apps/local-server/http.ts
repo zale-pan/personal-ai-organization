@@ -1249,6 +1249,18 @@ function deriveRolesWithProviderStatus(host: WorkspaceHost) {
       configValid: configCheck.valid,
       configReason: configCheck.reason ?? null,
     };
+    const api = role.backend === OPENAI_API_BACKEND_ID || role.backend === DEEPSEEK_API_BACKEND_ID;
+    if (role.backend === AGY_BACKEND_ID || api) {
+      const cap = capabilities.find(entry => entry.id === role.backend);
+      const status = cap?.statusKind;
+      const providerStatus = activeRoleIds.has(role.id) ? "running"
+        : status === "auth_required" ? "auth_required"
+        : status === "error" ? "error"
+        : !configCheck.valid || !cap?.available || cap.credentialConfigured === false ? "unconfigured"
+        : status === "ready" ? "ready"
+        : api ? "configured" : "unconfigured";
+      return { ...role, ...configFields, providerStatus };
+    }
     if (role.backend === DSH_BACKEND_ID || role.agentConfig === DSH_BACKEND_ID) {
       const providerStatus = !dshStatus.available || !configCheck.valid
         ? ("unconfigured" as const)
@@ -2621,9 +2633,10 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         }
         host.store = nextStore;
         configureHostBackends(host);
-        if (nextStore !== prevStore && nextStore.workspaceMode !== "restored-read-only" &&
-            nextStore.listRoles().some(role => role.backend === CODEX_BACKEND_ID)) {
-          void ensureCodexCapabilitiesDiscovered(host).then(() => {
+        if (nextStore !== prevStore && nextStore.workspaceMode !== "restored-read-only") {
+          const needed = new Set<string>(nextStore.listRoles().map(role => role.backend));
+          const local = [CODEX_BACKEND_ID, AGY_BACKEND_ID].filter(id => needed.has(id));
+          if (local.length) void ensureBackendsReadyForIds(host, local).then(() => {
             if (host.store === nextStore && nextStore.db.isOpen) sseHub.emitStateChanged("backend-auto-discovery");
           }).catch(() => undefined);
         }

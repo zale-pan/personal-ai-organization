@@ -1141,6 +1141,10 @@ test("P2-T03 HTTP capabilities, /api/providers/agy/config, role creation, and @m
     assert.equal(revRoleRes.status, 201);
     const revRole = revRoleRes.body as { id: string };
     const state0 = await apiJson(srv.url, tok, "/api/state");
+    const agyMembers = state0.body.roles as { id: string; providerStatus: string }[];
+    for (const id of [implRole.id, revRole.id, agyRole.id]) {
+      assert.equal(agyMembers.find(member => member.id === id)?.providerStatus, "ready");
+    }
     const collabCfgRes = await apiJson(srv.url, tok, "/api/collaboration/config", {
       method: "POST",
       body: JSON.stringify({
@@ -1205,6 +1209,8 @@ test("P2-T03 HTTP capabilities, /api/providers/agy/config, role creation, and @m
     });
     assert.equal(badCfg.status, 200);
     assert.equal((badCfg.body.agyStatus as { available: boolean }).available, false);
+    const offline = (await apiJson(srv.url, tok, "/api/state")).body.roles as typeof agyMembers;
+    assert.notEqual(offline.find(member => member.id === agyRole.id)?.providerStatus, "ready");
   } finally {
     await srv.close();
     await host.queue?.close();
@@ -1398,6 +1404,9 @@ test("Model API @mentions drain serially after success, failure and cancellation
     assert.equal(pair.status, "dispatched", JSON.stringify(pair));
     const [first, second] = pair.jobIds;
     await waitFor(first!, "running", 1);
+    const members = (await apiJson(srv.url, token, "/api/state")).body.roles as { id: string; providerStatus: string }[];
+    assert.equal(members.find(member => member.id === "first")?.providerStatus, "running");
+    assert.equal(members.find(member => member.id === "second")?.providerStatus, "configured");
     await send("pair", ["first", "second"]);
     assert.equal(host.queue!.list().length, 2, "a replay must not re-arm or submit duplicate calls");
     const [third] = (await send("third", ["first"], other)).jobIds;

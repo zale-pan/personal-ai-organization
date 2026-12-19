@@ -300,6 +300,8 @@ export function memberRuntimeReasonLabel(reason?: string | null): string {
 
 export function providerStatusLabel(status: string): string {
   switch (status) {
+    case "configured":
+      return "已配置";
     case "unconfigured":
       return "未配置";
     case "auth_required":

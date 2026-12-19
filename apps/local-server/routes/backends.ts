@@ -67,6 +67,10 @@ function checkCodex(codex: CodexBackend): Promise<CodexStatus> {
   return checking;
 }
 
+// Only the latest probe of the current credentials counts. No URL, key, or
+// response body is retained, and replacing credentials retires in-flight probes.
+const apiProbes = new WeakMap<WorkspaceHost, Map<ModelApiBackendId, { status: BackendCapabilityStatusKind }>>();
+
 export interface ModelApiCredentialSummary {
   configured: boolean;
   source: "runtime" | "env" | "none";
@@ -271,6 +275,7 @@ export function getHostModelApiCredentials(
 }
 
 export function refreshModelApiBackend(host: WorkspaceHost, backendId: ModelApiBackendId): void {
+  apiProbes.get(host)?.delete(backendId);
   if (backendId === OPENAI_API_BACKEND_ID) {
     host.openAiApi = null;
   } else {
@@ -372,12 +377,18 @@ export async function probeSingleBackend(
     const cfg = backendId === OPENAI_API_BACKEND_ID ? host.openAiApiConfig : host.deepSeekApiConfig;
     const apiKey = resolveModelApiKey(backendId, cfg ?? undefined);
     const baseUrl = resolveModelApiBaseUrl(backendId, cfg ?? undefined);
-    return await probeModelApiBackend({
+    const probes = apiProbes.get(host) ?? new Map();
+    apiProbes.set(host, probes);
+    const probe: { status: BackendCapabilityStatusKind } = { status: "unchecked" };
+    probes.set(backendId, probe);
+    const result = await probeModelApiBackend({
       backendId,
       apiKey,
       baseUrl,
       fetchImpl: cfg?.fetchImpl,
     });
+    probe.status = result.status === "auth_error" ? "auth_required" : result.status;
+    return result;
   }
   if (backendId === DSH_BACKEND_ID) {
     return (host.store ? ensureDsh(host) : createDsh(host)).check(true);
@@ -574,10 +585,10 @@ export function hostCapabilities(host: WorkspaceHost) {
     agyProvider: agyStatus.provider,
     agyModels: agyStatus.models,
     openaiApiCredentialConfigured: openaiCred,
-    openaiApiStatusKind: openaiCred ? "ready" : "unconfigured",
+    openaiApiStatusKind: openaiCred ? apiProbes.get(host)?.get(OPENAI_API_BACKEND_ID)?.status ?? "unchecked" : "unconfigured",
     openaiApiActionHint: openaiCred ? null : "在设置中配置 OPENAI_API_KEY",
     deepseekApiCredentialConfigured: deepseekCred,
-    deepseekApiStatusKind: deepseekCred ? "ready" : "unconfigured",
+    deepseekApiStatusKind: deepseekCred ? apiProbes.get(host)?.get(DEEPSEEK_API_BACKEND_ID)?.status ?? "unchecked" : "unconfigured",
     deepseekApiActionHint: deepseekCred ? null : "在设置中配置 DEEPSEEK_API_KEY",
   });
 }

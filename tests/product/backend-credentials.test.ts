@@ -135,6 +135,56 @@ test("HTTP /api/backends/credentials enforces auth, masks keys, validates baseUr
   }
 });
 
+test("API members distinguish credentials from connection and ignore late probes after a credential change", async () => {
+  const dir = createTempTestDir("pa-role-probe-");
+  const store = WorkspaceStore.initialize(dir, "roles", []);
+  const token = "member-probe";
+  let resolveSlow!: (response: Response) => void;
+  let started!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  let slow = false;
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false,
+    openAiApiConfig: { env: {}, apiKey: "alpha", fetchImpl: async () => {
+      if (!slow) return new Response('{"data":[]}');
+      started();
+      return new Promise(resolve => { resolveSlow = resolve; });
+    } },
+    deepSeekApiConfig: { env: {}, apiKey: "beta", fetchImpl: async () => new Response("", { status: 401 }) },
+  };
+  const server = await startServer(host, { token });
+  const call = async (path: string, data?: object, method = data ? "POST" : "GET") => {
+    const res = await fetch(server.url + path, { method, body: JSON.stringify(data),
+      headers: { origin: server.url, "x-pa-token": token, "content-type": "application/json" } });
+    const body = await res.json();
+    assert.ok(res.ok, JSON.stringify(body));
+    return body;
+  };
+  const status = async (backend: string) => (await call("/api/state")).roles
+    .find((role: { backend: string }) => role.backend === backend).providerStatus;
+  try {
+    for (const backend of ["openai-api", "deepseek-api"]) {
+      await call("/api/roles", { name: backend, kind: "discussion", backend });
+      assert.equal(await status(backend), "configured");
+      await call("/api/backends/probe", { backend });
+    }
+    assert.equal(await status("openai-api"), "ready");
+    assert.equal(await status("deepseek-api"), "auth_required");
+    slow = true;
+    const pending = call("/api/backends/probe", { backend: "openai-api" });
+    await waiting;
+    await call("/api/backends/credentials", { backend: "openai-api", apiKey: "replacement" });
+    resolveSlow(new Response('{"data":[]}'));
+    await pending;
+    assert.equal(await status("openai-api"), "configured");
+    await call("/api/backends/credentials/openai-api", undefined, "DELETE");
+    assert.equal(await status("openai-api"), "unconfigured");
+  } finally {
+    await server.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
 test("HTTP POST /api/backends/probe handles 200 OK models list, 401 auth error with secret redaction, and unconfigured key", async () => {
   const dir = createTempTestDir("pa-probe-http-");
   const token = "probe-test-token";
