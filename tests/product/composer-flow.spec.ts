@@ -115,6 +115,7 @@ test("Attachment preview opens safe files, restores focus, zooms, switches and p
     await page.setViewportSize({ width: 360, height: 620 });
     await page.evaluate(() => document.documentElement.dataset.theme = "dark");
     await expect(dialog.locator("pre")).toBeVisible();
+    expect(await dialog.locator("pre").evaluate(el => el.clientHeight > 400 && el.scrollWidth <= el.clientWidth)).toBeTruthy();
     await page.screenshot({ path: info.outputPath("preview-mobile.png"), animations: "disabled" });
     expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBeTruthy();
     await dialog.getByRole("button", { name: "关闭预览" }).click();
@@ -172,8 +173,8 @@ test("Attachment preview respects the viewer and discards stale errors and downl
     await page.getByRole("switch", { name: "开发者模式" }).click();
     await page.getByRole("tab", { name: "执行与诊断" }).click();
     await page.getByLabel("viewer-nav").selectOption("impl");
-    await page.keyboard.press("Escape");
     await expect(privateFile).toHaveCount(0);
+    await page.getByRole("button", { name: "关闭 (Esc)" }).click();
     const request = page.waitForRequest("**/api/objects/**");
     await shared.click();
     await expect(dialog.locator("pre")).toHaveText("公开正文");
@@ -211,6 +212,99 @@ test("Attachment preview respects the viewer and discards stale errors and downl
       attachments: [{ name: "私密.txt", mime: "text/plain", bytes: Buffer.from("私密正文") }] });
     store.sendMessage({ roleId: "review", author: "review", body: "公开附件",
       attachments: [{ name: "文章.txt", mime: "text/plain", bytes: Buffer.from("公开正文") }] });
+  });
+});
+
+test("Recovered draft attachments block Enter and Send until every missing file is matched or explicitly skipped", async ({ page }, info) => {
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const input = page.getByLabel("attachment", { exact: true });
+    const send = page.getByRole("button", { name: "发送", exact: true });
+    const status = page.locator(".draft-attachments");
+    const first = { name: "时刻表.txt", mimeType: "text/plain", buffer: Buffer.from("14:32") };
+    const second = { name: "车票.txt", mimeType: "text/plain", buffer: Buffer.from("D10") };
+    const posted: Array<{ body: string; attachments: Array<{ name: string; data: string }> }> = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith("/api/messages")) posted.push(request.postDataJSON());
+    });
+    const conversation = page.getByLabel("对话列表", { exact: true }).getByText("其他对话", { exact: true });
+    await conversation.click();
+    await field.fill("核对列车发车时间");
+    await input.setInputFiles([first, second]);
+    await expect.poll(() => page.evaluate(() => JSON.stringify(localStorage))).toContain(first.name);
+    await page.reload();
+    await conversation.click();
+    await expect(status).toContainText("还缺 2 个附件");
+    await expect(send).toBeDisabled();
+    await field.press("Enter");
+    await expect(field).toHaveValue("核对列车发车时间");
+    const chooser = page.waitForEvent("filechooser");
+    await status.getByRole("button", { name: "重新选择附件" }).click();
+    await (await chooser).setFiles(second);
+    await expect(status).toContainText(first.name);
+    await expect(status).not.toContainText(second.name);
+    await input.setInputFiles({ ...first, buffer: Buffer.from("different size") });
+    await expect(status).toContainText("原文件 5 字节");
+    await expect(send).toBeDisabled();
+    await field.press("Enter");
+    await expect(field).toHaveValue("核对列车发车时间");
+    await page.screenshot({ path: info.outputPath("draft-missing.png"), animations: "disabled" });
+    expect(posted).toEqual([]);
+    await page.getByRole("button", { name: "移除附件 时刻表.txt" }).click();
+    await input.setInputFiles(first);
+    await expect(status).toHaveCount(0);
+    await expect(send).toBeEnabled();
+    await field.press("Enter");
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0].attachments).toMatchObject([second, first].map(file =>
+      ({ name: file.name, data: file.buffer.toString("base64") })));
+    await expect(field).toHaveValue("");
+    await field.fill("先发车票");
+    await input.setInputFiles([first, second]);
+    await expect.poll(() => page.evaluate(() => JSON.stringify(localStorage))).toContain(first.name);
+    await page.reload();
+    await conversation.click();
+    await expect(status).toContainText("还缺 2 个附件");
+    await input.setInputFiles(second);
+    await status.getByRole("button", { name: "仅用已选附件" }).click();
+    await expect(page.getByRole("button", { name: "移除附件 车票.txt" })).toBeVisible();
+    expect(posted.length).toBe(1);
+    await send.click();
+    await expect.poll(() => posted.length).toBe(2);
+    expect(posted[1].attachments.map(file => file.name)).toEqual([second.name]);
+  });
+});
+
+test("Recovered draft attachments with no saved metadata require an explicit choice even after adding a file", async ({ page }) => {
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const input = page.getByLabel("attachment", { exact: true });
+    const send = page.getByRole("button", { name: "发送", exact: true });
+    const status = page.locator(".draft-attachments");
+    await field.fill("legacy-draft");
+    await expect.poll(() => page.evaluate(() => JSON.stringify(localStorage))).toContain("legacy-draft");
+    await page.evaluate(() => {
+      const key = Object.keys(localStorage).find(key => localStorage[key].includes("legacy-draft"))!;
+      const draft = JSON.parse(localStorage[key]);
+      draft.hadAttachments = true;
+      delete draft.attachmentDescriptions;
+      localStorage.setItem(key, JSON.stringify(draft));
+    });
+    await page.reload();
+    await expect(status).toContainText("请确认草稿原来的附件");
+    await expect(send).toBeDisabled();
+    await input.setInputFiles({ name: "新附件.txt", mimeType: "text/plain", buffer: Buffer.from("a") });
+    await expect(send).toBeDisabled();
+    await field.press("Enter");
+    await expect(field).toHaveValue("legacy-draft");
+    await field.fill("legacy-draft-edited");
+    await expect.poll(() => page.evaluate(() => JSON.stringify(localStorage))).toContain("legacy-draft-edited");
+    await page.reload();
+    await expect(status).toContainText("请确认草稿原来的附件");
+    await expect(send).toBeDisabled();
+    await status.getByRole("button", { name: "不附原文件" }).click();
+    await expect(send).toBeEnabled();
+    await expect(field).toHaveValue("legacy-draft-edited");
   });
 });
 

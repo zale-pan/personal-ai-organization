@@ -52,7 +52,8 @@ test("Atelier handoff shares one task across two conversations, appends a round 
     const card = page.getByTestId("plan-card");
     await expect(card).toContainText("调整按钮颜色");
     await click("设置实施人与审核人");
-    await page.locator("summary", { hasText: "任务分工" }).click();
+    await expect(page.locator("summary", { hasText: "任务分工" })).toBeFocused();
+    await expect(page.getByLabel("collab-review-role")).toBeInViewport();
     await expect(page.getByLabel("collab-impl-role")).toBeVisible();
     await expect(page.getByLabel("collab-review-role")).toBeVisible();
     await page.keyboard.press("Escape");

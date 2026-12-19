@@ -1,12 +1,14 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ConversationMode } from "../../../packages/workspace/project-store.ts";
 import {
+  bindingsEqual,
   checkOriginAndHost,
   decodePathParam,
   json,
   parseWorkspaceViewer,
   readJson,
   type ServerOptions,
+  type WorkspaceBinding,
   type WorkspaceHost,
 } from "../http-utils.ts";
 
@@ -31,13 +33,14 @@ export async function handleConversationsGet(
   return true;
 }
 
-export async function handleConversationsPatch(
+export async function handleConversationMutation(
   host: WorkspaceHost,
   request: IncomingMessage,
   url: URL,
   options: ServerOptions,
   response: ServerResponse,
   trustedOrigins: ReadonlySet<string>,
+  getWorkspaceBinding: (host: WorkspaceHost) => WorkspaceBinding | null,
 ): Promise<boolean> {
   const match = url.pathname.match(/^\/api\/conversations\/([^/]+)$/);
   if (!match) return false;
@@ -53,7 +56,20 @@ export async function handleConversationsPatch(
     return true;
   }
   const conversationId = decodePathParam(match[1], "conversationId");
+  const store = host.store;
+  const expected = getWorkspaceBinding(host);
   const data = await readJson(request);
+  // Older clients omit the binding, including DELETE with no body. They
+  // must still address the same open workspace throughout the entire read.
+  if (host.store !== store || !bindingsEqual(getWorkspaceBinding(host), expected) ||
+      ("workspaceBinding" in data && !bindingsEqual(expected, data.workspaceBinding))) {
+    json(response, 409, { error: "bound workspace has changed", code: "WORKSPACE_CHANGED" });
+    return true;
+  }
+  if (request.method === "DELETE") {
+    json(response, 200, store.deleteConversation(conversationId));
+    return true;
+  }
   const patch: { title?: string; mode?: ConversationMode } = {};
   if ("title" in data && data.title !== undefined) {
     patch.title = data.title as string;
@@ -61,35 +77,8 @@ export async function handleConversationsPatch(
   if ("mode" in data && data.mode !== undefined) {
     patch.mode = data.mode as ConversationMode;
   }
-  const conversation = host.store.updateConversation(conversationId, patch);
+  const conversation = store.updateConversation(conversationId, patch);
   json(response, 200, { conversation });
-  return true;
-}
-
-export async function handleConversationsDelete(
-  host: WorkspaceHost,
-  request: IncomingMessage,
-  url: URL,
-  options: ServerOptions,
-  response: ServerResponse,
-  trustedOrigins: ReadonlySet<string>,
-): Promise<boolean> {
-  const match = url.pathname.match(/^\/api\/conversations\/([^/]+)$/);
-  if (!match) return false;
-  if (!checkOriginAndHost(request, options, response, trustedOrigins)) {
-    return true;
-  }
-  if (!host.store) {
-    json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" });
-    return true;
-  }
-  if (host.store.workspaceMode === "restored-read-only") {
-    json(response, 403, { error: "workspace is restored read-only", code: "READ_ONLY_RESTORE" });
-    return true;
-  }
-  const conversationId = decodePathParam(match[1], "conversationId");
-  const result = host.store.deleteConversation(conversationId);
-  json(response, 200, result);
   return true;
 }
 

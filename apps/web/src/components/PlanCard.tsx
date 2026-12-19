@@ -209,6 +209,7 @@ export function PlanCard({
               <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setDiscarding(false)}>取消</button>
             </> : <>
               <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner || !!unsupported || readiness.checking}
+                data-settings-section={!pairLabel ? "assignments" : undefined}
                 onClick={e => pairLabel && readiness.ready ? void onReview(plan) : onConfigurePair?.(e.currentTarget)}>
                 {!pairLabel ? "设置实施人与审核人" : readiness.checking ? "正在核对成员…" : readiness.ready ? "提交独立审核" : "检查成员设置"}
               </button>

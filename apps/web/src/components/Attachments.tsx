@@ -66,6 +66,7 @@ function Download({ file, read, label = false }: { file: Attachment; read: ReadA
 function Picture({ image, name }: { image: Blob; name: string }) {
   const [url, setUrl] = useState("");
   const [width, setWidth] = useState(0);
+  const [fits, setFits] = useState(false);
   const [zoom, setZoom] = useState(0);
   const [invalid, setInvalid] = useState(false);
   useEffect(() => {
@@ -78,14 +79,18 @@ function Picture({ image, name }: { image: Blob; name: string }) {
     <div className="preview-image" tabIndex={0} aria-label="图片内容">
       {url && <img alt={name} src={url} className={zoom ? "magnified" : ""}
         style={zoom ? { width: width * zoom } : undefined}
-        onLoad={event => setWidth(event.currentTarget.naturalWidth)} onError={() => setInvalid(true)} />}
+        onLoad={({ currentTarget }) => {
+          setWidth(currentTarget.naturalWidth);
+          setFits(currentTarget.clientWidth >= currentTarget.naturalWidth);
+        }} onError={() => setInvalid(true)} />}
     </div>
     <div className="preview-zoom">
       <button type="button" aria-label="缩小" disabled={!zoom} onClick={() => setZoom(zoom > 1 ? zoom / 2 : 0)}>−</button>
       <button type="button" title={zoom ? "适应窗口" : "查看原图"} onClick={() => setZoom(zoom ? 0 : 1)}>
         {zoom ? zoom * 100 + "%" : "适应窗口"}
       </button>
-      <button type="button" aria-label="放大" disabled={!width || zoom >= 4} onClick={() => setZoom(zoom ? zoom * 2 : 1)}>＋</button>
+      <button type="button" aria-label="放大" disabled={!width || zoom >= 4}
+        onClick={() => setZoom(zoom ? zoom * 2 : fits ? 2 : 1)}>＋</button>
     </div>
   </>;
 }
@@ -130,7 +135,7 @@ function PreviewDialog({ files, read, initial, close }: {
         if (event.nativeEvent.isComposing || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
             files.length <= 1 || !window.getSelection()?.isCollapsed) return;
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-        if (event.target instanceof HTMLElement && event.target.closest(".preview-image img.magnified, .preview-image:has(.magnified)")) return;
+        if (event.target instanceof HTMLElement && event.target.closest(".preview-image")?.querySelector(".magnified")) return;
         event.preventDefault();
         step(event.key === "ArrowRight" ? 1 : -1);
       }}>
@@ -160,6 +165,9 @@ export function Attachments(props: Props) {
   const [opened, setOpened] = useState<number | null>(null);
   const { files } = props;
   const disabled = "disabled" in props && props.disabled;
+  useEffect(() => {
+    if (disabled) setOpened(null);
+  }, [disabled]);
   return <>
     {files.map((file, index) =>
       <span key={fileKey(file, index)} className={"attach-pill attachment-item" + (file instanceof File ? " composer-chip" : "")}>

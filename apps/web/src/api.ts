@@ -90,7 +90,7 @@ export async function createConversation(
 export async function updateConversation(
   token: string,
   id: string,
-  input: { title?: string; mode?: "plan" | "build" },
+  input: { title?: string; mode?: "plan" | "build"; workspaceBinding?: WorkspaceBinding },
 ): Promise<{ conversation: ConversationItem }> {
   const response = await fetch(`/api/conversations/${encodeURIComponent(id)}`, {
     method: "PATCH",
@@ -115,17 +115,20 @@ export async function renameConversation(
   token: string,
   id: string,
   title: string,
+  workspaceBinding?: WorkspaceBinding,
 ): Promise<{ conversation: ConversationItem }> {
-  return updateConversation(token, id, { title });
+  return updateConversation(token, id, { title, workspaceBinding });
 }
 
 export async function deleteConversation(
   token: string,
   id: string,
+  workspaceBinding?: WorkspaceBinding,
 ): Promise<{ deleted: boolean; conversationId: string; fallbackConversationId: string }> {
   const response = await fetch(`/api/conversations/${encodeURIComponent(id)}`, {
     method: "DELETE",
-    headers: authHeaders(token),
+    headers: authHeaders(token, !!workspaceBinding),
+    ...(workspaceBinding ? { body: JSON.stringify({ workspaceBinding }) } : {}),
   });
   const parsed = (await response.json().catch(() => ({}))) as {
     deleted?: boolean;
@@ -597,10 +600,10 @@ export function createApiClient(getToken: () => string) {
       fetchState(activeToken, role, conversationId, signal),
     createConversation: (input: CreateConversationInput) =>
       createConversation(getToken(), input),
-    updateConversation: (id: string, input: { title?: string; mode?: "plan" | "build" }) =>
+    updateConversation: (id: string, input: { title?: string; mode?: "plan" | "build"; workspaceBinding: WorkspaceBinding }) =>
       updateConversation(getToken(), id, input),
-    renameConversation: (id: string, title: string) => renameConversation(getToken(), id, title),
-    deleteConversation: (id: string) => deleteConversation(getToken(), id),
+    renameConversation: (id: string, title: string, binding: WorkspaceBinding) => renameConversation(getToken(), id, title, binding),
+    deleteConversation: (id: string, binding: WorkspaceBinding) => deleteConversation(getToken(), id, binding),
     handoffConversation: (
       fromId: string,
       payload: HandoffSubmitPayload & { workspaceBinding?: WorkspaceBinding | null },

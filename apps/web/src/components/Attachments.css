@@ -105,6 +105,11 @@
   margin: 0;
 }
 .preview-body > pre {
+  min-height: 0;
+  max-height: none;
+  background: transparent;
+  color: var(--ink-primary);
+  border-radius: 0;
   padding: clamp(14px, 3vw, 32px);
   font: 14px/1.7 var(--font-mono);
   tab-size: 4;

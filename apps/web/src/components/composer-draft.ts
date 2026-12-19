@@ -142,7 +142,9 @@ export class ComposerDraft {
       ...this.scope, expectedRevision: this.revision, body, selectedRoleIds: selected,
       quotePrefixLength: quotePrefixLength || undefined,
       hadAttachments: files.length > 0 || missing !== null,
-      attachmentDescriptions: [...attachmentDescriptions, ...(missing ?? [])],
+      // Until the user acknowledges a legacy draft with unknown attachments,
+      // a reload must not turn the newly picked files into a complete list.
+      attachmentDescriptions: missing?.length === 0 ? [] : [...attachmentDescriptions, ...(missing ?? [])],
     }).catch((): DraftWriteResult => ({ ok: false }));
     this.writing = write;
     const result = await write;

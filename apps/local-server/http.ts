@@ -128,9 +128,8 @@ import {
 import { handleStorageGet, handleStoragePost } from "./routes/storage.ts";
 import { handleSupervisorGet, handleSupervisorPost } from "./routes/supervisor.ts";
 import {
-  handleConversationsDelete,
+  handleConversationMutation,
   handleConversationsGet,
-  handleConversationsPatch,
   handleConversationsPost,
 } from "./routes/conversations.ts";
 import {
@@ -2528,14 +2527,8 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       if (
-        request.method === "PATCH" &&
-        (await handleConversationsPatch(host, request, url, effectiveOptions, response, trustedOrigins))
-      ) {
-        return;
-      }
-      if (
-        request.method === "DELETE" &&
-        (await handleConversationsDelete(host, request, url, effectiveOptions, response, trustedOrigins))
+        (request.method === "PATCH" || request.method === "DELETE") &&
+        (await handleConversationMutation(host, request, url, effectiveOptions, response, trustedOrigins, getWorkspaceBinding))
       ) {
         return;
       }

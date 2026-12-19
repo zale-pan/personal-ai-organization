@@ -216,6 +216,16 @@
   font-size: 12px;
 }
 .composer-editor .composer-status-row p { margin: 0; line-height: 1.6; }
+.composer-status-row .draft-attachments {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  color: var(--ink-primary);
+  font-size: 13px;
+}
+.draft-attachments > p { flex-basis: 100%; color: var(--ink-secondary); }
+.draft-attachments > button { min-height: 26px; }
 .composer-editor .composer-status-row button {
   padding: 0 5px;
   background: transparent;

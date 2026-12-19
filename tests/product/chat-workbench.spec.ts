@@ -967,7 +967,7 @@ test("DEL-F03: composer drafts persist per project+viewer across reload, preserv
     });
     await page.reload();
     await expect(body).toHaveValue("@Implementation unsent draft body");
-    await expect(page.getByText("原选附件未持久化")).toBeVisible();
+    await expect(page.getByText("草稿还缺 1 个附件")).toBeVisible();
     await expect(page.getByText("附件：note.txt")).toHaveCount(0);
 
     // 2) Viewer isolation (owner vs review)
@@ -982,6 +982,7 @@ test("DEL-F03: composer drafts persist per project+viewer across reload, preserv
     await expect(body).toHaveValue("@Implementation unsent draft body");
 
     // 3) Failed send preserves draft across reload; successful send clears draft
+    await page.getByRole("button", { name: "不附原文件" }).click();
     let failOnce = true;
     await page.route("**/api/messages", async (route) => {
       if (failOnce) {

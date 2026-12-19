@@ -715,3 +715,130 @@ test("member settings keep secret drafts separate and retire stale probes withou
     expect(probes).toBe(2);
   });
 });
+
+test("conversation mode failures restore the confirmed selection and preserve message drafts", async ({ page }) => {
+  await withProject(page, async store => {
+    const field = page.getByTestId("message-body");
+    const send = page.getByRole("button", { name: "发送", exact: true });
+    const plan = page.getByRole("radio", { name: "讨论", exact: true });
+    const build = page.getByRole("radio", { name: "快速修改", exact: true });
+    const group = page.getByRole("radiogroup", { name: "工作模式切换" });
+    const writes: object[] = [];
+    await page.route("**/api/conversations/default", async route => {
+      writes.push(route.request().postDataJSON());
+      if (writes.length === 1) return route.fulfill({ status: 503, json: { error: "暂时不可用" } });
+      if (writes.length === 2) {
+        await route.fetch();
+        return route.abort();
+      }
+      return route.continue();
+    });
+    await field.fill("核对后再发送");
+    await field.press("Control+.");
+    await expect(page.locator(".composer-status-row")).toContainText("模式切换失败");
+    await expect(plan).toBeChecked();
+    await expect(field).toHaveValue("核对后再发送");
+    await expect(send).toBeEnabled();
+    expect(store.getConversation("default")?.mode).toBe("plan");
+    await build.click();
+    await expect(group).toHaveAttribute("aria-busy", "false");
+    await expect(build).toBeChecked();
+    await expect(page.locator(".composer-status-row").filter({ hasText: "模式切换失败" })).toHaveCount(0);
+    expect(store.getConversation("default")?.mode).toBe("build");
+    await field.press("Control+.");
+    await expect(plan).toBeChecked();
+    await expect(send).toBeEnabled();
+    await expect(field).toHaveValue("核对后再发送");
+    expect(store.getConversation("default")?.mode).toBe("plan");
+    expect(writes).toEqual(["build", "build", "plan"].map(mode => ({
+      mode, workspaceBinding: expect.objectContaining({ projectId: store.projectId, root: store.root }),
+    })));
+    expect(store.listMessages()).toHaveLength(0);
+  });
+});
+
+test("conversation mode changes serialize across navigation and cancel an in-progress attachment send", async ({ page }) => {
+  await withProject(page, async store => {
+    const other = store.createConversation({ title: "另一条对话", mode: "plan" });
+    await page.reload();
+    const nav = page.getByLabel("对话列表", { exact: true });
+    await nav.getByText("默认对话", { exact: true }).click();
+    const field = page.getByTestId("message-body");
+    const send = page.getByRole("button", { name: "发送", exact: true });
+    const plan = page.getByRole("radio", { name: "讨论", exact: true });
+    const build = page.getByRole("radio", { name: "快速修改", exact: true });
+    const changes: string[] = [];
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/conversations/default", async route => {
+      changes.push(route.request().postDataJSON().mode);
+      if (changes.length === 1) await pending;
+      return route.continue();
+    });
+    try {
+      await field.fill("A 的草稿");
+      await page.getByLabel("attachment", { exact: true }).setInputFiles({
+        name: "mode.txt", mimeType: "text/plain", buffer: Buffer.from("attachment"),
+      });
+      await page.evaluate(() => {
+        const read = File.prototype.arrayBuffer;
+        File.prototype.arrayBuffer = async function() {
+          await new Promise<void>(resolve => window.addEventListener("resume-read", () => resolve(), { once: true }));
+          return read.call(this);
+        };
+      });
+      await send.click();
+      await build.click();
+      await expect.poll(() => changes).toEqual(["build"]);
+      await field.press("Control+.");
+      await expect(plan).toBeChecked();
+      await expect(send).toBeDisabled();
+      await page.evaluate(() => window.dispatchEvent(new Event("resume-read")));
+      await expect(page.locator(".composer-status-row")).toContainText("原消息未发送");
+      await field.fill("A 保存中继续修改");
+      await field.press("Enter");
+      await expect(field).toHaveValue("A 保存中继续修改");
+      await expect(page.getByRole("button", { name: "移除附件 mode.txt" })).toBeVisible();
+      await nav.getByText("另一条对话", { exact: true }).click();
+      await field.fill("B 的草稿");
+      await expect(send).toBeEnabled();
+      expect(changes).toEqual(["build"]);
+      release();
+      await expect.poll(() => changes).toEqual(["build", "plan"]);
+      await expect.poll(() => store.getConversation("default")?.mode).toBe("plan");
+      await expect(plan).toBeChecked();
+      await expect(field).toHaveValue("B 的草稿");
+      await nav.getByText("默认对话", { exact: true }).click();
+      await expect(field).toHaveValue("A 保存中继续修改");
+      await expect(plan).toBeChecked();
+      await expect(send).toBeEnabled();
+      expect(store.getConversation(other.id)?.mode).toBe("plan");
+      expect(store.listMessages()).toHaveLength(0);
+    } finally { release(); }
+  });
+});
+
+test("conversation rename and deletion carry the current workspace binding", async ({ page }) => {
+  await withProject(page, async store => {
+    const operations: { method: string; binding: unknown }[] = [];
+    page.on("request", request => {
+      if (request.url().endsWith("/api/conversations/default")) {
+        operations.push({ method: request.method(), binding: request.postDataJSON()?.workspaceBinding });
+      }
+    });
+    const row = page.locator(".nav-conv-row").first();
+    await row.hover();
+    await row.getByRole("button", { name: "重命名", exact: true }).click();
+    await page.getByLabel("重命名对话标题").fill("更新后的标题");
+    await page.getByLabel("重命名对话标题").press("Enter");
+    await expect(row).toContainText("更新后的标题");
+    await row.hover();
+    await row.getByRole("button", { name: "删除", exact: true }).click();
+    await row.getByRole("button", { name: "确认删除", exact: true }).click();
+    await expect(row).not.toContainText("更新后的标题");
+    expect(operations).toEqual(["PATCH", "DELETE"].map(method => ({
+      method, binding: expect.objectContaining({ root: store.root, projectId: store.projectId }),
+    })));
+    expect(store.getConversation("default")).toBeNull();
+  });
+});

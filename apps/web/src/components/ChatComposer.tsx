@@ -89,6 +89,8 @@ export function ChatComposer({
   unbound = false,
   onUnboundSend,
   workMode = "plan",
+  modePending = false,
+  modeError,
   onWorkModeChange,
   onCreatePlan,
   quoteRef,
@@ -114,6 +116,8 @@ export function ChatComposer({
   unbound?: boolean;
   onUnboundSend?: () => void;
   workMode?: "plan" | "build";
+  modePending?: boolean;
+  modeError?: string;
   onWorkModeChange?: (mode: "plan" | "build") => void;
   onCreatePlan?: (text: string, taskId?: string) => void;
   quoteRef?: Ref<(text: string) => boolean>;
@@ -138,7 +142,8 @@ export function ChatComposer({
     ? tasks[0].id : tasks.find(t => t.id === choice)?.id;
   const disabled = readOnly || switching || loading;
   // A fresh identity cancels a pending attachment read even after A → B → A.
-  const sendScope = useMemo(() => ({ draft, workTaskId, workMode, disabled }), [draft, workTaskId, workMode, disabled]);
+  const sendScope = useMemo(() => ({ draft, workTaskId, workMode, disabled, modePending }),
+    [draft, workTaskId, workMode, disabled, modePending]);
   const sendScopeRef = useRef<typeof sendScope | null>(sendScope);
   useLayoutEffect(() => {
     sendScopeRef.current = sendScope;
@@ -179,7 +184,7 @@ export function ChatComposer({
   const groupIssue = direct ? null : discussionGroupIssue(
     members.filter(m => selected.includes(m.id)).map(m => m.backend || m.agentConfig),
   );
-  const blocked = direct ? !directExecution : !!groupIssue;
+  const blocked = modePending || missing !== null || (direct ? !directExecution : !!groupIssue);
   const pin = JSON.stringify([directExecution, groupIssue]);
   const pinRef = useRef(pin);
   useLayoutEffect(() => { pinRef.current = pin; }, [pin]);
@@ -306,12 +311,18 @@ export function ChatComposer({
   const addFiles = (incoming: FileList | null) => {
     if (disabled || !incoming?.length) return;
     const additions = Array.from(incoming);
-    const outstanding = [...(missing ?? [])];
-    for (const file of additions) {
-      const index = outstanding.findIndex(desc => desc.name === file.name);
-      if (index !== -1) outstanding.splice(index, 1);
+    // One manual selection replaces at most one reminder. Legacy drafts without
+    // metadata need an explicit choice, even after unrelated files are added.
+    let remaining = missing;
+    if (missing?.length) {
+      const outstanding = [...missing];
+      for (const file of additions) {
+        const index = outstanding.findIndex(desc => desc.name === file.name && desc.size === file.size);
+        if (index !== -1) outstanding.splice(index, 1);
+      }
+      remaining = outstanding.length ? outstanding : null;
     }
-    edit({ files: [...files, ...additions], missing: outstanding.length ? outstanding : null });
+    edit({ files: [...files, ...additions], missing: remaining });
     setMenu(null);
   };
 
@@ -547,7 +558,7 @@ export function ChatComposer({
                 }}>
                 <AtIcon size={16} /><span>成员</span>
               </button>
-              <div className="composer-modes" role="radiogroup" aria-label="工作模式切换"
+              <div className="composer-modes" role="radiogroup" aria-label="工作模式切换" aria-busy={modePending}
                 onKeyDown={event => {
                   if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key) || disabled) return;
                   event.preventDefault();
@@ -599,22 +610,29 @@ export function ChatComposer({
               <button type="button" className={"send-circle btn-ink" + (empty ? " is-empty" : "")}
                 disabled={disabled || empty || preparing || tooLarge || blocked}
                 aria-label="发送" title="发送 (Enter)" onClick={() => void submit()}>
-                <SendIcon size={16} /><span>{preparing ? "读取中" : "发送"}</span>
+                <SendIcon size={16} /><span>{modePending && !modeError ? "保存中" : preparing ? "读取中" : "发送"}</span>
               </button>
             </div>
           </div>
 
-          {(readOnly || missing || warning || error || notice || tooLarge || groupIssue) && (
+          {(readOnly || missing || warning || error || notice || tooLarge || groupIssue || modeError) && (
             <div className="composer-status-row">
+              {modeError && <p role="alert" className="error">{modeError}</p>}
               {readOnly && <p className="hint">恢复副本为只读模式，无法发送消息或修改项目。</p>}
-              {missing && (
-                <p className="hint" role="status">
-                  草稿已恢复，原选附件未持久化{missing.length ? "（" + missing.map(d => d.name).join("、") + "）" : ""}。
+              {missing !== null && (
+                <div className="draft-attachments" role="status">
+                  <span>{missing.length ? "草稿还缺 " + missing.length + " 个附件" : "请确认草稿原来的附件"}</span>
                   <button type="button" disabled={disabled} onClick={() => fileInput.current?.click()}>重新选择附件</button>
-                  <button type="button" disabled={disabled} onClick={() => edit({ missing: null })}>忽略</button>
-                </p>
+                  <button type="button" disabled={disabled} onClick={() => edit({ missing: null })}>
+                    {files.length ? "仅用已选附件" : "不附原文件"}
+                  </button>
+                  {missing.length > 0 && <p>{missing.map(desc => {
+                    const mismatch = files.some(file => file.name === desc.name && file.size !== desc.size);
+                    return mismatch && typeof desc.size === "number" ? desc.name + "（原文件 " + desc.size + " 字节）" : desc.name;
+                  }).join("、")}</p>}
+                </div>
               )}
-              {tooLarge && <p role="alert" className="error">消息超过 4 MB 请求上限，请缩短正文或分批发送附件（编码前合计约 3 MB）。</p>}
+              {tooLarge && <p role="alert" className="error">消息超过 4 MB，请缩短正文或分批发送附件。</p>}
               {groupIssue && <p role="alert" className="error">{groupIssue}</p>}
               {warning && <p role="alert" className="error">{warning}</p>}
               {error && <p role="alert" className="error">{error}</p>}

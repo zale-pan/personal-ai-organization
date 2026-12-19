@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ContextDeliveryProjectionItem } from "../App.tsx";
 import { setDensity, useAppearanceWarning, useDensity, type ThemePreference } from "../theme.ts";
 import type { PlanSummary } from "./PlanCard.tsx";
@@ -572,6 +572,7 @@ export function GroupSettings({
   state,
   token = "",
   initialTab = "members",
+  showAssignments,
   refreshFailed,
   hasModalAbove = false,
   showTechnicalDetails = false,
@@ -681,6 +682,7 @@ export function GroupSettings({
   state: State;
   token?: string;
   initialTab?: SettingsTabId;
+  showAssignments?: boolean;
   refreshFailed?: boolean;
   hasModalAbove?: boolean;
   showTechnicalDetails?: boolean;
@@ -877,6 +879,7 @@ export function GroupSettings({
   const [planAcceptance, setPlanAcceptance] = useState("");
   const panelRef = useRef<HTMLElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const assignmentRef = useRef<HTMLDetailsElement | null>(null);
 
   useFocusTrap(panelRef, !hasModalAbove);
 
@@ -906,9 +909,15 @@ export function GroupSettings({
   const rounds = state.graph?.nodes.filter((node) => node.kind === "round") ?? [];
   const candidates = (state.candidates ?? []).filter((candidate) => !candidate.materialsCleaned);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (showAssignments && assignmentRef.current) {
+      assignmentRef.current.open = true;
+      assignmentRef.current.querySelector("summary")?.focus({ preventScroll: true });
+      assignmentRef.current.scrollIntoView({ block: "start" });
+      return;
+    }
     closeBtnRef.current?.focus();
-  }, []);
+  }, [showAssignments]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1306,7 +1315,7 @@ export function GroupSettings({
 
               {viewer === "owner" && (
                 <section aria-label="collaboration-settings" className="member-assignments">
-                  <details className="member-disclosure">
+                  <details className="member-disclosure" ref={assignmentRef}>
                     <summary>
                       <strong>任务分工</strong>
                       <span>{assignmentSummary || "独立审核与讨论"}</span>

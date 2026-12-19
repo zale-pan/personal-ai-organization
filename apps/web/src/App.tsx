@@ -48,6 +48,7 @@ import {
 } from "./platform.ts";
 import { useWorkspaceUpdates } from "./workspace/useWorkspaceUpdates.ts";
 import { useTimelineWindow } from "./workspace/useTimelineWindow.ts";
+import { useConversationModes } from "./workspace/useConversationModes.ts";
 import { createApiClient } from "./api.ts";
 import { restoreDesktopAppearance, toggleDesktopInspector, useAppearanceWarning, useTheme } from "./theme.ts";
 import type {
@@ -219,6 +220,7 @@ export function App() {
   const pairInFlightRef = useRef<Promise<{ ok: true; token: string } | { ok: false; error: string }> | null>(null);
   const projectPathInputRef = useRef<HTMLInputElement | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("members");
+  const [showAssignments, setShowAssignments] = useState(false);
   const [recentProjects, setRecentProjects] = useState<RecentProjectItem[]>([]);
   const [desktopCorruptWarning, setDesktopCorruptWarning] = useState<string | null>(null);
   const [state, setState] = useState<State | null>(null);
@@ -336,6 +338,7 @@ export function App() {
   const bindingRef = useRef<WorkspaceBinding | null>(null);
   const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
   const [workMode, setWorkMode] = useState<WorkMode>(() => loadInitialWorkMode());
+  const modes = useConversationModes();
   const [activeConversationId, setActiveConversationId] = useState<string | undefined>(undefined);
   const activeConversationIdRef = useRef<string | undefined>(undefined);
   const timeline = useTimelineWindow({
@@ -462,6 +465,7 @@ export function App() {
   ) => {
     if (!activeToken || role !== viewerRef.current || activeToken !== tokenRef.current) return;
     const seq = ++loadSeq.current;
+    const modeVersion = modes.version.current;
     readController.current?.abort();
     summaryController.current?.abort();
     const { signal } = readController.current = new AbortController();
@@ -505,6 +509,7 @@ export function App() {
       bindingRef.current = payload.workspaceBinding ?? null;
       if (prevKey !== nextKey) {
         resetNavigation();
+        modes.reset();
         ++capabilityRead.current;
         setCredentialsMessage("");
         setProbeResults({});
@@ -533,6 +538,7 @@ export function App() {
         setHandoffDraft(null);
       }
       if (payload.bound) {
+        payload.conversations = modes.reconcile(payload.conversations, modeVersion);
         const resolvedConvId = payload.activeConversationId ?? payload.conversations?.[0]?.id ?? undefined;
         const mode = payload.conversations?.find(c => c.id === resolvedConvId)?.mode;
         if (mode && (prevKey !== nextKey || resolvedConvId !== activeConversationIdRef.current)) setWorkMode(mode);
@@ -875,6 +881,7 @@ export function App() {
 
   const refreshWorkbench = async () => {
     const binding = bindingKey(bindingRef.current);
+    const modeVersion = modes.version.current;
     const role = viewerRef.current;
     if (!binding || loadedViewer !== role) return load();
     const { signal } = summaryController.current = new AbortController();
@@ -888,10 +895,11 @@ export function App() {
       }
       // Only replace the fields covered by this projection. A workbench
       // response must never overwrite timeline, binding, or viewer state.
+      const conversations = modes.reconcile(delta.conversations, modeVersion);
       setState(previous => !previous || signal.aborted ? previous : {
         ...previous,
         workSummary: delta.workSummary,
-        conversations: delta.conversations,
+        conversations,
         queue: delta.queue,
         queueAcknowledgedIds: delta.queueAcknowledgedIds,
         runs: delta.runs,
@@ -1222,7 +1230,7 @@ export function App() {
       status: "sending",
       attachments: message.attachments.map(({ name, mime }) => ({ name, mime })),
       viewer,
-      payload: messageRequest(message, requestId, workMode, targetConversationId, state?.workspaceBinding),
+      payload: messageRequest(message, requestId, effectiveWorkMode, targetConversationId, state?.workspaceBinding),
     };
     setPendingMessages((prev) => [...prev, pendingItem]);
     try {
@@ -2540,6 +2548,7 @@ export function App() {
   const openSettingsFrom = useCallback(
     (opener: HTMLElement | null, target?: { taskId: string; roundId?: string; tab?: SettingsTabId }) => {
       settingsOpenerRef.current = opener ?? settingsBtnRef.current;
+      setShowAssignments(opener?.dataset.settingsSection === "assignments");
       if (target?.taskId) {
         setSelectedTaskId(target.taskId);
         setSelectedRoundId(target.roundId ?? "");
@@ -2677,7 +2686,9 @@ export function App() {
   );
   const waitingForConversation = conversationSwitching || (!!state.activeConversationId && state.activeConversationId !== currentConversationId);
   const findTarget = typeof findOpen === "object" && findOpen.conversationId === currentConversationId ? findOpen : undefined;
-  const effectiveWorkMode: WorkMode = isRestoredReadOnly ? "plan" : workMode;
+  const selection = currentConversationId ? modes.snapshot.get(currentConversationId) : undefined;
+  const modePending = Boolean(selection?.desired || selection?.uncertain);
+  const effectiveWorkMode: WorkMode = isRestoredReadOnly ? "plan" : selection?.desired ?? currentConversation?.mode ?? workMode;
   const syncLocalWorkMode = (nextMode: WorkMode) => {
     if (isRestoredReadOnly) return;
     setWorkMode(nextMode);
@@ -2688,21 +2699,35 @@ export function App() {
     }
   };
   const changeWorkMode = (nextMode: WorkMode) => {
-    if (isRestoredReadOnly) return;
-    syncLocalWorkMode(nextMode);
-    if (state?.bound && currentConversationId) {
-      setState((previous) =>
-        previous && previous.bound && previous.conversations
-          ? {
-              ...previous,
-              conversations: previous.conversations.map((c) =>
-                c.id === currentConversationId ? { ...c, mode: nextMode } : c,
-              ),
-            }
-          : previous,
-      );
-      void api.updateConversation(currentConversationId, { mode: nextMode }).catch(() => undefined);
-    }
+    const workspaceBinding = state.workspaceBinding;
+    const id = currentConversationId;
+    if (isRestoredReadOnly || !workspaceBinding || !id || waitingForConversation || bindingBusy || creatingConversation ||
+        id !== activeConversationIdRef.current || bindingKey(workspaceBinding) !== bindingKey(bindingRef.current) ||
+        (!selection && currentConversation?.mode === nextMode)) return;
+    void modes.change({
+      id,
+      next: nextMode,
+      save: async mode => {
+        const { conversation } = await api.updateConversation(id, { mode, workspaceBinding });
+        if (conversation.id !== id || conversation.projectId !== workspaceBinding.projectId || conversation.mode !== mode) {
+          throw new Error("对话模式未保存");
+        }
+        return conversation.mode;
+      },
+      read: async () => {
+        const path = "/api/workbench" + (viewer === "owner" ? "" : "?roleId=" + encodeURIComponent(viewer));
+        const data = await api.fetchJson<State>(path);
+        return bindingKey(data.workspaceBinding) === bindingKey(workspaceBinding)
+          ? data.conversations?.find(conversation => conversation.id === id)?.mode : undefined;
+      },
+      commit: mode => {
+        if (bindingKey(bindingRef.current) !== bindingKey(workspaceBinding)) return;
+        if (activeConversationIdRef.current === id) syncLocalWorkMode(mode);
+        setState(previous => previous && bindingKey(previous.workspaceBinding) === bindingKey(workspaceBinding)
+          ? { ...previous, conversations: previous.conversations?.map(c => c.id === id ? { ...c, mode } : c) }
+          : previous);
+      },
+    });
   };
 
   const selectConversationAction = (conversationId: string, fromKeyboard = false) => {
@@ -2727,7 +2752,7 @@ export function App() {
   };
 
   const canCreateConversation = isBound && !isRestoredReadOnly && !creatingConversation &&
-    !bindingBusy && !backupBusy && !waitingForConversation;
+    !bindingBusy && !backupBusy && !waitingForConversation && !modePending;
   const createConversationAction = async () => {
     const binding = state.workspaceBinding;
     if (!binding || !canCreateConversation || creation.current) return false;
@@ -2761,14 +2786,19 @@ export function App() {
   };
 
   const renameConversationAction = async (id: string, title: string) => {
-    await api.renameConversation(id, title);
-    await load();
+    const binding = state.workspaceBinding;
+    if (!binding || bindingKey(binding) !== bindingKey(bindingRef.current)) return;
+    await api.renameConversation(id, title, binding);
+    if (bindingKey(binding) === bindingKey(bindingRef.current)) await load();
   };
 
   const deleteConversationAction = async (id: string) => {
+    const binding = state.workspaceBinding;
+    if (!binding || bindingKey(binding) !== bindingKey(bindingRef.current)) return;
     const pending = pendingRef.current.filter(item => item.conversationId === id);
     if (pending.length && !window.confirm(pendingWarning(pending.length) + "\n仍要放弃重试并删除对话吗？")) return;
-    const res = await api.deleteConversation(id);
+    const res = await api.deleteConversation(id, binding);
+    if (bindingKey(binding) !== bindingKey(bindingRef.current)) return;
     if (pending.length) {
       const discarded = new Set(pending.map(item => item.tempId));
       setPendingMessages(items => items.filter(item => !discarded.has(item.tempId)));
@@ -3363,6 +3393,8 @@ export function App() {
           unbound={!isBound}
           onUnboundSend={desktopMode ? handleOpenProjectFolder : undefined}
           workMode={effectiveWorkMode}
+          modePending={modePending}
+          modeError={selection?.error}
           onWorkModeChange={changeWorkMode}
           starterPrompt={isBound ? starterPrompt : null}
           mentionInsert={isBound ? mentionInsert : null}
@@ -3475,6 +3507,7 @@ export function App() {
           refreshFailed={Boolean(loadError)}
           token={token}
           initialTab={settingsTab}
+          showAssignments={showAssignments}
           hasModalAbove={(!isDesktopViewport && navOpen) || shortcutHelpOpen || Boolean(handoffDraft)}
           showTechnicalDetails={showTechnicalDetails}
           onShowTechnicalDetails={setShowTechnicalDetails}

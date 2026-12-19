@@ -133,6 +133,65 @@ test("conversations CRUD, fallback on deleting last conversation, and title vali
   }
 });
 
+test("conversation PATCH and DELETE recheck bindings after reading the body, including default in another project", async () => {
+  const base = root();
+  const host: WorkspaceHost = { store: null, autoDiscoverEnabled: false };
+  const server = await startServer(host, { token: "conv-changing" });
+  const headers = { "content-type": "application/json", "x-pa-token": "conv-changing", origin: server.url };
+  const url = server.url + "/api/conversations/default";
+  const bind = async (dir: string) => {
+    const response = await fetch(server.url + "/api/workspace", {
+      method: "POST", headers, body: JSON.stringify({ path: join(base, dir) }),
+    });
+    assert.equal(response.status, 201);
+    return (await response.json()).workspaceBinding;
+  };
+  try {
+    for (const method of ["PATCH", "DELETE"]) {
+      const original = await bind("A");
+      // A legacy request without an explicit binding is already being read
+      // when another client changes the active workspace.
+      const body = JSON.stringify({ title: "wrong project", mode: "build" });
+      const delayed = request(url, { method, headers: { ...headers, "content-length": Buffer.byteLength(body) } });
+      const result = once(delayed, "response");
+      try {
+        await new Promise<void>(resolve => delayed.write(body.slice(0, -1), () => resolve()));
+        await bind("B");
+        delayed.end("}");
+        const [reply] = await result as [IncomingMessage];
+        let raw = "";
+        reply.setEncoding("utf8");
+        for await (const chunk of reply) raw += chunk;
+        assert.equal(reply.statusCode, 409);
+        assert.equal(JSON.parse(raw).code, "WORKSPACE_CHANGED");
+        assert.equal(host.store!.getConversation("default")?.title, "默认对话");
+        assert.equal(host.store!.getConversation("default")?.mode, "plan");
+      } finally { delayed.destroy(); }
+      const current = await bind("A");
+      assert.equal(current.projectId, original.projectId);
+      for (const workspaceBinding of [original, { ...current, root: base }, null]) {
+        const stale = await fetch(url, {
+          method, headers, body: JSON.stringify({ title: "wrong project", mode: "build", workspaceBinding }),
+        });
+        assert.equal(stale.status, 409);
+        assert.equal((await stale.json()).code, "WORKSPACE_CHANGED");
+      }
+      assert.equal(host.store!.getConversation("default")?.title, "默认对话");
+    }
+    const workspaceBinding = await bind("A");
+    const edited = await fetch(url, { method: "PATCH", headers, body: JSON.stringify({ workspaceBinding, mode: "build", title: "修改" }) });
+    assert.equal(edited.status, 200);
+    assert.equal(host.store!.getConversation("default")?.mode, "build");
+    const deleted = await fetch(url, { method: "DELETE", headers, body: JSON.stringify({ workspaceBinding }) });
+    assert.equal(deleted.status, 200);
+    assert.equal(host.store!.getConversation("default"), null);
+  } finally {
+    await server.close();
+    host.store?.close();
+    cleanup(base);
+  }
+});
+
 test("delayed conversation creation cannot cross projects or reuse a binding after reopening the same path", async () => {
   const base = root();
   const host: WorkspaceHost = { store: null, autoDiscoverEnabled: false };
