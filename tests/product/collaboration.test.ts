@@ -261,6 +261,83 @@ test("CO01-CO03: role combination CAS, read-only planning across all role kinds 
   }
 });
 
+test("restart distinguishes a spent discussion budget from cancellation or unknown execution", { timeout: 30_000 }, async () => {
+  const root = mkdtempSync(join(resolveTestRoot(), "pa-budget-recovery-"));
+  writeFileSync(join(root, "app.ts"), "export {};\n");
+  const store = WorkspaceStore.initialize(root, "Budget recovery", [
+    { id: "impl", name: "Impl", kind: "implementation", agentConfig: CODEX_BACKEND_ID },
+    { id: "review", name: "Review", kind: "review", agentConfig: CODEX_BACKEND_ID },
+  ]);
+  const collab = new CollaborationStore(store);
+  const codex = makeFixtureBackend(store, "ready", join(root, "trace.jsonl"));
+  const queue = new RunQueue(store, { backends: [codex] });
+  let checkpoint!: () => void;
+  const queued = new Promise<void>(resolve => { checkpoint = resolve; });
+  const orch = new CollaborationOrchestrator(store, collab, queue, new ProviderStore(store), codex, {
+    onStage(stage) {
+      if (stage !== "after_job_enqueue") return;
+      checkpoint();
+      throw new Error("stop before dispatch");
+    },
+  });
+  try {
+    collab.setConfig({ expectedRevision: 0, requestId: "cfg", implementationRoleId: "impl", reviewRoleId: "review" });
+    const task = store.createDraftTask("T", "task");
+    const round = store.createDraftRound(task.id, "R", "round");
+    const scope = { taskId: task.id, roundId: round.id };
+    const candidate = await createCandidate(store, { ...scope, projectId: store.projectId, inputs: ["app.ts"],
+      exclusions: [], operationId: "copy" });
+    const plan = await collab.createPlan({ ...scope, candidateId: candidate.candidateId, requestId: "plan",
+      title: "Plan", body: "Update app.ts", paths: [{ path: "app.ts", operation: "modify" }],
+      inputs: [{ path: "app.ts", hash: sha256Text("export {};\n") }], acceptance: [{ id: "A1", assertion: "ok" }] });
+    const review = await orch.reviewPlan(plan.planId, { version: plan.version, fingerprint: plan.fingerprint,
+      requestId: "review", timeoutMs: 10_000, totalTimeMs: 7_000 });
+    await queued;
+    await orch.close();
+    const id = review.reviewDiscussionId!;
+    const step = collab.getDiscussion(id).steps![0];
+    assert.equal(step.state, "queued");
+    assert(step.jobId);
+    // Recreate the committed queue outcome and elapsed time at after_job_terminal
+    // without starting a process or depending on Windows scheduling latency.
+    for (const [job, elapsed, expected, stepState] of [
+      ["cancelled", 6999, "cancelled", "cancelled"],
+      ["cancelled", 7000, "budget_exhausted", "timed_out"],
+      ["cancelled", 7001, "budget_exhausted", "timed_out"],
+      ["interrupted_unknown", 6999, "unknown", "interrupted_unknown"],
+      ["interrupted_unknown", 7000, "unknown", "interrupted_unknown"],
+      ["failed", 7001, "failed", "failed"],
+    ] as const) {
+      store.db.prepare("UPDATE collaboration_plans SET state='review_pending' WHERE plan_id=?").run(plan.planId);
+      store.db.prepare("UPDATE collaboration_discussions SET state='running', active_step_id=?, elapsed_ms=?, last_error=NULL WHERE id=?")
+        .run(step.id, elapsed, id);
+      store.db.prepare("UPDATE collaboration_steps SET state='running', error_message=NULL WHERE id=?").run(step.id);
+      store.db.prepare("UPDATE run_queue_jobs SET state=? WHERE id=?").run(job, step.jobId);
+      collab.reconcileOnOpen();
+      const recovered = collab.getDiscussion(id);
+      assert.equal(recovered.state, expected);
+      assert.equal(recovered.steps![0].state, stepState);
+      assert.equal(recovered.activeStepId, null);
+      assert.equal(recovered.elapsedMs, elapsed);
+      if (expected === "budget_exhausted") {
+        assert.equal(recovered.lastError, "total discussion time budget exceeded");
+        assert.equal(recovered.steps![0].errorMessage, recovered.lastError);
+        assert.equal(collab.getPlan(plan.planId).state, "draft");
+      }
+      collab.reconcileOnOpen();
+      assert.deepEqual(collab.getDiscussion(id), recovered);
+      assert.equal(queue.list().length, 1);
+      assert.equal(queue.get(step.jobId).state, job);
+    }
+  } finally {
+    await orch.close();
+    await queue.close();
+    await codex.close();
+    store.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
 test("CO04-CO05: crash recovery across all 3 stages, queue head isolation, and fail without auto-retry", async () => {
   for (const crashStage of ["after_step_reservation", "after_job_enqueue", "after_job_terminal"] as const) {
     const base = mkdtempSync(join(tmpdir(), `pa-crash-${crashStage}-`));
