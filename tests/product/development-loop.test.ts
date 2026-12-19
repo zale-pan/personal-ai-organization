@@ -1643,6 +1643,11 @@ test("P2-T03: agy implementation restricted proposal + Codex review, and DSH imp
     });
     try {
       const ctx1 = await h1.createApprovedPlan();
+      const providers = h1.host.developmentLoop!.providerStore;
+      const [planReviewer] = providers.listSessions().filter(s =>
+        s.backend === "codex-app-server" && s.purpose === "planning" && s.candidateId === ctx1.candidate.candidateId,
+      );
+      assert.ok(planReviewer);
       const frz1 = (
         await h1.api("POST", "/api/development/rounds", {
           workspaceBinding: h1.workspaceBinding,
@@ -1704,6 +1709,22 @@ test("P2-T03: agy implementation restricted proposal + Codex review, and DSH imp
       });
       assert.equal(ver1.status, 200, JSON.stringify(ver1.json));
       assert.equal(ver1.json.state, "verified");
+      const verifier = providers.getSession(String(ver1.json.reviewSessionId));
+      assert.ok(verifier);
+      assert.notEqual(verifier.id, planReviewer.id);
+      assert.notEqual(verifier.threadId, planReviewer.threadId);
+      assert.notEqual(verifier.id, ver1.json.implementationSessionId);
+      assert.deepEqual(verifier.visibility, planReviewer.visibility);
+      assert.equal(verifier.purpose, "planning");
+      assert.equal(providers.getSession(planReviewer.id)?.status, "active");
+      const trace = readFileSync(h1.tracePath, "utf8").trim().split(/\r?\n/).map(line => JSON.parse(line));
+      const threads = trace.filter(t => t.method === "thread/start" || t.method === "thread/resume");
+      assert.deepEqual(threads.map(t => t.method), ["thread/start", "thread/start"]);
+      assert.equal(threads[1].params.sandbox, "read-only");
+      assert.equal(trace.filter(t => t.method === "turn/start").length, 2);
+      const prompts = readReviewPromptsFromTrace(h1.tracePath);
+      assert.equal(prompts.length, 1);
+      assert.match(prompts[0], /alpha-verified/);
     } finally {
       await h1.cleanup();
     }
@@ -3096,6 +3117,54 @@ test("Atelier review-only rejects partial, binary or missing source evidence", (
     }
   } finally {
     rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("Atelier Codex plan review keeps its candidate lease while busy, uncertain or shared", async () => {
+  const h = await createDevHarness({ implBackend: "deepseek-harness" });
+  try {
+    const { workspaceBinding } = h;
+    const { plan, task, round } = await h.createApprovedPlan();
+    const providers = h.host.developmentLoop!.providerStore;
+    const [reviewer] = providers.listSessions().filter(s => s.backend === "codex-app-server" && s.purpose === "planning");
+    assert.ok(reviewer);
+    const frozen = (await h.api("POST", "/api/development/rounds", {
+      workspaceBinding, requestId: "freeze-review-lease", planId: plan.planId,
+      version: plan.version, fingerprint: plan.fingerprint,
+    })).json;
+    const url = `/api/development/rounds/${frozen.id}`;
+    const input = { workspaceBinding, viewerRoleId: "owner", confirmed: true, manifestHash: frozen.manifestHash };
+    const verified = (await h.api("POST", url + "/execute", { ...input, expectedRevision: frozen.revision })).json;
+    assert.equal(verified.state, "verified");
+    const applied = (await h.api("POST", url + "/apply", {
+      ...input, requestId: "adopt-review-lease", expectedRevision: verified.revision,
+    })).json;
+    assert.equal(applied.state, "applied");
+    const setState = h.host.store!.db.prepare("UPDATE agent_attempts SET state = ? WHERE session_id = ?");
+    let revision = applied.revision;
+    for (const state of ["running", "interrupted_unknown", "succeeded"]) {
+      assert.equal(setState.run(state, reviewer.id).changes, 1);
+      if (state === "succeeded") {
+        // A real follow-up request already references this session but has not run.
+        await providers.createAgentRequest({
+          requestId: "shared-review-lease", taskId: String(task.id), roundId: String(round.id),
+          roleId: reviewer.roleId, candidateId: reviewer.candidateId, sessionId: reviewer.id,
+          backend: reviewer.backend, model: reviewer.model, visibility: reviewer.visibility,
+          purpose: "planning", prompt: "请补充这份方案的审核记录。",
+        });
+      }
+      const res = await h.api("POST", url + (state === "running" ? "/close" : "/close/recover"), {
+        ...input, requestId: "close-review-lease", expectedRevision: revision,
+      });
+      assert.equal(res.status, 200, JSON.stringify(res.json));
+      revision = res.json.revision;
+      const closure = res.json.closure as { status: string; blockedResources: Array<{ consumerId: string }> };
+      assert.equal(closure.status, "blocked");
+      assert.ok(closure.blockedResources.some(b => b.consumerId === `agent-session:${reviewer.id}`));
+      assert.equal(providers.getSession(reviewer.id)?.status, "active");
+    }
+  } finally {
+    await h.cleanup();
   }
 });
 
