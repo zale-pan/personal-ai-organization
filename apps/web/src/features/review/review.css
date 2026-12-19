@@ -72,6 +72,20 @@
 .rv-files, .rv-evidence, .rv-scroll { overflow: auto; overscroll-behavior: contain; }
 .rv-files { border-right: 1px solid var(--rule-hair); padding: var(--rv-pad) var(--rv-half); }
 .rv-files h3 { padding: 0 10px 12px; }
+.rv-file-filter {
+  display: flex;
+  align-items: center;
+  position: sticky;
+  top: calc(-1 * var(--rv-pad));
+  z-index: 1;
+  background: var(--paper-surface);
+  padding-block: 4px 8px;
+}
+.rv-file-filter > svg { position: absolute; left: 8px; pointer-events: none; color: var(--ink-secondary); }
+.rv-file-filter input.ctrl { padding: 5px 4px 5px 27px; }
+.rv-file-filter input:focus-visible { outline-offset: -1px; }
+.rv-file-filter + .rv-hint { padding: 8px; }
+.rv-files:has(.rv-file-filter) button { scroll-margin-top: 52px; }
 .rv-files button {
   display: grid;
   width: 100%;
@@ -93,6 +107,19 @@
 .rv-file-stat { display: flex; align-items: baseline; gap: 7px; font-size: 12px; color: var(--ink-secondary); }
 .rv-file-stat span { font-family: var(--font-mono); }
 .rv-file-picker { display: none; }
+.rv-picker-button {
+  width: 100%;
+  padding: 6px;
+  background: var(--paper-elevated);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-ctrl);
+  text-align: start;
+  height: 34px;
+}
+.rv-file-head .rv-picker-button { align-items: center; gap: 4px; }
+.rv-picker-button span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rv-picker-button strong { color: var(--warn); font: 13px var(--font-sans); }
+.rv-picker-button svg { flex: none; }
 .rv-diff { min-height: 0; display: flex; flex-direction: column; }
 .rv-file-head {
   flex-shrink: 0; flex-wrap: wrap; gap: 4px; padding: 10px var(--rv-pad);
@@ -105,6 +132,26 @@
 .rv-file-head .rv-next { margin-right: auto; }
 .rv-file-head .btn:last-child { margin-left: auto; }
 .rv-file-head .rv-file-picker { font: 13px/1.45 var(--font-mono); flex: 1; min-width: 0; }
+.rv-find-toggle[aria-expanded="true"] { color: var(--seal-text); }
+.rv-find {
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin: 0 var(--rv-pad) 8px;
+  gap: 2px;
+}
+.rv-find input.ctrl { flex: 1; min-width: 0; padding: 5px 8px; font-size: 13px; }
+.rv-find span { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--ink-secondary); margin-inline: 6px; }
+.rv-find .btn { padding: 6px; }
+.rv-line mark {
+  color: var(--ink-primary);
+  background: color-mix(in srgb, var(--seal-line) 18%, var(--paper-elevated));
+  border-bottom: 1px solid var(--seal-line);
+}
+.rv-line mark[aria-current] {
+  color: var(--seal-on-fill); background: var(--seal-fill); border-color: transparent;
+  scroll-margin-inline: 20px;
+}
 .rv-scroll {
   margin: 0 var(--rv-pad) var(--rv-pad);
   border-radius: var(--radius-code);
@@ -251,12 +298,28 @@
 .rv-dialog li > span { color: var(--ink-muted); margin-inline-end: 6px; font-size: 12px; }
 .rv-dialog li strong { color: var(--warn); font-size: 12px; }
 .rv-dialog .rv-actions { margin-top: 20px; }
+.rv-picker-dialog { padding: 12px; }
+.rv-picker-dialog[open] {
+  display: flex; flex-direction: column;
+  max-height: min(520px, 85dvh);
+  /* Keep the field in place as the filtered list contracts. */
+  margin-block: min(10dvh, 96px) auto;
+}
+.rv-picker-dialog > .rv-files {
+  display: block;
+  padding: 0;
+  margin-top: 4px;
+  border: 0;
+  background: inherit;
+}
+.rv-picker-dialog .rv-file-filter { top: 0; background: var(--paper-elevated); }
 /* Only this review's pinned rail is folded. The mobile drawer and any dialogs
    still belong to the workspace; returning to chat restores its original rail. */
 .workbench-body:has(> .at-panel > .rv-focused) > .sidebar-fixed { display: none; }
 .rv-focused .rv-grid { grid-template-columns: minmax(0, 1fr); }
 .rv-focused .rv-file-picker { display: block; flex: 0 1 420px; margin-right: auto; }
-.rv-focused .rv-files, .rv-focused .rv-file-head > code,
+.rv-focused .rv-picker-button { display: flex; }
+.rv-focused .rv-grid > .rv-files, .rv-focused .rv-file-head > code,
 .rv-focused .rv-grid:not(.rv-show-evidence) > .rv-evidence,
 .rv-focused .rv-grid.rv-show-evidence > :not(.rv-evidence) { display: none; }
 .rv-focused .rv-evidence-toggle { display: inline-flex; }
@@ -266,11 +329,35 @@
 .rv-focused .rv-evidence { border-left: 0; }
 .rv-focused .rv-evidence > section { max-width: 780px; margin-inline: auto; }
 .rv-focused .rv-scroll { flex: 1; }
-@container review (max-width: 900px) {
+@container review (width > 675px) {
+  .rv-meta .rv-evidence-toggle {
+    margin-inline-start: 0;
+    min-height: 26px;
+    padding: 2px 6px;
+    font-size: 13px;
+    background: transparent;
+    border-color: transparent;
+    color: var(--ink-primary);
+  }
+  .rv-meta .rv-evidence-toggle:is(:hover, [aria-pressed="true"]) { background: var(--bg-pane-active); }
+}
+@container review (max-width: 940px) {
   .rv-page > * { --rv-pad: 14px; }
-  .rv-grid { grid-template-columns: minmax(0, 1fr) 218px; }
-  .rv-files, .rv-file-head > code { display: none; }
+  .rv-grid { grid-template-columns: minmax(0, 1fr); }
+  .rv-grid > .rv-files, .rv-file-head > code { display: none; }
   .rv-file-picker { display: block; }
+  .rv-focused .rv-file-picker { flex: 1; }
+  .rv-picker-button { display: flex; }
+  .rv-grid:not(.rv-show-evidence) > .rv-evidence,
+  .rv-grid.rv-show-evidence > :not(.rv-evidence) { display: none; }
+  .rv-evidence-toggle.btn { display: inline-flex; }
+  .rv-evidence { border-left: 0; }
+  .rv-previous-mobile { display: block; }
+}
+@container review (675px < width <= 940px) {
+  .rv-head { padding-block: 6px 0; }
+  .rv-meta { padding-block: 1px 6px; }
+  .rv-file-head { padding-block: 6px; }
 }
 @container review (max-width: 675px) {
   .rv-page > * { --rv-pad: 12px; }
@@ -282,17 +369,11 @@
   }
   .rv-page > :not(.rv-grid) { flex-shrink: 0; }
   .rv-scroll, .rv-evidence { overscroll-behavior: auto; }
-  .rv-grid:not(.rv-show-evidence) > .rv-evidence,
-  .rv-grid.rv-show-evidence > :not(.rv-evidence) { display: none; }
-  .rv-evidence-toggle.btn { display: inline-flex; }
-  .rv-evidence { border-left: 0; }
-  .rv-previous-mobile { display: block; }
   .rv-meta { font-size: 12px; gap: 4px 10px; }
   .rv-line { grid-template-columns: minmax(3.8ch, auto) minmax(3.8ch, auto) 2ch minmax(0, 1fr); min-height: 32px; }
   .rv-num { line-height: 32px; font-size: 11px; }
   .rv-line code, .rv-sign { padding-block: 5px; }
   .rv-file-head { align-items: center; padding-block: 8px; min-height: 0; max-height: none; }
-  .rv-focused .rv-file-picker { flex: 1; }
   .rv-guidance { font-size: 12px; }
   .rv-foot { padding-block: 9px; }
 }
@@ -309,5 +390,5 @@
   .rv-page .rv-file-head .btn:last-child { margin-left: auto; }
   .rv-actions { gap: 5px; }
   .rv-guidance { line-height: 1.35; }
-  .rv-start-note svg, .rv-focus-toggle svg { display: none; }
+  .rv-start-note svg, .rv-focus-toggle svg, .rv-evidence-toggle svg { display: none; }
 }

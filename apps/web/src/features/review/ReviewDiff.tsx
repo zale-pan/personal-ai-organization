@@ -2,6 +2,7 @@ import { Fragment, useLayoutEffect, useMemo, useRef, useState, type KeyboardEven
 import type { ReviewComment, ReviewDiffLine, ReviewFile, ReviewFollowUpComment, ReviewSnapshot } from "../../../../../packages/contracts/review.ts";
 import { CheckIcon, TrashIcon } from "../../components/Icons.tsx";
 import { criterionLabel, PreviousComment } from "./ReviewEvidence.tsx";
+import { useDiffFind } from "./useDiffFind.tsx";
 
 type Side = ReviewComment["side"];
 
@@ -153,6 +154,7 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
   }
 
   const firstLine = lines.find(line => line.oldLine != null || line.newLine != null);
+  const find = useDiffFind(container, lines, !!firstLine && !file.binary && !file.unavailableReason, wrap);
   const focusAnchor = active || (firstLine?.oldLine != null ? "old" + firstLine.oldLine : "new" + firstLine?.newLine);
 
   function gutter(side: Side, number?: number) {
@@ -199,7 +201,9 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
         {controls}
         {firstLine && <button type="button" className="btn btn-ghost" aria-pressed={wrap}
           onClick={() => setWrap(!wrap)}>自动换行</button>}
+        {find.button}
       </div>
+      {find.bar}
       {previous && <details ref={previousPanel} className="rv-previous-mobile">
         <summary>上轮批注</summary>
         <PreviousComment note={previous} />
@@ -222,7 +226,7 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
                   {gutter("old", line.oldLine)}
                   {gutter("new", line.newLine)}
                   <span className="rv-sign">{line.text[0]}</span>
-                  <code>{line.text.slice(1)}</code>
+                  <code>{find.highlight(index, line.text.slice(1))}</code>
                 </div>
                 {inlineComment("old", line.oldLine)}
                 {inlineComment("new", line.newLine)}

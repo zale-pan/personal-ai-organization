@@ -53,6 +53,13 @@ test("discard from a filtered inbox confirms only the current review and leaves 
     await entry.click();
     const snapshot = await (await first).json();
     await button("专注审查").click();
+    await page.keyboard.press("Control+f");
+    const find = page.getByLabel("差异关键词");
+    await expect(find).toBeFocused();
+    await find.fill("changed");
+    await expect(page.locator(".rv-add mark[aria-current]")).toHaveText("changed");
+    await find.press("Escape");
+    await expect(button("退出专注")).toBeVisible();
     await button("采纳改动").click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText("快速修改未经独立验收");

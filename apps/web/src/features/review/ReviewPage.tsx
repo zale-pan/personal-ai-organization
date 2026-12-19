@@ -3,7 +3,7 @@ import {
   parseReviewDiff, type ReviewComment, type ReviewDraft, type ReviewFeedback, type ReviewFile,
   type ReviewFollowUpComment, type ReviewKind, type ReviewSnapshot,
 } from "../../../../../packages/contracts/review.ts";
-import { CheckIcon, CodeIcon, PencilIcon, RefreshIcon } from "../../components/Icons.tsx";
+import { CheckIcon, ChevronDownIcon, CloseIcon, CodeIcon, PencilIcon, RefreshIcon, SearchIcon, ShieldIcon } from "../../components/Icons.tsx";
 import { reviewDecisionLabel } from "../../components/reviewMessage.ts";
 import { RollbackAction, type RollbackHandler } from "../../components/RollbackAction.tsx";
 import type { WorkspaceBinding } from "../../types.ts";
@@ -123,6 +123,9 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
   const evidenceButton = useRef<HTMLButtonElement>(null);
   const commentButton = useRef<HTMLButtonElement>(null);
   const [choosing, setChoosing] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [picker, setPicker] = useState(false);
+  const pickerDialog = useRef<HTMLDialogElement>(null);
   const [rollbackKey, setRollbackKey] = useState(0);
   const [confirm, setConfirm] = useState<"apply" | "discard" | null>(null);
   const files = useMemo(() => review.files.map(file => {
@@ -132,6 +135,9 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
     return { file, lines, additions, deletions };
   }), [review.files]);
   const current = files[index];
+  const searchable = files.length >= 5;
+  const query = searchable ? filter.trim().replaceAll("\\", "/").toLowerCase() : "";
+  const matches = query ? files.filter(entry => entry.file.path.toLowerCase().includes(query)) : files;
   const notes = comments.filter(note => note.text.trim());
   const writable = !props.readOnly && props.viewerRoleId === "owner" && props.workspaceBinding.workspaceMode === "read-write";
   const currentReview = writable && !review.closed && !review.supersededByPlanId && !review.conflicts.length;
@@ -142,6 +148,18 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
   const canDiscard = canApply && canComment && review.kind === "direct" && review.state === "ready" &&
     !!review.digest && !review.applyHistory && !review.feedback.length;
   const pending = notes.length > 0;
+  useLayoutEffect(() => {
+    const dialog = pickerDialog.current;
+    if (!dialog) return;
+    dialog.showModal();
+    dialog.querySelector("input")?.focus();
+    return () => dialog.close();
+  }, [picker]);
+  useLayoutEffect(() => {
+    // Keep the active file visible after clearing a filter or jumping to the
+    // next unread file. Never move keyboard focus away from the diff.
+    if (!query) grid.current?.querySelector(".rv-files button[aria-current]")?.scrollIntoView({ block: "nearest" });
+  }, [path, query]);
   useLayoutEffect(() => { setEvidence(false); }, [focused]);
   useLayoutEffect(() => {
     props.session?.set(key, memory);
@@ -154,7 +172,7 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
     // Let native dialogs, the comment editor and any open workbench overlays
     // handle their own Escape before considering the review below them.
     function handleKey(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || event.key !== "Escape" || confirm) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== "Escape" || confirm || picker) return;
       const page = grid.current?.closest(".rv-page");
       if (!page || (event.target !== document.body && !page.contains(event.target as Node))) return;
       const details = (event.target as HTMLElement).closest<HTMLDetailsElement>("details[open]");
@@ -176,13 +194,23 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
     }
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [cancelSelection, choosing, confirm, evidence, focused, onExit]);
+  }, [cancelSelection, choosing, confirm, evidence, focused, onExit, picker]);
   const updateComments = (next: ReviewComment[]) => {
     memory.comments = next.filter(item => item.text.trim());
     memory.requestId = undefined;
     setComments(next);
   };
+  const dismissPicker = () => {
+    setPicker(false);
+    setFilter("");
+    if (picker) requestAnimationFrame(() => {
+      const control = grid.current?.querySelector<HTMLElement>(".rv-file-picker");
+      if (control?.offsetWidth) control.focus();
+      else grid.current?.querySelector<HTMLElement>(".rv-files button[aria-current]")?.focus();
+    });
+  };
   const switchFile = (next: string) => {
+    dismissPicker();
     setPrevious(undefined);
     setChoosing(false);
     select(next);
@@ -193,6 +221,50 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
     const count = notes.filter(note => note.path === file.path).length;
     return file.path + (count ? " · " + count + " 条批注" : "") + (seen.has(file.path) ? " · 已看" : "");
   };
+  const fileList = (
+    <nav className="rv-files" aria-label="变更文件">
+      {!picker && <h3>变更文件</h3>}
+      {searchable && <label className="rv-file-filter">
+        <SearchIcon />
+        <input type="search" className="ctrl" aria-label="筛选文件路径" placeholder="筛选路径" autoComplete="off"
+          spellCheck={false} value={filter} onChange={event => setFilter(event.target.value)}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === "Escape" && filter) {
+              event.preventDefault();
+              setFilter("");
+            } else if (event.key === "Enter" && matches.length) {
+              event.preventDefault();
+              switchFile(matches[0].file.path);
+              if (!picker) requestAnimationFrame(() => grid.current?.querySelector<HTMLElement>(".rv-scroll")?.focus());
+            } else if (event.key === "ArrowDown" && matches.length) {
+              event.preventDefault();
+              event.currentTarget.closest("nav")?.querySelector("button")?.focus();
+            }
+          }} />
+      </label>}
+      {!matches.length && <p className="rv-hint" role="status">没有匹配的文件</p>}
+      {matches.map(entry => {
+        const { file, additions, deletions } = entry;
+        const count = notes.filter(note => note.path === file.path).length;
+        const split = file.path.lastIndexOf("/") + 1;
+        return <button type="button" key={file.path} aria-label={fileOption(entry)}
+          aria-current={file.path === path ? "true" : undefined} onClick={() => switchFile(file.path)}>
+          <span className="rv-row">
+            <strong>{seen.has(file.path) ? <CheckIcon /> : <CodeIcon />} {file.path.slice(split)}</strong>
+            {count > 0 && <span className="rv-count">{count} 条</span>}
+          </span>
+          {split > 0 && <code>{file.path.slice(0, split)}</code>}
+          <span className="rv-file-stat">
+            {fileLabel[file.status]}
+            {fileWarning(file) ? " · " + fileWarning(file) : <>
+              <span className="rv-positive">+{additions}</span><span className="rv-negative">−{deletions}</span>
+            </>}
+          </span>
+        </button>;
+      })}
+    </nav>
+  );
   return (
     <>
       <div className="rv-meta">
@@ -206,39 +278,35 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
           onClick={() => {
             setChoosing(false);
             setEvidence(!evidence);
-          }}>{evidence ? "文件差异" : review.followUp ? "验收与批注 · " + review.followUp.comments.length : "验收记录"}</button>
+          }}>
+          {evidence ? <CodeIcon /> : <ShieldIcon />}
+          {evidence ? "文件差异" : review.followUp ? "验收与批注 · " + review.followUp.comments.length : "验收记录"}
+        </button>
       </div>
       {review.conflicts.length > 0 && <div className="rv-alert" role="alert">
         <strong>检测到冲突，请核对项目文件后重新审查。</strong>
         <ul>{review.conflicts.map((reason, i) => <li key={i}>{reason}</li>)}</ul>
       </div>}
-      <div ref={grid} className={"rv-grid" + (evidence ? " rv-show-evidence" : "")}>
-        <nav className="rv-files" aria-label="变更文件">
+      {picker && <dialog className="rv-dialog rv-picker-dialog" ref={pickerDialog} aria-label="选择审查文件"
+        onCancel={event => { event.preventDefault(); dismissPicker(); }}>
+        <div className="rv-row">
           <h3>变更文件</h3>
-          {files.map(entry => {
-            const { file, additions, deletions } = entry;
-            const count = notes.filter(note => note.path === file.path).length;
-            const split = file.path.lastIndexOf("/") + 1;
-            return <button type="button" key={file.path} aria-label={fileOption(entry)}
-              aria-current={file.path === path ? "true" : undefined} onClick={() => switchFile(file.path)}>
-              <span className="rv-row">
-                <strong>{seen.has(file.path) ? <CheckIcon /> : <CodeIcon />} {file.path.slice(split)}</strong>
-                {count > 0 && <span className="rv-count">{count} 条</span>}
-              </span>
-              {split > 0 && <code>{file.path.slice(0, split)}</code>}
-              <span className="rv-file-stat">
-                {fileLabel[file.status]}
-                {fileWarning(file) ? " · " + fileWarning(file) : <>
-                  <span className="rv-positive">+{additions}</span><span className="rv-negative">−{deletions}</span>
-                </>}
-              </span>
-            </button>;
-          })}
-        </nav>
+          <button type="button" className="btn btn-ghost" aria-label="关闭文件列表" onClick={dismissPicker}><CloseIcon /></button>
+        </div>
+        {fileList}
+      </dialog>}
+      <div ref={grid} className={"rv-grid" + (evidence ? " rv-show-evidence" : "")}>
+        {!picker && fileList}
         {current ? <ReviewDiff key={path} file={current.file} lines={current.lines} positions={memory.positions} previous={previous}
           choosing={Boolean(choosing && hasAnchors)} onChoice={() => setChoosing(false)}
           controls={<>
-            <select className="rv-file-picker" aria-label="选择审查文件" value={path}
+            {searchable ? <button type="button" className="rv-file-picker rv-picker-button"
+              aria-label="选择审查文件" aria-haspopup="dialog" title={path}
+              onClick={() => { setFilter(""); setPicker(true); }}>
+              <span>{fileOption(current)}</span>
+              {fileWarning(current.file) && <strong>{fileWarning(current.file)}</strong>}
+              <ChevronDownIcon />
+            </button> : <select className="rv-file-picker" aria-label="选择审查文件" value={path}
               onChange={event => {
                 switchFile(event.target.value);
                 requestAnimationFrame(() => grid.current?.querySelector<HTMLSelectElement>(".rv-file-picker")?.focus());
@@ -246,7 +314,7 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
               {files.map(entry => <option key={entry.file.path} value={entry.file.path}>
                 {fileOption(entry)}{fileWarning(entry.file) && " · " + fileWarning(entry.file)}
               </option>)}
-            </select>
+            </select>}
             {review.digest && <button type="button" className="btn btn-line rv-mark" aria-pressed={seen.has(path)}
               title={seen.has(path) ? "取消此文件的已看标记" : "仅在当前窗口记下已看，不会采纳文件"} onClick={toggle}>
               {seen.has(path) && <CheckIcon />} {seen.has(path) ? "已看" : "标为已看"}
