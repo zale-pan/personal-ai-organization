@@ -180,7 +180,7 @@ async function verifiedCase(t: TestContext, scenario: "targeted" | "joint" | "ov
     if (next) return { action: "act", targetId: next.id, operation: "approve", reason: "批准另一项" };
     return { action: "wait", reason: "继续跟进" };
   } });
-  const { root, store, task, loop, collab, server, headers, post } = await watchPlan(t, { deepSeekApiConfig: config });
+  const { root, store, task, loop, collab, server, headers, post, host } = await watchPlan(t, { deepSeekApiConfig: config });
   for (const op of ["approve", "freeze", "dispatch", "submit", "verify"]) {
     await executeWatchAction(loop, collectWatchTargets(loop)[0], op, randomUUID(), () => {});
   }
@@ -240,6 +240,37 @@ async function verifiedCase(t: TestContext, scenario: "targeted" | "joint" | "ov
       assert.equal(match.taskId, entry.taskId);
     }
     assert.equal(new Set(state.pendingItems!.map(entry => entry.id)).size, 2);
+    const [first, last] = state.pendingItems!;
+    const adopt = async (id: string) => {
+      const round = loop.getRound(id);
+      await loop.applyRound(id, { requestId: randomUUID(), expectedRevision: round.revision,
+        manifestHash: round.manifestHash, viewerRoleId: "owner", confirmed: true });
+    };
+    await adopt(first.id);
+    const partial = await list();
+    assert.deepEqual(partial.pendingItems, [last]);
+    assert.equal(partial.status, "attention");
+    assert.equal(partial.summary, "还有 1 份改动等你审查。");
+    await adopt(last.id);
+    const handled = await list();
+    assert.equal(handled.pendingItems, undefined);
+    assert.equal(handled.status, "paused");
+    assert.match(handled.summary, /已处理.*继续跟进/);
+    assert.equal(handled.revision, state.revision);
+    assert.deepEqual(handled.events, state.events);
+    assert.deepEqual(handled.usage, state.usage);
+    assert.deepEqual(await list(), handled);
+    assert.equal(decisions.length, 6);
+    const watch = host.delegations!.watch;
+    assert.equal(watch.watching, false);
+    const resumed = watch.control("resume", handled.id, handled.revision, randomUUID());
+    assert.equal(resumed.status, "watching");
+    assert.equal(resumed.pendingItems, undefined);
+    assert.equal(watch.watching, true);
+    watch.control("stop", resumed.id, resumed.revision, randomUUID());
+    assert.equal((await list()).status, "stopped");
+    assert.equal(watch.watching, false);
+    assert.equal(decisions.length, 6);
     return;
   }
   assert.equal(decisions.length, 3);
@@ -271,7 +302,10 @@ async function verifiedCase(t: TestContext, scenario: "targeted" | "joint" | "ov
   assert.equal(decisions.length, 4);
   await loop.applyRound(verified.id, { requestId: randomUUID(), expectedRevision: verified.revision,
     manifestHash: verified.manifestHash, viewerRoleId: "owner", confirmed: true });
-  assert.equal((await list()).pendingItems, undefined);
+  const blocked = await list();
+  assert.equal(blocked.pendingItems, undefined);
+  assert.equal(blocked.status, "attention");
+  assert.match(blocked.summary, /互相影响/);
 }
 
 async function planFixture(t: TestContext, decision: NonNullable<Stub["decision"]>) {

@@ -187,8 +187,26 @@ export class WatchController {
     // Attention and paused watches don't poll. Revalidate links even when the
     // owner completes a review in another window or supersedes an old plan.
     try {
-      const { links } = watchBoard(this.runtime.loop(), state);
+      const loop = this.runtime.loop();
+      const { links, verified } = watchBoard(loop, state);
       const pendingItems = handoffs.filter(h => links.has(h.token)).map(h => h.item);
+      // Only a joint, verified adoption question creates multiple navigation-only
+      // links. Each poll drops those links before considering a new decision.
+      // A missing link by itself can also mean a conflict or a stale plan.
+      if (state.status === "attention" && !state.plan && !state.taskId && !state.taskTitle &&
+          !record.pending && !record.retry && pendingItems.length < handoffs.length &&
+          handoffs.filter(h => !h.digest).length > 1 && handoffs.every(({ token, item }) => {
+            if (item.kind !== "round") return false;
+            const work = links.get(token);
+            if (work) return verified.includes(token) && work.id === item.id && work.taskId === item.taskId;
+            const round = loop.getRound(item.id);
+            return round.taskId === item.taskId && round.state === "applied" && round.closure.status !== "blocked";
+          })) {
+        // Do not re-arm, consume an extra decision, or change the stored revision.
+        return pendingItems.length
+          ? { ...state, pendingItems, summary: "还有 " + pendingItems.length + " 份改动等你审查。" }
+          : { ...state, status: "paused", summary: "之前的改动已处理。需要我继续留意项目时，点「继续跟进」。" };
+      }
       return pendingItems.length ? { ...state, pendingItems } : state;
     } catch {
       // A broken work record must not prevent the owner from pausing/stopping.
