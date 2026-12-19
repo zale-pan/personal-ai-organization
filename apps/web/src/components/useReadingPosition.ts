@@ -95,7 +95,9 @@ export function useReadingPosition(
     const returning = current.current !== scope;
     current.current = scope;
     const cache = bookmarks.current;
-    const saved = cache.get(scope);
+    // Explicit navigation to a message takes priority over an earlier
+    // bookmark, even if that bookmark would request a different history page.
+    const saved = returning && paging?.seeking ? undefined : cache.get(scope);
     if (returning) {
       cache.delete(scope);
       if (cache.size >= 100) cache.delete(cache.keys().next().value!);

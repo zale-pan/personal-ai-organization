@@ -217,7 +217,9 @@ export function App() {
   type ReviewTarget = { kind: ReviewKind; id: string; initialPath?: string };
   const [review, setReview] = useState<(ReviewTarget & { back?: ReviewTarget }) | null>(null);
   const reviewSession = useRef(new Map<string, ReviewSession>());
-  const [findOpen, setFindOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState<boolean | {
+    id: string; query: string; conversationId: string; request: string;
+  }>(false);
   const [revision, setRevision] = useState<ReviewDraft>();
   const [draftTaskId, setDraftTaskId] = useState<string>();
   const [anchor, setAnchor] = useState<{ kind: string; id: string } | null>(null);
@@ -362,6 +364,7 @@ export function App() {
   const timeline = useTimelineWindow({
     api,
     viewer,
+    seeking: typeof findOpen === "object" && findOpen.conversationId === activeConversationId,
     binding: state?.workspaceBinding,
     conversationId: !conversationSwitching && loadedViewer === viewer
       ? activeConversationId ?? state?.activeConversationId ?? state?.conversations?.[0]?.id : undefined,
@@ -2646,6 +2649,7 @@ export function App() {
     c.id === currentConversationId ? { ...c, messageCount: activeMessageCount } : c,
   );
   const waitingForConversation = conversationSwitching || (!!state.activeConversationId && state.activeConversationId !== currentConversationId);
+  const findTarget = typeof findOpen === "object" && findOpen.conversationId === currentConversationId ? findOpen : undefined;
   const effectiveWorkMode: WorkMode = isRestoredReadOnly ? "plan" : workMode;
   const syncLocalWorkMode = (nextMode: WorkMode) => {
     if (isRestoredReadOnly) return;
@@ -3067,7 +3071,12 @@ export function App() {
       <div className="workbench-body">
         {isBound && <ProjectNavigation
           binding={state.workspaceBinding}
-          canRead={chatVisible && !waitingForConversation && !settings && !assistant && !showDrawerInspector &&
+          api={api}
+          onMessage={(hit, query) => {
+            selectConversationAction(hit.conversationId);
+            setFindOpen({ id: hit.id, conversationId: hit.conversationId, query, request: crypto.randomUUID() });
+          }}
+          canRead={chatVisible && !findTarget && !waitingForConversation && !settings && !assistant && !showDrawerInspector &&
             !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft &&
             followingScope === timeline.scope && !timeline.paging.busy && !timeline.paging.after}
           draftIds={viewer === "owner" ? draftIds : undefined}
@@ -3187,7 +3196,8 @@ export function App() {
           </WorkspaceWelcome>
         ) : (
           <>
-            {findOpen && !waitingForConversation && <ConversationSearch key={timeline.scope}
+            {findOpen && !waitingForConversation && <ConversationSearch key={timeline.scope + (findTarget?.request ?? "")}
+              initial={findTarget}
               messages={timeline.messages} search={timeline.search} reveal={timeline.paging.reveal}
               total={activeMessageCount}
               close={()=>{ setFindOpen(false); requestAnimationFrame(focusComposer); }}/>}

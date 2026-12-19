@@ -125,6 +125,23 @@ test("100 x 100 timeline reads one visible window, batches attachments and seeks
   }
   assert.deepEqual((await get(base + "&q=" + encodeURIComponent("éCOLE _%"))).messageIds, [expected[0].id]);
   assert.deepEqual((await get(base + "&q=PRIVATE")).messageIds, []);
+  const search = "/api/conversations/messages/search?roleId=two&q=";
+  const query = search + encodeURIComponent("éCOLE _%");
+  const first = await get(query);
+  assert.deepEqual(first.workspaceBinding, state.workspaceBinding);
+  assert.equal(first.viewerRoleId, "two");
+  assert.equal(first.more, true);
+  assert.equal(first.hits.length, 8);
+  assert.deepEqual(first.hits[0], { id: "thread-99-001", conversationId: "thread-99", snippet: "École _% 巴黎" });
+  const second = await get(query + "&before=" + first.hits.at(-1).id);
+  assert.equal(second.hits[0].id, "thread-91-001");
+  assert.deepEqual((await get(search + "private")).hits, []);
+  assert.deepEqual((await get(query + "&before=thread-99-000")).hits, []);
+  await get(search + "q&viewerRoleId=owner", 403);
+  await get(search + "q&roleId=unknown", 403);
+  for (const invalid of [" ", "a".repeat(257), "a&q=b", "a&before=x&before=y"]) {
+    await get(search + invalid, 400);
+  }
   assert.deepEqual((await get(base + "&taskId=unknown&limit=6")).messages, []);
   for (const cursor of ["before", "around", "after"]) {
     const missing = await get(base + "&" + cursor + "=missing", 404);
@@ -184,6 +201,11 @@ test("private automatic titles stay private across public transfers, nested dige
   assert.deepEqual((await get(scope + "q=PRIVATE_TITLE_71&roleId=two")).messageIds, []);
   assert.deepEqual((await get(scope + "q=公开内容&roleId=two")).messageIds, [third.message.id]);
   assert.deepEqual((await get(scope + "q=PRIVATE_TITLE_71&roleId=one")).messageIds, [third.message.id]);
+  const search = "/api/conversations/messages/search?q=";
+  assert.deepEqual((await get(search + secret + "&roleId=two")).hits, []);
+  assert.doesNotMatch(JSON.stringify(await get(search + "会话流转&roleId=two")), /PRIVATE_TITLE_71|内部详情/);
+  assert.match(JSON.stringify(await get(search + secret + "&roleId=one")), /PRIVATE_TITLE_71/);
+  assert.match(JSON.stringify(await get(search + secret)), /PRIVATE_TITLE_71/);
   assert.deepEqual(store.listMessages("two", forwarded.targetConversation.id), []);
   for (const path of ["/api/state?roleId=two", "/api/conversations?viewerRoleId=two", "/api/workbench?roleId=two"]) {
     const other = await get(path);
@@ -205,5 +227,24 @@ test("private automatic titles stay private across public transfers, nested dige
     assert.doesNotMatch(JSON.stringify(restored.listMessages("two")), /PRIVATE_TITLE_71/);
     assert.doesNotMatch(JSON.stringify(restored.listConversations("two")), /PRIVATE_TITLE_71/);
     assert.match(JSON.stringify(restored.listMessages("one")), /PRIVATE_TITLE_71/);
+    assert.deepEqual(restored.searchProjectMessages(secret, "two").hits, []);
+    assert.equal(restored.searchProjectMessages("公开内容", "two").hits.length, 5);
   } finally { restored.close(); }
+});
+
+test("project search keeps snippets short, orders by insertion and never returns archived threads", async t => {
+  const { store, get } = await fixture(t);
+  const search = "/api/conversations/messages/search?q=clip";
+  const thread = store.createConversation({ title: "昨天" });
+  const initial = store.sendMessage({ author: "owner", body: "İ".repeat(200) + "📝clip " + "🖼".repeat(100) });
+  const dead = store.sendMessage({ author: "owner", body: "clip 归档内容", conversationId: thread.id });
+  assert.equal((await get(search)).hits[0].id, dead.id);
+  store.deleteConversation(thread.id);
+  const data = await get(search);
+  assert.equal(data.hits.length, 1);
+  assert.equal(data.hits[0].id, initial.id);
+  assert.match(data.hits[0].snippet, /^…İİİİ📝clip 🖼+…$/u);
+  assert.ok(data.hits[0].snippet.length < 130);
+  assert.equal(data.more, false);
+  assert.deepEqual((await get(search + "&before=" + dead.id)).hits, []);
 });

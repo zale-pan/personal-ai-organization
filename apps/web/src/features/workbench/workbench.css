@@ -94,7 +94,8 @@
 .at-search {padding:8px 20px;flex-wrap:nowrap;border-bottom:1px solid var(--rule-hair);font-size:12px}
 .at-search input {flex:1;min-width:40px}
 .at-search button {padding:5px;min-width:28px}
-.at-found {outline:2px solid var(--seal-line);outline-offset:5px;border-radius:6px}
+.at-found:not(.at-highlighted) {outline:2px solid var(--seal-line);outline-offset:5px;border-radius:6px}
+::highlight(atelier-message) {color:var(--ink-on-primary);background-color:var(--seal-line)}
 .task-draft-tools form {display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
 .task-draft-tools .ctrl {flex:1 1 130px;min-width:0}
 .task-draft-tools .dep-picker {display:flex;flex-wrap:wrap;gap:10px;font-size:13px;align-items:center}

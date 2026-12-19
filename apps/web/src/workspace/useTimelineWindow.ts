@@ -38,6 +38,7 @@ function withLatest(page: WindowPage, latest: WindowPage): WindowPage {
 
 interface Options {
   api: ReturnType<typeof createApiClient>;
+  seeking?: boolean;
   viewer: string;
   conversationId?: string;
   binding?: WorkspaceBinding | null;
@@ -46,7 +47,7 @@ interface Options {
   closeSearch: () => void;
 }
 
-export function useTimelineWindow({ api, viewer, conversationId, binding, messages, messagePage, closeSearch }: Options) {
+export function useTimelineWindow({ api, viewer, conversationId, binding, messages, messagePage, closeSearch, seeking }: Options) {
   const scope = JSON.stringify([binding?.instanceId, binding?.epoch, binding?.projectId, binding?.workspaceMode, viewer, conversationId]);
   const latest = useMemo<WindowPage>(() => ({
     messages: messages ?? [], hasMore: !!messagePage?.hasMore, hasNewer: false,
@@ -135,7 +136,7 @@ export function useTimelineWindow({ api, viewer, conversationId, binding, messag
     messages: current.messages,
     search: latest.hasMore ? search : undefined,
     paging: {
-      busy, error, pageRevision, goLatest,
+      busy, error, pageRevision, goLatest, seeking,
       before: current.hasMore ? () => load("before", current.messages[0].id) : undefined,
       after: current.hasNewer ? () => load("after", current.messages.at(-1)!.id) : undefined,
       reveal: (id: string, signal?: AbortSignal) => load("around", id, signal),

@@ -158,6 +158,163 @@ test("a new message does not displace a reader on the oldest visible row of the 
   });
 });
 
+test("project message search opens the selected page, respects IME, and keeps Ctrl+F in the selected thread", async ({ page }) => {
+  await withTimeline(page, async () => {
+    const search = page.getByLabel("搜索对话或项目");
+    const results = page.getByRole("region", { name: "匹配消息" });
+    const local = page.getByLabel("消息关键词");
+    const found = page.locator(".stream-scroll .at-found");
+    const threads = page.getByLabel("对话列表", { exact: true });
+    const composer = page.getByTestId("message-body");
+    await composer.fill("正文草稿");
+    await threads.getByText("附录", { exact: true }).click();
+    await expect(composer).toHaveValue("");
+    await composer.fill("附录草稿");
+    await page.keyboard.press("Control+k");
+    await search.dispatchEvent("compositionstart");
+    await search.fill("蓝印");
+    await search.press("Enter");
+    await expect(composer).toHaveValue("附录草稿");
+    await expect(results).toHaveCount(0);
+    await search.dispatchEvent("compositionend");
+    await expect(results.getByRole("button")).toHaveCount(2);
+    await expect(results.getByRole("button").first()).toContainText("第328页");
+    await search.press("ArrowDown");
+    await search.press("Enter");
+    await expect(local).toHaveValue("蓝印");
+    await expect(local).toBeFocused();
+    await expect(found).toContainText("第5页");
+    await expect(found).toBeInViewport();
+    await expect(composer).toHaveValue("正文草稿");
+    await local.press("Enter");
+    await expect(found).toContainText("第328页");
+    await local.press("Shift+Enter");
+    await expect(found).toContainText("第5页");
+    await local.press("Escape");
+    await threads.getByText("附录", { exact: true }).click();
+    await expect(composer).toHaveValue("附录草稿");
+    // A saved anchor outside the newest page must not compete with this explicit jump.
+    await page.keyboard.press("Control+k");
+    await search.fill("蓝印");
+    await results.getByRole("button").first().click();
+    await expect(found).toContainText("第328页");
+    await expect(found).toBeInViewport();
+    await expect(page.getByRole("search")).toContainText("2/2");
+    await local.press("Escape");
+    await expect(threads.getByRole("button", { name: "正文 草稿", exact: true })).toHaveAttribute("aria-current", "true");
+    await page.keyboard.press("Control+k");
+    await search.fill("跨越");
+    await expect(results.getByRole("button", { name: "更早的消息" })).toBeVisible();
+    await expect(results.getByRole("button").first()).toContainText("350页");
+    await results.getByRole("button", { name: "更早的消息" }).click();
+    await expect(results.getByRole("button").first()).toContainText("342页");
+    await results.getByRole("button", { name: "返回上页" }).click();
+    await expect(results.getByRole("button").first()).toContainText("350页");
+    await search.press("Escape");
+    await page.setViewportSize({ width: 390, height: 840 });
+    await page.keyboard.press("Control+k");
+    await search.fill("参考书目");
+    await search.press("Enter");
+    await expect(found).toContainText("参考书目");
+    await expect(found).toBeInViewport();
+    await expect(composer).toHaveValue("附录草稿");
+    await expect(page.getByRole("dialog", { name: "项目与工作区导航" })).toHaveCount(0);
+  });
+});
+
+test("project and local find reveal exact text in folded code and long replies and preserve reader choices", async ({ page }) => {
+  await withTimeline(page, async (store, conversationId) => {
+    const code = Array.from({ length: 90 }, (_, i) => i === 78 ? "const step = 'INDEX-79';" : "step" + i).join("\n");
+    const body = ["试试下面的脚本。", "", "~~~js", code, "~~~", "", "~~~diff", code.replace("INDEX-79", "OTHER"), "~~~",
+      "", ...Array.from({ length: 70 }, (_, i) => "正文段落 " + i + "\n"), "**深处的答案**",
+      "", "[查看文档](https://example.invalid/hidden-xyz)"].join("\n");
+    store.sendMessage({ conversationId, author: "editor", roleId: "editor", body });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const found = page.locator(".stream-scroll .at-found");
+    const local = page.getByLabel("消息关键词");
+    const blocks = page.locator(".message-code");
+    const line = () => page.evaluate(() => {
+      const hit = CSS.highlights.get("atelier-message")?.values().next().value;
+      if (!(hit instanceof Range)) return "";
+      const rect = hit.getBoundingClientRect();
+      const viewport = document.querySelector(".stream-scroll")!.getBoundingClientRect();
+      const codeBox = hit.startContainer.parentElement?.closest("pre")?.getBoundingClientRect();
+      const shown = (box: DOMRect) => rect.top >= box.top && rect.bottom <= box.bottom &&
+        rect.left >= box.left && rect.right <= box.right;
+      return shown(viewport) && (!codeBox || shown(codeBox)) ? hit.toString() : "";
+    });
+    await page.keyboard.press("Control+k");
+    await page.getByLabel("搜索对话或项目").fill("index-79");
+    await page.getByRole("region", { name: "匹配消息" }).getByRole("button").click();
+    await expect.poll(line).toBe("INDEX-79");
+    await expect(blocks.first().getByRole("button", { name: "收起" })).toBeVisible();
+    await expect(blocks.last().locator(".diff-line")).toHaveCount(16);
+    await expect(found.locator(".msg-tech-fold[open]")).toHaveCount(0);
+    await local.press("Escape");
+    await expect(blocks.first().locator("code")).not.toContainText("INDEX-79");
+    await blocks.last().getByRole("button", { name: /展开全部/ }).click();
+    await page.keyboard.press("Control+f");
+    await local.fill("INDEX-79");
+    await expect.poll(line).toBe("INDEX-79");
+    await local.fill("深处的答案");
+    await expect.poll(line).toBe("深处的答案");
+    await expect(blocks.first().locator("code")).not.toContainText("INDEX-79");
+    await local.fill("hidden-xyz");
+    await expect(found).not.toHaveClass(/at-highlighted/);
+    expect(await line()).toBe("");
+    await local.press("Escape");
+    await expect(blocks.last().locator(".diff-line")).toHaveCount(90);
+    expect(await page.evaluate(() => CSS.highlights.has("atelier-message"))).toBe(false);
+  });
+});
+
+test("project message search drops stale terms, wrong bindings and late owner responses", async ({ page }) => {
+  await withTimeline(page, async () => {
+    const search = page.getByLabel("搜索对话或项目");
+    const results = page.getByRole("region", { name: "匹配消息" });
+    let release!: () => void;
+    const wait = new Promise<void>(done => { release = done; });
+    let started = 0;
+    await page.route("**/api/conversations/messages/search?*", async route => {
+      const response = await route.fetch();
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("q") === "错项目") {
+        const data = await response.json();
+        data.workspaceBinding.epoch++;
+        data.hits = [{ id: "item-49", conversationId: "default", snippet: "私密采访" }];
+        return route.fulfill({ response, json: data });
+      }
+      if (!url.searchParams.has("roleId") && url.searchParams.get("q") === "私密采访") {
+        started++;
+        await wait;
+      }
+      await route.fulfill({ response }).catch(() => {});
+    });
+    try {
+      await page.keyboard.press("Control+k");
+      await search.fill("私密采访");
+      await expect.poll(() => started).toBe(1);
+      await search.fill("参考书目");
+      await expect(results).toContainText("参考书目");
+      await search.fill("错项目");
+      await expect(results).toContainText("暂时无法搜索消息");
+      await expect(results).not.toContainText("私密采访");
+      await search.fill("私密采访");
+      await expect.poll(() => started).toBe(2);
+      await page.getByRole("button", { name: "应用设置" }).click();
+      await page.getByRole("switch", { name: "开发者模式" }).click();
+      await page.getByRole("tab", { name: "执行与诊断" }).click();
+      await page.getByLabel("viewer-nav").selectOption("outside");
+      await page.getByRole("button", { name: "关闭 (Esc)" }).click();
+      await expect(page.getByRole("button", { name: "返回我的视角" })).toBeVisible();
+    } finally { release(); }
+    await page.keyboard.press("Control+k");
+    await search.fill("私密采访");
+    await expect(results).toContainText("无匹配消息");
+    await expect(page.locator("body")).not.toContainText("私密采访");
+  });
+});
+
 test("changing conversation aborts slow pages and switching viewer drops private hits", async ({ page }) => {
   await withTimeline(page, async () => {
     let release!: () => void;

@@ -4,6 +4,8 @@ import { workProgressText } from "./reviewMessage.ts";
 import { TasksIcon, AtelierLogo, ChevronDownIcon, CloseIcon, FolderIcon, KeyboardIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./Icons.tsx";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { useConversationMarks } from "../hooks/useConversationMarks.ts";
+import { type MessageHit, useProjectMessageSearch } from "../hooks/useProjectMessageSearch.ts";
+import type { createApiClient } from "../api.ts";
 import { formatShortcut, isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
 import type { ConversationItem, WorkspaceBinding } from "../types.ts";
 import "./ProjectNavigation.css";
@@ -21,8 +23,13 @@ interface RoleSummary {
   kind: string;
 }
 
+function highlight(snippet: string, query: string) {
+  const i = snippet.toLocaleLowerCase().indexOf(query);
+  return i < 0 ? snippet : <>{snippet.slice(0, i)}<mark>{snippet.slice(i, i + query.length)}</mark>{snippet.slice(i + query.length)}</>;
+}
+
 export function ProjectNavigation({
-  binding, canRead,
+  binding, canRead, api, onMessage,
   open,
   pinned = false,
   searchFocusSeq = 0,
@@ -49,6 +56,8 @@ export function ProjectNavigation({
   page, work, approvalCount, onBoard, onWork, draftIds,
 }: {
   binding?: WorkspaceBinding | null;
+  api: ReturnType<typeof createApiClient>;
+  onMessage: (hit: MessageHit, query: string) => void;
   canRead: boolean;
   page: "chat" | "review" | "tasks" | "inbox";
   work: WorkSummary[];
@@ -82,8 +91,13 @@ export function ProjectNavigation({
 }) {
   const [searchQuery, updateSearchQuery] = useState("");
   const [selection, setKbdIndex] = useState(-1);
+  const [cursors, setCursors] = useState<string[]>([]);
+  const [composing, setComposing] = useState(false);
+  const enterWhenReady = useRef(false);
   const setSearchQuery = (text: string) => {
     updateSearchQuery(text);
+    enterWhenReady.current = false;
+    setCursors([]);
     setKbdIndex(text.trim() ? 0 : -1);
   };
   const [manualPath, setManualPath] = useState("");
@@ -98,6 +112,8 @@ export function ProjectNavigation({
   const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<string | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const closeDrawer = useRef(onClose);
+  closeDrawer.current = onClose;
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const desktop = isDesktopPlatform();
   const readOnly = currentMode === "restored-read-only";
@@ -136,8 +152,20 @@ export function ProjectNavigation({
   }, [recentProjects, bound, currentRoot, normalizedQuery]);
 
   const matches = normalizedQuery ? work.filter(w => w.title.toLowerCase().includes(normalizedQuery)).slice(0, 12) : [];
+  const term = composing || !bound || (!pinned && !open) ? "" : searchQuery.trim();
+  const body = useProjectMessageSearch(api, binding, viewer, term, cursors.at(-1));
+  // Look titles up in the current, already viewer-filtered navigation.
+  // Late results from a deleted conversation have no title and are dropped.
+  const hits = body.hits.flatMap(hit => {
+    const thread = conversations.find(c => c.id === hit.conversationId);
+    return thread ? [{ ...hit, title: thread.title }] : [];
+  });
+  const messageStart = filteredConversations.length + matches.length;
+  const earlierIndex = messageStart + hits.length;
+  const newerIndex = earlierIndex + (body.more ? 1 : 0);
+  const projectStart = newerIndex + (cursors.length ? 1 : 0);
   const count = work.filter(w=>w.group==="attention").length + approvalCount;
-  const totalSelectable = filteredConversations.length + matches.length + filteredRecent.length;
+  const totalSelectable = projectStart + (body.pending ? 0 : filteredRecent.length);
 
   const kbdIndex = Math.min(selection, totalSelectable - 1);
 
@@ -177,16 +205,37 @@ export function ProjectNavigation({
           setManualOpen(false);
           return;
         }
-        onClose();
+        closeDrawer.current();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pinned, open, onClose, editingConvId, confirmDeleteConvId, manualOpen]);
+  }, [pinned, open, editingConvId, confirmDeleteConvId, manualOpen]);
 
   useEffect(() => {
     if (kbdIndex >= 0) drawerRef.current?.querySelector(".kbd-active")?.scrollIntoView({block:"nearest"});
-  }, [kbdIndex, normalizedQuery]);
+  }, [kbdIndex, normalizedQuery, body.pending, cursors]);
+
+  const showMessage = (hit: MessageHit) => {
+    setSearchQuery("");
+    setOnlyUnread(false);
+    onMessage(hit, term);
+    if (!pinned) onClose();
+  };
+  const messagePage = (older: boolean) => {
+    const last = body.hits.at(-1);
+    if (body.pending || (older && !last)) return;
+    setCursors(older && last ? [...cursors, last.id] : cursors.slice(0, -1));
+    setKbdIndex(messageStart);
+    searchInputRef.current?.focus({ preventScroll: true });
+  };
+  useEffect(() => {
+    // A fast Enter can precede the first body result. Never let it open a
+    // recent project instead, or navigate once focus has left the input.
+    if (!enterWhenReady.current || body.pending) return;
+    enterWhenReady.current = false;
+    if (hits.length && document.activeElement === searchInputRef.current) showMessage(hits[0]);
+  }, [body.pending, hits]);
 
   if (!pinned && !open) return null;
 
@@ -306,10 +355,16 @@ export function ProjectNavigation({
   };
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || composing) return;
+    enterWhenReady.current = false;
     if (event.key==="Escape" && searchQuery) {
       event.stopPropagation();
       setSearchQuery("");
+      return;
+    }
+    if (event.key === "Enter" && body.pending && messageStart === 0) {
+      enterWhenReady.current = true;
+      event.preventDefault();
       return;
     }
     if (totalSelectable === 0) return;
@@ -332,7 +387,11 @@ export function ProjectNavigation({
       } else {
         const workItem = matches[kbdIndex - filteredConversations.length];
         if (workItem) { onWork(workItem); setSearchQuery(""); closeIfOverlay(); return; }
-        const proj = filteredRecent[kbdIndex - filteredConversations.length - matches.length];
+        const hit = hits[kbdIndex - messageStart];
+        if (hit) { showMessage(hit); return; }
+        if (body.more && kbdIndex === earlierIndex) { messagePage(true); return; }
+        if (cursors.length && kbdIndex === newerIndex) { messagePage(false); return; }
+        const proj = filteredRecent[kbdIndex - projectStart];
         if (proj) {
           void handleOpenPath(proj.path, proj.name);
         }
@@ -457,7 +516,7 @@ export function ProjectNavigation({
             ) : (
               <div className="nav-recent-list" aria-label="最近项目列表">
                 {filteredRecent.map((item, idx) => {
-                  const isKbdActive = filteredConversations.length + matches.length + idx === kbdIndex;
+                  const isKbdActive = projectStart + idx === kbdIndex;
                   const displayName = item.name?.trim() || item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path;
                   return (
                     <button
@@ -487,7 +546,11 @@ export function ProjectNavigation({
             type="search"
             className="nav-search-input"
             aria-label="搜索对话或项目"
-            placeholder="搜索对话、任务"
+            placeholder="对话、消息、任务"
+            title="搜索对话、消息、任务或项目"
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            onBlur={() => { enterWhenReady.current = false; }}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={handleSearchKeyDown}
@@ -518,7 +581,7 @@ export function ProjectNavigation({
         <button type="button" aria-current={page==="tasks"?"page":undefined} onClick={()=>{onBoard("tasks");closeIfOverlay();}}><TasksIcon/>项目任务
           <span aria-hidden="true" hidden={!unfinishedCount} className="at-count">{unfinishedCount}</span></button>
       </div>}
-      {bound && (
+      {bound && (!normalizedQuery || filteredConversations.length > 0 || onlyUnread) && (
         <div className="nav-section nav-conv-section" aria-label="对话列表区域">
           <div className="nav-section-head"><span>项目对话</span>
             {marks.unread.size > 0 && <button type="button" className="nav-unread-filter"
@@ -695,6 +758,22 @@ export function ProjectNavigation({
           className={kbdIndex===filteredConversations.length+i?"kbd-active":""}
           onClick={()=>{setSearchQuery("");onWork(w);closeIfOverlay();}}>{w.title} · {workProgressText(w).label}</button>)}
       </div>}
+      {term && <section className="nav-message-results" aria-label="匹配消息" aria-busy={body.pending}>
+        <div className="nav-section-head" role="status">
+          {body.pending ? "查找消息中…" : body.error || (hits.length ? "消息" : "无匹配消息")}
+        </div>
+        {hits.map((hit, i) => <button type="button" key={hit.id}
+          className={kbdIndex === messageStart + i ? "kbd-active" : ""} onClick={() => showMessage(hit)}>
+          <span>{highlight(hit.snippet, normalizedQuery)}</span>
+          <span>{hit.title}</span>
+        </button>)}
+        {!body.pending && (!!cursors.length || body.more) && <div className="nav-message-pager">
+          {body.more && <button type="button" className={kbdIndex === earlierIndex ? "kbd-active" : ""}
+            onClick={() => messagePage(true)}>更早的消息</button>}
+          {!!cursors.length && <button type="button" className={kbdIndex === newerIndex ? "kbd-active" : ""}
+            onClick={() => messagePage(false)}>返回上页</button>}
+        </div>}
+      </section>}
     </div>
   );
 

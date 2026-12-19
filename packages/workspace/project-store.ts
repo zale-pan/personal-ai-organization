@@ -1616,6 +1616,65 @@ export class WorkspaceStore {
       .map(row => String(row.id));
   }
 
+  // Scan newest insertions first. A rowid cursor lets SQLite stop as soon
+  // as the page is full without sorting bodies or loading attachments.
+  searchProjectMessages(query: string, roleId?: string, before?: string) {
+    const { clauses, params } = this.messageScope(roleId);
+    const key = this.hasMessageConversationIdColumn() ? "COALESCE(conversation_id, 'default')" : "'default'";
+    if (this.hasTable("conversations") &&
+        (this.workspaceMode !== "restored-read-only" || this.db.prepare(
+          "SELECT 1 FROM conversations WHERE project_id = ? LIMIT 1").get(this.projectId))) {
+      clauses.push(key + " IN (SELECT id FROM conversations WHERE project_id = ? AND archived_at IS NULL)");
+      params.push(this.projectId);
+    } else {
+      clauses.push(key + " = 'default'");
+    }
+    const scope = clauses.join(" AND ");
+    if (before) {
+      // A deleted, foreign or invisible cursor must not reveal a position.
+      clauses.push("rowid < (SELECT rowid FROM messages WHERE id = ? AND " + scope + ")");
+      params.push(before, ...params);
+    }
+    const needle = query.toLocaleLowerCase();
+    const body = needle === query.toLocaleUpperCase() ? "body" : "pa_fold(body)";
+    clauses.push("(instr(" + body + ", ?) > 0" + (roleId ? " OR instr(body, '【来自「') > 0" : "") + ")");
+    const rows = this.db.prepare(
+      "SELECT id, " + key + " AS conversation, body FROM messages WHERE " + clauses.join(" AND ") + " ORDER BY rowid DESC",
+    ).iterate(...params, needle);
+    const hits: { id: string; conversationId: string; snippet: string }[] = [];
+    let visibility: HandoffVisibility | undefined;
+    for (const row of rows) {
+      const id = String(row.id);
+      let text = String(row.body);
+      if (roleId && text.includes("【来自「")) {
+        visibility ??= this.handoffVisibility(roleId);
+        text = visibility.body(id, text);
+      }
+      const folded = text.toLocaleLowerCase();
+      const index = folded.indexOf(needle);
+      if (index < 0) continue;
+      if (hits.length === 8) return { hits, more: true };
+      // Some characters expand on case conversion. Convert the hit offset
+      // back to the original text and don't split emoji at the edges.
+      let offset = index;
+      if (folded.length !== text.length) {
+        let consumed = 0;
+        offset = 0;
+        for (const char of text) {
+          consumed += char.toLocaleLowerCase().length;
+          if (consumed > index) break;
+          offset += char.length;
+        }
+      }
+      const left = offset <= 8 ? text.slice(0, offset) :
+        Array.from(text.slice(Math.max(0, offset - 10), offset)).slice(-5).join("");
+      const right = Array.from(text.slice(offset, offset + 120)).slice(0, 60).join("");
+      const snippet = (offset > left.length ? "…" : "") + left + right + (offset + right.length < text.length ? "…" : "");
+      hits.push({ id, conversationId: String(row.conversation), snippet });
+    }
+    return { hits, more: false };
+  }
+
   // The cursor is a visible message ID, never a client-supplied timestamp.
   // Resolve it in the exact same scope as the page. Hidden, wrong-thread and
   // deleted cursors all return null without exposing the anchor's position.

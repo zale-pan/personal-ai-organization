@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Lexer, type MarkedToken, type Token, type Tokens } from "marked";
 import { CheckIcon, CopyIcon } from "./Icons.tsx";
 import { isDesktopPlatform } from "../platform.ts";
@@ -42,6 +42,15 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
+// Only the selected message needs to reveal matching code. The original
+// expansion belongs to the reader and survives search navigation and exit.
+const codePreviews = new WeakMap<HTMLElement, (query: string) => () => void>();
+export function revealMatchingCode(message: HTMLElement, query: string) {
+  const restore = Array.from(message.querySelectorAll<HTMLElement>(".message-code"),
+    el => codePreviews.get(el)?.(query.toLocaleLowerCase()));
+  return () => restore.forEach(reset => reset?.());
+}
+
 export function CodeBlock({
   code,
   language,
@@ -57,7 +66,19 @@ export function CodeBlock({
   const isDiff = /^(diff|patch)$/i.test(lang);
   const lines = code.split("\n");
   const isLong = lines.length > collapseThreshold;
-  const [expanded, setExpanded] = useState(false);
+  const figure = useRef<HTMLElement>(null);
+  const [opened, setOpened] = useState(false);
+  const [peek, setPeek] = useState(false);
+  const expanded = opened || peek;
+  useLayoutEffect(() => {
+    const element = figure.current;
+    if (!element || !isLong) return;
+    codePreviews.set(element, query => {
+      setPeek(code.toLocaleLowerCase().includes(query));
+      return () => setPeek(false);
+    });
+    return () => { codePreviews.delete(element); };
+  }, [code, isLong]);
   const [wrap, setWrap] = useState(true);
   const [copyState, setCopyState] = useState<"idle" | "pending" | "copied" | "failed">("idle");
   const copySeq = useRef(0);
@@ -82,13 +103,13 @@ export function CodeBlock({
 
   const visible = isLong && !expanded ? lines.slice(0, previewLines) : lines;
   return (
-    <figure className={"message-code" + (isDiff ? " message-code-diff" : "")} data-wrap={wrap}>
+    <figure ref={figure} className={"message-code" + (isDiff ? " message-code-diff" : "")} data-wrap={wrap}>
       <figcaption className="message-code-header">
         <span className="message-code-lang" title={lang}>{lang}</span>
         <div className="message-code-actions">
           {isLong && (
             <button type="button" className="message-code-btn" aria-expanded={expanded}
-              onClick={() => setExpanded(value => !value)}>
+              onClick={() => { setOpened(!expanded); setPeek(false); }}>
               {expanded ? "收起" : "展开全部（" + lines.length + " 行）"}
             </button>
           )}
@@ -115,7 +136,7 @@ export function CodeBlock({
         </code>
       </pre>
       {isLong && !expanded && (
-        <button type="button" className="code-expand-bar" onClick={() => setExpanded(true)}>
+        <button type="button" className="code-expand-bar" onClick={() => setOpened(true)}>
           展开剩余 {lines.length - visible.length} 行
         </button>
       )}

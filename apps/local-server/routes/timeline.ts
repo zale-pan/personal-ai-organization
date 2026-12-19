@@ -23,6 +23,16 @@ export function messageLimit(url: URL): number {
   return Number(raw);
 }
 
+export function readProjectMessages(
+  store: WorkspaceStore, roleId: string | undefined, url: URL,
+  response: ServerResponse, workspaceBinding: WorkspaceBinding | null,
+): void {
+  const query = parameter(url, "q")?.trim();
+  if (!query || query.length > 256) throw new CollaborationError("invalid_input", "invalid search text");
+  const result = store.searchProjectMessages(query, roleId, parameter(url, "before"));
+  json(response, 200, { workspaceBinding, viewerRoleId: roleId ?? "owner", ...result });
+}
+
 // Match the handoff dialog's binding rule even if the source message is far
 // outside the loaded window. Never reconstruct associations from titles.
 function taskMessageIds(store: WorkspaceStore, taskId: string, viewerRoleId?: string): string[] {

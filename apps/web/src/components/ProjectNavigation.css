@@ -15,6 +15,32 @@
 .nav-conv-more { display: none; }
 .at-workspace .nav-conv-row:focus-within .nav-conv-actions { opacity: 1; pointer-events: auto; }
 .at-workspace .nav-conv-row { flex-shrink: 0; }
+.nav-message-results {
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+.nav-message-results button {
+  background: transparent;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  color: var(--ink-primary);
+  font: 500 13px/1.5 var(--font-sans);
+  text-align: left;
+  padding: 6px 9px;
+  border: none;
+  border-radius: 5px;
+}
+.nav-message-results button:hover, .nav-message-results button.kbd-active {
+  background: var(--bg-pane-active);
+}
+.nav-message-results button.kbd-active { box-shadow: inset 3px 0 var(--seal-line); }
+.nav-message-results span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nav-message-results span + span { color: var(--ink-secondary); font-size: 12px; font-weight: 400; }
+.nav-message-results mark { color: var(--seal-line); font-weight: 650; background: transparent; }
+.nav-message-pager { display: flex; justify-content: space-between; }
 .at-workspace .nav-conv-row .nav-conv-actions {
   background: var(--paper-ground);
   box-shadow: -5px 0 6px -2px var(--paper-ground);

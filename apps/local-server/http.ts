@@ -24,7 +24,7 @@ import { checkFeedbackSource } from "../../packages/collaboration/review-workflo
 import { codexSelectionIssue, unsupportedReason } from "../../packages/execution/execution-preview.ts";
 import { discussionGroupIssue } from "../../packages/contracts/review.ts";
 import { requireReviewOwner, reviewGet, reviewPost } from "./routes/reviews.ts";
-import { messageLimit, readTimeline } from "./routes/timeline.ts";
+import { messageLimit, readProjectMessages, readTimeline } from "./routes/timeline.ts";
 import { delegationRoute } from "./routes/delegations.ts";
 import {
   applyDirectBuild,
@@ -2164,14 +2164,19 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       const timeline = url.pathname.match(/^\/api\/conversations\/([^/]+)\/messages$/);
-      if (request.method === "GET" && timeline) {
+      if (request.method === "GET" && (timeline || url.pathname === "/api/conversations/messages/search")) {
         if (!checkOriginAndHost(request, effectiveOptions, response, trustedOrigins)) return;
         if (!host.store) {
           json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" });
           return;
         }
-        readTimeline(host.store, decodePathParam(timeline[1], "conversationId"),
-          parseWorkspaceViewer(host, url), url, response, getWorkspaceBinding(host));
+        const viewer = parseWorkspaceViewer(host, url);
+        if (timeline) {
+          readTimeline(host.store, decodePathParam(timeline[1], "conversationId"),
+            viewer, url, response, getWorkspaceBinding(host));
+        } else {
+          readProjectMessages(host.store, viewer, url, response, getWorkspaceBinding(host));
+        }
         return;
       }
       const workbenchOnly = url.pathname === "/api/workbench";
