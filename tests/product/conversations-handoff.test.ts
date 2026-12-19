@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { request, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { startServer } from "../../apps/local-server/http.ts";
+import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts";
 import { createBackup } from "../../packages/memory/workspace-backup.ts";
 import { restoreBackup } from "../../packages/memory/workspace-restore.ts";
 import {
@@ -128,6 +130,58 @@ test("conversations CRUD, fallback on deleting last conversation, and title vali
     await server.close();
     store.close();
     cleanup(path);
+  }
+});
+
+test("delayed conversation creation cannot cross projects or reuse a binding after reopening the same path", async () => {
+  const base = root();
+  const host: WorkspaceHost = { store: null, autoDiscoverEnabled: false };
+  const server = await startServer(host, { token: "conv-binding" });
+  const headers = { "content-type": "application/json", "x-pa-token": "conv-binding", origin: server.url };
+  const post = (route: string, data: object) => fetch(server.url + route, {
+    method: "POST", headers, body: JSON.stringify(data),
+  });
+  const bind = async (dir: string) => {
+    const response = await post("/api/workspace", { path: join(base, dir) });
+    assert.equal(response.status, 201);
+    return (await response.json()).workspaceBinding;
+  };
+  const titles = () => host.store!.listConversations().map(c => c.title).sort();
+  try {
+    const original = await bind("A");
+    const body = JSON.stringify({ title: "delayed", workspaceBinding: original });
+    const delayed = request(server.url + "/api/conversations", { method: "POST", headers });
+    const result = once(delayed, "response");
+    try {
+      await new Promise<void>(resolve => delayed.write(body.slice(0, -1), () => resolve()));
+      await bind("B");
+      delayed.end("}");
+      const [reply] = await result as [IncomingMessage];
+      let raw = "";
+      reply.setEncoding("utf8");
+      for await (const chunk of reply) raw += chunk;
+      assert.equal(reply.statusCode, 409);
+      assert.equal(JSON.parse(raw).code, "WORKSPACE_CHANGED");
+      assert.deepEqual(titles(), ["默认对话"]);
+    } finally {
+      delayed.destroy();
+    }
+    const current = await bind("A");
+    assert.equal(current.projectId, original.projectId);
+    assert.notEqual(current.instanceId, original.instanceId);
+    for (const workspaceBinding of [original, { ...current, epoch: original.epoch }, null]) {
+      const stale = await post("/api/conversations", { title: "stale", workspaceBinding });
+      assert.equal(stale.status, 409);
+      assert.equal((await stale.json()).code, "WORKSPACE_CHANGED");
+    }
+    assert.deepEqual(titles(), ["默认对话"]);
+    assert.equal((await post("/api/conversations", { title: "current", workspaceBinding: current })).status, 201);
+    assert.equal((await post("/api/conversations", { title: "legacy" })).status, 201);
+    assert.deepEqual(titles(), ["current", "legacy", "默认对话"]);
+  } finally {
+    await server.close();
+    host.store?.close();
+    cleanup(base);
   }
 });
 

@@ -2652,7 +2652,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         return;
       }
       if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
-      if (/^\/api\/conversations\/[^/]+\/handoff$/.test(url.pathname) &&
+      if ((url.pathname === "/api/conversations" || /^\/api\/conversations\/[^/]+\/handoff$/.test(url.pathname)) &&
           "workspaceBinding" in data && !bindingsEqual(getWorkspaceBinding(host), data.workspaceBinding)) {
         json(response, 409, { code: "WORKSPACE_CHANGED", error: "项目已切换，请刷新后重试。" });
         return;
