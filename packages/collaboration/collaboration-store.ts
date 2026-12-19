@@ -744,9 +744,14 @@ export class CollaborationStore {
               "UPDATE collaboration_discussions SET completed_turns = ?, active_step_id = NULL, state = ?, completed_at = CASE WHEN ? = 'completed' THEN COALESCE(completed_at, ?) ELSE completed_at END, updated_at = ? WHERE id = ?",
             ).run(nextCompleted, nextState, nextState, timestamp, timestamp, discussion.id);
           } else {
+            // The loop saves elapsed_ms before committing the discussion outcome.
+            // A crash in between can leave its budget-triggered queue cancellation.
+            const budgetCancelled = jobRow.state === "cancelled" &&
+              (discussion.elapsedMs ?? 0) >= discussion.totalTimeMs;
+            const error = budgetCancelled ? "total discussion time budget exceeded" : jobRow.unknown_reason;
             const mappedStepState: StepState =
               jobRow.state === "cancelled"
-                ? "cancelled"
+                ? (budgetCancelled ? "timed_out" : "cancelled")
                 : jobRow.state === "timed_out"
                   ? "timed_out"
                   : jobRow.state === "interrupted_unknown"
@@ -754,7 +759,7 @@ export class CollaborationStore {
                     : "failed";
             const mappedDiscState: DiscussionState =
               jobRow.state === "cancelled"
-                ? "cancelled"
+                ? (budgetCancelled ? "budget_exhausted" : "cancelled")
                 : jobRow.state === "interrupted_unknown"
                   ? "unknown"
                   : "failed";
@@ -763,13 +768,13 @@ export class CollaborationStore {
             ).run(
               mappedStepState,
               attemptRow?.session_id ?? null,
-              jobRow.unknown_reason ?? `step ended with state ${String(jobRow.state)}`,
+              error ?? `step ended with state ${String(jobRow.state)}`,
               timestamp,
               activeStep.id,
             );
             this.workspace.db.prepare(
               "UPDATE collaboration_discussions SET state = ?, active_step_id = NULL, last_error = ?, updated_at = ? WHERE id = ?",
-            ).run(mappedDiscState, jobRow.unknown_reason ?? null, timestamp, discussion.id);
+            ).run(mappedDiscState, error ?? null, timestamp, discussion.id);
           }
         }
       }
@@ -792,7 +797,7 @@ export class CollaborationStore {
           if (stepRow?.result_message_id) {
             this.finishPlanReview(String(pRow.plan_id), Number(pRow.version), String(stepRow.result_message_id), timestamp);
           }
-        } else if (discRow.state === "failed" || discRow.state === "cancelled") {
+        } else if (discRow.state === "failed" || discRow.state === "cancelled" || discRow.state === "budget_exhausted") {
           this.workspace.db.prepare(
             "UPDATE collaboration_plans SET state = 'draft', revision = revision + 1, updated_at = ? WHERE plan_id = ? AND version = ?",
           ).run(timestamp, String(pRow.plan_id), Number(pRow.version));
