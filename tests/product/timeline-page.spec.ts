@@ -222,6 +222,107 @@ test("project message search opens the selected page, respects IME, and keeps Ct
   });
 });
 
+test("conversation history returns from a search jump, keeps drafts and reading position, and prunes changed destinations", async ({ page }) => {
+  await withTimeline(page, async (store, other) => {
+    const history = page.getByRole("group", { name: "对话浏览历史" });
+    const back = history.getByRole("button", { name: /^后退/ });
+    const next = history.getByRole("button", { name: /^前进/ });
+    const heading = page.locator(".masthead-title");
+    const scroll = page.locator(".stream-scroll");
+    const input = page.getByTestId("message-body");
+    const nav = page.getByLabel("对话列表", { exact: true });
+    await expect(history).toHaveCount(0);
+    await input.fill("保留正文草稿");
+    await scroll.evaluate(el => { el.scrollTop = 247; });
+    await expect(page.getByRole("button", { name: /回到最新/ })).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await page.getByLabel("搜索对话或项目").fill("参考书目");
+    await page.getByRole("region", { name: "匹配消息" }).getByRole("button").click();
+    await expect(scroll.locator(".at-found")).toContainText("参考书目");
+    await expect(back).toHaveAttribute("title", "后退到「正文」 (Alt+←)");
+    await expect(next).toBeDisabled();
+    await page.keyboard.press("Alt+ArrowLeft");
+    await expect(heading).toHaveText("正文");
+    await expect(input).toHaveValue("保留正文草稿");
+    await expect.poll(() => scroll.evaluate(el => el.scrollTop)).toBe(247);
+    await expect(back).toBeDisabled();
+    await expect(next).toHaveAttribute("title", "前进到「附录」 (Alt+→)");
+    const ignored = (composing = false) => page.evaluate(ime => document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true, cancelable: true, isComposing: ime }),
+    ), composing);
+    await input.focus();
+    expect(await ignored()).toBe(true);
+    await next.focus();
+    expect(await ignored(true)).toBe(true);
+    await page.keyboard.press("Control+/");
+    await expect(page.getByRole("dialog")).toBeVisible();
+    expect(await ignored()).toBe(true);
+    await page.keyboard.press("Escape");
+    await next.focus();
+    await page.keyboard.press("Alt+ArrowRight");
+    await expect(scroll).toContainText("参考书目");
+    await input.fill("保留附录草稿");
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(page.getByRole("button", { name: "会话流转", exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(back).toBeInViewport({ ratio: 1 });
+    await back.click();
+    await expect(input).toHaveValue("保留正文草稿");
+    store.renameConversation(other, "参考文献");
+    const third = store.createConversation({ title: "索引" });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(next).toHaveAttribute("title", "前进到「参考文献」 (Alt+→)");
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await nav.getByText("索引", { exact: true }).click();
+    await expect(heading).toHaveText("索引");
+    await expect(next).toBeDisabled();
+    await nav.getByText("参考文献", { exact: true }).click();
+    await expect(input).toHaveValue("保留附录草稿");
+    await expect(back).toHaveAccessibleName("后退到「索引」");
+    store.deleteConversation(third.id);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(back).toHaveAccessibleName("后退到「正文」");
+    await page.getByRole("button", { name: "项目任务" }).click();
+    await expect(history).toBeHidden();
+    expect(await ignored()).toBe(true);
+  });
+});
+
+test("history ignores repeated navigation while the target loads and resets on viewer change", async ({ page }) => {
+  await withTimeline(page, async () => {
+    const history = page.getByRole("group", { name: "对话浏览历史" });
+    const back = history.getByRole("button", { name: /^后退/ });
+    await page.getByLabel("对话列表", { exact: true }).getByText("附录", { exact: true }).click();
+    await expect(back).toBeEnabled();
+    let release!: () => void;
+    const wait = new Promise<void>(done => { release = done; });
+    let loads = 0;
+    await page.route("**/api/state?**", async route => {
+      if (new URL(route.request().url()).searchParams.get("conversationId") === "default") {
+        loads++;
+        await wait;
+      }
+      await route.continue();
+    });
+    try {
+      await back.click();
+      await expect.poll(() => loads).toBe(1);
+      await expect(back).toBeDisabled();
+      await page.keyboard.press("Alt+ArrowLeft");
+      await page.keyboard.press("Alt+ArrowRight");
+    } finally { release(); }
+    await expect(history.getByRole("button", { name: "前进到「附录」" })).toBeEnabled();
+    expect(loads).toBe(1);
+    await page.unrouteAll({ behavior: "wait" });
+    await page.getByRole("button", { name: "应用设置" }).click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
+    await page.getByLabel("viewer-nav").selectOption("outside");
+    await page.getByRole("button", { name: "关闭 (Esc)" }).click();
+    await expect(page.getByRole("button", { name: "返回我的视角" })).toBeVisible();
+    await expect(history).toHaveCount(0);
+  });
+});
+
 test("conversation outline jumps outside the loaded window, tracks reading and preserves drafts on mobile and desktop", async ({ page }) => {
   const requests: URL[] = [];
   page.on("request", req => { const url = new URL(req.url()); if (url.searchParams.has("outline")) requests.push(url); });

@@ -16,6 +16,7 @@ import { InspectorDrawer, StudioInspector } from "./components/StudioInspector.t
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
 import { captureHandoffHit, startPublicHandoff, taskDigest, type HandoffHit, type HandoffSources } from "./components/handoffSources.ts";
+import { ConversationHistory } from "./components/ConversationHistory.tsx";
 import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.tsx";
 import { ChatTimeline, type PendingTimelineMessage, type TimelineMessage } from "./components/ChatTimeline.tsx";
 import { ProjectNavigation } from "./components/ProjectNavigation.tsx";
@@ -3250,6 +3251,14 @@ export function App() {
               workspaceName={state.workspace?.name ?? "当前工作区"}
               conversationId={currentConversationId}
               conversationTitle={currentConversation?.title}
+              conversationHistory={<ConversationHistory
+                key={JSON.stringify([bindingKey(state.workspaceBinding), viewer])}
+                conversations={conversations} current={currentConversationId}
+                switching={waitingForConversation}
+                blocked={!chatVisible || !!assistant || settings || shortcutHelpOpen || !!draftMessage || !!handoffDraft ||
+                  (!isDesktopViewport && navOpen) || showDrawerInspector || bindingBusy || backupBusy || creatingConversation}
+                onSelect={selectConversationAction}
+              />}
               folioNumber={folioNumber}
               workMode={effectiveWorkMode}
               conversationSwitching={waitingForConversation}

@@ -1,0 +1,29 @@
+.conversation-history {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+.conversation-history button {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-ctrl);
+  color: var(--ink-secondary);
+}
+.conversation-history button:enabled:is(:hover, :focus-visible) {
+  background: var(--paper-ground);
+  color: var(--ink-primary);
+}
+.conversation-history button:disabled { opacity: .32; }
+@media (pointer: coarse) {
+  .conversation-history button { width: 34px; height: 34px; }
+}
+@media (max-width: 560px) {
+  .at-workspace .conversation-history ~ .masthead-right-col {
+    max-width: calc(100% - 145px);
+  }
+}

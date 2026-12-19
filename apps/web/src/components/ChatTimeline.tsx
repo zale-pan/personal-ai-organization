@@ -193,6 +193,7 @@ export function ChatTimeline({
   visible = true,
   conversationId = null,
   conversationTitle,
+  conversationHistory,
   folioNumber = "P.01",
   workMode = "plan",
   conversationSwitching = false,
@@ -255,6 +256,7 @@ export function ChatTimeline({
   visible?: boolean;
   conversationId?: string | null;
   conversationTitle?: string;
+  conversationHistory?: ReactNode;
   folioNumber?: string;
   workMode?: "plan" | "build";
   conversationSwitching?: boolean;
@@ -500,6 +502,7 @@ export function ChatTimeline({
             <div className="folio-num masthead-folio" aria-hidden="true">
               {folioNumber}
             </div>
+            {conversationHistory}
             <div className="masthead-main">
               <h1 className="masthead-title" title={`${mastheadTitle} · ${messageTotal ?? messages.length} 条消息`}>
                 {mastheadTitle}

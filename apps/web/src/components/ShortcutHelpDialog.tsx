@@ -17,6 +17,7 @@ export function ShortcutHelpDialog({ onClose }: { onClose: () => void }) {
   const shortcuts: Array<{ label: string; keys: string[] }> = [
     { label: "搜索对话、消息与任务", keys: [formatShortcut("K")] },
     { label: "查找当前对话或文件差异", keys: [formatShortcut("F")] },
+    { label: "对话后退 / 前进", keys: ["Alt+←", "Alt+→"] },
     { label: "新建对话", keys: [formatShortcut("N")] },
     { label: "切换讨论与快速修改", keys: [formatShortcut(".")] },
     { label: "打开应用设置", keys: [formatShortcut(",")] },
