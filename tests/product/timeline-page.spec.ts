@@ -347,9 +347,11 @@ test("project and local find reveal exact text in folded code and long replies a
       return shown(viewport) && (!codeBox || shown(codeBox)) ? hit.toString() : "";
     });
     await page.keyboard.press("Control+k");
-    await page.getByLabel("搜索对话或项目").fill("index-79");
+    await page.getByLabel("搜索对话或项目").fill("const step = 'index-79';");
     await page.getByRole("region", { name: "匹配消息" }).getByRole("button").click();
-    await expect.poll(line).toBe("INDEX-79");
+    await expect.poll(line).toBe("const step = 'INDEX-79';");
+    await expect(blocks.first().locator(".syntax-keyword")).toHaveText("const");
+    await expect(blocks.first().locator(".syntax-string")).toHaveText("'INDEX-79'");
     await expect(blocks.first().getByRole("button", { name: "收起" })).toBeVisible();
     await expect(blocks.last().locator(".diff-line")).toHaveCount(16);
     await expect(found.locator(".msg-tech-fold[open]")).toHaveCount(0);
@@ -359,6 +361,8 @@ test("project and local find reveal exact text in folded code and long replies a
     await page.keyboard.press("Control+f");
     await local.fill("INDEX-79");
     await expect.poll(line).toBe("INDEX-79");
+    await local.fill("step = 'INDEX");
+    await expect.poll(line).toBe("step = 'INDEX");
     await local.fill("深处的答案");
     await expect.poll(line).toBe("深处的答案");
     await expect(blocks.first().locator("code")).not.toContainText("INDEX-79");

@@ -100,6 +100,47 @@ test("Atelier copies complete collapsed code, reports clipboard failure and wrap
   await expect(pre.locator(".diff-line")).toHaveCount(16);
 });
 
+test("syntax colors preserve source, selection and literal markup and bound work on generated code", async ({ page }) => {
+  const samples = [
+    ["js", "const n = show('<img src=\"/x\">'); // note"],
+    ["TS", "function round(n: number) { return n + 2; }"],
+    ["python", "def read(n):\n    '''first\n    second'''\n    return True  # end"],
+    ["json", '{"line": 123, "label": "hello \\"world\\"", "active": false}'],
+    ["py", "x = '''unfinished\n" + "'a".repeat(100)],
+    ["text", "const x = 3"],
+    ["ts", "const n = 1; ".repeat(2000)],
+    ["js", "const lone = 1; // " + "x".repeat(50_000)],
+  ];
+  await open(page, samples.map(([lang, text]) => "~~~" + lang + "\n" + text + "\n~~~").join("\n\n"));
+  const blocks = page.locator("pre code");
+  for (const [i, [, source]] of samples.entries()) {
+    expect(await blocks.nth(i).textContent()).toBe(source);
+    expect(await blocks.nth(i).evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return selection.toString();
+    })).toBe(source);
+    if (i >= 5) await expect(blocks.nth(i).locator("span")).toHaveCount(0);
+  }
+  await expect(page.locator("pre img")).toHaveCount(0);
+  await expect(blocks.nth(0).locator(".syntax-keyword")).toHaveText("const");
+  await expect(blocks.nth(0).locator(".syntax-call")).toHaveText("show");
+  await expect(blocks.nth(1).locator(".syntax-keyword")).toHaveText(["function", "number", "return"]);
+  await expect(blocks.nth(2).locator(".syntax-comment")).toHaveText("# end");
+  await expect(blocks.nth(2).locator(".syntax-value")).toHaveText("True");
+  await expect(blocks.nth(3).locator(".syntax-key")).toHaveText(['"line"', '"label"', '"active"']);
+  await expect(blocks.nth(3).locator(".syntax-value")).toHaveText(["123", "false"]);
+  await expect(blocks.nth(4).locator(".syntax-string")).toHaveCount(1);
+  const colors = () => blocks.first().locator("span").evaluateAll(nodes => nodes.map(n => getComputedStyle(n).color));
+  const light = await colors();
+  expect(new Set(light).size).toBe(4);
+  await page.locator("html").evaluate(el => { el.dataset.theme = "dark"; });
+  await expect.poll(colors).not.toEqual(light);
+});
+
 test("Atelier offers copy instead of a blocked desktop popup and exposes the address if clipboard access fails", async ({ page }) => {
   await page.evaluate(() => {
     Object.defineProperty(window, "desktopAPI", { value: { bootstrap() {} } });

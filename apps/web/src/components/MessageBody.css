@@ -20,16 +20,22 @@
 .md-reading :is(p, ol, ul, blockquote, hr, figure, .message-table-wrap) {
   margin-block: .65em;
 }
-.md-reading p { white-space: pre-wrap; }
+.md-reading p { white-space: pre-wrap; text-wrap: pretty; }
+/* The chat column already constrains line length. Keep prose aligned
+   with tables and code instead of applying the old 38em limit again. */
+.msg-agent-body .message-rich-text.md-reading > :is(p, ol, ul, blockquote) {
+  max-width: none;
+}
+.md-reading > p:only-child { text-wrap: balance; }
 .md-reading > :first-child, .md-reading :is(li, blockquote) > :first-child { margin-top: 0; }
 .md-reading > :last-child, .md-reading :is(li, blockquote) > :last-child { margin-bottom: 0; }
-.md-reading blockquote {
+.message-rich-text.md-reading blockquote {
   margin-inline: 0;
-  padding: .16em 0 .16em .9em;
+  padding: .52em .95em;
   border: 0;
-  border-left: 3px solid var(--rule-strong);
+  border-left: 2px solid color-mix(in srgb, var(--seal-line) 62%, var(--rule-hair));
   border-radius: 0;
-  background: transparent;
+  background: color-mix(in srgb, var(--seal-line) 4%, transparent);
   color: var(--ink-secondary);
 }
 .md-reading blockquote p + p { margin-top: .6em; }
@@ -80,28 +86,41 @@
   text-underline-offset: .22em;
 }
 .md-reading .msg-inline-link:hover { color: var(--seal-text); }
-.md-reading .message-table-wrap {
+.message-rich-text.md-reading .message-table-wrap {
   max-width: 100%;
   scrollbar-width: thin;
   overscroll-behavior-x: contain;
-  background: var(--paper-surface);
+  background: transparent;
+  border: 1px solid var(--rule-hair);
+  border-radius: var(--radius-code);
+  box-shadow: none;
 }
-.md-reading table { font-size: .92em; line-height: 1.6; }
-.md-reading th, .md-reading td {
+.message-rich-text.md-reading table { font-size: max(.95em, 13px); line-height: 1.55; }
+.message-rich-text.md-reading :is(th, td) {
   min-width: 6em;
-  padding: .52em .88em;
+  padding: .45em .88em;
+  border-color: var(--rule-hair);
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
-.md-reading th { color: var(--ink-secondary); }
+.message-rich-text.md-reading th {
+  color: var(--ink-primary);
+  background: var(--paper-ground);
+  font-weight: 550;
+}
+.message-rich-text.md-reading tbody tr:hover {
+  background: color-mix(in srgb, var(--ink-primary) 4%, transparent);
+}
 .message-code[data-wrap] { min-width: 0; max-width: 100%; }
 .message-code .message-code-header {
-  padding: 4px 8px 4px 12px;
+  padding: 3px 8px 3px 14px;
+  background: var(--paper-ground);
   gap: 4px;
   flex-wrap: wrap;
 }
 .message-code .message-code-lang {
   max-width: 100%;
+  color: var(--ink-secondary);
   font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
@@ -110,7 +129,22 @@
 .message-code .message-code-actions { margin-inline-start: auto; flex-wrap: wrap; gap: 2px; }
 .message-code .message-code-btn { min-height: 28px; padding: 3px 6px; font-size: 12px; }
 .message-code .code-wrap-toggle[aria-pressed="true"] { background: var(--paper-surface); color: var(--ink-primary); }
-.message-code pre { tab-size: 4; font-size: 13px; }
+.message-code[data-wrap] pre {
+  tab-size: 4;
+  font-size: 13px;
+  line-height: 1.62;
+  background: color-mix(in srgb, var(--paper-code) 55%, var(--paper-surface));
+}
+.message-code .syntax-keyword { color: #943e36; }
+.message-code .syntax-value { color: #714b84; }
+.message-code :is(.syntax-call, .syntax-key) { color: #345e86; }
+.message-code .syntax-string { color: #246656; }
+.message-code .syntax-comment { color: #69645b; }
+:root[data-theme="dark"] .message-code .syntax-keyword { color: #ec9f90; }
+:root[data-theme="dark"] .message-code .syntax-value { color: #c9a7e4; }
+:root[data-theme="dark"] .message-code :is(.syntax-call, .syntax-key) { color: #99c4ed; }
+:root[data-theme="dark"] .message-code .syntax-string { color: #91c9ac; }
+:root[data-theme="dark"] .message-code .syntax-comment { color: #a9a69c; }
 .message-code pre:focus-visible, .md-reading .message-table-wrap:focus-visible { outline-offset: -2px; }
 .message-code[data-wrap] pre, .message-code[data-wrap] pre code, .message-code[data-wrap] .diff-line {
   white-space: pre-wrap;
@@ -134,7 +168,7 @@
   .md-reading :is(ol, ul) :is(ol, ul) { padding-left: 1.35em; }
   .message-code .message-code-header { padding-inline: 7px; }
   .message-code .message-code-btn { padding-inline: 4px; }
-  .message-code pre { font-size: 12px; }
+  .message-code[data-wrap] pre { font-size: 12px; padding-inline: 12px; }
 }
 
 .desktop-message-link button {

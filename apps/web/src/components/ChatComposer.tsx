@@ -7,6 +7,7 @@ import { useComposerDraft } from "./useComposerDraft.ts";
 import type { WorkspaceBinding } from "../types.ts";
 import { DirectExecutionLine, useDirectExecution, type PreviewPost } from "../features/workbench/ExecutionPreview.tsx";
 import "./ChatComposer.css";
+import { Attachments } from "./Attachments.tsx";
 
 export interface ComposerRole {
   id: string;
@@ -57,11 +58,6 @@ function mentionAt(value: string, cursor: number): MentionRange | null {
   // Ignore email addresses and pasted URLs. Accept both input method variants.
   const match = /(?:^|[\s，。！？、：；\u3400-\u9fff])([@＠])([^\s@＠，。！？、：；]*)$/u.exec(value.slice(0, cursor));
   return match ? { start: cursor - match[2].length - 1, end: cursor, query: match[2] } : null;
-}
-
-function fileSize(bytes: number) {
-  return bytes < 1024 ? bytes + " B" : bytes < 1024 * 1024
-    ? Math.ceil(bytes / 1024) + " KB" : (bytes / 1024 / 1024).toFixed(1) + " MB";
 }
 
 async function encodeFile(file: File) {
@@ -461,17 +457,8 @@ export function ChatComposer({
                   </span>
                 );
               })}
-              {files.map((file, index) => (
-                <span key={file.name + index} className="composer-chip attach-pill" title={file.name}>
-                  <PaperclipIcon size={14} />
-                  <span>附件：{file.name}</span>
-                  <small>{fileSize(file.size)}</small>
-                  <button type="button" disabled={disabled} aria-label={"移除附件 " + file.name}
-                    onClick={() => edit({ files: files.filter((_, i) => i !== index) })}>
-                    <CloseIcon size={14} />
-                  </button>
-                </span>
-              ))}
+              {files.length > 0 && <Attachments key={choiceKey} files={files} disabled={disabled}
+                remove={index => edit({ files: files.filter((_, i) => i !== index) })} />}
             </div>
           )}
 

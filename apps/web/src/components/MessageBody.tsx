@@ -1,6 +1,7 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Lexer, type MarkedToken, type Token, type Tokens } from "marked";
 import { CheckIcon, CopyIcon } from "./Icons.tsx";
+import { SyntaxCode } from "./SyntaxCode.tsx";
 import { isDesktopPlatform } from "../platform.ts";
 import "./MessageBody.css";
 
@@ -132,7 +133,7 @@ export function CodeBlock({
         <code>
           {isDiff
             ? visible.map((line, index) => <span key={index} className={diffLineClass(line)}>{line}</span>)
-            : visible.join("\n")}
+            : <SyntaxCode source={visible === lines ? code : visible.join("\n")} language={lang} />}
         </code>
       </pre>
       {isLong && !expanded && (

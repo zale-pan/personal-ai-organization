@@ -44,6 +44,35 @@
   font-size: 14px;
 }
 
+.proof-empty-sheet .studio-hero .onboarding-title {
+  font-size: clamp(20px, 2vw, 24px);
+  letter-spacing: .02em;
+}
+.proof-empty-sheet .studio-hero-members {
+  min-width: 0;
+  max-height: 8rem;
+  overflow: auto;
+  padding: 3px;
+}
+.proof-empty-sheet .studio-hero-members:empty { display: none; }
+.proof-empty-sheet .onboarding-member-pill {
+  min-width: 0;
+  min-height: 30px;
+  border-color: var(--rule-hair);
+}
+.proof-empty-sheet .onboarding-member-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proof-empty-sheet .studio-hero .onboarding-prompts { max-width: 560px; }
+.proof-empty-sheet .studio-scenario-card .studio-scenario-icon { color: var(--seal-text); }
+.proof-empty-sheet .studio-scenario-card .studio-scenario-preview { padding-left: 21px; }
+.proof-empty-sheet .studio-scenario-card:is(:focus-visible, :hover) .onboarding-prompt-arrow {
+  opacity: 1;
+  color: var(--seal-text);
+}
+
 .shortcut-help-dialog .shortcut-modes-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
 }
@@ -55,7 +84,6 @@
   .proof-empty-sheet .studio-hero-head {
     gap: 6px;
   }
-  .proof-empty-sheet .proof-reg-mark { display: none; }
   .proof-empty-sheet .timeline-invite {
     gap: 8px;
   }
@@ -81,7 +109,6 @@
   }
 }
 @media (max-height: 620px) {
-  .proof-empty-sheet .proof-reg-mark { display: none; }
   .proof-empty-sheet .studio-hero { gap: 14px; }
 }
 
@@ -164,7 +191,47 @@
 }
 .msg-selection-quote:hover { background: var(--ink-secondary); }
 
+.proof-entry .msg-user-block { max-width: min(48em, 88%); min-width: 0; }
+.proof-entry .msg-user-body { min-width: 0; }
+.proof-entry .msg-agent-meta .msg-agent-name { font-size: 14px; font-weight: 600; }
+.proof-entry .msg-agent-meta .role-model-pill {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: min(100%, 25ch);
+}
+.proof-entry .msg-time { font-size: 12px; }
 .proof-entry .msg-action-btn { white-space: nowrap; }
+.proof-entry .msg-action-bar .msg-action-btn {
+  justify-content: center;
+  color: var(--ink-muted);
+  min-width: 28px;
+}
+.proof-entry .msg-action-bar .msg-action-btn:is(:hover, :focus-visible):not(:disabled) {
+  background: var(--paper-ground);
+  color: var(--ink-primary);
+}
+/* Compact, named tools on desktop. A keyboard user sees the active
+   label without shifting the byline. Keep plain words on touch devices. */
+@media (hover: hover) and (pointer: fine) {
+  .msg-action-bar .msg-action-btn { position: relative; padding-inline: 6px; }
+  .msg-action-bar .msg-action-label {
+    position: absolute;
+    clip-path: inset(50%);
+    pointer-events: none;
+  }
+  .msg-action-bar .msg-action-btn:focus-visible .msg-action-label {
+    clip-path: none;
+    top: calc(100% + 4px);
+    padding: 3px 7px;
+    color: var(--ink-on-primary);
+    background: var(--ink-primary);
+    border-radius: var(--radius-ctrl);
+    z-index: 2;
+  }
+  .msg-action-bar.right .msg-action-label { right: 0; }
+  .msg-action-bar.left .msg-action-label { left: 0; }
+}
 /* Reserve the full row for actions on narrow displays without changing the
    width of the message itself or moving text when the controls appear. */
 @media (max-width: 430px) {
@@ -175,4 +242,10 @@
 
 @media (hover: none), (any-pointer: coarse) {
   .proof-entry .msg-action-bar { opacity: 1; }
+  .proof-entry .msg-action-bar .msg-action-btn { min-height: 34px; font-size: 13px; }
+  .proof-entry .msg-action-bar .msg-action-btn .msg-action-label {
+    position: static;
+    clip-path: none;
+  }
+  .proof-entry .msg-action-bar .msg-action-btn:has(.msg-action-label) svg { display: none; }
 }

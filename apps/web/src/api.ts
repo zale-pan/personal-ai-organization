@@ -410,12 +410,20 @@ export async function fetchAttachmentBlob(
   token: string,
   sha256: string,
   viewer: string,
+  signal?: AbortSignal,
+  maxBytes?: number,
 ): Promise<Blob | null> {
   const query = viewer === "owner" ? "" : `?roleId=${encodeURIComponent(viewer)}`;
   const response = await fetch(`/api/objects/${sha256}${query}`, {
-    headers: authHeaders(token),
+    headers: authHeaders(token), signal, cache: "no-store",
   });
+  if (response.status === 403) throw new Error("当前视角无权查看此附件");
+  if (response.status === 404 || response.status === 410) throw new Error("附件已丢失或过期");
   if (!response.ok) return null;
+  if (maxBytes !== undefined && Number(response.headers.get("content-length")) > maxBytes) {
+    void response.body?.cancel().catch(() => {});
+    throw new RangeError();
+  }
   return await response.blob();
 }
 
@@ -623,7 +631,8 @@ export function createApiClient(getToken: () => string) {
     fetchRoundSummaryRaw: (roundId: string, viewer: string) =>
       fetchRoundSummaryRaw(getToken(), roundId, viewer),
     fetchSpaceManage: () => fetchSpaceManage(getToken()),
-    fetchAttachmentBlob: (sha256: string, viewer: string) => fetchAttachmentBlob(getToken(), sha256, viewer),
+    fetchAttachmentBlob: (sha256: string, viewer: string, signal?: AbortSignal, maxBytes?: number) =>
+      fetchAttachmentBlob(getToken(), sha256, viewer, signal, maxBytes),
     fetchTailscaleRemote: () => fetchTailscaleRemote(getToken()),
     enableTailscaleRemote: (port?: number) => enableTailscaleRemote(getToken(), port),
     disableTailscaleRemote: () => disableTailscaleRemote(getToken()),

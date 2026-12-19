@@ -2568,15 +2568,6 @@ export function App() {
     setSettings(false);
   }, []);
 
-  const download = async (attachment: Attachment) => {
-    const blob = await api.fetchAttachmentBlob(attachment.sha256, viewer);
-    if (!blob) { setError("附件读取被拒绝或已损坏"); return; }
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url; anchor.download = attachment.name; anchor.click();
-    URL.revokeObjectURL(url);
-  };
-
   if (desktopBootstrapping) {
     return (
       <main className="login">
@@ -2666,6 +2657,16 @@ export function App() {
   const conversations: ConversationItem[] = state.conversations ?? [];
   const currentConversationId =
     activeConversationId ?? state.activeConversationId ?? conversations[0]?.id ?? null;
+  const readAttachment = async (attachment: Attachment, signal: AbortSignal, maxBytes?: number) => {
+    const current = () => !signal.aborted && viewer === viewerRef.current &&
+      bindingKey(state.workspaceBinding) === bindingKey(bindingRef.current) &&
+      currentConversationId === activeConversationIdRef.current;
+    if (!current()) throw new DOMException("", "AbortError");
+    const blob = await api.fetchAttachmentBlob(attachment.sha256, viewer, signal, maxBytes);
+    if (!current()) throw new DOMException("", "AbortError");
+    if (!blob) throw new Error("附件已丢失或损坏");
+    return blob;
+  };
   const currentConversation: ConversationItem | null =
     conversations.find((c) => c.id === currentConversationId) ?? conversations[0] ?? null;
   const activeMessageCount = state.messagePage && currentConversation
@@ -3286,7 +3287,7 @@ export function App() {
               onHandoffMessage={message => setHandoffDraft({ content: message.body, sourceMessageIds: [message.id], single: true })}
               onRetryPendingMessage={retryPendingMessage}
               onDismissPendingMessage={dismissPendingMessage}
-              onDownloadAttachment={download}
+              readAttachment={readAttachment}
               onOpenTaskFlow={(opener, binding) => openSettingsFrom(opener, binding)}
               onStartDiscussion={startDiscussionAction}
               onResumeDiscussion={resumeDiscussionAction}

@@ -1,23 +1,56 @@
 import { revealMatchingCode } from "../../components/MessageBody.tsx";
 
+// A code fragment can cross any number of syntax spans. Map offsets in
+// the visible source back to text nodes in one forward pass per block.
+function collectMatches(nodes: Text[], pattern: RegExp, ranges: Range[]) {
+  const text = nodes.length === 1 ? nodes[0].data : nodes.map(node => node.data).join("");
+  let index = 0, base = 0;
+  const locate = (offset: number) => {
+    while (index + 1 < nodes.length && offset >= base + nodes[index].length) {
+      base += nodes[index++].length;
+    }
+    return nodes[index];
+  };
+  for (const match of text.matchAll(pattern)) {
+    const range = document.createRange();
+    const start = locate(match.index);
+    range.setStart(start, match.index - base);
+    const end = match.index + match[0].length;
+    const last = locate(end - 1);
+    range.setEnd(last, end - base);
+    ranges.push(range);
+    if (ranges.length >= 300) break;
+  }
+}
+
 // Work only with rendered message text. Toolbars, generated outlines, source
 // markup, hidden URLs and copy controls are not visible matches.
 function rangesIn(message: HTMLElement, query: string) {
   const ranges: Range[] = [];
   const pattern = new RegExp(query.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"), "giu");
   const nodes = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
+  let block: Element | null = null;
+  let parts: Text[] = [];
   for (let node = nodes.nextNode(); node && ranges.length < 300; node = nodes.nextNode()) {
     const parent = node.parentElement;
     if (!parent?.closest(".message-rich-text, .msg-handoff-tag, details[open]:not(.msg-tech-fold) > pre") ||
         parent.closest("button, summary, figcaption, .timeline-outline, .md-task-box, [role=alert], [hidden]")) continue;
-    for (const match of (node.nodeValue ?? "").matchAll(pattern)) {
-      const range = document.createRange();
-      range.setStart(node, match.index);
-      range.setEnd(node, match.index + match[0].length);
-      ranges.push(range);
+    // Diff lines are separate block elements without intervening newlines.
+    // Keep their searches independent to avoid matching across two rows.
+    const code = parent.closest(".message-code:not(.message-code-diff) pre > code");
+    if (block && block !== code) {
+      collectMatches(parts, pattern, ranges);
       if (ranges.length >= 300) break;
+      parts = [];
     }
+    block = code;
+    if (code) {
+      parts.push(node as Text);
+      continue;
+    }
+    collectMatches([node as Text], pattern, ranges);
   }
+  if (block && ranges.length < 300) collectMatches(parts, pattern, ranges);
   return ranges;
 }
 

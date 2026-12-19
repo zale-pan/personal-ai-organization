@@ -1,4 +1,5 @@
 import "./ChatTimeline.css";
+import { Attachments, type ReadAttachment } from "./Attachments.tsx";
 import { useReadingPosition } from "./useReadingPosition.ts";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import type { RollbackHandler } from "./RollbackAction.tsx";
@@ -13,6 +14,8 @@ import {
   CodeIcon,
   CopyIcon,
   PaperclipIcon,
+  PlanIcon,
+  RadioIcon,
   ShieldIcon,
   SparklesIcon,
   UsersIcon,
@@ -31,6 +34,15 @@ import { providerStatusLabel, type DiscussionSummary } from "./GroupSettings.tsx
 import { discussionStateLabel, formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
 import { avatarInitial, roleToneIndex } from "../role-tone.ts";
 
+function HandoffIcon() {
+  return (
+    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none"
+      stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 5v6a5 5 0 0 0 5 5h12m-5-5 5 5-5 5"/>
+    </svg>
+  );
+}
+
 const SCENARIO_STARTERS = [
   {
     id: "arch",
@@ -42,7 +54,7 @@ const SCENARIO_STARTERS = [
   {
     id: "feature",
     label: "功能实施",
-    summary: "拆解需求，确定要改的文件",
+    summary: "拆解需求，圈定改动范围",
     icon: CodeIcon,
     prompt: "针对新需求先一起拆解实现方案与文件改动边界",
   },
@@ -56,7 +68,7 @@ const SCENARIO_STARTERS = [
   {
     id: "debug",
     label: "问题排查",
-    summary: "定位异常原因，补充验证步骤",
+    summary: "定位原因，验证修复",
     icon: BugIcon,
     prompt: "梳理最近改动的影响范围、定位异常原因并补充验证方案",
   },
@@ -216,7 +228,7 @@ export function ChatTimeline({
   onHandoffMessage,
   onRetryPendingMessage,
   onDismissPendingMessage,
-  onDownloadAttachment,
+  readAttachment,
   onOpenTaskFlow,
   onStartDiscussion,
   onResumeDiscussion,
@@ -278,7 +290,7 @@ export function ChatTimeline({
   onHandoffMessage?: (message: TimelineMessage) => void;
   onRetryPendingMessage?: (tempId: string) => void;
   onDismissPendingMessage?: (tempId: string) => void;
-  onDownloadAttachment: (attachment: TimelineAttachment) => Promise<void>;
+  readAttachment: ReadAttachment;
   onOpenTaskFlow: (opener: HTMLElement | null, binding: { taskId: string; roundId?: string }) => void;
   onStartDiscussion: (disc: DiscussionSummary) => Promise<void>;
   onResumeDiscussion: (disc: DiscussionSummary, rebuildSession: boolean) => Promise<void>;
@@ -321,13 +333,15 @@ export function ChatTimeline({
   function copyAction(message: TimelineMessage) {
     const result = copyResult?.id === message.id ? copyResult : null;
     return (
-      <button type="button" className="msg-action-btn" onClick={async () => {
+      <button type="button" className="msg-action-btn" title="复制消息" onClick={async () => {
         const request = ++copyRequest.current;
         const ok = await copyText(message.body);
         if (copyRequest.current === request) setCopyResult({ id: message.id, ok });
       }}>
-        {result?.ok ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-        <span aria-live="polite">{!result ? "复制" : result.ok ? "已复制" : "复制失败，请手动复制"}</span>
+        {result?.ok ? <CheckIcon size={15} /> : <CopyIcon size={15} />}
+        <span className={result ? undefined : "msg-action-label"} aria-live="polite">
+          {!result ? "复制" : result.ok ? "已复制" : "复制失败，请手动复制"}
+        </span>
       </button>
     );
   }
@@ -426,6 +440,33 @@ export function ChatTimeline({
 
   const mastheadTitle = conversationTitle?.trim() || workspaceName;
   const quote = visible && viewer === "owner" && !readOnly && !conversationSwitching ? onQuote : undefined;
+  function messageActions(message: TimelineMessage, quoteText: string | undefined, mine = false) {
+    return <>
+      {copyAction(message)}
+      {viewer === "owner" && !readOnly && onDraftPlan && (
+        <button type="button" className="msg-action-btn message-plan-action" disabled={busy}
+          title="整理为方案" onClick={() => onDraftPlan(message)}>
+          <PlanIcon size={15} />
+          <span className="msg-action-label">整理为方案</span>
+        </button>
+      )}
+      {quote && quoteText && <QuoteAction text={quoteText} onQuote={quote} />}
+      {mine && viewer === "owner" && !readOnly && onDelegate && !message.audience?.length && message.body.trim() && (
+        <button type="button" className="msg-action-btn" disabled={busy} onClick={() => onDelegate(message)}
+          title="交给助手，确认后再交办">
+          <RadioIcon size={15} />
+          <span className="msg-action-label">交给助手</span>
+        </button>
+      )}
+      {!readOnly && onHandoffMessage && (
+        <button type="button" className="msg-action-btn" disabled={busy}
+          title="流转到其他对话" onClick={() => onHandoffMessage(message)}>
+          <HandoffIcon />
+          <span className="msg-action-label">流转</span>
+        </button>
+      )}
+    </>;
+  }
   const implementation = roles.find(r => r.id === pair?.implementationRoleId);
   const reviewer = roles.find(r => r.id === pair?.reviewRoleId);
   const pairLabel = implementation && reviewer && implementation.id !== reviewer.id
@@ -480,10 +521,7 @@ export function ChatTimeline({
               {onHandoff && <button type="button" className="conversation-handoff-btn" onClick={onHandoff}
                 disabled={readOnly || conversationSwitching}
                 title={readOnly ? "恢复副本只读，无法流转" : "编辑交接内容，转到新对话或已有对话"}>
-                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none"
-                  stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M3 5v6a5 5 0 0 0 5 5h12m-5-5 5 5-5 5"/>
-                </svg>
+                <HandoffIcon />
                 会话流转
               </button>}
             </div>
@@ -512,12 +550,12 @@ export function ChatTimeline({
             <div className="empty center-blank proof-empty-sheet">
               <div className="onboarding-card studio-hero">
                 <div className="onboarding-head studio-hero-head">
-                  <div className="proof-reg-mark" aria-hidden="true">+</div>
-                  <h2 className="onboarding-title">想在这个项目里做什么？</h2>
-                  <p className="onboarding-tagline">
-                    {readOnly ? "当前项目只读。" : roles.length ? "选择一个起点，或直接写下你的想法。" :
-                      "可以先记下想法，添加 AI 成员后一起讨论。"}
-                  </p>
+                  <h2 className="onboarding-title">{readOnly ? "暂无消息" : "从哪里开始？"}</h2>
+                  {(readOnly || !roles.length) && (
+                    <p className="onboarding-tagline">
+                      {readOnly ? "当前项目只读。" : "添加 AI 成员一起讨论，或先记下想法。"}
+                    </p>
+                  )}
                 </div>
 
                 <div className="onboarding-members studio-hero-members" aria-label="已配置成员预览">
@@ -558,7 +596,7 @@ export function ChatTimeline({
                             aria-hidden="true"
                           />
                           <span className="onboarding-member-name">@{role.name}</span>
-                          <span className="onboarding-member-status">{isReady ? "在线" : statusLabel}</span>
+                          {!isReady && <span className="onboarding-member-status">{statusLabel}</span>}
                         </button>
                       );
                     })
@@ -743,46 +781,12 @@ export function ChatTimeline({
                       </div>
                       {message.attachments.length > 0 && (
                         <div className="attach-row right">
-                          {message.attachments.map((attachment) => (
-                            <button
-                              key={attachment.sha256}
-                              type="button"
-                              className="attachment attach-pill"
-                              onClick={() => void onDownloadAttachment(attachment)}
-                            >
-                              <PaperclipIcon size={13} />
-                              <span>{attachment.name}</span>
-                            </button>
-                          ))}
+                          <Attachments key={JSON.stringify([workspaceKey, viewer, conversationId, message.id])}
+                            files={message.attachments} read={readAttachment} />
                         </div>
                       )}
                       <div className={`msg-action-bar right${copyResult?.id === message.id ? " is-visible" : ""}`}>
-                        {copyAction(message)}
-                        {viewer === "owner" && !readOnly && onDraftPlan && (
-                          <button
-                            type="button"
-                            className="msg-action-btn message-plan-action"
-                            disabled={busy}
-                            onClick={() => onDraftPlan(message)}
-                          >
-                            整理为方案
-                          </button>
-                        )}
-                        {canQuote && <QuoteAction text={displayBody} onQuote={quote} />}
-                        {viewer === "owner" && !readOnly && onDelegate && !message.audience?.length && message.body.trim() && (
-                          <button type="button" className="msg-action-btn" disabled={busy} onClick={() => onDelegate(message)}
-                            title="带入这条消息的文字，确认后再交办">交给助手</button>
-                        )}
-                        {!readOnly && onHandoffMessage && (
-                          <button
-                            type="button"
-                            className="msg-action-btn"
-                            disabled={busy}
-                            onClick={() => onHandoffMessage(message)}
-                          >
-                            流转
-                          </button>
-                        )}
+                        {messageActions(message, canQuote ? displayBody : undefined, true)}
                         {binding && (
                           <button
                             type="button"
@@ -840,17 +844,8 @@ export function ChatTimeline({
                       <AgentReply body={message.body} />
                       {message.attachments.length > 0 && (
                         <div className="attach-row">
-                          {message.attachments.map((attachment) => (
-                            <button
-                              key={attachment.sha256}
-                              type="button"
-                              className="attachment attach-pill"
-                              onClick={() => void onDownloadAttachment(attachment)}
-                            >
-                              <PaperclipIcon size={13} />
-                              <span>{attachment.name}</span>
-                            </button>
-                          ))}
+                          <Attachments key={JSON.stringify([workspaceKey, viewer, conversationId, message.id])}
+                            files={message.attachments} read={readAttachment} />
                         </div>
                       )}
                     </div>
@@ -932,7 +927,7 @@ export function ChatTimeline({
                       {kindLabel && displayAuthor !== kindLabel && (
                         <span className="role-kind-pill tinted">{kindLabel}</span>
                       )}
-                      {role?.model && <span className="role-model-pill">{role.model}</span>}
+                      {role?.model && <span className="role-model-pill" title={role.model}>{role.model}</span>}
                       {!role && message.roleId && <span className="role-kind-pill muted">成员已移除</span>}
                       {timeLabel && (
                         <time className="msg-time" dateTime={message.createdAt}>
@@ -945,43 +940,13 @@ export function ChatTimeline({
                     <AgentReply body={message.body} submission={submission} />
                     {message.attachments.length > 0 && (
                       <div className="attach-row">
-                        {message.attachments.map((attachment) => (
-                          <button
-                            key={attachment.sha256}
-                            type="button"
-                            className="attachment attach-pill"
-                            onClick={() => void onDownloadAttachment(attachment)}
-                          >
-                            <PaperclipIcon size={13} />
-                            <span>{attachment.name}</span>
-                          </button>
-                        ))}
+                        <Attachments key={JSON.stringify([workspaceKey, viewer, conversationId, message.id])}
+                          files={message.attachments} read={readAttachment} />
                       </div>
                     )}
                   </div>
                   <div className={`msg-action-bar left${copyResult?.id === message.id ? " is-visible" : ""}`}>
-                    {copyAction(message)}
-                    {viewer === "owner" && !readOnly && onDraftPlan && (
-                      <button
-                        type="button"
-                        className="msg-action-btn message-plan-action"
-                        disabled={busy}
-                        onClick={() => onDraftPlan(message)}
-                      >
-                        整理为方案
-                      </button>
-                    )}
-                    {canQuote && <QuoteAction text={message.body} onQuote={quote} />}
-                    {!readOnly && onHandoffMessage && (
-                      <button
-                        type="button"
-                        className="msg-action-btn"
-                        disabled={busy}
-                        onClick={() => onHandoffMessage(message)}
-                      >
-                        流转
-                      </button>
-                    )}
+                    {messageActions(message, canQuote ? message.body : undefined)}
                     {binding && (
                       <button
                         type="button"

@@ -51,6 +51,169 @@ function quoteMessages(store: WorkspaceStore) {
   store.sendMessage({ author: "review", roleId: "review", body: "不必赶路。**午后渡河 @校对员**，前往集市。" });
 }
 
+test("Attachment preview opens safe files, restores focus, zooms, switches and preserves unsent drafts", async ({ page }, info) => {
+  const rasters = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1350;
+    canvas.height = 890;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#dee6db";
+    context.fillRect(0, 0, 1350, 890);
+    context.fillStyle = "#194436";
+    context.font = "50px serif";
+    context.fillText("湖畔旅行记 · 北岸", 84, 132);
+    return ["png", "jpeg", "webp"].map(type => canvas.toDataURL("image/" + type).split(",")[1]);
+  });
+  const note = "## 行程\n\n从北岸出发。\n\n<img src='https://invalid.example/private'>\n" + "a".repeat(1024);
+  await withWorkspace(page, async () => {
+    const requests: string[] = [];
+    page.on("request", request => {
+      if (/\/api\/(objects|messages)|invalid\.example/.test(request.url())) requests.push(request.url());
+    });
+    const dialog = page.getByRole("dialog", { name: "附件预览" });
+    const open = (name: string) => page.getByRole("button", { name: "预览 " + name, exact: true });
+    const field = page.getByTestId("message-body");
+    await page.getByLabel("对话列表", { exact: true }).getByText("旅行资料", { exact: true }).click();
+    await field.fill("保留我的草稿");
+    await page.getByLabel("attachment", { exact: true }).setInputFiles([
+      { name: "北岸.jpg", mimeType: "image/jpeg", buffer: Buffer.from(rasters[1], "base64") },
+      { name: "代码.ts", mimeType: "application/octet-stream", buffer: Buffer.from("export const wind = '南风';") },
+      { name: "北岸.webp", mimeType: "image/webp", buffer: Buffer.from(rasters[2], "base64") },
+    ]);
+    const namesFit = () => page.locator(".attachment-item .attachment > span").evaluateAll(items =>
+      items.filter(el => el.scrollWidth > el.clientWidth).map(el => el.textContent));
+    expect(await namesFit()).toEqual([]);
+    await page.screenshot({ path: info.outputPath("preview-chips.png"), animations: "disabled" });
+    await open("北岸.jpg").click();
+    await expect(dialog.getByRole("img")).toBeVisible();
+    await page.keyboard.press("ArrowRight");
+    await expect(dialog.locator("pre")).toContainText("南风");
+    await expect(dialog.getByRole("button", { name: /下载/ })).toHaveCount(0);
+    await page.keyboard.press("ArrowRight");
+    await expect(dialog.getByRole("img", { name: "北岸.webp" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(open("北岸.jpg")).toBeFocused();
+    await expect(field).toHaveValue("保留我的草稿");
+    expect(requests).toEqual([]);
+    await open("西渡口.png").click();
+    const image = dialog.getByRole("img");
+    await expect(image).toBeVisible();
+    const width = await image.evaluate(el => el.clientWidth);
+    await dialog.getByRole("button", { name: "放大" }).click();
+    await expect.poll(() => image.evaluate(el => el.clientWidth)).toBeGreaterThan(width);
+    await dialog.getByRole("button", { name: "缩小" }).click();
+    await page.screenshot({ path: info.outputPath("preview-desktop.png"), animations: "disabled" });
+    await dialog.getByRole("button", { name: "下一个附件" }).click();
+    await expect(dialog.locator("pre")).toHaveText(note);
+    await dialog.locator("pre").selectText();
+    expect(await page.evaluate(() => getSelection()?.toString())).toEqual(note);
+    await expect(dialog.getByRole("img")).toHaveCount(0);
+    expect(requests.some(url => url.includes("invalid.example"))).toBeFalsy();
+    const download = page.waitForEvent("download");
+    await dialog.getByRole("button", { name: "下载 行程.md" }).click();
+    expect((await download).suggestedFilename()).toBe("行程.md");
+    await page.setViewportSize({ width: 360, height: 620 });
+    await page.evaluate(() => document.documentElement.dataset.theme = "dark");
+    await expect(dialog.locator("pre")).toBeVisible();
+    await page.screenshot({ path: info.outputPath("preview-mobile.png"), animations: "disabled" });
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBeTruthy();
+    await dialog.getByRole("button", { name: "关闭预览" }).click();
+    await expect(open("西渡口.png")).toBeFocused();
+    await page.getByLabel("attachment", { exact: true }).setInputFiles({
+      name: "非常长的名字".repeat(10) + ".txt", mimeType: "text/plain", buffer: Buffer.from("长文件名"),
+    });
+    const longName = page.locator(".attachment-item .attachment").last();
+    await expect(longName).toHaveAttribute("title", /\.txt$/);
+    expect(await longName.evaluate(el => el.getBoundingClientRect().right <= innerWidth)).toBeTruthy();
+    expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain("invalid.example");
+  }, false, store => {
+    store.renameConversation("default", "旅行资料");
+    store.sendMessage({ author: "owner", body: "出发前看一下这两份材料。", attachments: [
+      { name: "西渡口.png", mime: "image/png", bytes: Buffer.from(rasters[0], "base64") },
+      { name: "行程.md", mime: "text/markdown", bytes: Buffer.from(note) },
+    ] });
+  });
+});
+
+test("Attachment preview rejects active content, mismatched formats, invalid UTF-8 and oversized files", async ({ page }) => {
+  await withWorkspace(page, async () => {
+    const dialog = page.getByRole("dialog", { name: "附件预览" });
+    const files = [
+      { name: "页面.html", mimeType: "text/html", buffer: Buffer.from("<script>alert(1)</script>") },
+      { name: "矢量.svg", mimeType: "text/plain", buffer: Buffer.from("<svg />") },
+      { name: "伪装.png", mimeType: "image/png", buffer: Buffer.from("<svg onload='alert(1)' />") },
+      { name: "二进制.txt", mimeType: "text/plain", buffer: Buffer.from([0, 12, 10]) },
+      { name: "乱码.txt", mimeType: "text/plain", buffer: Buffer.from([255, 254]) },
+      { name: "过长.md", mimeType: "text/markdown", buffer: Buffer.alloc(512 * 1024 + 1, 32) },
+      { name: "不一致.png", mimeType: "text/html", buffer: Buffer.from("<html>") },
+    ];
+    await page.getByLabel("attachment", { exact: true }).setInputFiles(files);
+    await page.getByRole("button", { name: "预览 页面.html" }).click();
+    for (const [index, reason] of [/暂不支持/, /暂不支持/, /损坏/, /暂不支持/, /UTF-8/, /512 KB/, /不符/].entries()) {
+      await expect(dialog.locator("strong")).toHaveText(files[index].name);
+      await expect(dialog.getByRole("status")).toContainText(reason);
+      await expect(dialog.locator("img, svg[onload], iframe, pre")).toHaveCount(0);
+      await dialog.getByRole("button", { name: "下一个附件" }).click();
+    }
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  });
+});
+
+test("Attachment preview respects the viewer and discards stale errors and downloads on conversation change", async ({ page }) => {
+  await withWorkspace(page, async () => {
+    const nav = page.getByLabel("对话列表", { exact: true });
+    const dialog = page.getByRole("dialog", { name: "附件预览" });
+    const shared = page.getByRole("button", { name: "预览 文章.txt" });
+    const privateFile = page.getByRole("button", { name: "预览 私密.txt" });
+    await nav.getByText("默认对话", { exact: true }).click();
+    await expect(privateFile).toBeVisible();
+    await page.getByRole("button", { name: "应用设置" }).click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
+    await page.getByLabel("viewer-nav").selectOption("impl");
+    await page.keyboard.press("Escape");
+    await expect(privateFile).toHaveCount(0);
+    const request = page.waitForRequest("**/api/objects/**");
+    await shared.click();
+    await expect(dialog.locator("pre")).toHaveText("公开正文");
+    expect(new URL((await request).url()).searchParams.get("roleId")).toBe("impl");
+    await page.keyboard.press("Escape");
+    const save = page.getByRole("button", { name: "下载 文章.txt" });
+    await page.route("**/api/objects/**", route => route.fulfill({ status: 403 }), { times: 1 });
+    await save.click();
+    await expect(page.locator(".attach-row").getByRole("alert")).toContainText("无权");
+    await page.route("**/api/objects/**", route => route.fulfill({ status: 410 }), { times: 1 });
+    await shared.click();
+    await expect(dialog.getByRole("status")).toContainText("过期");
+    await page.keyboard.press("Escape");
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const downloads: string[] = [];
+    page.on("download", download => downloads.push(download.suggestedFilename()));
+    await page.route("**/api/objects/**", async route => {
+      await wait;
+      await route.fulfill({ body: "late response" });
+    });
+    const pending = page.waitForRequest("**/api/objects/**");
+    await save.click();
+    await pending;
+    await nav.getByText("其他对话", { exact: true }).click();
+    await expect(shared).toHaveCount(0);
+    release();
+    await nav.getByText("默认对话", { exact: true }).click();
+    await expect(shared).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText(/当前视角无权|附件已丢失/)).toHaveCount(0);
+    expect(downloads).toEqual([]);
+  }, false, store => {
+    store.sendMessage({ roleId: "review", author: "review", body: "仅校对员可见", audience: ["review"],
+      attachments: [{ name: "私密.txt", mime: "text/plain", bytes: Buffer.from("私密正文") }] });
+    store.sendMessage({ roleId: "review", author: "review", body: "公开附件",
+      attachments: [{ name: "文章.txt", mime: "text/plain", bytes: Buffer.from("公开正文") }] });
+  });
+});
+
 test("Atelier quotes a selection without sending, dispatching quoted names or replacing draft and attachments", async ({ page }) => {
   await withWorkspace(page, async () => {
     const field = page.getByTestId("message-body");

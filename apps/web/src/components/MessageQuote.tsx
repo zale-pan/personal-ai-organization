@@ -7,7 +7,11 @@ export function QuoteAction({ text, onQuote }: { text: string; onQuote: Quote })
   return <button type="button" className="msg-action-btn"
     title={clip ? "引用前 1200 个字符，也可以选中一段文字引用" : "引用这条消息的文字"}
     onClick={() => onQuote(clip ? text.slice(0, 1200).replace(/[\uD800-\uDBFF]$/, "") + "…" : text)}>
-    {clip ? "引用开头" : "引用"}
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 6h6v7q0 4-5 6M4 6v7h6M14 6h6v7q0 4-5 6M14 6v7h6"/>
+    </svg>
+    <span className="msg-action-label">{clip ? "引用开头" : "引用"}</span>
   </button>;
 }
 
