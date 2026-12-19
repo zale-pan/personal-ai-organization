@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
+import { workProgressText } from "./reviewMessage.ts";
 import { TasksIcon, AtelierLogo, ChevronDownIcon, CloseIcon, FolderIcon, KeyboardIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./Icons.tsx";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { useConversationMarks } from "../hooks/useConversationMarks.ts";
@@ -533,6 +534,7 @@ export function ProjectNavigation({
             ) : filteredConversations.map((conv, idx) => {
               const isActive = page === "chat" && conv.id === activeConversationId;
               const status = work.find(w=>w.conversations.includes(conv.id) && w.group!=="done");
+              const statusLabel = status && workProgressText(status).label;
               const isEditing = editingConvId === conv.id;
               const isConfirmingDelete = confirmDeleteConvId === conv.id;
               const isKbdActive = idx === kbdIndex;
@@ -608,12 +610,12 @@ export function ProjectNavigation({
                       >
                         {isPinned
                           ? <span className="nav-pin-mark" title="已置顶"><PinIcon filled /></span>
-                          : <i className={"at-signal "+(status?.group ?? "rest")} title={status?.label} aria-hidden="true"/>}
+                          : <i className={"at-signal "+(status?.group ?? "rest")} title={statusLabel} aria-hidden="true"/>}
                         <span className="nav-conv-title" title={conv.title}>
                           {conv.title}
                         </span>
                         {draftIds?.has(conv.id) && <small className="at-nav-status" title="有未发送的草稿">草稿</small>}
-                        {status && <small className="at-nav-status">{status.label}</small>}
+                        {status && <small className="at-nav-status">{statusLabel}</small>}
                         {unread && <span className="nav-unread-dot" title={unread + " 条新消息"} aria-hidden="true"/>}
                       </button>
                       {!readOnly && !isConfirmingDelete && <button className="nav-conv-more" type="button"
@@ -691,7 +693,7 @@ export function ProjectNavigation({
       {!!matches.length && <div className="at-nav at-hits"><strong>匹配任务</strong>
         {matches.map((w,i)=><button type="button" key={w.kind+w.id}
           className={kbdIndex===filteredConversations.length+i?"kbd-active":""}
-          onClick={()=>{setSearchQuery("");onWork(w);closeIfOverlay();}}>{w.title} · {w.label}</button>)}
+          onClick={()=>{setSearchQuery("");onWork(w);closeIfOverlay();}}>{w.title} · {workProgressText(w).label}</button>)}
       </div>}
     </div>
   );

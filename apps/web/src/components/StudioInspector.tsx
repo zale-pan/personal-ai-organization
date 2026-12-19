@@ -7,7 +7,7 @@ import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
 import type { PlanSummary } from "./PlanCard.tsx";
 
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
-import { reviewFailureText } from "./reviewMessage.ts";
+import { workProgressText } from "./reviewMessage.ts";
 import "./StudioInspector.css";
 
 export interface StudioInspectorProps {
@@ -111,6 +111,7 @@ export function StudioInspector({
   const focus = work[0];
   const direct = focus?.kind==="direct" ? directBuilds.find(b=>b.id===focus.id) : undefined;
   const round = focus?.kind==="round" ? developmentRounds.find(r=>r.id===focus.id) : undefined;
+  const progress = focus && workProgressText(focus, round);
   const plan = round ? plans.find(p => p.planId === round.planId && p.version === round.planVersion)
     : focus?.kind === "plan" ? plans.filter(p => p.planId === focus.id).sort((a, b) => b.version - a.version)[0] : undefined;
   const conflicts = new Set(round?.conflicts?.map(file => file.path));
@@ -141,14 +142,14 @@ export function StudioInspector({
           <button type="button" className="inspector-link-btn" onClick={e=>onOpenTasks(e.currentTarget)}>全部任务</button>
         </header>
         <div className="at-line">
-          <i className={"at-signal "+focus.group}/><strong>{focus.label}</strong>
+          <i className={"at-signal "+focus.group}/><strong>{progress.label}</strong>
           {canLocate && <button type="button" className="inspector-link-btn inspector-locate"
             onClick={() => onWork({ ...focus, review: false })}>
             {focus.kind === "task" || focus.kind === "job" ? "查看任务关系" : "定位当前进度"}
           </button>}
         </div>
         <p>{focus.title}</p>
-        {showDetail && focus.detail && <p className="meta">{reviewFailureText(focus.detail)}</p>}
+        {showDetail && progress.detail && <p className="meta">{progress.detail}</p>}
         {partial && <p className="at-warning">仅部分文件写入成功，请核对写入记录。</p>}
         {paths.length>0 && <div className="at-files">
           <strong>文件改动 · {paths.length}</strong>

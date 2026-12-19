@@ -3,6 +3,7 @@ import type { State } from "../../types.ts";
 import type { WorkSummary, WorkGroup } from "../../../../../packages/graph/work-summary.ts";
 import { PendingApprovalsCard } from "../../components/settings/PendingApprovalsCard.tsx";
 import { CheckIcon, SearchIcon, TasksIcon } from "../../components/Icons.tsx";
+import { workProgressText } from "../../components/reviewMessage.ts";
 import "./TaskBoard.css";
 
 export type Board = "tasks" | "inbox";
@@ -76,9 +77,11 @@ export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat,
   const inbox = page === "inbox";
   const query = search.trim().toLowerCase();
   const sources = new Map(state.conversations?.map(c => [c.id, c.title]));
+  const rounds = new Map((state.developmentRounds ?? state.collaboration?.developmentRounds ?? []).map(r => [r.id, r]));
   const rows = (state.workSummary ?? []).filter(row => {
     if (inbox && row.group !== "attention") return false;
-    return !query || [row.title,row.label,row.detail, ...row.conversations.map(id => sources.get(id) ?? "")]
+    const progress = workProgressText(row, rounds.get(row.id));
+    return !query || [row.title,progress.label,progress.detail, ...row.conversations.map(id => sources.get(id) ?? "")]
       .some(text => text.toLowerCase().includes(query));
   });
   const pending = state.agentApprovals?.some(a=>a.state==="pending");
@@ -108,13 +111,14 @@ export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat,
           {!inbox && <h2>{labels[group]} <small>{items.length}</small></h2>}
           {items.map(item=>{
             const conv = item.conversations.filter(id=>sources.has(id));
-            const detail = item.detail === "查看任务关系与历史轮次" ? "查看任务关系与执行记录" : item.detail;
+            const progress = workProgressText(item, rounds.get(item.id));
+            const detail = progress.detail === "查看任务关系与历史轮次" ? "查看任务关系与执行记录" : progress.detail;
             const targets = state.graph?.edges.filter(e=>e.kind==="depends_on" && e.to===item.taskId).map(e=>tasks.get(e.from)).filter(Boolean);
             const job = state.queue?.find(q=> (item.kind==="job" ? item.id===q.id : item.jobId===q.id) &&
               ["queued","running","starting"].includes(q.state));
             return <article key={item.kind+item.id} data-work-id={item.id} className="at-row">
               <div className="at-info">
-                <div className="at-line"><i className={"at-signal "+group}/><strong>{item.title}</strong><span>{item.label}</span></div>
+                <div className="at-line"><i className={"at-signal "+group}/><strong>{item.title}</strong><span>{progress.label}</span></div>
                 {detail && detail !== item.title && <p>{detail}</p>}
                 {targets?.length ? <p>前置任务 · {targets.join("、")}</p> : null}
                 {(conv.length > 0 || item.updatedAt) && <div className="at-references">

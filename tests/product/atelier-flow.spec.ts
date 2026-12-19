@@ -240,11 +240,16 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
       const json = await response.json();
       const current = (json.developmentRounds ?? json.collaboration.developmentRounds)[0];
       Object.assign(current, phase);
+      const progress = json.workSummary.find((w: { id: string }) => w.id === current.id);
+      Object.assign(progress, { label: current.state === "unknown" ? "待核实" : "待修正", detail: current.failureReason });
       await route.fulfill({ response, json });
     });
     const outcome = round.locator(".round-outcome");
+    const inspector = page.locator(".studio-inspector .at-summary");
     for (const [patch, expected] of [
       [{ state: "failed", failureReason: "account/read timeout" }, "独立验收未完成"],
+      [{ state: "failed", failureReason: "independent review turn ended with state 'failed'" }, "独立验收未完成"],
+      [{ state: "failed", failureReason: "request failed while parsing REVIEW REJECTED" }, "独立验收未完成"],
       [{ state: "failed", failureReason: "independent review explicitly rejected candidate (REVIEW REJECTED)" }, "审核人拒绝"],
       [{ state: "unknown", failureReason: "interrupted" }, "验收中断"],
       [{ state: "failed", reviewJobId: null, reviewSessionId: null, submission: null, failureReason: "connection lost" }, "实施未完成"],
@@ -253,6 +258,13 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
       await page.reload();
       await expect(outcome).toContainText(expected);
       await expect(outcome).not.toContainText(patch.failureReason);
+      await expect(inspector).toContainText(patch.state === "unknown" ? "待核对" : expected);
+      await expect(inspector).not.toContainText(patch.failureReason);
+      await expect(inspector).not.toContainText("待修正");
+      if (patch.failureReason === "independent review turn ended with state 'failed'") {
+        await expect(inspector).toContainText("请检查审核成员连接或运行记录");
+        await inspector.screenshot({ path: test.info().outputPath("review-interrupted.png") });
+      }
       await expect(round).not.toContainText("实施已提交");
       await disclosure.click();
       await expect(round.getByText("失败原因", { exact: false })).toBeVisible();
@@ -262,7 +274,17 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
         await round.screenshot({ path: test.info().outputPath("interrupted.png") });
       }
     }
-    await page.unroute(stateRoute);
+    const ambiguous = "independent review did not produce an explicit REVIEW APPROVED decision";
+    phase = { state: "failed", failureReason: ambiguous };
+    await page.reload();
+    await expect(inspector).toContainText("审核人未给出明确结论");
+    await expect(inspector).not.toContainText(ambiguous);
+    await expect(outcome).toContainText("审核人未给出明确结论");
+    await page.getByRole("button", { name: /待我处理/ }).first().click();
+    await expect(page.locator("[data-work-id]")).toContainText("审核人未给出明确结论");
+    await expect(page.locator("[data-work-id]")).not.toContainText(ambiguous);
+    await button("返回对话").click();
+    await page.unrouteAll({ behavior: "wait" });
     await page.reload();
     await expect(outcome).toContainText("独立验收通过");
     await expect(page.getByLabel("当前任务", {exact: true})).not.toHaveValue("");
@@ -311,6 +333,7 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     await expect(page.getByTestId("development-round-card")).toContainText("已回退");
     expect(readFileSync(file, "utf8")).toBe("alpha\n");
   } finally {
+    await page.unrouteAll({ behavior: "wait" });
     await server.close();
     await host.developmentLoop?.close();
     await host.orchestrator?.close();

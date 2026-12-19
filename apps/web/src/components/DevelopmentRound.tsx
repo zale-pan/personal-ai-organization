@@ -1,7 +1,7 @@
 import { RollbackAction, type ApplyHistory, type RollbackHandler } from "./RollbackAction.tsx";
 import { useEffect, useRef, useState } from "react";
 import { CodeBlock } from "./MessageBody.tsx";
-import { reviewFailureText } from "./reviewMessage.ts";
+import { reviewDecision, reviewDecisionLabel, reviewFailureText } from "./reviewMessage.ts";
 import "./DevelopmentRound.css";
 
 export interface CandidateDiffFilePreview {
@@ -187,10 +187,8 @@ function failedStage(round: DevelopmentRoundSummary, job: string | null) {
   }
   if (round.state === "unknown") return "验收中断，结果待核对";
   if (round.checks?.some(check => check.exitCode !== 0)) return "自动化检查未通过";
-  if (round.reviewJobId) {
-    if (round.failureReason === "independent review explicitly rejected candidate (REVIEW REJECTED)") return "审核人拒绝了这次修改";
-    if (round.failureReason === "independent review did not produce an explicit REVIEW APPROVED decision") return "审核人未给出明确结论";
-  }
+  const decision = round.reviewJobId && reviewDecision(round.failureReason);
+  if (decision) return reviewDecisionLabel[decision];
   return "独立验收未完成";
 }
 

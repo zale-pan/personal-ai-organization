@@ -4,6 +4,7 @@ import {
   type ReviewFollowUpComment, type ReviewKind, type ReviewSnapshot,
 } from "../../../../../packages/contracts/review.ts";
 import { CheckIcon, CodeIcon, PencilIcon, RefreshIcon } from "../../components/Icons.tsx";
+import { reviewDecisionLabel } from "../../components/reviewMessage.ts";
 import { RollbackAction, type RollbackHandler } from "../../components/RollbackAction.tsx";
 import type { WorkspaceBinding } from "../../types.ts";
 import { ReviewDiff } from "./ReviewDiff.tsx";
@@ -45,9 +46,14 @@ function stateLabel(review: ReviewSnapshot) {
   if (review.closed) return "已收尾";
   if (review.conflicts.length) return "存在冲突";
   if (review.canApply) return "待采纳";
+  if (review.state === "failed" && review.kind === "round") {
+    if (review.checks.some(check => check.exitCode !== 0)) return "自动化检查未通过";
+    if (review.reviewVerdict === "rejected" || review.reviewVerdict === "ambiguous") return reviewDecisionLabel[review.reviewVerdict];
+    return "待核对";
+  }
   const labels: Record<string, string> = {
     frozen: "待实施", dispatched: "已派发", running: "实施中", submitted: "已提交", verifying: "验收中",
-    verified: "已验收", failed: "未通过", applying: "采纳中", apply_conflict: "采纳遇到冲突",
+    verified: "已验收", failed: "修改未完成", applying: "采纳中", apply_conflict: "采纳遇到冲突",
     unknown: "状态未知", ready: "待确认", discarded: "已放弃",
   };
   return labels[review.state] ?? "仅供查阅";

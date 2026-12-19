@@ -1,3 +1,6 @@
+import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
+import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
+
 // Render only replies linked to a review. Keep the original message and
 // decision inputs untouched, including any markers quoted by the user.
 export function planReviewDetails(raw: string) {
@@ -32,8 +35,35 @@ export function reviewMessageText(
   return message.body;
 }
 
+export function reviewDecision(reason: string | null) {
+  if (reason === "independent review explicitly rejected candidate (REVIEW REJECTED)") return "rejected";
+  if (reason === "independent review did not produce an explicit REVIEW APPROVED decision") return "ambiguous";
+}
+
+export const reviewDecisionLabel = { rejected: "审核人拒绝了这次修改", ambiguous: "审核人未给出明确结论" };
+
+// The original diagnostic is for the expandable round record only.
 export function reviewFailureText(reason: string | null) {
-  if (reason === "independent review explicitly rejected candidate (REVIEW REJECTED)") return "这次修改未通过审核。";
-  if (reason === "independent review did not produce an explicit REVIEW APPROVED decision") return "审核人未给出明确结论。";
-  return reason;
+  const decision = reviewDecision(reason);
+  return decision === "rejected" ? "这次修改未通过审核。" : decision === "ambiguous" ? "审核人未给出明确结论。" : reason;
+}
+
+export function workProgressText(item: WorkSummary, round?: DevelopmentRoundSummary) {
+  if (item.kind !== "round" || item.group === "queued" || item.supersededByPlanId) return item;
+  const pending = item.group === "attention" && (item.label === "待修正" || item.label === "待核实");
+  if (!pending) {
+    // Keep history and conflict labels without copying a stored error into the summary.
+    return { label: item.label, detail: /^方案 v\d+$/.test(item.detail) ? item.detail : "" };
+  }
+  if (!round || round.id !== item.id || round.state !== "failed") {
+    return { label: "待核对", detail: "请先核对本轮运行记录。" };
+  }
+  if (round.checks?.some(check => check.exitCode !== 0)) {
+    return { label: "自动化检查未通过", detail: "请查看检查记录。" };
+  }
+  const decision = round.reviewJobId && reviewDecision(round.failureReason);
+  if (decision) return { label: reviewDecisionLabel[decision], detail: "请查看审核意见。" };
+  return round.reviewJobId || round.reviewSessionId || round.submission
+    ? { label: "独立验收未完成", detail: "请检查审核成员连接或运行记录。" }
+    : { label: "实施未完成", detail: "请检查实施成员连接或运行记录。" };
 }
