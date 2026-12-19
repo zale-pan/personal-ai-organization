@@ -3,6 +3,7 @@ import type { TimelineMessage } from "./ChatTimeline.tsx";
 import { CloseIcon, PlusIcon } from "./Icons.tsx";
 
 import type { ReviewDraft } from "../../../../packages/contracts/review.ts";
+import { pastedPaths, projectFile, projectFiles } from "../features/workbench/projectFiles.ts";
 
 function restoreCriteria(draft?: ReviewDraft) {
   const manual: string[] = [];
@@ -52,7 +53,8 @@ function suggestTitle(body: string) {
   return (title.trim() || Array.from(text).slice(0, 40).join("")) + "…";
 }
 
-export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTaskId, suspended, configured, canReview, onClose, onSave }: {
+export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTaskId, suspended, configured, canReview, projectRoot, onClose, onSave }: {
+  projectRoot: string;
   suspended: boolean;
   configured: boolean;
   canReview: boolean;
@@ -74,6 +76,10 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
   const [addingReferences, setAddingReferences] = useState(!!revision?.references.length);
   const needsReferences = paths.every(p => p.operation === "add");
   const showReferences = addingReferences || needsReferences || !!references.trim();
+  const files = paths.map(file => projectFile(projectRoot, file.path));
+  const inputs = projectFiles(projectRoot, references);
+  const invalid = files.some(file => file.error) || !!inputs.error;
+  const editFile = (index:number, path:string) => setPaths(old => old.map((entry,i) => index === i ? {...entry,path} : entry));
   const [acceptance, setAcceptance] = useState(()=>restoreCriteria(revision).manual);
   const [checks, setChecks] = useState<Array<{ executable: string; args: string; cwd: string }>>(()=>restoreCriteria(revision).checks);
   const editCheck = (index: number, field: "executable" | "args" | "cwd", value: string) => {
@@ -92,7 +98,7 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
     if (error) dialog.current?.querySelector(".plan-dialog-error")?.scrollIntoView({ block:"nearest" });
   }, [error]);
   const save = async (reviewNow: boolean) => {
-    if (busy) return;
+    if (busy || invalid) return;
     const lines = (value: string) => value.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
     const criteria = lines(acceptance);
     if (!title.trim() || !body.trim() || paths.some(p => !p.path.trim()) || (needsReferences && !lines(references).length)) {
@@ -120,8 +126,8 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
     }
     const next: ChatPlanDraft = {
       taskId: taskId || undefined, requestId: crypto.randomUUID(), title: title.trim(), body: body.trim(),
-      paths: paths.map(p => ({ ...p, path: p.path.trim().replaceAll("\\", "/") })),
-      references: lines(references),
+      paths: paths.map((p,i) => ({ ...p, path: files[i].path })),
+      references: inputs.paths,
       acceptance: [...criteria.map(text => "[独立审查] " + text), ...automation],
       visibility: message.audience ?? [],
     };
@@ -213,7 +219,8 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
                 </div>
                 <div className="draft-file-list">
                   {paths.map((entry, index) => (
-                    <div className="draft-file-row" key={index}>
+                    <div key={index}>
+                    <div className="draft-file-row">
                       <select
                         className="ctrl draft-op-select"
                         aria-label={`文件操作 ${index + 1}`}
@@ -236,9 +243,21 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
                         aria-label={`文件路径 ${index + 1}`}
                         placeholder="项目内的相对文件路径"
                         value={entry.path}
-                        onChange={e =>
-                          setPaths(paths.map((p, i) => (i === index ? { ...p, path: e.target.value } : p)))
-                        }
+                        aria-invalid={!!files[index].error}
+                        aria-describedby={files[index].error ? "file-error-" + index : undefined}
+                        onChange={e => {
+                          setError("");
+                          editFile(index, pastedPaths(projectRoot, e.target.value, e.nativeEvent));
+                        }}
+                        onBlur={e => editFile(index, projectFile(projectRoot, e.target.value).path)}
+                        onPaste={e => {
+                          // Single-line inputs silently remove newlines during paste.
+                          if (/[\r\n]/.test(e.clipboardData.getData("text/plain").trim())) {
+                            e.preventDefault();
+                            editFile(index, "");
+                            setError("每行只能填写一个文件，请分别添加。");
+                          }
+                        }}
                       />
                       <button
                         type="button"
@@ -250,6 +269,8 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
                       >
                         <CloseIcon size={14} />
                       </button>
+                    </div>
+                    {files[index].error && <p className="at-warning" role="alert" id={"file-error-" + index}>{files[index].error}</p>}
                     </div>
                   ))}
                 </div>
@@ -286,8 +307,11 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
                   rows={2}
                   placeholder="每行一个已有文件或目录"
                   value={references}
-                  onChange={e => setReferences(e.target.value)}
+                  aria-invalid={!!inputs.error}
+                  onChange={e => setReferences(pastedPaths(projectRoot,e.target.value,e.nativeEvent))}
+                  onBlur={e => setReferences(projectFiles(projectRoot, e.target.value).text)}
                 />
+                {inputs.error && <span className="at-warning" role="alert">{inputs.error}</span>}
               </label>}
               {checks.map((check, index) => (
                 <fieldset className="plan-dialog-fieldset" key={index}>
@@ -326,10 +350,10 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
             <button type="button" className="btn btn-soft" disabled={busy} onClick={onClose}>
               取消
             </button>
-            <button type="submit" className={canReview ? "btn btn-soft" : "btn btn-primary"} disabled={busy}>
+            <button type="submit" className={canReview ? "btn btn-soft" : "btn btn-primary"} disabled={busy || invalid}>
               {busy ? "保存中…" : error ? "重试保存" : "保存方案"}
             </button>
-            {configured && <button type="submit" value="review" className="btn btn-primary" disabled={busy || !canReview}>
+            {configured && <button type="submit" value="review" className="btn btn-primary" disabled={busy || invalid || !canReview}>
               保存并送审
             </button>}
           </div>

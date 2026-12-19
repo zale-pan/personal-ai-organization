@@ -2,13 +2,10 @@ import { useState } from "react";
 import type { Delegation, DelegationProvider } from "../../../../../packages/contracts/delegation.ts";
 import type { WorkspaceBinding } from "../../types.ts";
 import { CloseIcon } from "../../components/Icons.tsx";
+import { pastedPaths, projectFiles } from "../workbench/projectFiles.ts";
 import { running, statusLabel, suggestedPaths, type Api, type Draft } from "./assistant.ts";
 
 export type Control = "pause" | "resume" | "cancel";
-
-function lines(value: string): string[] {
-  return value.split(/\r?\n/).map(p => p.trim().replace(/\\/g, "/").replace(/^\.\//, "")).filter(Boolean);
-}
 
 export function Authorization({ api, binding, draft, conversationId, provider, disabled, pending,
   setPending, onStart, onBack, onSettings, reportError }: {
@@ -27,11 +24,12 @@ export function Authorization({ api, binding, draft, conversationId, provider, d
   const [autoApply, setAutoApply] = useState(false);
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [uncertain, setUncertain] = useState(false);
-  const all = Array.from(new Set([...paths, ...lines(extra)]));
+  const files = projectFiles(binding.root, extra);
+  const all = Array.from(new Set([...paths, ...files.paths]));
   const invalid = all.some(path => path.split("/").some(p => !p || p.startsWith(".")) || path.includes(":"));
-  const rule = goal.trim().length > 400 ? "目标请精简至 400 字内。"
+  const rule = files.error || (goal.trim().length > 400 ? "目标请精简至 400 字内。"
     : all.length > 6 ? "最多选择 6 个文件。" : invalid ? "请使用项目内的相对路径，跳过隐藏文件。"
-    : !Number.isInteger(minutes) || minutes < 1 || minutes > 30 ? "时限为 1 至 30 分钟。" : "";
+    : !Number.isInteger(minutes) || minutes < 1 || minutes > 30 ? "时限为 1 至 30 分钟。" : "");
   const valid = !disabled && !rule && all.length > 0 && !!goal.trim() && provider?.available;
   const suggestions = suggestedPaths(goal).filter(p => !all.includes(p));
   const start = async () => {
@@ -82,8 +80,10 @@ export function Authorization({ api, binding, draft, conversationId, provider, d
         </button></li>)}</ul>}
       {!!suggestions.length && <div className="da-chips">{suggestions.map(p =>
         <button type="button" key={p} onClick={() => setPaths([...paths, p])}>＋ {p}</button>)}</div>}
-      {adding && <textarea aria-label="添加文件路径" value={extra} rows={2} onChange={e => setExtra(e.target.value)}
-        placeholder="粘贴相对路径，每行一个，例如 src/index.ts"/>}
+      {adding && <textarea aria-label="添加文件路径" value={extra} rows={2}
+        onChange={e => setExtra(pastedPaths(binding.root,e.target.value,e.nativeEvent))}
+        aria-invalid={!!files.error} onBlur={e => setExtra(projectFiles(binding.root,e.target.value).text)}
+        placeholder="粘贴项目内的文件路径，每行一个"/>}
       <p className="da-hint">文本可新增 · 单个 ≤ 32 KiB，合计 ≤ 96 KiB。请勿包含密钥。</p>
       <details className="da-options">
         <summary>执行上限 · {steps} 个任务 · {minutes || "—"} 分钟</summary>

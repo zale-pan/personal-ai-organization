@@ -22,6 +22,14 @@
 .plan-editor .plan-target > :first-child { flex: 2 1 290px; }
 .plan-editor .plan-target > :nth-child(2) { flex: 1 1 175px; }
 .plan-editor .ctrl { width: 100%; min-width: 0; font-size: 14px; }
+.plan-editor .ctrl:focus {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 1px;
+  border-color: var(--paper-elevated);
+  box-shadow: none;
+}
+.plan-editor .ctrl[aria-invalid="true"] { border-color: var(--danger); outline-color: var(--danger); }
+.plan-editor .draft-file-list .at-warning { margin: 4px 0 0; font-size: 13px; }
 .plan-editor textarea.ctrl { line-height: 1.5; resize: vertical; min-height: 50px; max-height: 38dvh; }
 .plan-editor .plan-field-label > span, .plan-editor .plan-field-heading {
   font-size: 14px; font-weight: 550; color: var(--ink-primary);

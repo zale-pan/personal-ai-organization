@@ -24,8 +24,9 @@ export function usePlanReadiness(state: State | null, post: PreviewPost, enabled
     configVersion: member?.configVersion, viewerRoleId: "owner",
   }));
   const payload = JSON.stringify(checks);
-  const key = JSON.stringify([payload, settings, revision, ...[impl,review].map(role =>
-    [role?.configValid,role?.providerStatus,role?.configReason,role?.model])]);
+  // Probing a CLI updates its transient provider status. Restarting this
+  // preflight in response would disable Send again during a click.
+  const key = JSON.stringify([payload, settings, revision, impl?.model, review?.model]);
   const check = enabled && configured && state?.workspaceBinding?.workspaceMode === "read-write";
   useEffect(() => {
     if (!check) { setResult(undefined); return; }

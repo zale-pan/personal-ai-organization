@@ -3317,6 +3317,7 @@ export function App() {
         )}
       </div>
       {isBound && draftMessage && <PlanDraftDialog message={draftMessage}
+        projectRoot={state.workspaceBinding?.root ?? ""}
         tasks={revision?.taskId ? [{id:revision.taskId,label:state.graph?.nodes.find(n=>n.id===revision.taskId)?.label ?? revision.title}] : taskOptions}
         revision={revision}
         preview={<ExecutionPreview status={planReadiness} onConfigure={opener => openSettingsFrom(opener, {taskId:"", tab:"members"})}/>}

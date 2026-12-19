@@ -77,6 +77,9 @@ export function chatWindow(history: Turn[], text: string) {
 }
 
 export function suggestedPaths(text: string) {
+  // A file name extracted from another project's absolute path could match
+  // an unrelated local file. Only suggest paths already written as relative.
+  if (/[a-z]:[\\/]|\\\\|(?:^|[\s"'“‘「(（])\/|\.\.[\\/]/i.test(text)) return [];
   const paths = text.match(/(?:[\w\u4e00-\u9fff.-]+\/)*[\w\u4e00-\u9fff-]+\.[a-zA-Z][\w-]{0,11}\b/g) ?? [];
   return Array.from(new Set(paths)).slice(0, 6);
 }

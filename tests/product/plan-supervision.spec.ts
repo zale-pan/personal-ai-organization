@@ -1,8 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { WorkspaceHost } from "../../apps/local-server/http.ts";
+import { projectFile, projectFiles } from "../../apps/web/src/features/workbench/projectFiles.ts";
+import { suggestedPaths } from "../../apps/web/src/features/delegation/assistant.ts";
 
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
 test.use({ launchOptions: executablePath ? { executablePath } : {}, viewport: { width: 1366, height: 768 } });
@@ -10,6 +12,61 @@ test.use({ launchOptions: executablePath ? { executablePath } : {}, viewport: { 
 const title = "调整每日路线的标题";
 const body = title + "。请保留原来的介绍文字和天气提示，色彩层次统一。";
 const criteria = "把文件内容改成 alpha-verified";
+
+test("absolute file inputs are converted only below the active root with exact path segments", () => {
+  const root = "D:\\日记 Space\\Summer";
+  expect(projectFile(root,'"d:\\日记 Space\\summer\\Docs\\河流.md"')).toEqual({path:"Docs/河流.md"});
+  expect(projectFile(root,"'D:/日记 Space/SUMMER/a b.txt'")).toEqual({path:"a b.txt"});
+  expect(projectFile(root,".\\docs\\one.txt")).toEqual({path:"docs/one.txt"});
+  expect(projectFiles(root,"docs/one.txt\r\nD:/日记 Space/Summer/Note.md").paths).toEqual(["docs/one.txt","Note.md"]);
+  expect(projectFile("/opt/current","/opt/current/Guide.md")).toEqual({path:"Guide.md"});
+  expect(projectFile("/opt/current","/opt/CURRENT/Guide.md").error).toBeTruthy();
+  for (const value of [
+    root, root+"-copy/Note.md",root+"/../Summer/Note.md",root+"/./Note.md",root+"//file",
+    "D:Note.md","D:/Note.md","C:/日记 Space/Summer/Note.md", "../Note.md","/Note.md",
+    "\\\\server\\share\\Note.md","\\\\?\\D:\\日记 Space\\Summer\\Note.md",
+    "file:///D:/日记 Space/Summer/Note.md",root+"/file:part","'"+root+"/foo",
+  ]) expect(projectFile(root,value).error, value).toBeTruthy();
+  expect(suggestedPaths("修改 D:\\其他目录\\index.txt")).toEqual([]);
+});
+
+test("plan scope and one-off file authorization show relative paths and block another project", async ({page}) => {
+  await withPlan(page, async (file,calls) => {
+    const editor = await openPlan(page);
+    const outside = dirname(file) + "-copy/input.txt";
+    const path = editor.getByLabel("文件路径 1");
+    await path.fill(outside);
+    await expect(editor.getByRole("alert")).toContainText("不在当前项目内");
+    await expect(editor.getByRole("button",{name:"保存方案",exact:true})).toBeDisabled();
+    await path.fill('"'+file+'"');
+    await path.blur();
+    await expect(path).toHaveValue("input.txt");
+    await editor.getByRole("button",{name:"添加参考文件"}).click();
+    const other = editor.getByPlaceholder("每行一个已有文件或目录");
+    await other.fill("notes.md\n"+outside);
+    await expect(editor.getByRole("alert")).toContainText("第 2 行");
+    await other.fill("notes.md\n"+file);
+    await other.blur();
+    await expect(other).toHaveValue("notes.md\ninput.txt");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button",{name:"助手",exact:true}).click();
+    const dialog = page.getByRole("dialog",{name:"助手",exact:true});
+    await dialog.getByLabel("告诉助手").fill("修改文件标题");
+    await dialog.getByRole("button",{name:"助手详情"}).click();
+    await dialog.getByRole("button",{name:"手动交办"}).click();
+    const files = dialog.getByLabel("添加文件路径");
+    await files.fill(file+"\n"+outside);
+    await expect(dialog.getByRole("alert")).toContainText("不在当前项目内");
+    await expect(dialog.getByRole("button",{name:"确认托管",exact:true})).toBeDisabled();
+    await files.fill("'"+file+"'");
+    await files.blur();
+    await expect(files).toHaveValue("input.txt");
+    await dialog.getByRole("button",{name:"完成添加"}).click();
+    await expect(dialog.getByRole("button",{name:"移除 input.txt"})).toBeVisible();
+    await expect(dialog.getByRole("button",{name:"确认托管",exact:true})).toBeEnabled();
+    expect(calls).toHaveLength(0);
+  });
+});
 async function withPlan(page: Page, run: (file: string, calls: string[]) => Promise<void>, twoProviders = false) {
   const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
   if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
