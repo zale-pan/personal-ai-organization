@@ -4,7 +4,7 @@ import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import type { RollbackHandler } from "./RollbackAction.tsx";
 import { copyText, MessageBody } from "./MessageBody.tsx";
 import { reviewMessageText } from "./reviewMessage.ts";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   BugIcon,
   CheckIcon,
@@ -144,6 +144,27 @@ function AgentReply({ body }: { body: string }) {
 function reviewRequestStatus(state: string) {
   if (state === "incomplete") return "独立审核未返回意见";
   return "独立审核" + discussionStateLabel(state);
+}
+
+// Native details can be expanded by the browser without a summary activation.
+// Keep the raw prompt out of the DOM until the reader asks to see this row.
+function ReviewRequest({ label, children }: { label: ReactNode; children: ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details className="timeline-review-request" open={expanded} onToggle={event => {
+      const row = event.currentTarget;
+      // ConversationSearch opens only its current result and restores it on exit.
+      if (!row.open) setExpanded(false);
+      else if (row.closest(".at-found")) setExpanded(true);
+      else if (!expanded) row.open = false;
+    }}>
+      <summary onClick={event => {
+        event.preventDefault();
+        setExpanded(current => !current);
+      }}>{label}</summary>
+      {expanded && children}
+    </details>
+  );
 }
 
 function roleDotClass(kind?: string): string {
@@ -667,25 +688,28 @@ export function ChatTimeline({
             const timeLabel = formatMessageTime(message.createdAt);
 
             if (mine) {
-              const review = (message.conversationId ?? "default") === (conversationId ?? "default")
+              // App binds plan -> discussion -> trigger ID, including historical
+              // versions. A matching title or prompt pasted by the owner is not a link.
+              const review = message.author === "user" && !message.roleId && !message.source && !message.attachments?.length &&
+                (message.conversationId ?? "default") === (conversationId ?? "default")
                 ? reviewRequests.get(message.id) : undefined;
-              if (review) {
+              if (review && message.body.startsWith("[方案评审] ") && message.body.includes(` (v${review.version})\n`) &&
+                  !plans.some(plan => plan.sourceMessageId === message.id)) {
                 const sent = ["running", "completed", "prepared"].includes(review.state);
                 return (
                   <div key={entry.id} data-entry-id={entry.id} className="proof-entry proof-entry-meta">
-                    <details className="timeline-review-request">
-                      <summary>
+                    <ReviewRequest label={<>
                         <span>{sent ? "已送独立审核" : reviewRequestStatus(review.state)}</span>
                         <span>第 {review.version} 版</span>
                         {timeLabel && <time dateTime={message.createdAt}>{timeLabel}</time>}
-                      </summary>
+                    </>}>
                       <pre>{message.body}</pre>
                       <div className="msg-action-bar left is-visible">
                         {copyAction(message)}
                         {binding && <button type="button" className="task-flow-shortcut"
                           onClick={e => onOpenTaskFlow(e.currentTarget, binding)}>查看任务</button>}
                       </div>
-                    </details>
+                    </ReviewRequest>
                   </div>
                 );
               }

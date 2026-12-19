@@ -130,11 +130,13 @@
 .timeline-review-request summary > * { margin-inline-start: 8px; }
 .timeline-review-request summary > span:first-child { font-weight: 550; margin-inline-start: 2px; }
 .timeline-review-request pre {
+  background: var(--paper-ground);
   border-inline-start: 2px solid var(--rule-strong);
   color: var(--ink-primary);
   font: inherit;
   margin: 6px 0;
-  padding-inline: 12px;
+  padding: 10px 12px;
+  max-height: min(44vh, 24em);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;

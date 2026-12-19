@@ -234,6 +234,99 @@ test("only a bound review request folds, keeping raw copy and paged search intac
   });
 });
 
+test("two plan requests stay independently folded, searchable and readable in both themes", async ({ page }) => {
+  test.setTimeout(120000);
+  await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: {
+    writeText: async (text: string) => { document.documentElement.dataset.copied = text; },
+  } }));
+  await withPlan(page, async (file, _calls, store) => {
+    const other = "单独修改 route.md 的标题";
+    writeFileSync(join(dirname(file), "route.md"), "路线\n");
+    store.sendMessage({ author: "owner", body: other });
+    await page.reload();
+    for (const [index, text, path] of [[0, body, "input.txt"], [1, other, "route.md"]] as const) {
+      const source = page.locator("article.msg-user-right").filter({ hasText: text });
+      await source.hover();
+      await source.getByRole("button", { name: "整理为方案" }).click();
+      const editor = page.getByRole("dialog", { name: "整理为方案" });
+      if (index) await editor.getByLabel("归属任务").selectOption("");
+      await editor.getByLabel("文件路径 1").fill(path);
+      await editor.getByLabel("验收条件", { exact: true }).fill(path + " 的第一行已修改");
+      await editor.getByRole("button", { name: "保存并送审" }).click();
+      await expect(page.getByTestId("plan-card").filter({ hasText: "审核人建议批准方案。" }))
+        .toHaveCount(index + 1, { timeout: 30000 });
+    }
+    const originals = store.listMessages().filter(m => m.body.startsWith("[方案评审]"));
+    expect(originals).toHaveLength(2);
+    const row = (id: string) => page.locator('[data-entry-id="msg:' + id + '"]');
+    const [first, second] = originals.map(m => row(m.id));
+    const requests = page.locator(".timeline-review-request");
+    await expect(requests).toHaveCount(2);
+    await expect(requests.locator("pre")).toHaveCount(0);
+    // A native disclosure state change is not a request to inspect either prompt.
+    await requests.evaluateAll(rows => rows.forEach(el => el.setAttribute("open", "")));
+    await expect(page.locator(".timeline-review-request[open]")).toHaveCount(0);
+    await expect(requests.locator("pre")).toHaveCount(0);
+    await second.locator("summary").click();
+    await expect(first.locator("pre")).toHaveCount(0);
+    expect(await second.locator("pre").textContent()).toBe(originals[1].body);
+    for (const theme of ["light", "dark"]) {
+      if (theme === "dark") await page.getByRole("button", { name: "切换深浅主题" }).click();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect.poll(() => second.locator("pre").evaluate(el => {
+        const style = getComputedStyle(el);
+        const luminance = (rgb: string) => {
+          const [r, g, b] = (rgb.match(/[\d.]+/g) ?? []).map(value => {
+            const c = Number(value) / 255;
+            return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const fg = luminance(style.color), bg = luminance(style.backgroundColor);
+        return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+      })).toBeGreaterThanOrEqual(4.5);
+      await second.screenshot({ path: test.info().outputPath("review-" + theme + ".png") });
+    }
+    await second.locator("summary").press("Enter");
+    await expect(requests.locator("pre")).toHaveCount(0);
+    await page.keyboard.press("Control+f");
+    const search = page.getByRole("searchbox", { name: "消息关键词" });
+    await search.fill("input.txt (modify)");
+    await expect(first.locator("pre")).toBeVisible();
+    await expect(second.locator("pre")).toHaveCount(0);
+    await search.fill("route.md (modify)");
+    await expect(second.locator("pre")).toBeVisible();
+    await expect(first.locator("pre")).toHaveCount(0);
+    await search.press("Escape");
+    await expect(requests.locator("pre")).toHaveCount(0);
+
+    const own = store.sendMessage({ author: "owner", body: originals[0].body });
+    const copied = store.sendMessage({ author: "user", body: originals[1].body });
+    await page.route("**/api/state?*", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      for (const discussion of data.collaboration.discussions) {
+        if (discussion.triggerMessageId === originals[0].id) discussion.candidateId = "unverified";
+        if (discussion.triggerMessageId === originals[1].id) discussion.triggerMessageId = own.id;
+      }
+      await route.fulfill({ response, json: data });
+    });
+    try {
+      await page.reload();
+      for (const message of [...originals, own, copied]) {
+        const visible = row(message.id);
+        await expect(visible.locator(".msg-user-body")).toContainText("[方案评审]");
+        await visible.hover();
+        await visible.getByRole("button", { name: "复制", exact: true }).click();
+        await expect.poll(() => page.evaluate(() => document.documentElement.dataset.copied)).toBe(message.body);
+      }
+      await expect(requests).toHaveCount(0);
+    } finally {
+      await page.unrouteAll({ behavior: "wait" });
+    }
+  });
+});
+
 test("a failed bound review is distinguished from an active or successful submission", async ({page}) => {
   await withPlan(page,async (file) => {
     const editor = await openPlan(page);
