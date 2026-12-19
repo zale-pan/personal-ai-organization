@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import type { WatchPendingItem, WatchScope, WatchTarget } from "../contracts/watch.ts";
+import type { WatchPendingItem, WatchPlanRef, WatchScope, WatchTarget } from "../contracts/watch.ts";
 import { delegationDigests, safeText } from "../execution/delegation-model/files.ts";
 import { unsupportedReason } from "../execution/execution-preview.ts";
 import { reviewSuccessors } from "../memory/review-links.ts";
 import { getApplyHistory } from "../workspace/apply-history.ts";
 import { readReview } from "./review-workflow.ts";
-import type { DevelopmentRoundRecord as Round, PlanVersion as Plan } from "./contracts.ts";
+import { computePlanFingerprint, type DevelopmentRoundRecord as Round, type PlanVersion as Plan } from "./contracts.ts";
 import type { DevelopmentLoopController as Loop } from "./development-loop.ts";
 
 type Work = Omit<WatchPendingItem, "reason" | "at">;
@@ -67,15 +67,33 @@ function nextStep(loop: Loop, plan: Plan, round: Round | undefined, busy: boolea
   if (plan.state === "draft") return ["方案草稿尚未送审，请用户确认。"];
   if (plan.state === "rejected") return ["方案已驳回。"];
   if (plan.state === "review_pending") return ["正在审核方案。"];
+  const blocked = planBlocker(loop, plan, round);
+  if (blocked) return blocked;
+  if (busy) return ["项目队列仍有任务，请等待前序工作完成。"];
+  if (!round && plan.state === "awaiting_user") return ["方案已独立审核，可以批准。", "approve"];
+  if (plan.state !== "approved" || plan.decision !== "approve") return ["方案尚未批准。"];
+  if (!round) return ["方案已批准，可以固定范围。", "freeze"];
+  if (round.state === "frozen") return ["范围已固定，可以派发实施。", "dispatch"];
+  if (round.state === "submitted") return ["实施结果已提交，可以独立验收。", "verify"];
+  if (round.jobState === "succeeded" && (round.state === "running" || round.state === "dispatched")) {
+    return ["实施已完成，可以提交验收。", "submit"];
+  }
+  return ["请人工检查当前进度。"];
+}
+
+// A plan can be enrolled during review, but only a completed independent
+// review can offer an approval action in nextStep.
+function planBlocker(loop: Loop, plan: Plan, round?: Round): [string] | undefined {
   if (loop.store.workspaceMode !== "read-write") return ["项目为只读。"];
   if (plan.visibility.length) return ["受限任务请用户自行处理。"];
-  if (!plan.reviewResultMessageId || !plan.reviewDiscussionId || !plan.reviewRequestId) return ["需人工检查方案审核意见。"];
+  if ((plan.state !== "review_pending" && !plan.reviewResultMessageId) ||
+      !plan.reviewDiscussionId || !plan.reviewRequestId) return ["需人工检查方案审核意见。"];
   if (plan.state === "awaiting_user") {
     const lines = plan.reviewBrief?.trimEnd().split(/\r?\n/) ?? [];
     if (lines.at(-2) !== "USER CONFIRMATION: NONE" || lines.at(-1) !== "PLAN REVIEW APPROVED" ||
         lines.length < 3 || !lines.slice(0, -2).join("").trim() ||
         lines.slice(0, -2).some(line => /USER CONFIRMATION:|PLAN REVIEW|REVIEW REJECTED/i.test(line))) {
-      return ["方案评审未明确确认可独立推进，请用户检查交接内容并决定。"];
+      return ["审核人尚未明确同意推进，请先核对审核意见。"];
     }
   }
   const config = loop.collabStore.getConfig();
@@ -99,7 +117,7 @@ function nextStep(loop: Loop, plan: Plan, round: Round | undefined, busy: boolea
   const manifest = round?.manifest;
   if (!plan.acceptance.length || plan.acceptance.some(a =>
       !a.assertion.startsWith("[独立审查] ") || !a.assertion.slice("[独立审查] ".length).trim()) ||
-      round?.commands.length || manifest?.commands.length) return ["仅能跟进无外部命令的独立审查方案，请用户核对验收方式。"];
+      round?.commands.length || manifest?.commands.length) return ["只能托管由独立成员验收、无需执行外部命令的方案。"];
   if (manifest && (manifest.projectId !== loop.store.projectId || manifest.taskId !== plan.taskId ||
       manifest.planId !== plan.planId || manifest.planVersion !== plan.version || manifest.planFingerprint !== plan.fingerprint ||
       manifest.configRevision !== config.revision || manifest.implementationRoleId !== impl.id || manifest.reviewRoleId !== reviewer.id ||
@@ -117,16 +135,6 @@ function nextStep(loop: Loop, plan: Plan, round: Round | undefined, busy: boolea
   } catch {
     return ["文件超出可跟进的文本范围或已变化，请人工核对。"];
   }
-  if (busy) return ["项目队列仍有任务，请等待前序工作完成。"];
-  if (!round && plan.state === "awaiting_user") return ["方案已独立审核，可以批准。", "approve"];
-  if (plan.state !== "approved" || plan.decision !== "approve") return ["方案尚未批准。"];
-  if (!round) return ["方案已批准，可以固定范围。", "freeze"];
-  if (round.state === "frozen") return ["范围已固定，可以派发实施。", "dispatch"];
-  if (round.state === "submitted") return ["实施结果已提交，可以独立验收。", "verify"];
-  if (round.jobState === "succeeded" && (round.state === "running" || round.state === "dispatched")) {
-    return ["实施已完成，可以提交验收。", "submit"];
-  }
-  return ["请人工检查当前进度。"];
 }
 
 function latestPlans(loop: Loop) {
@@ -137,7 +145,48 @@ function latestPlans(loop: Loop) {
   return [...latest.values()];
 }
 
+function pinnedPlan(loop: Loop, ref: WatchPlanRef) {
+  const plan = loop.collabStore.listPlans(undefined, ref.planId).at(-1);
+  if (plan && plan.planId === ref.planId && plan.version === ref.version &&
+      plan.fingerprint === ref.fingerprint && computePlanFingerprint(plan) === ref.fingerprint &&
+      loop.store.hasTask(plan.taskId)) return plan;
+}
+
+// Never follow a successor, a different plan on the same task or a newer
+// version. The optional title is only a local display label, never authority.
+export function inspectPlanWatch(loop: Loop, ref: WatchPlanRef, taskId?: string) {
+  const plan = pinnedPlan(loop, ref);
+  const stop = (message: string) => ({ status: "stopped" as const, message });
+  if (!plan || (taskId !== undefined && plan.taskId !== taskId)) {
+    return stop("这版方案已更新或失效。请打开最新方案重新安排。");
+  }
+  if (plan.visibility.length) return stop("受限方案不能托管，请自行处理。");
+  if (plan.state === "draft") return stop("方案尚未完成送审，请检查审核进度后重新安排。");
+  if (plan.state === "rejected") return stop("这版方案已驳回，无需继续跟进。");
+  const rounds = loop.listRounds().filter(r => r.planId === plan.planId && r.planVersion === plan.version);
+  const round = rounds[0];
+  if (taskId === undefined && (round || plan.state === "approved")) return stop("这版方案已经批准，请查看项目任务。");
+  if (round) {
+    if (rounds.length !== 1 || round.taskId !== plan.taskId || round.planFingerprint !== ref.fingerprint ||
+        reviewSuccessors(loop.store).has("round:" + round.id)) {
+      return stop("这次任务已另外安排，原方案的托管已结束。");
+    }
+    if (round.state === "applied") return { status: "done" as const, message: "你已采纳这版修改，跟进完成。" };
+    if (round.closure.status === "complete") return stop("这版修改已收尾，跟进已结束。");
+  }
+  if (!round || ["frozen", "submitted"].includes(round.state)) {
+    const issue = planBlocker(loop, plan, round);
+    if (issue) return stop(issue[0]);
+  }
+  return { status: "current" as const, taskId: plan.taskId, taskTitle: plan.title, state: round?.state ?? plan.state };
+}
+
 export function resolveWatchScope(loop: Loop, scope: WatchScope): WatchScope | undefined {
+  if (scope.plan) {
+    const plan = pinnedPlan(loop, scope.plan);
+    if (!plan || plan.taskId !== scope.taskId || plan.visibility.length) return;
+    return { taskId: plan.taskId, taskTitle: plan.title, plan: scope.plan };
+  }
   if (scope.taskId === undefined && scope.taskTitle === undefined) return {};
   const plans = latestPlans(loop);
   const selected = loop.store.listTasks().filter(task =>
@@ -248,6 +297,9 @@ function entries(loop: Loop, scope: WatchScope): Entry[] {
       } });
     }
   }
+  const ref = resolved.plan;
+  if (ref) return records.filter(({ plan }) => plan?.planId === ref.planId && plan.version === ref.version &&
+    plan.fingerprint === ref.fingerprint && plan.taskId === resolved.taskId);
   return records;
 }
 

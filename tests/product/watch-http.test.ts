@@ -12,6 +12,7 @@ import type { WatchState, WatchTarget } from "../../packages/contracts/watch.ts"
 import { ModelRequestFailure } from "../../packages/execution/delegation-model/provider.ts";
 import { createTempTestDir } from "./test-root.ts";
 import { watchPlan } from "./fixtures/watch-plan.ts";
+import type { WatchPlanRef } from "../../packages/contracts/watch.ts";
 
 type Stub = {
   chat: Record<string, unknown>;
@@ -272,6 +273,138 @@ async function verifiedCase(t: TestContext, scenario: "targeted" | "joint" | "ov
     manifestHash: verified.manifestHash, viewerRoleId: "owner", confirmed: true });
   assert.equal((await list()).pendingItems, undefined);
 }
+
+async function planFixture(t: TestContext, decision: NonNullable<Stub["decision"]>) {
+  const model = mockProvider({ chat: {}, decision });
+  const env = await watchPlan(t, { deepSeekApiConfig: model.config });
+  const { plan, workspaceBinding, server, headers } = env;
+  const grant = ({ planId, version, fingerprint }: WatchPlanRef = plan) => ({
+    workspaceBinding, viewerRoleId: "owner", requestId: randomUUID(), backendId: "deepseek-api", planId, version, fingerprint,
+  });
+  const enroll = async (body: object, expected = 200, path = base + "/watch/plan") => {
+    const response = await fetch(server.url + path, { method: "POST", headers, body: JSON.stringify(body) });
+    const report = await response.json();
+    assert.equal(response.status, expected, JSON.stringify(report).slice(0, 300));
+    if (expected === 200) assert(report.reply && report.watch);
+    return report.watch as WatchState;
+  };
+  const read = async (): Promise<WatchState> => (await (await fetch(server.url + base, { headers })).json()).watch;
+  const until = async (condition: (w: WatchState) => boolean) => {
+    for (let i = 0; i < 700; i++) {
+      const state = await read();
+      if (condition(state)) return state;
+      await wait(100);
+    }
+    throw new Error("Plan watch did not settle: " + JSON.stringify(await read()));
+  };
+  const copy = () => ({
+    requestId: randomUUID(), taskId: plan.taskId, roundId: plan.roundId, candidateId: plan.candidateId,
+    title: "另一个方案", body: "PRIVATE_SIBLING", paths: plan.paths, inputs: plan.inputs, acceptance: plan.acceptance,
+  });
+  return { ...env, ...model, grant, enroll, read, until, copy };
+}
+
+test("plan watch enrolls only a current unrestricted review, never a sibling, and closes on owner adoption",
+  { timeout: 120_000 }, async t => {
+    const actions: string[] = [];
+    const env = await planFixture(t, targets => {
+      const target = targets[0];
+      if (!target.actions.length) return { action: "wait", reason: "等待进展" };
+      const operation = target.actions[0];
+      actions.push(operation);
+      return { action: "act", targetId: target.id, operation, reason: "继续" };
+    });
+    const { collab, plan, store, root, grant, enroll, loop, read, requests, decisions } = env;
+    const other = await collab.createPlan(env.copy());
+    store.createDraftTask(env.task.title, randomUUID());
+    await enroll(grant(other), 409);
+    const hidden = await collab.createPlan({ ...env.copy(), visibility: ["review"] });
+    await enroll(grant(hidden), 409);
+    await enroll({ ...grant(), viewerRoleId: "review" }, 403);
+    await enroll(grant(), 403, base + "/watch/plan?roleId=other");
+    await enroll({ ...grant(), workspaceBinding: {} }, 409);
+    await enroll({ ...grant(), version: 2 }, 409);
+    await enroll({ ...grant(), fingerprint: "0".repeat(64) }, 409);
+    await enroll({ ...grant(), taskId: other.taskId }, 400);
+    await enroll({ ...grant(), autoApply: true }, 400);
+    writeFileSync(join(root, "input.txt"), "outside\n");
+    await enroll(grant(), 409);
+    writeFileSync(join(root, "input.txt"), "alpha\n");
+    assert.equal(requests.length, 0);
+    const request = grant();
+    const started = await enroll(request);
+    assert.equal(started.mode, "advance");
+    assert.equal(started.taskId, plan.taskId);
+    assert.equal(started.taskTitle, plan.title);
+    assert.deepEqual(started.plan, { planId: plan.planId, version: plan.version, fingerprint: plan.fingerprint });
+    assert.equal((await enroll(request)).id, started.id);
+    await enroll({ ...request, planId: other.planId }, 409);
+    await enroll(grant(), 409);
+    const waiting = await env.until(w => w.status !== "watching");
+    assert.equal(waiting.status, "attention", JSON.stringify(waiting));
+    assert.match(waiting.summary, /已通过验收/);
+    assert.equal(waiting.pendingItems?.length, 1);
+    assert.deepEqual(actions, ["approve", "freeze", "dispatch", "submit", "verify"]);
+    assert(decisions.every(batch => batch.length === 1));
+    assert.equal(env.chatCalls.length, 0);
+    assert.equal(collab.getPlan(other.planId).state, "draft");
+    for (const text of [store.root, "PRIVATE_", plan.planId, plan.fingerprint, other.title, "input.txt"]) {
+      assert(!requests.some(request => request.includes(text)), text);
+    }
+    const verified = loop.listRounds()[0];
+    assert.equal(verified.state, "verified");
+    assert.equal(waiting.pendingItems![0].id, verified.id);
+    assert.equal(readFileSync(join(root, "input.txt"), "utf8"), "alpha\n");
+    const calls = requests.length;
+    await loop.applyRound(verified.id, { requestId: randomUUID(), expectedRevision: verified.revision,
+      manifestHash: verified.manifestHash, viewerRoleId: "owner", confirmed: true });
+    const done = await read();
+    assert.equal(done.status, "done");
+    assert.equal(done.pendingItems, undefined);
+    assert.match(done.summary, /已采纳/);
+    assert.equal((await enroll(request)).status, "done");
+    assert.equal(requests.length, calls);
+  });
+
+test("plan watch can begin during review, keeps its version on restart and discards an in-flight approval after replacement",
+  { timeout: 90_000 }, async t => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const env = await planFixture(t, async targets => {
+      await gate;
+      return { action: "act", operation: "approve", targetId: targets[0].id, reason: "PRIVATE_OLD_DECISION" };
+    });
+    const { collab, host, plan, grant, read, post, enroll, until } = env;
+    const pin = await collab.createPlan(env.copy());
+    await post("/api/collaboration/plans/" + pin.planId + "/review", {
+      version: pin.version, fingerprint: pin.fingerprint, maxTurns: 1, requestId: randomUUID(),
+    });
+    assert.equal(collab.getPlan(pin.planId).state, "review_pending");
+    const started = await enroll(grant(pin));
+    host.delegations!.close();
+    host.delegations = undefined;
+    const paused = await read();
+    assert.equal(paused.status, "paused");
+    assert.deepEqual(paused.plan, started.plan);
+    await post(base + "/watch/resume", { viewerRoleId: "owner", id: paused.id,
+      expectedRevision: paused.revision, requestId: randomUUID() });
+    await until(w => w.usage.requests === 1);
+    try {
+      assert.equal(collab.getPlan(pin.planId).state, "awaiting_user");
+      const next = await collab.createPlanVersion(pin.planId, { ...env.copy(), expectedVersion: 1 });
+      assert.equal(next.version, 2);
+    } finally { release(); }
+    const closed = await until(w => w.status !== "watching");
+    assert.equal(closed.status, "stopped", JSON.stringify(closed));
+    assert.match(closed.summary, /失效/);
+    assert(!JSON.stringify(closed).includes("PRIVATE_OLD_DECISION"));
+    assert.equal(env.decisions.length, 1);
+    assert.equal(env.decisions[0].length, 1);
+    assert.equal(env.decisions[0][0].title, pin.title);
+    assert.equal(collab.getPlan(pin.planId, 1).state, "awaiting_user");
+    assert.equal(collab.getPlan(plan.planId).state, "awaiting_user");
+    await enroll(grant(pin), 409);
+  });
 
 for (const scenario of ["targeted", "joint", "overlap"] as const) {
   test("verified work requires owner adoption and an independent scope before more actions: " + scenario,

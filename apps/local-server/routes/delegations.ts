@@ -79,6 +79,15 @@ export async function delegationRoute(
     json(response, 200, await controller.chat(backend(data.backendId), requestId, messages));
     return;
   }
+  if (url.pathname === "/api/delegations/watch/plan") {
+    validateAllowedJsonBody(data, [...common, "backendId", "planId", "version", "fingerprint"], "watch plan");
+    const fingerprint = value(data.fingerprint, 64);
+    if (!/^[0-9a-f]{64}$/.test(fingerprint)) throw new CollaborationError("invalid_input", "方案标识无效，请重新打开方案");
+    json(response, 200, controller.watch.startPlan(backend(data.backendId), requestId, {
+      planId: value(data.planId), version: count(data.version, Number.MAX_SAFE_INTEGER), fingerprint,
+    }));
+    return;
+  }
   const watch = /^\/api\/delegations\/watch\/(pause|resume|stop)$/.exec(url.pathname);
   if (watch) {
     validateAllowedJsonBody(data, [...common, "id", "expectedRevision"], "watch control");

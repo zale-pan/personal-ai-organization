@@ -3,7 +3,8 @@ import type { DelegationBackend, DelegationUsage } from "./delegation.ts";
 export const WATCH_MAX_REQUESTS = 24;
 export const WATCH_MAX_COST_USD = 0.10;
 export type WatchMode = "observe" | "advance";
-export type WatchScope = { taskId?: string; taskTitle?: string };
+export type WatchPlanRef = { planId: string; version: number; fingerprint: string };
+export type WatchScope = { taskId?: string; taskTitle?: string; plan?: WatchPlanRef };
 
 // Owner-only links into the current project's work summary, never model input.
 export type WatchPendingItem = {

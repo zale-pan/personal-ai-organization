@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { CollaborationError, sha256Hex } from "../../packages/collaboration/contracts.ts";
 import { commit } from "../../packages/collaboration/delegation-store.ts";
 import type { DevelopmentLoopController } from "../../packages/collaboration/development-loop.ts";
-import { executeWatchAction, pendingReviewDigest, resolveWatchScope, watchBoard } from "../../packages/collaboration/watch-actions.ts";
+import { executeWatchAction, inspectPlanWatch, pendingReviewDigest, resolveWatchScope, watchBoard } from "../../packages/collaboration/watch-actions.ts";
 import type { DelegationBackend } from "../../packages/contracts/delegation.ts";
 import {
-  WATCH_MAX_COST_USD, WATCH_MAX_REQUESTS, type WatchMode, type WatchPendingItem, type WatchScope, type WatchState,
+  WATCH_MAX_COST_USD, WATCH_MAX_REQUESTS, type WatchMode, type WatchPendingItem, type WatchPlanRef, type WatchScope, type WatchState,
 } from "../../packages/contracts/watch.ts";
 import { decideWatch } from "../../packages/execution/watch-model.ts";
 import { ModelRequestFailure } from "../../packages/execution/delegation-model/provider.ts";
@@ -154,7 +154,21 @@ export class WatchController {
   snapshot() {
     if (!this.provider && !this.closed) this.record = load(this.runtime.store);
     this.expire();
+    // A plan handoff stops polling while waiting for its owner. Adoption,
+    // rejection or supersession elsewhere can close it without another call.
+    if (this.record?.state.plan && live(this.record.state) && this.record.state.status !== "watching" &&
+        !this.closed && !this.flight && this.runtime.available()) this.finishPlan(this.record);
     return this.record && this.present(this.record);
+  }
+
+  private finishPlan(record: Stored) {
+    const { plan, taskId } = record.state;
+    if (!plan) return false;
+    const result = inspectPlanWatch(this.runtime.loop(), plan, taskId);
+    if (result.status === "current" && taskId) return false;
+    if (result.status === "current") this.halt("stopped", "方案缺少任务信息，请重新安排。");
+    else this.halt(result.status, result.message);
+    return true;
   }
 
   private present(record: Stored): WatchState {
@@ -187,6 +201,25 @@ export class WatchController {
     return this.present(record);
   }
 
+  startPlan(backend: DelegationBackend, requestId: string, plan: WatchPlanRef) {
+    const key = sha256Hex(requestId);
+    const payload = sha256Hex(JSON.stringify(["watch/plan", backend, plan.planId, plan.version, plan.fingerprint]));
+    const current = this.snapshot();
+    const replay = this.replay(key, payload);
+    if (replay && replay.id === current?.id) return { reply: replay.summary, watch: replay };
+    if (replay || (current && live(current))) {
+      throw new CollaborationError("conflict", "已有其他跟进记录，请先打开助手核对。");
+    }
+    if (this.closed || this.busy || !this.runtime.available() || this.runtime.otherWrites()) {
+      throw new CollaborationError("busy", "项目操作还未结束，请稍后再试。");
+    }
+    const match = inspectPlanWatch(this.runtime.loop(), plan);
+    if (match.status !== "current") throw new CollaborationError("conflict", match.message);
+    const goal = "只跟进这版方案。独立审核明确通过后，代我确认并安排实施和验收。需要我决定时告诉我，最后由我采纳。";
+    return this.start(goal, "advance", { taskId: match.taskId, taskTitle: match.taskTitle, plan },
+      this.runtime.connect(backend), key, payload);
+  }
+
   start(goal: string, mode: WatchMode, scope: WatchScope, provider: Provider, key: string, payload: string) {
     this.expire();
     if (this.busy && this.record && !live(this.record.state)) {
@@ -200,9 +233,19 @@ export class WatchController {
     };
     const record: Stored = { state, providerId: providerId(provider), receipts: { [key]: payload },
       owner: process.pid, attempted: [] };
-    note(record, mode === "advance" ? "我会跟进并推进任务，最后由你决定是否采纳。" : "我会留意进度，需要你决定时提醒你。");
+    note(record, scope.plan ? "我会跟进这版方案，审核通过后安排实施和验收，最后由你采纳。" :
+      mode === "advance" ? "我会跟进并推进任务，最后由你决定是否采纳。" : "我会留意进度，需要你决定时提醒你。");
     const existing = commit(this.runtime.store, () => {
       const previous = load(this.runtime.store);
+      if (scope.plan) {
+        if ((previous && live(previous.state)) || load(this.runtime.store, key)) {
+          throw new CollaborationError("conflict", "项目的跟进状态已变化，请打开助手核对。");
+        }
+        const latest = inspectPlanWatch(this.runtime.loop(), scope.plan);
+        if (latest.status !== "current" || latest.taskId !== scope.taskId) {
+          throw new CollaborationError("conflict", "这版方案已发生变化，请重新打开方案。");
+        }
+      }
       if (previous && live(previous.state)) return previous;
       persisted(this.runtime.store, record);
     });
@@ -227,6 +270,7 @@ export class WatchController {
     }
     if (action === "resume") {
       if (state.status === "watching" || this.busy) throw new CollaborationError("busy", "请等待当前操作结束");
+      if (this.finishPlan(record)) return this.present(record);
       const provider = this.runtime.connect(state.backendId);
       if (record.providerId !== providerId(provider)) {
         throw new CollaborationError("conflict", "模型或接口地址已更换，请先停止当前跟进，再重新安排");
@@ -359,10 +403,11 @@ export class WatchController {
     try {
       this.expire();
       if (state.status !== "watching" || runtime.busy() || !runtime.available()) return;
+      if (this.finishPlan(record)) return;
       guard();
       if (record.retry && Date.now() < record.retry.at) return;
       const loop = runtime.loop();
-      const scope = resolveWatchScope(loop, { taskId: state.taskId, taskTitle: state.taskTitle });
+      const scope = resolveWatchScope(loop, { taskId: state.taskId, taskTitle: state.taskTitle, plan: state.plan });
       if (!scope) {
         this.halt("attention", "没有找到唯一匹配的任务。请核对任务名称或编号。");
         return;
@@ -376,11 +421,24 @@ export class WatchController {
         return;
       }
       const current = board.targets.filter(target => !held.some(h => h.token === target.id));
+      if (scope.plan && current.length !== 1) {
+        this.halt("stopped", "无法确认这版方案的执行范围，请重新打开方案。");
+        return;
+      }
+      // There is no remaining delegated decision once this particular
+      // version passes verification. Leave adoption to the local owner.
+      if (scope.plan && current[0].state === "verified") {
+        const work = board.links.get(current[0].id);
+        const reason = "这版修改已通过验收，请查看改动并决定是否采纳。";
+        if (work) held.push({ token: current[0].id, item: { ...work, reason, at: now() } });
+        this.halt("attention", reason);
+        return;
+      }
       const fingerprint = (b: typeof board) => sha256Hex(JSON.stringify([b.targets, [...b.independent]]));
       const signature = fingerprint(board);
       if (signature === record.observed) {
         if (!record.stallNotified && state.lastCheckedAt && Date.now() - Date.parse(state.lastCheckedAt) >= 15 * 60_000 &&
-            current.some(target => ["queued", "starting", "running", "dispatched", "verifying", "applying"].includes(target.state))) {
+            current.some(target => ["queued", "starting", "running", "dispatched", "verifying", "applying", "review_pending"].includes(target.state))) {
           record.stallNotified = true;
           note(record, "任务状态已有 15 分钟没变，请查看项目任务。");
           save();
@@ -394,6 +452,12 @@ export class WatchController {
       state.lastCheckedAt = now();
       record.observed = signature;
       record.stallNotified = false;
+      if (scope.plan && current[0].state === "review_pending") {
+        record.retry = undefined;
+        note(record, "正在等待审核意见，审核通过后我会继续。");
+        save();
+        return;
+      }
       if (!current.length) {
         record.retry = undefined;
         if (scope.taskTitle || scope.taskId) {
@@ -487,7 +551,8 @@ export class WatchController {
         if (held.length) {
           note(record, "还有 " + held.length + " 项修改等你采纳。");
           save();
-        } else this.halt("done", decision.reason);
+        } else if (scope.plan) this.halt("attention", "这版方案尚未完成，请查看任务进度。");
+        else this.halt("done", decision.reason);
         return;
       }
       if (decision.action === "wait") {
