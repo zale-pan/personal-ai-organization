@@ -3,7 +3,7 @@ import { useReadingPosition } from "./useReadingPosition.ts";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import type { RollbackHandler } from "./RollbackAction.tsx";
 import { copyText, MessageBody } from "./MessageBody.tsx";
-import { reviewFailureText, reviewMessageText } from "./reviewMessage.ts";
+import { reviewMessageText } from "./reviewMessage.ts";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   BugIcon,
@@ -390,7 +390,7 @@ export function ChatTimeline({
         id: `round:${dr.id}`,
         sortKey: dr.createdAt ?? "9999-01-02T00:00:00.000Z",
         order: 4,
-        data: dr.failureReason ? { ...dr, failureReason: reviewFailureText(dr.failureReason) } : dr,
+        data: dr,
       });
     });
     directBuilds.forEach((db) => {

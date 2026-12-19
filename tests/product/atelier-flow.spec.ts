@@ -154,7 +154,7 @@ test("Atelier conversation marks follow visible counts across navigation, scope 
 });
 
 test("Atelier dual agents stop before adoption and rollback survives closure", async ({ page }) => {
-  test.setTimeout(50_000);
+  test.setTimeout(90_000);
   if (!process.env.PA_TEST_ROOT || !process.env.PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
   const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
   const { startServer } = await import(moduleURL("apps/local-server/http.ts"));
@@ -203,6 +203,68 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     await expect(page.getByTestId("development-round-card").getByRole("button", {name:"审查改动"})).toBeVisible({timeout: 18000});
     expect(readFileSync(file, "utf8")).toBe("alpha\n");
     await expect(page.getByTestId("development-round-card")).toHaveCount(1);
+    const round = page.getByTestId("development-round-card");
+    await round.scrollIntoViewIfNeeded();
+    await expect(round.locator("button:visible")).toHaveCount(1);
+    await expect(round.locator(".round-decision")).toContainText("input.txt");
+    await expect(round.locator(".round-decision")).toContainText("尚未写入项目");
+    await expect(round.getByText("未执行自动化检查")).toBeHidden();
+    await round.screenshot({ path: test.info().outputPath("verified.png") });
+    await page.screenshot({ path: test.info().outputPath("verified-conversation.png") });
+    const disclosure = round.locator(".round-log > summary");
+    await disclosure.click();
+    await expect(round.getByText("未执行自动化检查")).toBeVisible();
+    await button("查看改动预览").click();
+    await expect(round.getByTestId("candidate-diff-preview")).toContainText("alpha-verified");
+    await button("收起改动预览").click();
+    let discardQuestion = "";
+    page.once("dialog", dialog => { discardQuestion = dialog.message(); void dialog.dismiss(); });
+    await button("放弃本轮并收尾").click();
+    expect(discardQuestion).toContain("不能再采纳");
+    await expect(round.getByRole("button", { name: "审查改动" })).toBeEnabled();
+    expect(readFileSync(file, "utf8")).toBe("alpha\n");
+    await disclosure.click();
+    const viewport = page.viewportSize()!;
+    await page.setViewportSize({ width: 360, height: 780 });
+    await expect(round.getByRole("button", { name: "审查改动" })).toBeVisible();
+    expect(await round.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await round.screenshot({ path: test.info().outputPath("verified-narrow.png") });
+    await page.setViewportSize(viewport);
+
+    // Show synthetic failure states on the same timeline without changing
+    // the verified round or sending another operation to the server.
+    const stateRoute = "**/api/state?*";
+    let phase: object = {};
+    await page.route(stateRoute, async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const current = (json.developmentRounds ?? json.collaboration.developmentRounds)[0];
+      Object.assign(current, phase);
+      await route.fulfill({ response, json });
+    });
+    const outcome = round.locator(".round-outcome");
+    for (const [patch, expected] of [
+      [{ state: "failed", failureReason: "account/read timeout" }, "独立验收未完成"],
+      [{ state: "failed", failureReason: "independent review explicitly rejected candidate (REVIEW REJECTED)" }, "审核人拒绝"],
+      [{ state: "unknown", failureReason: "interrupted" }, "验收中断"],
+      [{ state: "failed", reviewJobId: null, reviewSessionId: null, submission: null, failureReason: "connection lost" }, "实施未完成"],
+    ] as const) {
+      phase = patch;
+      await page.reload();
+      await expect(outcome).toContainText(expected);
+      await expect(outcome).not.toContainText(patch.failureReason);
+      await expect(round).not.toContainText("实施已提交");
+      await disclosure.click();
+      await expect(round.getByText("失败原因", { exact: false })).toBeVisible();
+      await expect(round).toContainText(expected === "审核人拒绝" ? "这次修改未通过审核。" : patch.failureReason);
+      await disclosure.click();
+      if (patch.failureReason === "account/read timeout") {
+        await round.screenshot({ path: test.info().outputPath("interrupted.png") });
+      }
+    }
+    await page.unroute(stateRoute);
+    await page.reload();
+    await expect(outcome).toContainText("独立验收通过");
     await expect(page.getByLabel("当前任务", {exact: true})).not.toHaveValue("");
     const field = page.getByTestId("message-body");
     await field.fill("等我回来看");

@@ -1,6 +1,8 @@
 import { RollbackAction, type ApplyHistory, type RollbackHandler } from "./RollbackAction.tsx";
 import { useEffect, useRef, useState } from "react";
 import { CodeBlock } from "./MessageBody.tsx";
+import { reviewFailureText } from "./reviewMessage.ts";
+import "./DevelopmentRound.css";
 
 export interface CandidateDiffFilePreview {
   path: string;
@@ -147,7 +149,7 @@ export function developmentStateLabel(state: DevelopmentRoundSummary["state"]): 
     case "verified":
       return "验收通过 · 待采纳改动";
     case "failed":
-      return "验收失败 · 需启动修正并验收";
+      return "本轮未完成";
     case "applying":
       return "正在回写主工作区";
     case "apply_conflict":
@@ -168,6 +170,28 @@ export interface DevRoundDisplayStatus {
   isDispatchedSucceeded: boolean;
   isDispatchedTerminalFailure: boolean;
   effectiveJobState: string | null;
+}
+
+function reviewStarted(round: DevelopmentRoundSummary) {
+  return !!(round.submission || round.reviewJobId || round.reviewSessionId);
+}
+
+// Only the two bound verifier outcomes are verdicts. A failed job (including
+// provider login/connection failures) supplies no evidence of a rejection.
+function failedStage(round: DevelopmentRoundSummary, job: string | null) {
+  if (!reviewStarted(round)) {
+    if (job === "cancelled") return "实施已取消";
+    if (job === "timed_out") return "实施超时";
+    if (job === "interrupted_unknown" || round.state === "unknown") return "实施中断，结果待核对";
+    return "实施未完成";
+  }
+  if (round.state === "unknown") return "验收中断，结果待核对";
+  if (round.checks?.some(check => check.exitCode !== 0)) return "自动化检查未通过";
+  if (round.reviewJobId) {
+    if (round.failureReason === "independent review explicitly rejected candidate (REVIEW REJECTED)") return "审核人拒绝了这次修改";
+    if (round.failureReason === "independent review did not produce an explicit REVIEW APPROVED decision") return "审核人未给出明确结论";
+  }
+  return "独立验收未完成";
 }
 
 export function resolveDevRoundDisplayStatus(
@@ -252,11 +276,9 @@ export function resolveDevRoundDisplayStatus(
       : round.closure?.status === "blocked" ? "收尾受阻"
       : round.supersededByPlanId ? "已转返修"
       : round.closure?.status === "complete" ? "已收尾"
-      : round.state === "failed" && effectiveJobState === "cancelled" ? "实施已取消"
-      : round.state === "failed" && effectiveJobState === "failed" ? "实施失败"
-      : round.state === "failed" && effectiveJobState === "timed_out" ? "实施超时"
+      : round.state === "failed" || round.state === "unknown" ? failedStage(round, effectiveJobState)
       : developmentStateLabel(round.state),
-    implementationLabel: implementationStatusText(round),
+    implementationLabel: implementationStatusText(round, effectiveJobState),
     isActivelyRunning,
     isDispatchedSucceeded: false,
     isDispatchedTerminalFailure: false,
@@ -264,7 +286,7 @@ export function resolveDevRoundDisplayStatus(
   };
 }
 
-function implementationStatusText(round: DevelopmentRoundSummary): string {
+function implementationStatusText(round: DevelopmentRoundSummary, job: string | null): string {
   switch (round.state) {
     case "frozen":
       return round.jobId ? "已排队 · 待启动" : "未启动";
@@ -274,13 +296,13 @@ function implementationStatusText(round: DevelopmentRoundSummary): string {
     case "submitted":
     case "verifying":
     case "verified":
-    case "failed":
     case "applying":
     case "apply_conflict":
     case "applied":
       return "实施已提交";
+    case "failed":
     case "unknown":
-      return "状态未知";
+      return reviewStarted(round) ? (round.submission ? "已生成修改" : "请核对实施记录") : failedStage(round, job);
     default:
       return `未知（${String(round.state)}）`;
   }
@@ -295,7 +317,8 @@ function reviewVerdictText(
   }
   switch (round.state) {
     case "failed":
-      return "验收未通过";
+    case "unknown":
+      return reviewStarted(round) ? failedStage(round, displayStatus?.effectiveJobState ?? null) : "未开始验收";
     case "verified":
     case "applying":
     case "apply_conflict":
@@ -313,11 +336,12 @@ function reviewVerdictText(
 function adoptionStatusText(round: DevelopmentRoundSummary): string {
   if (round.supersededByPlanId) return "已转返修 · 未采纳";
   if (round.applyHistory?.status === "reverted") return "已回退";
+  if (round.applyHistory?.status === "partial") return "仅部分文件已写入";
   switch (round.state) {
     case "applied":
       return "已采纳";
     case "apply_conflict":
-      return "回写冲突（未覆盖）";
+      return round.appliedPaths?.length ? "发生冲突，部分文件已写入" : "发生冲突，未写入";
     case "applying":
       return "正在回写";
     case "frozen":
@@ -483,98 +507,96 @@ export function DevelopmentRound({
             ? "stamp stamp-build"
             : "stamp stamp-disabled";
 
-  const toneClass = historical ? "" : isFailed
-    ? "tone-err"
-    : round.state === "verified" || round.state === "applied"
-      ? "tone-ok"
-      : round.state === "unknown"
-        ? "tone-warn"
-        : "";
+  const files = round.submission?.files ?? [];
+  const ready = !historical && round.state === "verified" && !round.applyHistory &&
+    (!round.closure || (round.closure.status === "pending" && !round.closure.operationId));
+  const status = hasChildRetry ? "已转入修正轮次" : ready ? "独立验收通过" : displayStatus.label;
+  const closeWouldDiscard = round.state !== "applied";
+  const confirmClosure = () => {
+    if (!onClose || readOnly || busy || !isOwner) return;
+    const message = round.state === "apply_conflict" ? "已写入的文件不会自动撤回，剩余改动将不再采纳。确认结束本轮？"
+      : round.state === "unknown" ? "执行结果还未核实。收尾后将不能再采纳这次修改，确认结束本轮？"
+      : "收尾后将不能再采纳这次修改。确认放弃本轮改动并保存摘要？";
+    if (!closeWouldDiscard || window.confirm(message)) void onClose(round);
+  };
+  const title = <strong className="flow-title">
+    {planTitle || "开发轮次"}{round.parentRoundId ? " · 修正" : ""}
+    <span className="proof-version-num"> · v{round.version}</span>
+  </strong>;
 
   return (
     <article
-      className={`plan-card flow-focus proof-track-wrap ${toneClass}`}
+      className="plan-card flow-focus round-result"
       data-testid="development-round-card"
-      aria-label={`开发轮次 ${round.id}`}
+      aria-label={planTitle || "开发轮次"}
     >
-      <span className="crop-mark" aria-hidden="true" />
-      <div className="plan-card-header flow-head">
-        <div>
-          <strong className="flow-title">
-            {planTitle || "开发轮次"}{round.parentRoundId ? " · 修正" : ""}
-            <span className="proof-version-num" aria-hidden="true">
-              {" "}· v{round.version}
+      <div className="round-decision">
+        <div className="round-heading">
+          {ready && files.length ? <div className="round-file">
+            <span>{files[0].operation === "add" ? "新增" : "修改"}</span>
+            <code>{files[0].path}</code>
+            {files.length > 1 && <span className="round-file-count">等 {files.length} 个文件</span>}
+          </div> : title}
+          <div className="round-outcome" role={isFailed || signalKind === "unknown" ? "alert" : "status"}>
+            <span className={`signal ${signalKind === "ok" ? "signal-ok" : signalKind === "fail" ? "signal-danger" : signalKind === "unknown" ? "signal-warn" : ""}`}>
+              <span aria-hidden="true" className={signalKind === "ok" ? "sig-ok" : signalKind === "running" ? "sig-running"
+                : signalKind === "fail" ? "sig-fail" : signalKind === "unknown" ? "sig-unknown" : "sig-queued"} />
+              {status}
             </span>
-          </strong>
-          {round.closure?.status !== "complete" && (
-            <div className="flow-sub">
-              {round.supersededByPlanId ? "原版本未写入项目，请查看返修方案" :
-                hasChildRetry ? "请查看后续修正轮次" :
-                round.state === "applied" ? developmentClosureLabel(round.closure) : round.writePermission ? "仅在批准范围内修改副本" : "副本只读"}
-            </div>
+            {ready && <span>尚未写入项目</span>}
+            {round.supersededByPlanId && <span>原版本未写入项目，请查看返修方案</span>}
+            {!historical && round.writePermission && <span>仅在批准范围内修改副本</span>}
+            {!historical && round.state === "unknown" && <span>请先核对运行记录</span>}
+            {!historical && round.state === "failed" && status === "独立验收未完成" &&
+              <span>请检查审核成员连接或运行记录</span>}
+          </div>
+        </div>
+        <div className="button-row btn-row round-actions">
+          {round.jobId && onCancelJob && isOwner && !readOnly &&
+            (round.state === "dispatched" || round.state === "running") &&
+            ["queued", "starting", "running"].includes(displayStatus.effectiveJobState ?? "") && (
+              <button type="button" className="btn btn-ghost"
+                onClick={() => { if (window.confirm("停止这次实施？已产生的改动将留在副本中。")) void onCancelJob(round.jobId!); }}>
+                停止实施
+              </button>
+            )}
+          {round.state === "frozen" && (
+            <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner} onClick={() => void onDispatch(round)}>
+              开始实施
+            </button>
+          )}
+          {(round.state === "submitted" || displayStatus.isDispatchedSucceeded) && (
+            <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner} onClick={() => void onVerify(round)}>
+              开始独立验收
+            </button>
+          )}
+          {round.state === "failed" && !historical && !round.closure?.operationId && round.closure?.status !== "complete" && (
+            <button type="button" className={round.submission ? "btn btn-soft" : "btn btn-primary"}
+              disabled={readOnly || busy || !isOwner} onClick={() => void onRetry(round)}>
+              启动修正并验收
+            </button>
+          )}
+          {round.supersededByPlanId && isOwner && (
+            <button type="button" className="btn btn-soft" disabled={busy} onClick={() => void onApply(round)}>
+              查看原审查
+            </button>
+          )}
+          {!historical && round.applyHistory?.status !== "reverted" &&
+            (round.state === "verified" || round.state === "apply_conflict" || (round.state === "failed" && round.submission)) &&
+            round.closure?.status !== "complete" && (
+            <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner} onClick={() => void onApply(round)}>
+              审查改动
+            </button>
+          )}
+          {round.applyHistory && <RollbackAction kind="round" id={round.id} history={round.applyHistory}
+            disabled={readOnly || busy || !isOwner} onRollback={onRollback} />}
+          {onRecoverClosure && round.closure?.operationId && round.closure.status !== "complete" && (
+            <button type="button" className="btn btn-ghost" disabled={readOnly || busy || !isOwner} onClick={() => void onRecoverClosure(round)}>
+              恢复收尾
+            </button>
           )}
         </div>
-        <span
-          className={`signal ${signalKind === "ok" ? "signal-ok" : signalKind === "fail" ? "signal-danger" : signalKind === "unknown" ? "signal-warn" : ""}`}
-        >
-          <span
-            className={
-              signalKind === "ok"
-                ? "sig-ok"
-                : signalKind === "running"
-                  ? "sig-running"
-                  : signalKind === "fail"
-                    ? "sig-fail"
-                    : signalKind === "unknown"
-                      ? "sig-unknown"
-                      : "sig-queued"
-            }
-            aria-hidden="true"
-          />
-          <span>
-            {hasChildRetry ? "已转入修正轮次" : signalKind === "ok" ? `✓ ${displayStatus.label}` : displayStatus.label}
-          </span>
-        </span>
       </div>
-
-      <details className="sub-fold"><summary>实施、验收与收尾记录</summary>
-      <div className="proof-timeline" data-testid="run-vs-verdict">
-        <div className="proof-node">
-          <span className="stamp stamp-plan">起草</span>
-          <span className="proof-cap">方案 v{round.planVersion ?? round.version}</span>
-        </div>
-        <div className="proof-node">
-          <span className={implStampClass}>实施</span>
-          <span className="proof-cap">{displayStatus.implementationLabel}</span>
-        </div>
-        <div className="proof-node">
-          <span className={reviewStampClass}>独立验收</span>
-          <span className="proof-cap">{reviewVerdictText(round, displayStatus)}</span>
-        </div>
-        <div className="proof-node" data-testid="closure-status">
-          <span className={adoptStampClass}>{round.applyHistory?.status === "reverted" ? "已回退" : round.state === "applied" ? "已采纳" : "采纳"}</span>
-          <span className="proof-cap">
-            {adoptionStatusText(round)} · {developmentClosureLabel(round.closure)}
-          </span>
-        </div>
-      </div>
-
-      </details>
-      {round.submission && ["verified", "failed", "unknown", "apply_conflict", "applied"].includes(round.state) && (
-        <details className="sub-fold" open={!historical && (round.state === "verified" || round.state === "failed")}>
-          <summary>验收摘要 · {round.submission.files.length} 个文件</summary>
-          <p>{round.submission.files.map(file => file.path).join("、") || "没有提交文件"}</p>
-          {round.checks.length ? <ul>{round.checks.map(check =>
-            <li key={check.id}><code>{check.argv.join(" ")}</code> · {check.exitCode === 0 ? "通过" : "未通过"}</li>
-          )}</ul> : <p>未执行自动化检查</p>}
-          <p>{round.state === "unknown" ? "结果待核实" : round.state === "failed" ? "未通过验收" : "已通过独立验收"}</p>
-        </details>
-      )}
-      {round.failureReason && (
-        <div className="error" role="alert">
-          失败原因：{round.failureReason}
-        </div>
-      )}
 
       {round.applyHistory?.status !== "reverted" && (round.state === "apply_conflict" || conflicts.length > 0) && (
         <div className="error" role="alert">
@@ -589,12 +611,6 @@ export function DevelopmentRound({
         <div className="status-box" role="status">
           已回写主工作区：{appliedPaths.join(", ") || "无文件"}
           {showTechnicalDetails && round.summaryPath ? ` · 总结 ${round.summaryPath}` : ""}
-        </div>
-      )}
-
-      {round.state === "unknown" && (
-        <div className="status-box warn" role="alert">
-          {round.failureReason ?? "运行中断，结果待核实。请先查看改动和运行记录。"}
         </div>
       )}
 
@@ -613,160 +629,147 @@ export function DevelopmentRound({
         </div>
       )}
 
-      {showTechnicalDetails && (
-        <details className="sub-fold">
-          <summary>
-            技术详情（提交文件、检查 {checks.length} 项与指纹）
-          </summary>
-          <div className="meta" style={{ marginTop: "6px" }}>
-            轮次 {round.id} · 方案 v{round.planVersion ?? round.version} · rev {round.revision}
-            {round.parentRoundId ? ` · 父轮次 ${round.parentRoundId}` : ""}
-            {round.jobId ? ` · 队列 ${round.jobId}` : ""}
-            {round.closure?.stage ? ` · 收尾阶段 ${round.closure.stage}` : ""}
-            {round.closure?.summaryVersion ? ` · 摘要 v${round.closure.summaryVersion}` : ""}
+      <details className="sub-fold round-log">
+        <summary>{ready ? "验收记录" : "查看记录"}</summary>
+        {ready && files.length > 0 && <div className="round-record">{title}</div>}
+        <div className="proof-timeline" data-testid="run-vs-verdict">
+          <div className="proof-node">
+            <span className="stamp stamp-plan">起草</span>
+            <span className="proof-cap">方案 v{round.planVersion ?? round.version}</span>
           </div>
-          <div className="meta">
-            任务 {round.taskId} · 候选 {round.candidateId} · Manifest {round.manifestHash}
+          <div className="proof-node">
+            <span className={implStampClass}>实施</span>
+            <span className="proof-cap">{displayStatus.implementationLabel}</span>
           </div>
-          {round.submission && (
+          <div className="proof-node">
+            <span className={reviewStampClass}>独立验收</span>
+            <span className="proof-cap">{reviewVerdictText(round, displayStatus)}</span>
+          </div>
+          <div className="proof-node" data-testid="closure-status">
+            <span className={adoptStampClass}>{round.applyHistory?.status === "reverted" ? "已回退" : round.state === "applied" ? "已采纳" : "采纳"}</span>
+            <span className="proof-cap">
+              {adoptionStatusText(round)} · {developmentClosureLabel(round.closure)}
+            </span>
+          </div>
+        </div>
+        {round.submission && <>
+          <p>{files.map(file => file.path).join("、") || "没有提交文件"}</p>
+          {checks.length ? <ul>{checks.map(check =>
+            <li key={check.id}><code>{check.argv.join(" ")}</code> · {check.exitCode === 0 ? "通过" : "未通过"}</li>
+          )}</ul> : <p>未执行自动化检查</p>}
+        </>}
+        {round.failureReason && <p>失败原因：{reviewFailureText(round.failureReason)}</p>}
+        {showTechnicalDetails && (
+          <details className="sub-fold">
+            <summary>
+              技术详情（提交文件、检查 {checks.length} 项与指纹）
+            </summary>
+            <div className="meta" style={{ marginTop: "6px" }}>
+              轮次 {round.id} · 方案 v{round.planVersion ?? round.version} · rev {round.revision}
+              {round.parentRoundId ? ` · 父轮次 ${round.parentRoundId}` : ""}
+              {round.jobId ? ` · 队列 ${round.jobId}` : ""}
+              {round.closure?.stage ? ` · 收尾阶段 ${round.closure.stage}` : ""}
+              {round.closure?.summaryVersion ? ` · 摘要 v${round.closure.summaryVersion}` : ""}
+            </div>
             <div className="meta">
-              候选提交：{round.submission.files.map((p) => `${p.path} (${p.operation})`).join(", ") || "无变更"}
+              任务 {round.taskId} · 候选 {round.candidateId} · Manifest {round.manifestHash}
             </div>
-          )}
-          {checks.length > 0 && (
-            <div className="meta">
-              独立检查：
-              {checks
-                .map((chk) => `${chk.id} exit=${chk.exitCode} (${chk.exitCode === 0 ? "通过" : "失败"})`)
-                .join("；")}
-            </div>
-          )}
-        </details>
-      )}
-
-      {diffOpen && (
-        <section
-          className="diff-preview-panel"
-          data-testid="candidate-diff-preview"
-          aria-label="候选改动预览"
-        >
-          <div className="diff-preview-head">
-            <div className="diff-preview-summary">
-              <strong>改动预览</strong>
-              {diffData && (
-                <>
-                  <span className="tag ok">+ 新增 {diffData.summary.added}</span>
-                  <span className="tag info">~ 修改 {diffData.summary.modified}</span>
-                  <span className="tag err">- 删除 {diffData.summary.deleted}</span>
-                  {diffData.truncated && <span className="tag warn">内容已截断</span>}
-                </>
-              )}
-            </div>
+            {round.submission && (
+              <div className="meta">
+                候选提交：{round.submission.files.map((p) => `${p.path} (${p.operation})`).join(", ") || "无变更"}
+              </div>
+            )}
+            {checks.length > 0 && (
+              <div className="meta">
+                独立检查：
+                {checks
+                  .map((chk) => `${chk.id} exit=${chk.exitCode} (${chk.exitCode === 0 ? "通过" : "失败"})`)
+                  .join("；")}
+              </div>
+            )}
+          </details>
+        )}
+        <div className="button-row btn-row round-log-actions">
+          {round.candidateId && onFetchCandidateDiff && (
             <button
               type="button"
-              className="message-code-btn"
-              disabled={diffLoading}
-              onClick={() => void loadDiffPreview()}
+              className="btn btn-soft"
+              onClick={() => void toggleDiffPreview()}
             >
-              {diffLoading ? "刷新中…" : "刷新"}
-            </button>
-          </div>
-          {diffLoading && !diffData && <div className="meta">正在加载改动预览…</div>}
-          {diffError && (
-            <div className="error" role="alert">
-              改动预览加载失败：{diffError}
-            </div>
-          )}
-          {!diffLoading && !diffError && diffData && diffData.files.length === 0 && (
-            <div className="meta">候选工作区暂无文件改动</div>
-          )}
-          {diffData && diffData.files.length > 0 && (
-            <div className="diff-file-list">
-              {diffData.files.map((file) => {
-                const badge = statusBadge(file.status);
-                return (
-                  <div key={file.path} className="diff-file-item">
-                    <div className="diff-file-head">
-                      <span className={`tag ${badge.tone}`}>{badge.label}</span>
-                      <span className="diff-file-path mono">{file.path}</span>
-                      {file.binary && <span className="tag muted">二进制文件</span>}
-                      {file.truncated && <span className="tag warn">已截断</span>}
-                    </div>
-                    {file.unavailableReason ? <div className="meta">{file.unavailableReason}</div> : file.binary ? (
-                      <div className="meta">二进制文件，已跳过文本内容预览。</div>
-                    ) : file.diff ? (
-                      <CodeBlock code={file.diff} language="diff" />
-                    ) : (
-                      <div className="meta">（无文本差异内容）</div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
-
-      <div className="button-row btn-row">
-        {round.jobId && onCancelJob && isOwner && !readOnly &&
-          (round.state === "dispatched" || round.state === "running") &&
-          ["queued", "starting", "running"].includes(displayStatus.effectiveJobState ?? "") && (
-            <button type="button" className="btn btn-ghost"
-              onClick={() => { if (window.confirm("停止这次实施？已产生的改动将留在副本中。")) void onCancelJob(round.jobId!); }}>
-              停止实施
+              {diffOpen ? "收起改动预览" : "查看改动预览"}
             </button>
           )}
-        {round.state === "frozen" && (
-          <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner} onClick={() => void onDispatch(round)}>
-            开始实施
-          </button>
-        )}
-        {(round.state === "submitted" || displayStatus.isDispatchedSucceeded) && (
-          <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner} onClick={() => void onVerify(round)}>
-            开始独立验收
-          </button>
-        )}
-        {round.state === "failed" && !historical && !round.closure?.operationId && round.closure?.status !== "complete" && (
-          <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner} onClick={() => void onRetry(round)}>
-            启动修正并验收
-          </button>
-        )}
-        {round.supersededByPlanId && isOwner && (
-          <button type="button" className="btn btn-soft" disabled={busy} onClick={() => void onApply(round)}>
-            查看原审查
-          </button>
-        )}
-        {!historical && round.applyHistory?.status !== "reverted" &&
-          (round.state === "verified" || round.state === "apply_conflict" || (round.state === "failed" && round.submission)) &&
-          round.closure?.status !== "complete" && (
-          <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner} onClick={() => void onApply(round)}>
-            审查改动
-          </button>
-        )}
-        {round.applyHistory && <RollbackAction kind="round" id={round.id} history={round.applyHistory}
-          disabled={readOnly || busy || !isOwner} onRollback={onRollback} />}
-        {round.candidateId && onFetchCandidateDiff && (
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void toggleDiffPreview()}
+          {onClose && ["applied", "failed", "unknown", "verified", "apply_conflict"].includes(round.state) &&
+            round.closure?.status !== "complete" && !round.closure?.operationId && (
+              <button type="button" className={`btn btn-ghost${closeWouldDiscard ? " round-discard" : ""}`}
+                disabled={readOnly || busy || !isOwner} onClick={confirmClosure}>
+                {closeWouldDiscard ? "放弃本轮并收尾" : "收尾并保存摘要"}
+              </button>
+            )}
+        </div>
+        {diffOpen && (
+          <section
+            className="diff-preview-panel"
+            data-testid="candidate-diff-preview"
+            aria-label="候选改动预览"
           >
-            {diffOpen ? "收起改动预览" : "查看改动预览"}
-          </button>
+            <div className="diff-preview-head">
+              <div className="diff-preview-summary">
+                <strong>改动预览</strong>
+                {diffData && (
+                  <>
+                    <span className="tag ok">+ 新增 {diffData.summary.added}</span>
+                    <span className="tag info">~ 修改 {diffData.summary.modified}</span>
+                    <span className="tag err">- 删除 {diffData.summary.deleted}</span>
+                    {diffData.truncated && <span className="tag warn">内容已截断</span>}
+                  </>
+                )}
+              </div>
+              <button
+                type="button"
+                className="message-code-btn"
+                disabled={diffLoading}
+                onClick={() => void loadDiffPreview()}
+              >
+                {diffLoading ? "刷新中…" : "刷新"}
+              </button>
+            </div>
+            {diffLoading && !diffData && <div className="meta">正在加载改动预览…</div>}
+            {diffError && (
+              <div className="error" role="alert">
+                改动预览加载失败：{diffError}
+              </div>
+            )}
+            {!diffLoading && !diffError && diffData && diffData.files.length === 0 && (
+              <div className="meta">候选工作区暂无文件改动</div>
+            )}
+            {diffData && diffData.files.length > 0 && (
+              <div className="diff-file-list">
+                {diffData.files.map((file) => {
+                  const badge = statusBadge(file.status);
+                  return (
+                    <div key={file.path} className="diff-file-item">
+                      <div className="diff-file-head">
+                        <span className={`tag ${badge.tone}`}>{badge.label}</span>
+                        <span className="diff-file-path mono">{file.path}</span>
+                        {file.binary && <span className="tag muted">二进制文件</span>}
+                        {file.truncated && <span className="tag warn">已截断</span>}
+                      </div>
+                      {file.unavailableReason ? <div className="meta">{file.unavailableReason}</div> : file.binary ? (
+                        <div className="meta">二进制文件，已跳过文本内容预览。</div>
+                      ) : file.diff ? (
+                        <CodeBlock code={file.diff} language="diff" />
+                      ) : (
+                        <div className="meta">（无文本差异内容）</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         )}
-        {onClose &&
-          ["applied", "failed", "unknown", "verified", "apply_conflict"].includes(round.state) &&
-          round.closure?.status !== "complete" && !round.closure?.operationId && (
-            <button type="button" className="btn btn-ghost" disabled={readOnly || busy || !isOwner} onClick={() => { if (round.state === "applied" || window.confirm(round.state === "apply_conflict" ? "已写入的文件不会自动撤回。确认结束本轮？" : "不采纳本轮改动，直接收尾并保存摘要？")) void onClose(round); }}>
-              收尾并保存摘要
-            </button>
-          )}
-        {onRecoverClosure && round.closure?.operationId && round.closure.status !== "complete" && (
-          <button type="button" className="btn btn-ghost" disabled={readOnly || busy || !isOwner} onClick={() => void onRecoverClosure(round)}>
-            恢复收尾
-          </button>
-        )}
-      </div>
+      </details>
     </article>
   );
 }
