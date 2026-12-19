@@ -3,6 +3,7 @@ import type { Delegation, DelegationProvider } from "../../../../../packages/con
 import type { WatchState } from "../../../../../packages/contracts/watch.ts";
 import type { WorkSummary } from "../../../../../packages/graph/work-summary.ts";
 import type { WorkspaceBinding } from "../../types.ts";
+import type { DevelopmentRoundSummary } from "../../components/DevelopmentRound.tsx";
 import { isDesktopPlatform, pickNativeDirectory } from "../../platform.ts";
 import { ChevronDownIcon, CloseIcon, PlusIcon, RefreshIcon, SendIcon } from "../../components/Icons.tsx";
 import { basename, chatWindow, findProjects, messageBytes, needsAttention, pathKey, projectAddress, running, scopeKey,
@@ -36,7 +37,8 @@ interface Props {
   onBind: (path: string, name?: string) => Promise<void>;
   onSettings: (opener: HTMLElement) => void;
   onReview: (directId: string) => void;
-  hasInbox: boolean;
+  inboxCount: number;
+  rounds: DevelopmentRoundSummary[];
   work: WorkSummary[];
   onOpenWork: (item: WorkSummary) => void;
   onOpenBoard: (inbox: boolean) => void;
@@ -63,13 +65,25 @@ export function AssistantButton(props: Props) {
 }
 
 function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conversationId, onSession,
-  changeSeq, recent, onSettings, onReview, work, onOpenWork, hasInbox, onOpenBoard, projectBusy, onSwitch, carry }: Props & {
+  changeSeq, recent, onSettings, onReview, work, onOpenWork, inboxCount, rounds, onOpenBoard, projectBusy, onSwitch, carry }: Props & {
     carry?: Transfer; onSwitch: (target: Destination, next: Omit<Transfer,"path">) => Promise<void>;
   }) {
   const visible = !!entry && !settingsOpen;
   const { list, error: readError, refresh, accept, acceptWatch, active } = useDelegations(api, binding, visible, changeSeq);
   const watch = list?.watch;
   const links = readError ? [] : watchLinks(watch, work);
+  const hasInbox = inboxCount > 0;
+  // A review link can also mean a failed run or a write conflict. Suppress
+  // resume only for the exact verified version awaiting its owner's decision.
+  const link = links.length === 1 ? links[0] : undefined;
+  const adoptionOnly = watch?.status === "attention" && watch.mode === "advance" && !!watch.plan?.fingerprint &&
+    inboxCount === 1 && watch.pendingItems?.length === 1 && link?.kind === "round" &&
+    link.group === "attention" && !!link.review && link.taskId === watch.taskId &&
+    rounds.some(round => round.id === link.id && round.projectId === binding?.projectId &&
+      round.taskId === link.taskId && round.updatedAt === link.updatedAt &&
+      round.planId === watch.plan?.planId && round.planVersion === watch.plan.version &&
+      round.planFingerprint === watch.plan.fingerprint && round.state === "verified" &&
+      !round.supersededByPlanId && !round.failureReason && round.conflicts?.length === 0);
   const watchStatus = watch && !["done","stopped"].includes(watch.status) ? watchLabel[watch.status] : "";
   const currentWatch = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -480,7 +494,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const showWatch = !!watch && (inActivity || details || (!targets && (liveUpdate || recentWatch)));
   const watchCard = showWatch && <WatchCard key={watch.id + watch.status} item={watch} disabled={working}
     compact={!!last || !!progressQuestion || !!reply || screen === "authorize"}
-    activity={inActivity} since={since}
+    activity={inActivity} since={since} adoptionOnly={adoptionOnly}
     details={details} answered={answered} hasInbox={hasInbox} links={links} onOpenWork={onOpenWork}
     available={providers.some(p => p.available && p.backendId === watch.backendId &&
       (p.backendId !== "codex-cli" || p.model === watch.model))}

@@ -514,6 +514,65 @@ test("API chat stays on its provider and changing the local Codex model requires
   });
 });
 
+test("one verified plan hands off to its exact review without a redundant resume or inbox", async ({page}) => {
+  const row: WorkSummary = {kind:"round",id:"verified",taskId:"task",roundId:"work",title:"检查封面",
+    group:"attention",review:true,label:"待采纳",detail:"",updatedAt:new Date().toISOString(),conversations:[]};
+  const plan = {planId:"single",version:3,fingerprint:"same"};
+  const single: WatchState = {...watchFixture([row]), status:"attention",mode:"advance",taskId:row.taskId,taskTitle:row.title,plan,
+    events:[{at:row.updatedAt,text:"已经完成验收。"}]};
+  let watch=single;
+  let state="verified";
+  let extra=false;
+  await page.route("**/api/state?*",async route => {
+    const response=await route.fetch();
+    const data=await response.json();
+    const round={id:row.id,taskId:row.taskId,roundId:row.roundId,projectId:data.workspaceBinding.projectId,
+      planId:plan.planId,planVersion:plan.version,planFingerprint:plan.fingerprint,updatedAt:row.updatedAt,
+      conflicts:[],failureReason:null,state};
+    await route.fulfill({response,json:{...data,developmentRounds:[round],
+      workSummary:extra ? [row,{...row,id:"other",taskId:"another"}] : [row]}});
+  });
+  await page.route("**/api/delegations?*",async route => {
+    const response=await route.fetch();
+    await route.fulfill({response,json:{...await response.json(),watch}});
+  });
+  await withProject(page,async ({calls}) => {
+    const dialog=await openAssistant(page);
+    const review=dialog.getByRole("button",{name:/审查改动.*检查封面/});
+    const resume=dialog.getByRole("button",{name:"继续跟进"});
+    await expect(review).toBeVisible();
+    await expect(resume).toHaveCount(0);
+    await dialog.getByRole("button",{name:"跟进动态"}).click();
+    await expect(review).toBeVisible();
+    await expect(resume).toHaveCount(0);
+    await expect(dialog.getByRole("button",{name:/查看待处理/})).toHaveCount(0);
+    await expect(dialog).toContainText("验收通过 · 检查封面 · 第 3 版");
+    await expect(dialog.getByRole("list",{name:"跟进记录"})).toContainText("已经完成验收。");
+    await dialog.getByRole("button",{name:"停止",exact:true}).click();
+    await expect(dialog.getByRole("button",{name:"确认停止"})).toBeVisible();
+    await dialog.getByRole("button",{name:"取消",exact:true}).click();
+    for (const change of [{status:"paused" as const},{plan:undefined},{plan:{...plan,version:2}},
+      {plan:{...plan,fingerprint:"different"}},{pendingItems:[]},
+      {pendingItems:[...single.pendingItems!,{...single.pendingItems![0],id:"another"}]}]) {
+      watch={...single,...change};
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect(resume).toBeVisible();
+      await expect(dialog.getByRole("button",{name:/查看待处理/})).toBeVisible();
+      watch=single;
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect(resume).toHaveCount(0);
+    }
+    for (const stage of ["failed","apply_conflict","verified"]) {
+      state=stage; extra=stage==="verified";
+      await page.reload();
+      await openAssistant(page);
+      await expect(review).toBeVisible();
+      await expect(resume).toBeVisible();
+    }
+    expect(calls).toEqual([]);
+  });
+});
+
 test("work links reject changes in identity, version, ambiguity, completed work, or expired watch", () => {
   const row: WorkSummary = {kind:"plan",id:"plan",taskId:"task",title:"封面",label:"待审核",group:"attention",
     updatedAt:new Date().toISOString(),detail:"等待决定",conversations:["one"]};

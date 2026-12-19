@@ -2960,7 +2960,8 @@ export function App() {
             api={api} onBind={bind}
             onSettings={opener => openSettingsFrom(opener, {taskId: "", tab: "members"})}
             onReview={id => { setAssistant(null); openReview("direct", id); }}
-            hasInbox={pendingApprovalsCount > 0 || work.some(item => item.group === "attention")}
+            inboxCount={pendingApprovalsCount + work.filter(item => item.group === "attention").length}
+            rounds={developmentRounds}
             work={work}
             onOpenWork={item => {
               if (viewerRef.current !== "owner" || isRestoredReadOnly ||

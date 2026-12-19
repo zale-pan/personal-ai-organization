@@ -51,9 +51,9 @@ function actionFor(row: WorkSummary): string {
   return "查看任务";
 }
 
-export function WatchCard({ item, disabled, available, hasInbox, details, activity, since, answered, compact, links, onOpenWork, onControl, onSettings, checking, onOpen }: {
+export function WatchCard({ item, disabled, available, hasInbox, adoptionOnly, details, activity, since, answered, compact, links, onOpenWork, onControl, onSettings, checking, onOpen }: {
   item: WatchState; disabled: boolean; available: boolean; hasInbox: boolean;
-  activity: boolean; since: number;
+  activity: boolean; since: number; adoptionOnly: boolean;
   details: boolean; answered: boolean; compact: boolean;
   links: WorkSummary[];
   onOpenWork: (row: WorkSummary) => void;
@@ -96,12 +96,12 @@ export function WatchCard({ item, disabled, available, hasInbox, details, activi
       {item.summary || "我会留意项目的进展。"}
     </p>}
     {actions}
-    <div className="da-inline-actions">
+    {!adoptionOnly && <div className="da-inline-actions">
       {!links.length && (attention || hasPending) && openTask}
       {running ? pause : resumable ? resume : null}
-    </div>
+    </div>}
   </section>;
-  const mode = item.mode === "advance" ? "可推进任务" : "仅观察";
+  const mode = adoptionOnly ? "验收通过" : item.mode === "advance" ? "可推进任务" : "仅观察";
   const scope = item.plan ? (item.taskTitle || "指定方案") + " · 第 " + item.plan.version + " 版"
     : item.taskTitle || (item.taskId ? "指定任务" : "整个项目");
   const terms = <details className="da-terms">
@@ -122,12 +122,12 @@ export function WatchCard({ item, disabled, available, hasInbox, details, activi
         <button type="button" disabled={disabled} onClick={() => setConfirmStop(false)}>取消</button>
         <button type="button" className="da-danger" disabled={disabled} onClick={() => onControl("stop")}>确认停止</button>
       </> : <>
-        {openTask}
-        {running ? pause : resumable ? resume : null}
+        {!adoptionOnly && openTask}
+        {!adoptionOnly && (running ? pause : resumable ? resume : null)}
         {active && <button type="button" className="da-danger" disabled={disabled} onClick={() => setConfirmStop(true)}>停止</button>}
       </>}
     </div>
-    {active && item.mode === "advance" && (!activity || confirmStop) && <p>暂停或停止跟进不会取消已派发的任务。</p>}
+    {active && item.mode === "advance" && (!activity || confirmStop) && !adoptionOnly && <p>暂停或停止跟进不会取消已派发的任务。</p>}
     {terms}
     {activity && <ActivityLog item={item} since={since}/>}
   </section>;
