@@ -12,7 +12,7 @@ import { conversationTaskLinks } from "../../../packages/graph/conversation-link
 import { previewExecution } from "../../../packages/execution/execution-preview.ts";
 import { discussionGroupIssue } from "../../../packages/contracts/review.ts";
 import { bindingsEqual, decodePathParam, json, type WorkspaceBinding, type WorkspaceHost } from "../http-utils.ts";
-import { ensureCodexCapabilitiesDiscovered, hostCapabilities } from "./backends.ts";
+import { ensureBackendsReadyForIds, hostCapabilities } from "./backends.ts";
 
 export function requireReviewOwner(url: URL, viewer: unknown) {
   if (viewer !== "owner" || url.searchParams.has("roleId") ||
@@ -82,8 +82,8 @@ export async function reviewPost(host: WorkspaceHost, loop: DevelopmentLoopContr
       ? selectDirectBuildRole(loop.store.listRoles(), roleId ? [roleId] : [])
       : loop.store.getRole(roleId!);
     const initial = selectedRole();
-    if (initial?.backend === "codex-app-server") {
-      await ensureCodexCapabilitiesDiscovered(host);
+    if (initial?.backend === "codex-app-server" || initial?.backend === "agy") {
+      await ensureBackendsReadyForIds(host, [initial.backend]);
       if (host.store !== loop.store || !bindingsEqual(getBinding(), body.workspaceBinding)) {
         return json(response, 409, { error: "项目已切换，请刷新后重试", code: "WORKSPACE_CHANGED" });
       }

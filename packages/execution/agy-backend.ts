@@ -1,9 +1,10 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 import { getCandidate } from "../workspace/candidates.ts";
 import type { WorkspaceStore } from "../workspace/project-store.ts";
 import {
@@ -292,14 +293,23 @@ export function resolveAgyExecutable(
   };
 }
 
-export function computeAgyFileIdentity(filePath: string): AgyFileIdentity {
+const runDiagnostic = promisify(execFile);
+
+function fileStamp(path: string): string {
+  const file = statSync(path, { bigint: true });
+  if (!file.isFile()) throw new Error("invalid agy executable");
+  return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join("|");
+}
+
+export async function computeAgyFileIdentity(filePath: string, signal?: AbortSignal): Promise<AgyFileIdentity> {
   const st = statSync(filePath);
-  const bytes = readFileSync(filePath);
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(filePath, { signal })) hash.update(chunk);
   return {
     path: resolve(filePath),
     size: st.size,
     mtimeMs: st.mtimeMs,
-    sha256: createHash("sha256").update(bytes).digest("hex"),
+    sha256: hash.digest("hex"),
   };
 }
 
@@ -446,15 +456,34 @@ export class AgyBackend implements Backend, InternalCommandPreparableBackend {
       models: [],
       supportedFlags: [],
       checkedAt: null,
-      reason: "agy CLI has not been checked yet",
+      reason: "请在成员设置中检查 AGY 的安装路径和可用模型。",
       running: false,
     };
   }
 
-  setExecutable(executable: string | null): AgyStatus {
-    this.options = { ...this.options, executable };
-    this.cachedKey = null;
-    return this.checkSync();
+  private probe?: { controller: AbortController; force: boolean; result: Promise<AgyStatus> };
+  private checkedStamp?: string;
+
+  get configured() {
+    return !!(this.options.executable || (this.options.env ?? process.env).PA_AGY_EXECUTABLE?.trim());
+  }
+
+  get checking() { return !!this.probe; }
+
+  setExecutable(executable: string | null): Promise<AgyStatus> {
+    if (executable !== this.options.executable) {
+      this.probe?.controller.abort();
+      this.probe = undefined;
+      this.options = { ...this.options, executable };
+      this.cachedKey = null;
+      this.checkedStamp = undefined;
+      this.lastStatus = {
+        ...this.lastStatus, available: false, executableConfigured: this.configured,
+        executableSource: "none", executablePath: null, fileIdentity: null, cliVersion: null,
+        models: [], supportedFlags: [], checkedAt: null, reason: "正在检查 AGY，请稍候。",
+      };
+    }
+    return this.check(true);
   }
 
   getStatus(): AgyStatus {
@@ -464,203 +493,102 @@ export class AgyBackend implements Backend, InternalCommandPreparableBackend {
     };
   }
 
-  async check(force = false): Promise<AgyStatus> {
-    return this.checkSync(force);
+  check(force = false): Promise<AgyStatus> {
+    if (this.probe) {
+      this.probe.force ||= force;
+      return this.probe.result;
+    }
+    const controller = new AbortController();
+    const result = this.inspectProgram(controller.signal).finally(() => {
+      if (this.probe?.controller === controller) this.probe = undefined;
+    });
+    this.probe = { controller, force, result };
+    return result;
   }
 
-  checkSync(force = false): AgyStatus {
-    const nowIso = new Date().toISOString();
-    const resolved = resolveAgyExecutable(this.options.executable, this.options.env ?? process.env);
-    if (!resolved.executablePath) {
-      this.cachedKey = null;
-      this.lastStatus = {
-        ...this.lastStatus,
-        available: false,
-        executableConfigured: resolved.source === "explicit",
-        executableSource: resolved.source,
-        executablePath: null,
-        fileIdentity: null,
-        cliVersion: null,
-        models: [],
-        supportedFlags: [],
-        checkedAt: nowIso,
-        reason: resolved.reason,
-        running: this.activeChildren.size > 0,
-      };
-      return this.getStatus();
-    }
-
-    let fileId: AgyFileIdentity;
-    try {
-      fileId = computeAgyFileIdentity(resolved.executablePath);
-    } catch (err) {
-      this.cachedKey = null;
-      this.lastStatus = {
-        ...this.lastStatus,
-        available: false,
-        executableConfigured: true,
-        executableSource: resolved.source,
-        executablePath: resolved.executablePath,
-        fileIdentity: null,
-        cliVersion: null,
-        models: [],
-        supportedFlags: [],
-        checkedAt: nowIso,
-        reason: `无法读取 agy 可执行文件身份: ${err instanceof Error ? err.message : String(err)}`,
-        running: this.activeChildren.size > 0,
-      };
-      return this.getStatus();
-    }
-
-    const env = buildSanitizedAgyEnv(this.options.env);
-    const timeoutMs = this.options.requestTimeoutMs ?? DEFAULT_AGY_REQUEST_TIMEOUT_MS;
-    const prefix = this.options.argsPrefix ?? [];
-    const verRun = spawnSync(resolved.executablePath, [...prefix, "--version"], {
-      encoding: "utf8",
-      timeout: timeoutMs,
-      env,
-      windowsHide: true,
-    });
-    if (verRun.error || verRun.status !== 0) {
-      this.cachedKey = null;
-      this.lastStatus = {
-        ...this.lastStatus,
-        available: false,
-        executableConfigured: true,
-        executableSource: resolved.source,
-        executablePath: resolved.executablePath,
-        fileIdentity: fileId,
-        cliVersion: null,
-        models: [],
-        supportedFlags: [],
-        checkedAt: nowIso,
-        reason: `agy --version 执行失败: ${verRun.error?.message || verRun.stderr?.trim() || `exit ${verRun.status}`}`,
-        running: this.activeChildren.size > 0,
-      };
-      return this.getStatus();
-    }
-
-    const cliVersion = parseAgyVersionOutput(verRun.stdout ?? "");
-    const nextCacheKey = `${fileId.path}|${fileId.sha256}|${cliVersion ?? ""}`;
-    if (!force && this.cachedKey === nextCacheKey && this.lastStatus.checkedAt !== null) {
-      return this.getStatus();
-    }
-
-    const helpRun = spawnSync(resolved.executablePath, [...prefix, "--help"], {
-      encoding: "utf8",
-      timeout: timeoutMs,
-      env,
-      windowsHide: true,
-    });
-    const helpOut = `${helpRun.stdout ?? ""}\n${helpRun.stderr ?? ""}`;
-    const supportedFlags = parseAgyHelpFlags(helpOut);
-    if (helpRun.error || helpRun.status !== 0) {
-      this.cachedKey = null;
-      this.lastStatus = {
-        ...this.lastStatus,
-        available: false,
-        executableConfigured: true,
-        executableSource: resolved.source,
-        executablePath: resolved.executablePath,
-        fileIdentity: fileId,
-        cliVersion,
-        models: [],
-        supportedFlags,
-        checkedAt: nowIso,
-        reason: `agy --help 执行失败: ${helpRun.error?.message || helpRun.stderr?.trim() || `exit ${helpRun.status}`}`,
-        running: this.activeChildren.size > 0,
-      };
-      return this.getStatus();
-    }
-
-    const missingFlags = REQUIRED_HELP_FLAGS.filter((flag) => !supportedFlags.includes(flag));
-    if (missingFlags.length > 0) {
-      this.cachedKey = nextCacheKey;
-      this.lastStatus = {
-        ...this.lastStatus,
-        available: false,
-        executableConfigured: true,
-        executableSource: resolved.source,
-        executablePath: resolved.executablePath,
-        fileIdentity: fileId,
-        cliVersion,
-        models: [],
-        supportedFlags,
-        checkedAt: nowIso,
-        reason: `当前 agy CLI (${cliVersion ?? "unknown"}) 缺少必需协议参数: ${missingFlags.join(", ")}`,
-        running: this.activeChildren.size > 0,
-      };
-      return this.getStatus();
-    }
-
-    const modelsRun = spawnSync(resolved.executablePath, [...prefix, "models"], {
-      encoding: "utf8",
-      timeout: timeoutMs,
-      env,
-      windowsHide: true,
-    });
-    if (modelsRun.error || modelsRun.status !== 0) {
-      this.cachedKey = null;
-      this.lastStatus = {
-        ...this.lastStatus,
-        available: false,
-        executableConfigured: true,
-        executableSource: resolved.source,
-        executablePath: resolved.executablePath,
-        fileIdentity: fileId,
-        cliVersion,
-        models: [],
-        supportedFlags,
-        checkedAt: nowIso,
-        reason: `agy models 执行失败: ${modelsRun.error?.message || modelsRun.stderr?.trim() || `exit ${modelsRun.status}`}`,
-        running: this.activeChildren.size > 0,
-      };
-      return this.getStatus();
-    }
-
-    const models = parseAgyModelsOutput(modelsRun.stdout ?? "");
-    if (models.length === 0) {
-      this.cachedKey = nextCacheKey;
-      this.lastStatus = {
-        ...this.lastStatus,
-        available: false,
-        executableConfigured: true,
-        executableSource: resolved.source,
-        executablePath: resolved.executablePath,
-        fileIdentity: fileId,
-        cliVersion,
-        models: [],
-        supportedFlags,
-        checkedAt: nowIso,
-        reason: "agy models 未返回任何可用模型",
-        running: this.activeChildren.size > 0,
-      };
-      return this.getStatus();
-    }
-
-    this.cachedKey = nextCacheKey;
-    this.lastStatus = {
-      backend: AGY_BACKEND_ID,
-      backendVersion: AGY_BACKEND_VERSION,
-      available: true,
-      executableConfigured: true,
-      executableSource: resolved.source,
-      executablePath: resolved.executablePath,
-      fileIdentity: fileId,
-      cliVersion,
-      protocolReferenceVersion: AGY_PROTOCOL_REFERENCE_VERSION,
-      provider: AGY_DEFAULT_PROVIDER,
-      models,
-      supportedFlags,
-      checkedAt: nowIso,
-      reason: null,
-      running: this.activeChildren.size > 0,
+  private async inspectProgram(signal: AbortSignal): Promise<AgyStatus> {
+    const options = this.options;
+    const status: AgyStatus = {
+      ...this.getStatus(), available: false, executableConfigured: this.configured,
+      executableSource: "none", executablePath: null, fileIdentity: null, cliVersion: null,
+      models: [], supportedFlags: [], checkedAt: new Date().toISOString(), reason: null,
     };
-    return this.getStatus();
+    let stamp: string | undefined;
+    const finish = (reason: string | null, key: string | null = null) => {
+      if (signal.aborted || options !== this.options) {
+        return { ...status, available: false, reason: "AGY 设置已变化，请重新检查。", models: [] };
+      }
+      this.cachedKey = key;
+      this.checkedStamp = !reason ? stamp : undefined;
+      this.lastStatus = { ...status, available: !reason, reason };
+      return this.getStatus();
+    };
+    const timeoutMs = options.requestTimeoutMs ?? DEFAULT_AGY_REQUEST_TIMEOUT_MS;
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 0x7fffffff) {
+      return finish("AGY 探测时限无效。");
+    }
+    const limit = AbortSignal.timeout(Math.min(3 * timeoutMs, 45_000));
+    const abort = AbortSignal.any([signal, limit]);
+    let step = "读取程序";
+    try {
+      const resolved = resolveAgyExecutable(options.executable, options.env ?? process.env);
+      const executable = resolved.executablePath;
+      status.executableConfigured = resolved.source === "explicit" || !!executable;
+      status.executablePath = executable;
+      status.executableSource = resolved.source;
+      if (!executable) return finish(resolved.reason ?? "未找到 AGY 程序。");
+
+      stamp = fileStamp(executable);
+      const fileId = status.fileIdentity = await computeAgyFileIdentity(executable, abort);
+      const env = buildSanitizedAgyEnv(options.env);
+      const prefix = options.argsPrefix ?? [];
+      const verify = () => {
+        abort.throwIfAborted();
+        if (options !== this.options || fileStamp(executable) !== stamp) {
+          throw new Error("changed");
+        }
+      };
+      const run = async (arg: string) => {
+        verify();
+        step = arg;
+        const command = runDiagnostic(executable, [...prefix, arg], {
+          encoding: "utf8", timeout: timeoutMs, signal: abort, killSignal: "SIGKILL",
+          maxBuffer: MAX_AGY_LINE_BYTES, windowsHide: true, env,
+        });
+        command.child.stdin?.end();
+        const output = await command;
+        verify();
+        return output;
+      };
+      const version = await run("--version");
+      status.cliVersion = parseAgyVersionOutput(version.stdout);
+      if (!status.cliVersion) return finish("AGY 未返回版本信息。");
+      const key = [fileId.path, fileId.sha256, status.cliVersion].join("|");
+      if (!this.probe?.force && this.cachedKey === key && this.lastStatus.checkedAt !== null) {
+        status.supportedFlags = this.lastStatus.supportedFlags;
+        status.models = this.lastStatus.models;
+        return finish(this.lastStatus.reason, key);
+      }
+      const help = await run("--help");
+      status.supportedFlags = parseAgyHelpFlags(help.stdout + "\n" + help.stderr);
+      const missing = REQUIRED_HELP_FLAGS.filter(flag => !status.supportedFlags.includes(flag));
+      if (missing.length) return finish("当前 agy CLI (" + status.cliVersion + ") 缺少必需协议参数: " + missing.join(", "), key);
+      const models = await run("models");
+      status.models = parseAgyModelsOutput(models.stdout);
+      if (!status.models.length) return finish("agy models 未返回任何可用模型", key);
+      return finish(null, key);
+    } catch (err) {
+      const failure = err as { killed?: boolean; stderr?: string };
+      if (limit.aborted || failure.killed) return finish("AGY " + step + " 超时，请重新探测。");
+      if (/auth|login|登录|鉴权/i.test(failure.stderr ?? "")) return finish("请先登录 AGY，再重新探测。");
+      return finish("AGY " + step + " 执行失败，请检查程序和成员设置。");
+    }
   }
 
   [INTERNAL_PREPARE_COMMAND] = (_context: BackendContext): PreparedCommandSpec => {
-    const status = this.checkSync();
+    // The queue needs only the command binding here. The actual version,
+    // identity and model checks run asynchronously in start, before spawning.
+    const status = resolveAgyExecutable(this.options.executable, this.options.env ?? process.env);
     return prepareOsCommandSpec({
       executable: status.executablePath ?? "agy.exe",
       args: [...(this.options.argsPrefix ?? []), "--mode", "plan", "--sandbox", "--input-format", "stream-json", "--output-format", "stream-json"],
@@ -682,19 +610,18 @@ export class AgyBackend implements Backend, InternalCommandPreparableBackend {
       throw new QueueError("NOT_FOUND", `agentRequest '${context.agentRequestId}' not found`);
     }
 
-    const status = this.checkSync();
+    const unavailable = (endReason: string): BackendHandle => ({
+      sessionId: request.sessionId ?? "agy-unavailable",
+      finished: Promise.resolve({ state: "failed", exitCode: 1, endReason }),
+      cancel: async () => ({ confirmed: true }),
+      probe: async () => ({ running: false, identityConfirmed: true }),
+    });
+    const options = this.options;
+    const status = await this.check();
     if (!status.available || !status.executablePath) {
-      return {
-        sessionId: request.sessionId ?? "agy-unavailable",
-        finished: Promise.resolve({
-          state: "failed",
-          exitCode: 1,
-          endReason: status.reason ?? "agy CLI is unavailable",
-        }),
-        cancel: async () => ({ confirmed: true }),
-        probe: async () => ({ running: false, identityConfirmed: true }),
-      };
+      return unavailable(status.reason ?? "agy CLI is unavailable");
     }
+    const checkedStamp = this.checkedStamp;
 
     const existingSession = request.sessionId
       ? providerStore.getSession(request.sessionId)
@@ -880,9 +807,6 @@ export class AgyBackend implements Backend, InternalCommandPreparableBackend {
           db.prepare("SELECT COALESCE(MAX(idx), -1) AS max_idx FROM steps").get());
         if (typeof row?.max_idx !== "number" || !Number.isSafeInteger(row.max_idx)) throw new Error("invalid step index");
         baselineMaxStepIdx = row.max_idx;
-        if (!this.store.db.isOpen || !this.store.db.prepare(
-          "SELECT 1 FROM run_queue_jobs WHERE id = ? AND run_id = ? AND attempt = ? AND owner_token = ? AND state = 'starting'",
-        ).get(context.jobId, context.runId, context.attempt, context.ownerToken)) throw new Error("job no longer active");
       } catch (err) {
         // Never attribute old conversation steps to this request if the baseline is unreadable.
         return {
@@ -895,6 +819,20 @@ export class AgyBackend implements Backend, InternalCommandPreparableBackend {
           probe: async () => ({ running: false, identityConfirmed: true }),
         };
       }
+    }
+    // Cancellation and configuration changes can arrive during discovery,
+    // candidate lookup or the retried native baseline read.
+    try {
+      if (!this.store.db.isOpen || !this.store.db.prepare(
+        "SELECT 1 FROM run_queue_jobs WHERE id = ? AND run_id = ? AND attempt = ? AND owner_token = ? AND state = 'starting'",
+      ).get(context.jobId, context.runId, context.attempt, context.ownerToken) ||
+          this.options !== options || !checkedStamp || checkedStamp !== this.checkedStamp ||
+          fileStamp(status.executablePath) !== checkedStamp ||
+          this.lastStatus.fileIdentity?.sha256 !== status.fileIdentity?.sha256) {
+        return unavailable("任务已停止或 AGY 配置已变化，未派发任务。");
+      }
+    } catch {
+      return unavailable("无法核对任务或 AGY 程序，未派发任务。");
     }
     const child = spawn(status.executablePath, args, {
       cwd: boundCwd,
@@ -1409,6 +1347,9 @@ export class AgyBackend implements Backend, InternalCommandPreparableBackend {
   }
 
   async close(): Promise<void> {
+    this.probe?.controller.abort();
+    this.probe = undefined;
+    this.checkedStamp = undefined;
     const cancels = Array.from(this.activeCancels.values());
     await Promise.all(cancels.map((fn) => fn().catch(() => undefined)));
     for (const child of Array.from(this.activeChildren)) {

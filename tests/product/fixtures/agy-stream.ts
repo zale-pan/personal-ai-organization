@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,6 +13,19 @@ function recordTrace(entry: Record<string, unknown>): void {
   if (!tracePath) return;
   mkdirSync(dirname(tracePath), { recursive: true });
   appendFileSync(tracePath, `${JSON.stringify(entry)}\n`, "utf8");
+}
+
+if (["--version", "--help", "models"].includes(args[0]!)) {
+  const trace = process.env.PA_TEST_AGY_CHECK_TRACE;
+  if (trace) appendFileSync(trace, args[0] + "\n");
+  const gate = process.env.PA_TEST_AGY_CHECK_GATE;
+  if (gate && args[0] === "--version") {
+    const deadline = Date.now() + 8_000;
+    while (!existsSync(gate)) {
+      if (Date.now() > deadline) process.exit(2);
+      await new Promise(done => setTimeout(done, 15));
+    }
+  }
 }
 
 if (args.includes("--version")) {
@@ -32,6 +45,10 @@ if (args.includes("--help")) {
 }
 
 if (args.includes("models")) {
+  if (scenario === "models-failed") {
+    process.stderr.write("login required (fixture-private-error)");
+    process.exit(2);
+  }
   process.stdout.write("gemini-4-neon-high\tGemini 4 Neon (High)\nfixture-model\tFixture Model\n");
   process.exit(0);
 }

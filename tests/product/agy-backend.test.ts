@@ -123,6 +123,40 @@ test("AgyBackend.check() invalidates cache on version/file identity change and h
   }
 });
 
+test("AGY checks share diagnostics, reject stale config and bound a hung CLI without dispatching work", async () => {
+  const root = mkdtempSync(join(testBase(), "pa-agy-async-check-"));
+  const trace = join(root, "probes.txt");
+  const gate = join(root, "continue");
+  const config = { executable: process.execPath, argsPrefix: [FIXTURE],
+    env: { PA_TEST_AGY_CHECK_GATE: gate, PA_TEST_AGY_CHECK_TRACE: trace, PA_TEST_AGY_SCENARIO: "ready" } };
+  const backend = new AgyBackend(null, config);
+  try {
+    const first = backend.check();
+    const second = backend.check(true);
+    assert.equal(first, second);
+    assert.equal(await waitFor(() => existsSync(trace), Boolean), true);
+    const replaced = await backend.setExecutable(join(root, "missing-agy.exe"));
+    assert.equal(replaced.available, false);
+    assert.match(replaced.reason!, /不存在/);
+    writeFileSync(gate, "");
+    assert.equal((await first).available, false);
+    assert.deepEqual(backend.getStatus(), replaced);
+    assert.equal(readFileSync(trace, "utf8"), "--version\n");
+    assert.equal((await backend.setExecutable(process.execPath)).available, true);
+    assert.equal(readFileSync(trace, "utf8"), "--version\n--version\n--help\nmodels\n");
+    const hung = new AgyBackend(null, { ...config, requestTimeoutMs: 200,
+      env: { ...config.env, PA_TEST_AGY_CHECK_GATE: join(root, "never") } });
+    const timeout = await hung.check();
+    assert.equal(timeout.available, false);
+    assert.match(timeout.reason!, /超时/);
+    assert.equal(hung.checking, false);
+    await hung.close();
+  } finally {
+    await backend.close();
+    removeOwnedTestRoot(root);
+  }
+});
+
 test("AgyStreamParser handles split chunks and flags malformed or truncated trailing frames", () => {
   const parser = new AgyStreamParser();
   const part1 = parser.push('{"event":"init","conversation_id":"c1"');

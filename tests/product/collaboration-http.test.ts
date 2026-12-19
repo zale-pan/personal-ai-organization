@@ -1079,6 +1079,96 @@ test("P2-T02 HTTP capabilities, role config validation (rejects agy/invalid effo
   }
 });
 
+test("cold AGY execution previews wait for one live probe without blocking state reads or accepting an obsolete model", async () => {
+  const base = createTempTestDir("pa-agy-preview-");
+  const path = join(base, "project");
+  mkdirSync(path);
+  const store = WorkspaceStore.initialize(path, "Cold AGY", [
+    { id: "maker", name: "Maker", kind: "implementation", agentConfig: "none" },
+  ]);
+  const config = { backend: "agy" as const, provider: "antigravity-local", model: "gemini-4-neon-high", effort: null };
+  const maker = store.updateRoleConfig("maker", config);
+  const trace = join(base, "checks.log");
+  const gate = join(base, "release");
+  const host: WorkspaceHost = {
+    store, autoDiscoverEnabled: false, codexConfig: null,
+    agyConfig: { executable: process.execPath, argsPrefix: [resolve("tests/product/fixtures/agy-stream.ts")],
+      env: { PA_TEST_AGY_CHECK_GATE: gate, PA_TEST_AGY_CHECK_TRACE: trace, PA_TEST_AGY_SCENARIO: "ready" } },
+  };
+  const token = "cold-agy";
+  const server = await startServer(host, { token });
+  try {
+    const get = (url: string) => apiJson(server.url, token, url);
+    const { workspaceBinding } = (await get("/api/state")).body;
+    const preview = (version: number) => apiJson(server.url, token, "/api/execution/preview", {
+      method: "POST", body: JSON.stringify({ workspaceBinding, viewerRoleId: "owner", roleId: maker.id,
+        phase: "implementation", configVersion: version }),
+    });
+    assert.equal(host.agy?.getStatus().checkedAt, null);
+    const first = preview(maker.configVersion);
+    const deadline = Date.now() + 10_000;
+    while (!fs.existsSync(trace) && Date.now() < deadline) await new Promise(done => setTimeout(done, 20));
+    assert.ok(fs.existsSync(trace), "the preview itself should start discovery");
+    const second = preview(maker.configVersion);
+    const capabilities = get("/api/backends/capabilities");
+    const state = await get("/api/state");
+    assert.equal(state.status, 200);
+    assert.equal(host.agy?.checking, true, "state remains responsive while the CLI waits for a fixture gate");
+    writeFileSync(gate, "");
+    const [one, two, caps] = await Promise.all([first, second, capabilities]);
+    assert.equal(caps.status, 200);
+    for (const result of [one, two]) {
+      assert.equal(result.status, 200);
+      assert.equal(result.body.available, true, String(result.body.reason));
+      assert.equal(result.body.access, "patch");
+      assert.equal(result.body.model, config.model);
+    }
+    assert.equal(fs.readFileSync(trace, "utf8"), "--version\n--help\nmodels\n");
+    const stale = store.updateRoleConfig("maker", { ...config, model: "old-unsupported" });
+    const denied = await preview(stale.configVersion);
+    assert.equal(denied.body.available, false);
+    assert.equal(denied.body.access, "none");
+    assert.equal(store.getRole("maker")?.model, "old-unsupported");
+    assert.equal(host.queue!.list().length, 0);
+  } finally {
+    writeFileSync(gate, "");
+    await server.close();
+    if (store.db.isOpen) store.close();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 4 });
+  }
+});
+
+test("a failed AGY model check blocks the first preview and does not expose CLI stderr", async () => {
+  const base = createTempTestDir("pa-agy-preview-failure-");
+  const store = WorkspaceStore.initialize(base, "Cold AGY", [
+    { id: "maker", name: "Maker", kind: "implementation", agentConfig: "none" },
+  ]);
+  store.updateRoleConfig("maker", { backend: "agy", provider: "antigravity-local", model: "fixture-model", effort: null });
+  const host: WorkspaceHost = {
+    store, autoDiscoverEnabled: false, codexConfig: null,
+    agyConfig: { executable: process.execPath, argsPrefix: [resolve("tests/product/fixtures/agy-stream.ts")],
+      env: { PA_TEST_AGY_SCENARIO: "models-failed" } },
+  };
+  const token = "agy-failure";
+  const server = await startServer(host, { token });
+  try {
+    const { workspaceBinding } = (await apiJson(server.url, token, "/api/state")).body;
+    const result = await apiJson(server.url, token, "/api/execution/preview", {
+      method: "POST", body: JSON.stringify({ workspaceBinding, viewerRoleId: "owner", roleId: "maker", phase: "implementation" }),
+    });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.available, false);
+    assert.equal(result.body.access, "none");
+    assert.match(String(result.body.reason), /登录 AGY/);
+    assert.doesNotMatch(JSON.stringify(result.body), /fixture-private-error/);
+    assert.equal(host.queue!.list().length, 0);
+  } finally {
+    await server.close();
+    if (store.db.isOpen) store.close();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 4 });
+  }
+});
+
 test("P2-T03 HTTP capabilities, /api/providers/agy/config, role creation, and @member routing to agy", async () => {
   const baseRoot = resolveTestRoot();
   fs.mkdirSync(baseRoot, { recursive: true });

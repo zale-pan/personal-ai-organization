@@ -190,6 +190,24 @@ export function ensureAgy(host: WorkspaceHost): AgyBackend {
   return host.agy;
 }
 
+async function checkAgy(host: WorkspaceHost, discover: boolean, force = false): Promise<AgyStatus> {
+  // Creating a development loop installs an empty adapter before discovery.
+  // Its presence alone is not a configured executable or a completed probe.
+  if (discover && host.agyConfig === undefined && !host.agy?.configured && !process.env.PA_AGY_EXECUTABLE) {
+    const found = discoverInstalledCli("agy");
+    if (found.found && found.executable) host.agyConfig = { executable: found.executable };
+  }
+  const agy = ensureAgy(host);
+  syncHostBackendsToRuntime(host);
+  if (host.agyConfig?.executable && !agy.configured) {
+    return agy.setExecutable(host.agyConfig.executable);
+  }
+  if (force || agy.checking || (agy.configured && agy.getStatus().checkedAt === null)) {
+    return agy.check(force);
+  }
+  return agy.getStatus();
+}
+
 export function deriveCodexStatus(host: WorkspaceHost): CodexStatus {
   if (!host.store) {
     return unconfiguredCodexStatus();
@@ -344,19 +362,7 @@ export async function autoDiscoverAndProbeHostBackends(
     }
 
     // 2. AGY CLI auto-discovery
-    if (host.agyConfig === undefined) {
-      const discovered = discoverInstalledCli("agy");
-      if (discovered.found && discovered.executable) {
-        host.agyConfig = { executable: discovered.executable };
-        if (host.agy) {
-          host.agy.setExecutable(discovered.executable);
-        }
-      }
-    }
-
-    if (host.agyConfig?.executable) {
-      await ensureAgy(host).check(true).catch(() => undefined);
-    }
+    await checkAgy(host, true);
   } catch {
     /* discovery must never crash host startup */
   } finally {
@@ -395,16 +401,7 @@ export async function probeSingleBackend(
   }
   if (backendId === AGY_BACKEND_ID) {
     try {
-      if (host.agyConfig === undefined && !process.env.PA_AGY_EXECUTABLE) {
-        const discovered = discoverInstalledCli("agy");
-        if (discovered.found && discovered.executable) {
-          host.agyConfig = { executable: discovered.executable };
-          if (host.agy) {
-            host.agy.setExecutable(discovered.executable);
-          }
-        }
-      }
-      const agyStatus = await ensureAgy(host).check(true);
+      const agyStatus = await checkAgy(host, true, true);
       const latencyMs = Math.max(0, Date.now() - startedAt);
       const modelIds = (agyStatus.models ?? []).map((m) => m.id);
       return {
@@ -627,17 +624,7 @@ export async function ensureBackendsReadyForIds(
   }
 
   if (needed.has(AGY_BACKEND_ID)) {
-    if (!host.agy && host.agyConfig === undefined && !process.env.PA_AGY_EXECUTABLE && canAutoDiscover) {
-      const discovered = discoverInstalledCli("agy");
-      if (discovered.found && discovered.executable) {
-        host.agyConfig = { executable: discovered.executable };
-      }
-    }
-    const agy = ensureAgy(host);
-    syncHostBackendsToRuntime(host);
-    if ((host.agyConfig?.executable || process.env.PA_AGY_EXECUTABLE) && agy.getStatus().checkedAt === null) {
-      await agy.check(true).catch(() => undefined);
-    }
+    await checkAgy(host, canAutoDiscover);
   }
 
   if (needed.has(DSH_BACKEND_ID)) {
@@ -652,11 +639,7 @@ export async function ensureCodexCapabilitiesDiscovered(host: WorkspaceHost): Pr
 
 export async function ensureAgyCapabilitiesDiscovered(host: WorkspaceHost): Promise<void> {
   if (!host.store || host.store.workspaceMode === "restored-read-only") return;
-  if (!host.agyConfig?.executable && !process.env.PA_AGY_EXECUTABLE) return;
-  const agy = ensureAgy(host);
-  if (agy.getStatus().checkedAt === null) {
-    await agy.check().catch(() => undefined);
-  }
+  await checkAgy(host, false);
 }
 
 export async function handleBackendsGet(
@@ -1018,7 +1001,7 @@ export async function handleAgyPost(
       return true;
     }
     host.agyConfig = { ...(host.agyConfig ?? {}), executable: execVal };
-    const agyStatus = ensureAgy(host).setExecutable(execVal);
+    const agyStatus = await ensureAgy(host).setExecutable(execVal);
     json(response, 200, { agyStatus, backends: hostCapabilities(host) });
     return true;
   }
