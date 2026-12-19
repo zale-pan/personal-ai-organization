@@ -25,6 +25,7 @@ import type { RemoteAccessStore, TailscaleStatus } from "./tailscale.ts";
 
 export interface WorkspaceHost {
   store: WorkspaceStore | null;
+  onWatchAttention?: (active: boolean) => void;
   delegations?: import("./delegation-controller.ts").DelegationController;
   autoDiscoverEnabled?: boolean;
   hostLifecycle?: HostLifecycle;

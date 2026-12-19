@@ -235,6 +235,23 @@ function taskExitOptions(activity) {
   };
 }
 
+function taskbarReminder(getWindow, platform = process.platform) {
+  let flashing = false;
+  return (active) => {
+    const win = getWindow();
+    if (platform !== "win32" || !win || win.isDestroyed()) {
+      flashing = false;
+      return;
+    }
+    const show = active && (win.isMinimized() || !win.isFocused());
+    if (show === flashing) return;
+    try {
+      win.flashFrame(show);
+      flashing = show;
+    } catch { /* the native window may already be closing */ }
+  };
+}
+
 function startDesktopApp() {
   const { app, BrowserWindow, dialog, ipcMain, safeStorage } = require("electron");
 
@@ -253,6 +270,8 @@ function startDesktopApp() {
   const dataRoot = customDataRoot || app.getPath("userData");
   const stateStore = new DesktopStateStore(dataRoot);
   const credentialsStore = new DesktopCredentialsStore({ dataRoot, safeStorage });
+  let mainWindow = null;
+  const remind = taskbarReminder(() => mainWindow);
   const serviceHost = new DesktopServiceHost({
     isPackaged: app.isPackaged,
     resourcesRoot: app.isPackaged ? process.resourcesPath : null,
@@ -266,9 +285,9 @@ function startDesktopApp() {
         ? undefined
         : path.resolve(__dirname, "..", "..", "dist"),
     resolveCredentials: () => credentialsStore.resolveEnvOverrides(),
+    onWatchAttention: remind,
   });
 
-  let mainWindow = null;
   let serviceOrigin = "";
   let quittingConfirmed = false;
   let shuttingDown = false;
@@ -698,6 +717,7 @@ function startDesktopApp() {
     });
 
     mainWindow.setMenuBarVisibility(false);
+    mainWindow.on("focus", () => remind(false));
 
     mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     mainWindow.webContents.on("will-attach-webview", (event) => {
@@ -750,6 +770,7 @@ if (process.versions && process.versions.electron) {
 }
 
 module.exports = {
+  taskbarReminder,
   isAllowedNavigationUrl,
   validateIpcSender,
   validatePickDirectoryRequest,

@@ -125,11 +125,49 @@ function alive(record: DelegationRecord) {
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
+// Arm only on a locally running watch. A reopened project can contain old
+// handoffs or an attention record, neither of which is a new interruption.
+export function watchAttention(send: (active: boolean) => void) {
+  let grant: string | undefined;
+  let watching = false;
+  let signaled = false;
+  const seen = new Set<string>();
+  const clear = () => {
+    if (signaled) send(false);
+    signaled = false;
+  };
+  return (next: WatchController["desktopSignal"]) => {
+    if (!next || next.id !== grant || (!next.watching && !next.attention)) {
+      clear();
+      grant = undefined;
+      watching = false;
+      seen.clear();
+    }
+    if (!next || (!watching && !next.watching)) return;
+    if (!watching) {
+      clear();
+      grant = next.id;
+      seen.clear();
+      for (const token of next.pending) seen.add(token);
+      watching = true;
+      return;
+    }
+    const fresh = next.pending.some(token => !seen.has(token));
+    for (const token of next.pending) seen.add(token);
+    watching = next.watching;
+    if (next.attention || fresh) {
+      signaled = true;
+      send(true);
+    } else if (!next.pending.length) clear();
+  };
+}
+
 export class DelegationController {
   readonly store: WorkspaceStore;
   readonly watch: WatchController;
   private readonly host: WorkspaceHost;
   private readonly notify: () => void;
+  private readonly attention?: ReturnType<typeof watchAttention>;
   private current?: Active;
   private chatAbort?: AbortController;
   private closed = false;
@@ -139,8 +177,13 @@ export class DelegationController {
     this.host = host;
     this.store = host.store!;
     this.notify = notify;
+    if (host.onWatchAttention) this.attention = watchAttention(host.onWatchAttention);
     this.watch = new WatchController({
-      ...hooks, store: this.store, notify,
+      ...hooks, store: this.store,
+      notify: () => {
+        this.attention?.(this.watch?.desktopSignal);
+        notify();
+      },
       connect: backend => connection(host, backend, WATCH_MAX_REQUESTS),
       available: () => !this.closed && !this.current &&
         this.store.db.isOpen && host.store === this.store && !host.hostLifecycle?.isStoppingOrStopped(),
@@ -176,6 +219,7 @@ export class DelegationController {
   close() {
     this.closed = true;
     this.watch.close();
+    this.attention?.(undefined);
     this.chatAbort?.abort();
     if (this.current) this.stop(this.current, "blocked", "应用已关闭，任务已停止。未完成的请求可能已计费，不会自动重试。");
   }

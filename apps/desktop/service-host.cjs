@@ -72,6 +72,7 @@ class DesktopServiceHost {
     this.projectRoot = options.projectRoot ? path.resolve(options.projectRoot) : null;
     this.extraEnv = options.extraEnv || {};
     this.resolveCredentials = options.resolveCredentials;
+    this.onWatchAttention = options.onWatchAttention;
     this.redactedSecrets = new Set(
       Array.isArray(options.redactedSecrets)
         ? options.redactedSecrets.filter((s) => typeof s === "string" && s.length > 0)
@@ -236,6 +237,13 @@ class DesktopServiceHost {
 
       child.on("message", (msg) => {
         if (!msg || typeof msg !== "object") return;
+        if (msg.type === "watch-attention") {
+          if (this.child === child && this.status === "ready" && msg.protocolVersion === 1 &&
+              msg.pid === child.pid && typeof msg.active === "boolean") {
+            this.onWatchAttention?.(msg.active);
+          }
+          return;
+        }
         if (msg.type === "request-credentials" && credentials && msg.pid === child.pid && !settled) {
           child.send({ type: "credentials", values: credentials.env }, (err) => {
             if (err) child.kill();
@@ -295,6 +303,7 @@ class DesktopServiceHost {
         }
         this.pendingRequests.clear();
         if (this.child === child) {
+          this.onWatchAttention?.(false);
           this.child = null;
           this.childPid = null;
         }

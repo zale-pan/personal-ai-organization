@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts";
 import { HostLifecycle } from "../../apps/local-server/lifecycle.ts";
+import { watchAttention } from "../../apps/local-server/delegation-controller.ts";
 import { createTempTestDir } from "./test-root.ts";
 
 const require = createRequire(import.meta.url);
@@ -117,6 +118,98 @@ test("HTTP shutdown preserves the response to an already accepted request", asyn
     clearTimeout(timeout);
     socket.destroy();
     await running.close();
+  }
+});
+
+test("watch attention only signals new handoffs and transitions owned by the current watch", () => {
+  const events: boolean[] = [];
+  const signal = watchAttention(active => events.push(active));
+  const live = { id: "current", watching: true, attention: false, pending: ["existing"] };
+  const paused = { ...live, watching: false };
+  const needsOwner = { ...paused, attention: true };
+  signal(needsOwner); // Reopened project with a persisted question.
+  signal(live);
+  signal(live);
+  assert.deepEqual(events, []);
+  signal({ ...live, pending: ["existing", "fresh"] });
+  signal({ ...live, pending: ["fresh", "existing"] });
+  signal({ ...live, pending: ["fresh"] });
+  assert.deepEqual(events, [true]);
+  signal({ ...live, pending: [] });
+  signal({ ...live, pending: ["next"] });
+  signal(paused);
+  signal(needsOwner);
+  assert.deepEqual(events, [true, false, true, false]);
+  signal(live);
+  signal(needsOwner);
+  signal(needsOwner);
+  signal(undefined); // Close or switch the project while waiting for the owner.
+  signal(needsOwner);
+  signal({ ...live, id: "another" });
+  signal(needsOwner); // No active grant for this id.
+  assert.deepEqual(events, [true, false, true, false, true, false]);
+});
+
+test("Windows taskbar reminders only flash in the background and clear on focus or shutdown", () => {
+  const { taskbarReminder } = require("../../apps/desktop/main.cjs");
+  const calls: boolean[] = [];
+  let focused = true;
+  let minimized = false;
+  let destroyed = false;
+  const win = () => ({
+    flashFrame: (active: boolean) => calls.push(active),
+    isFocused: () => focused, isDestroyed: () => destroyed, isMinimized: () => minimized,
+  });
+  const remind = taskbarReminder(win, "win32");
+  remind(true);
+  assert.deepEqual(calls, []);
+  focused = false;
+  taskbarReminder(win, "darwin")(true);
+  assert.deepEqual(calls, []);
+  remind(true);
+  remind(true);
+  focused = true;
+  remind(false);
+  remind(false);
+  minimized = true;
+  remind(true);
+  remind(false);
+  destroyed = true;
+  remind(true);
+  assert.deepEqual(calls, [true, false, true, false]);
+});
+
+test("desktop accepts boolean watch reminders only on the ready service channel", async () => {
+  const tmp = makeTempDir("pa-desktop-reminder-");
+  const events: boolean[] = [];
+  const script = writeFakeServerScript(tmp, "desktop-alert.cjs", `
+    const attention = {type:"watch-attention", protocolVersion:1, pid:process.pid, active:true};
+    process.send(attention);
+    process.send({ type:"ready", protocolVersion:1, pid:process.pid, url:"http://127.0.0.1:41001" });
+    process.send({...attention, pid:0});
+    process.send({...attention, active:"yes"});
+    process.send({...attention, protocolVersion:9});
+    process.send(attention);
+    process.on("message", m => {
+      if (m.type === "shutdown") {
+        process.send({type:"shutdown-result", requestId:m.requestId, ok:true}, () => process.exit(0));
+      } else process.send({ requestId:m.requestId, ok:true });
+    });
+  `);
+  fs.writeFileSync(path.join(tmp, "index.html"), "ok");
+  const service = new DesktopServiceHost({
+    nodeExecutable: process.execPath, serverRoot: tmp, serverEntry: script, webDistDir: tmp,
+    onWatchAttention: (active: boolean) => events.push(active),
+  });
+  try {
+    assert.equal((await service.start()).ok, true);
+    await service.sendIpcRequest({ type: "ping" });
+    assert.deepEqual(events, [true]);
+    await service.stop({ timeoutMs: 3_000 });
+    assert.deepEqual(events, [true, false]);
+  } finally {
+    if (service.child) await service.stop({ force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 

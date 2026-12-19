@@ -9,6 +9,14 @@ import { autoDiscoverAndProbeHostBackends } from "./routes/backends.ts";
 const token = process.env.PA_SESSION_TOKEN ?? randomUUID();
 const configuredRoot = process.env.PA_PROJECT_ROOT;
 const host: WorkspaceHost = { store: null };
+if (typeof process.send === "function") {
+  host.onWatchAttention = active => {
+    // Keep the private desktop signal free of project or task information.
+    try {
+      if (process.connected) process.send?.({ type: "watch-attention", protocolVersion: 1, pid: process.pid, active }, () => {});
+    } catch { /* the desktop may have closed */ }
+  };
+}
 if (process.env.PA_DESKTOP_CREDENTIAL_IPC === "1" && typeof process.send === "function") {
   delete process.env.PA_DESKTOP_CREDENTIAL_IPC;
   const values = await new Promise<Record<string, string>>((accept, reject) => {

@@ -137,6 +137,15 @@ export class WatchController {
 
   get busy() { return !!this.flight; }
   get acting() { return !!this.flight && this.record?.pending === "tool"; }
+  // Reading a desktop notification must never expire, resume or advance a watch.
+  get desktopSignal() {
+    const record = this.record;
+    if (!record || this.closed || record.owner !== process.pid) return undefined;
+    return {
+      id: record.state.id, watching: this.watching, attention: record.state.status === "attention",
+      pending: record.handoffs?.map(h => h.token) ?? [],
+    };
+  }
   get watching() {
     const state = this.record?.state;
     // Only this process can pause its own live follow-up. A persisted record
