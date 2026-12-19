@@ -78,11 +78,13 @@ export async function fetchState(
   return payload;
 }
 
+type CreateConversationInput = { title?: string; mode?: "plan" | "build"; workspaceBinding: WorkspaceBinding };
+
 export async function createConversation(
   token: string,
-  input?: { title?: string; mode?: "plan" | "build" },
+  input: CreateConversationInput,
 ): Promise<{ conversation: ConversationItem }> {
-  return postJson<{ conversation: ConversationItem }>(token, "/api/conversations", input ?? {});
+  return postJson<{ conversation: ConversationItem }>(token, "/api/conversations", input);
 }
 
 export async function updateConversation(
@@ -585,7 +587,7 @@ export function createApiClient(getToken: () => string) {
     postJson: <T = unknown>(path: string, payload: unknown) => postJson<T>(getToken(), path, payload),
     fetchState: (role = "owner", activeToken = getToken(), conversationId?: string, signal?: AbortSignal) =>
       fetchState(activeToken, role, conversationId, signal),
-    createConversation: (input?: { title?: string; mode?: "plan" | "build" }) =>
+    createConversation: (input: CreateConversationInput) =>
       createConversation(getToken(), input),
     updateConversation: (id: string, input: { title?: string; mode?: "plan" | "build" }) =>
       updateConversation(getToken(), id, input),

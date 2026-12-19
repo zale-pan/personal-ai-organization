@@ -74,7 +74,7 @@ export function ProjectNavigation({
   onViewerChange: (viewer: string) => void;
   onOpenSettingsTab: (tab: "members" | "tasks" | "queue" | "storage") => void;
   onSelectConversation?: (conversationId: string, fromKeyboard?: boolean) => void;
-  onCreateConversation?: () => Promise<void>;
+  onCreateConversation?: () => Promise<boolean>;
   onRenameConversation?: (id: string, title: string) => Promise<void>;
   onDeleteConversation?: (id: string) => Promise<void>;
   onOpenShortcutHelp?: () => void;
@@ -89,6 +89,7 @@ export function ProjectNavigation({
   const [manualName, setManualName] = useState("");
   const [manualOpen, setManualOpen] = useState(false);
   const [navError, setNavError] = useState("");
+  useEffect(() => { setNavError(""); }, [activeConversationId]);
   const [switching, setSwitching] = useState(false);
   const [convBusy, setConvBusy] = useState(false);
   const [editingConvId, setEditingConvId] = useState<string | null>(null);
@@ -197,7 +198,7 @@ export function ProjectNavigation({
     setNavError("");
     setConvBusy(true);
     try {
-      await onCreateConversation();
+      if (!await onCreateConversation()) return;
       setSearchQuery("");
       closeIfOverlay();
     } catch (reason) {

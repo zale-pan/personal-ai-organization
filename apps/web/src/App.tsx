@@ -390,12 +390,23 @@ export function App() {
     }));
   }, []);
   const focusAfterSwitch = useRef(false);
+  // A background snapshot can finish while the create POST is in flight.
+  // Keep the original draft locked independently of conversationSwitching.
+  const [creatingConversation, setCreatingConversation] = useState(false);
+  const creation = useRef<symbol | null>(null);
+  function leaveCreation() {
+    if (!creation.current) return;
+    creation.current = null;
+    setCreatingConversation(false);
+    focusAfterSwitch.current = false;
+  }
   const onComposerReady = useCallback(() => {
     if (!focusAfterSwitch.current) return;
     focusAfterSwitch.current = false;
     focusComposer();
   }, []);
   function resetNavigation() {
+    leaveCreation();
     boardBookmark.current = null;
     focusAfterSwitch.current = false;
     setBoard(null);
@@ -1128,6 +1139,7 @@ export function App() {
   };
 
   const changeWorkspace = async (target: { path: string; name?: string }) => {
+    leaveCreation();
     // The desktop bridge rejects draft writes from a previous workspace. Drain
     // the debounced writes while it still accepts the current binding.
     const binding = bindingKey(bindingRef.current);
@@ -2662,7 +2674,8 @@ export function App() {
   };
 
   const selectConversationAction = (conversationId: string, fromKeyboard = false) => {
-    if (fromKeyboard) focusAfterSwitch.current = true;
+    leaveCreation();
+    focusAfterSwitch.current = fromKeyboard;
     setBoard(null); setReview(null); setMobileInspectorOpen(false); setFindOpen(false); setAnchor(null);
     if (conversationId === activeConversationIdRef.current) {
       if (waitingForConversation) void load();
@@ -2681,22 +2694,36 @@ export function App() {
     void load(tokenRef.current, viewerRef.current, conversationId, true);
   };
 
+  const canCreateConversation = isBound && !isRestoredReadOnly && !creatingConversation &&
+    !bindingBusy && !backupBusy && !waitingForConversation;
   const createConversationAction = async () => {
-    const expected = bindingKey(bindingRef.current);
-    const res = await api.createConversation({ mode: effectiveWorkMode });
-    if (bindingKey(bindingRef.current) !== expected || viewerRef.current !== viewer) return;
-    setBoard(null); setReview(null); setFindOpen(false);
-    setMentionInsert(null); setStarterPrompt(null);
-    const conv = res.conversation;
-    activeConversationIdRef.current = conv.id;
-    setActiveConversationId(conv.id);
-    syncLocalWorkMode(conv.mode);
-    setConversationSwitching(true);
+    const binding = state.workspaceBinding;
+    if (!binding || !canCreateConversation || creation.current) return false;
+    const request = Symbol();
+    const owner = () => creation.current === request && viewerRef.current === viewer &&
+      bindingKey(bindingRef.current) === bindingKey(binding);
+    creation.current = request;
+    setCreatingConversation(true);
+    setError("");
     try {
+      const {conversation: conv} = await api.createConversation({ mode: effectiveWorkMode, workspaceBinding: binding });
+      if (!owner() || activeConversationIdRef.current !== currentConversationId) return false;
+      setBoard(null); setReview(null); setFindOpen(false);
+      setMentionInsert(null); setStarterPrompt(null);
+      focusAfterSwitch.current = true;
+      activeConversationIdRef.current = conv.id;
+      setActiveConversationId(conv.id);
+      syncLocalWorkMode(conv.mode);
+      setConversationSwitching(true);
       await load(tokenRef.current, viewerRef.current, conv.id);
+      return owner() && activeConversationIdRef.current === conv.id;
+    } catch (error) {
+      if (!owner()) return false;
+      throw error;
     } finally {
-      if (activeConversationIdRef.current === conv.id) {
-        setConversationSwitching(false);
+      if (creation.current === request) {
+        creation.current = null;
+        setCreatingConversation(false);
       }
     }
   };
@@ -2854,7 +2881,7 @@ export function App() {
     navOpen: !isDesktopViewport && navOpen,
     settingsOpen: settings,
     canEditWorkspace: Boolean(isBound && !isRestoredReadOnly),
-    canCreateConversation: Boolean(isBound && !isRestoredReadOnly),
+    canCreateConversation,
     find: () => { if (isBound && !board && !review) setFindOpen(true); },
     toggleNav: () => {
       if (!isBound) {
@@ -2884,19 +2911,20 @@ export function App() {
       setShortcutHelpOpen((prev) => !prev);
     },
     createConversation: () => {
-      focusAfterSwitch.current = true;
-      void createConversationAction().catch(e => { focusAfterSwitch.current = false; setError(e.message); });
+      void createConversationAction().catch(e => setError(e.message));
     },
   };
 
   const work = loadedViewer === viewer ? state.workSummary ?? [] : [];
   const conversationWork = work.filter(w => w.conversations.includes(currentConversationId ?? "default"));
   const openBoard = (page: Board) => {
+    leaveCreation();
     if (!review || board !== page) boardBookmark.current = null;
     setBoard(page); setReview(null); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
   };
   const openReview = (kind:ReviewKind,id:string,initialPath?:string,back?:ReviewTarget) => {
     if (viewer !== "owner" || !state.workspaceBinding) return;
+    leaveCreation();
     setReview({kind,id,initialPath,back}); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
   };
   const openGraph = (item?:WorkSummary) => openSettingsFrom(null,{taskId:item?.taskId ?? "",roundId:item?.roundId,tab:"tasks"});
@@ -3067,7 +3095,7 @@ export function App() {
           onViewerChange={changeViewer}
           onOpenSettingsTab={(tab) => openSettingsFrom(null, { taskId: "", tab })}
           onSelectConversation={selectConversationAction}
-          onCreateConversation={createConversationAction}
+          onCreateConversation={canCreateConversation ? createConversationAction : undefined}
           onRenameConversation={renameConversationAction}
           onDeleteConversation={deleteConversationAction}
           onOpenShortcutHelp={() => {
@@ -3090,7 +3118,7 @@ export function App() {
               readOnly={isRestoredReadOnly || viewer!=="owner"} busy={collabBusy || queueBusy || codexBusy}
               decide={decideApproval} onWork={openWork} onGraph={openGraph}
               onCancel={cancelQueueJob} onChat={id=>selectConversationAction(id ?? currentConversationId ?? "default")}
-              onNew={()=>void createConversationAction().catch(e=>setError(e.message))}/>}
+              onNew={canCreateConversation ? ()=>void createConversationAction().catch(e=>setError(e.message)) : undefined}/>}
         </div>}
 
         <div className="proofing-desk" hidden={!chatVisible}>
@@ -3259,7 +3287,7 @@ export function App() {
             id:"",author:"owner",body:text,roleId:null,attachments:[]
           },task) : undefined}
           tasks={taskOptions}
-          switching={waitingForConversation || bindingBusy || backupBusy}
+          switching={creatingConversation || waitingForConversation || bindingBusy || backupBusy}
           workspaceRoot={isBound ? (state.workspaceBinding?.root ?? "") : ""}
           projectId={isBound ? (state.workspace?.projectId ?? "") : ""}
           conversationId={isBound ? currentConversationId : null}

@@ -41,7 +41,7 @@ export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat,
   onChat: (id?:string)=>void;
   onGraph: (item?:WorkSummary)=>void;
   onCancel: (id:string)=>Promise<void>;
-  onNew: ()=>void;
+  onNew?: ()=>void;
 }) {
   const [saved] = useState(() => bookmark.current?.page === page ? bookmark.current : null);
   const [search,setSearch] = useState(saved?.search ?? "");
@@ -99,7 +99,7 @@ export function TaskBoard({ page, state, readOnly, busy, decide, onWork, onChat,
       {!rows.length && (!pending || query) && <div className="at-empty">
         <CheckIcon size={22}/><h2>{query ? "未找到匹配项" : inbox ? "暂时没有需要你处理的事项" : "项目还没有任务"}</h2>
         {query ? <button className="btn btn-soft" onClick={()=>setSearch("")}>清除搜索</button> :
-         !readOnly && <button className="btn btn-soft" onClick={onNew}>从新对话开始</button>}
+         !readOnly && <button className="btn btn-soft" disabled={!onNew} onClick={onNew}>从新对话开始</button>}
       </div>}
       {(Object.keys(labels) as WorkGroup[]).map(group => {
         const items = rows.filter(item=>item.group===group);
