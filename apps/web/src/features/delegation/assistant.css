@@ -111,6 +111,16 @@
 .da-watch-controls .da-danger { color: var(--danger); }
 .da .da-watch-open { color: var(--ink-secondary); flex: none; font-size: 14px; }
 .da-watch-open .da-count { color: var(--seal-text); font-variant-numeric: tabular-nums; font-weight: 600; }
+.plan-supervision {
+  margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule-hair);
+  color: var(--ink-secondary); font-size: 14px; overflow-wrap: anywhere;
+}
+.plan-supervision p { margin: 0 0 8px; line-height: 1.6; }
+.plan-supervision .plan-watch-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.plan-watch-line strong, .plan-watch-line > span { font-weight: 550; color: var(--ink-primary); margin-right: auto; }
+.plan-watch-line .ctrl { flex: 1 1 180px; width: auto; min-width: 0; max-width: 100%; }
+.plan-supervision .btn { font-size: 13px; }
+.plan-supervision .at-warning { margin-top: 8px; }
 .da .da-activity { padding: 0; border: 0; }
 .da-activity .da-scope { margin-block: 2px 10px; }
 .da-activity .da-terms { border-block: 1px solid var(--rule-hair); margin-block: 12px; }

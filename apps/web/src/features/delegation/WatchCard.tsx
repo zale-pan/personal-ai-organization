@@ -97,7 +97,8 @@ export function WatchCard({ item, disabled, available, hasInbox, details, activi
     </div>
   </section>;
   const mode = item.mode === "advance" ? "可推进任务" : "仅观察";
-  const scope = item.taskTitle || (item.taskId ? "指定任务" : "整个项目");
+  const scope = item.plan ? (item.taskTitle || "指定方案") + " · 第 " + item.plan.version + " 版"
+    : item.taskTitle || (item.taskId ? "指定任务" : "整个项目");
   const terms = <details className="da-terms">
     <summary>{activity ? "我的要求和时限" : "跟进记录"}</summary>
     <p>你的要求 · {item.goal}</p>
@@ -107,7 +108,7 @@ export function WatchCard({ item, disabled, available, hasInbox, details, activi
   </details>;
   return <section className={activity ? "da-watch da-activity" : "da-watch"} aria-label={activity ? "跟进动态" : "跟进详情"}>
     <h3><span role="status">{watchLabel[item.status]}</span>{!activity && " · " + mode}</h3>
-    {activity ? <p className="da-scope">{mode} · {scope}</p> : <>{item.taskTitle && <p>{item.taskTitle}</p>}<p>{item.summary}</p></>}
+    {activity ? <p className="da-scope">{mode} · {scope}</p> : <>{item.taskTitle && <p>{scope}</p>}<p>{item.summary}</p></>}
     {actions}
     <div className="da-watch-controls">
       {confirmStop ? <>

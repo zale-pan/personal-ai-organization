@@ -13,6 +13,45 @@
 }
 
 .direct-preview strong { font-weight: 600; color: var(--ink-primary); }
+.plan-editor .plan-dialog-header { align-items: center; padding-block: 11px; }
+.plan-editor .plan-dialog-body { padding-block: 14px; }
+.plan-editor .plan-dialog-fieldset { gap: 14px; }
+.plan-editor .plan-dialog-section { gap: 8px; }
+.plan-editor .plan-dialog-section + .plan-dialog-section { padding-top: 0; border-top: none; }
+.plan-editor .plan-target { display:flex; align-items:flex-end; flex-wrap:wrap; gap:10px; }
+.plan-editor .plan-target > :first-child { flex: 2 1 290px; }
+.plan-editor .plan-target > :nth-child(2) { flex: 1 1 175px; }
+.plan-editor .ctrl { width: 100%; min-width: 0; font-size: 14px; }
+.plan-editor textarea.ctrl { line-height: 1.5; resize: vertical; min-height: 50px; max-height: 38dvh; }
+.plan-editor .plan-field-label > span, .plan-editor .plan-field-heading {
+  font-size: 14px; font-weight: 550; color: var(--ink-primary);
+}
+.plan-editor .draft-file-row { border: none; padding: 0; background: transparent; }
+.plan-editor .draft-op-select { flex: none; width: 80px; }
+.plan-editor .draft-remove-btn { flex: none; }
+.plan-editor .plan-extra, .plan-editor .plan-check { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.plan-editor .plan-extra { margin-inline-start: -7px; }
+.plan-editor .plan-check {
+  font-size: 14px; padding-block-start: 10px; border-top: 1px solid var(--line-hair);
+  color: var(--ink-secondary); overflow-wrap: anywhere;
+}
+.plan-editor .plan-check > div { flex: 1 1 220px; }
+.plan-editor .plan-check b { color: var(--ink-primary); font-weight: 550; }
+.plan-editor .plan-extra .btn, .plan-editor .plan-check .btn { font-size: 13px; min-height: 29px; padding: 4px 7px; }
+.plan-editor .plan-dialog-footer { justify-content: flex-end; padding-block: 12px; }
+.plan-editor .plan-dialog-footer .muted { margin-right: auto; }
+@media (max-width: 460px) {
+  .plan-editor .plan-dialog-body, .plan-editor .plan-dialog-header, .plan-editor .plan-dialog-footer { padding: 10px 13px; }
+  .plan-editor .btn-row { flex-wrap: wrap; gap: 5px; }
+  .plan-editor .btn-row .btn { padding-inline: 8px; }
+}
+@media (max-height: 610px) {
+  .plan-editor .plan-dialog-form { max-height: calc(100dvh - 34px); }
+  .plan-editor .plan-dialog-header, .plan-editor .plan-dialog-footer { padding-block: 6px; }
+  .plan-editor .plan-dialog-fieldset { gap: 8px; }
+  .plan-editor .plan-check { padding-block-start: 3px; }
+  .plan-editor .plan-dialog-section { gap: 4px; }
+}
 .direct-preview button {
   flex: none;
   border: 0;

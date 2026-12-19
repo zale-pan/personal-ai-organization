@@ -16,6 +16,8 @@ import {
   UsersIcon,
 } from "./Icons.tsx";
 import { PlanCard, type PlanSummary } from "./PlanCard.tsx";
+import type { PlanReadiness } from "../features/workbench/ExecutionPreview.tsx";
+import type { PlanSession } from "../features/delegation/PlanSupervision.tsx";
 import { DirectBuildCard, type DirectBuildItem } from "./DirectBuildCard.tsx";
 import {
   DevelopmentRound,
@@ -228,6 +230,8 @@ export function ChatTimeline({
   onResumeDiscussion,
   onCancelDiscussion,
   onReviewPlan,
+  planReadiness,
+  planSession,
   onDecidePlan,
   onFreezeAndDispatchPlan,
   onCancelJob,
@@ -286,6 +290,8 @@ export function ChatTimeline({
   onResumeDiscussion: (disc: DiscussionSummary, rebuildSession: boolean) => Promise<void>;
   onCancelDiscussion: (disc: DiscussionSummary) => Promise<void>;
   onReviewPlan: (plan: PlanSummary) => Promise<void>;
+  planReadiness: PlanReadiness;
+  planSession?: PlanSession;
   onDecidePlan: (plan: PlanSummary, decision: "approve" | "reject", reason?: string) => Promise<void>;
   onFreezeAndDispatchPlan: (plan: PlanSummary) => Promise<void>;
   onCancelJob: (id: string) => Promise<void>;
@@ -525,7 +531,7 @@ export function ChatTimeline({
                       const toneIndex = roleToneIndex(role.id || role.name);
                       const isReady =
                         role.configValid !== false &&
-                        (role.providerStatus === "ready" || role.providerStatus === "running");
+                        (role.providerStatus === "ready" || role.providerStatus === "running" || role.providerStatus === "configured");
                       const statusLabel =
                         role.configValid === false ? "配置失效" : providerStatusLabel(role.providerStatus);
                       return (
@@ -1192,6 +1198,8 @@ export function ChatTimeline({
                     (dr) => dr.planId === plan.planId && dr.planVersion === plan.version,
                   )}
                   onReview={onReviewPlan}
+                  readiness={planReadiness}
+                  session={planSession}
                   onDecide={onDecidePlan}
                   onFreezeAndDispatch={onFreezeAndDispatchPlan}
                 />

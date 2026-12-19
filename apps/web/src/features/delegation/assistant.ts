@@ -153,10 +153,10 @@ export function useDelegations(api: Api, binding: WorkspaceBinding | null, visib
     setList(old => old && ({ ...old, items: [item, ...old.items.filter(previous => previous.id !== item.id)] }));
     void refresh();
   };
-  const acceptWatch = (watch: WatchState) => {
+  const acceptWatch = useCallback((watch: WatchState) => {
     flight.current?.abort();
-    setList(old => old && ({ ...old, watch }));
+    setList(old => old && old.watch?.id === watch.id && old.watch.revision > watch.revision ? old : old && ({ ...old, watch }));
     void refresh();
-  };
+  }, [refresh]);
   return { list, error, refresh, accept, acceptWatch, active };
 }

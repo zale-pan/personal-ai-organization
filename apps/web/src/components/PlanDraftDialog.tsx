@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { TimelineMessage } from "./ChatTimeline.tsx";
 import { CloseIcon, PlusIcon } from "./Icons.tsx";
 
@@ -34,8 +34,28 @@ export interface ChatPlanDraft {
   visibility: string[];
 }
 
-export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTaskId, canReview = false, onClose, onSave }: {
-  canReview?: boolean;
+// The title is an editable suggestion. Keep the full instruction, including
+// code blocks and later paragraphs, in the body sent for review.
+function suggestTitle(body: string) {
+  const line = body.trim().split(/\r?\n/, 1)[0].replace(/^(?:#{1,6}|[-*+])\s+/, "");
+  const [sentence] = line.split(/[。！？；]|[.!?;](?=\s|$)/u);
+  const text = sentence.trim() || line;
+  if (text.length <= 42) return text;
+  const [clause] = text.split(/[，,、：]|:(?=\s)/u);
+  if (clause.length >= 6 && clause.length <= 42) return clause;
+  const segments = new Intl.Segmenter("zh-CN", {granularity:"word"}).segment(text);
+  let title = "";
+  for (const {segment} of segments) {
+    if (title.length + segment.length > 42) break;
+    title += segment;
+  }
+  return (title.trim() || Array.from(text).slice(0, 40).join("")) + "…";
+}
+
+export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTaskId, suspended, configured, canReview, onClose, onSave }: {
+  suspended: boolean;
+  configured: boolean;
+  canReview: boolean;
   revision?: ReviewDraft;
   preview?: React.ReactNode;
   tasks: {id: string; label: string}[];
@@ -47,10 +67,13 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
   const dialog = useRef<HTMLDialogElement>(null);
   const submitted = useRef<ChatPlanDraft | null>(null);
   const [taskId, setTaskId] = useState(() => revision?.taskId ?? tasks.find(t => t.id === suggestedTaskId)?.id ?? "");
-  const [title, setTitle] = useState(() => revision?.title ?? message.body.trim().split(/\r?\n/)[0].slice(0, 60));
+  const [title, setTitle] = useState(() => revision?.title ?? suggestTitle(message.body));
   const [body, setBody] = useState(message.body);
   const [paths, setPaths] = useState<ChatPlanDraft["paths"]>(revision?.paths ?? [{ path: "", operation: "modify" }]);
   const [references, setReferences] = useState(revision?.references.join("\n") ?? "");
+  const [addingReferences, setAddingReferences] = useState(!!revision?.references.length);
+  const needsReferences = paths.every(p => p.operation === "add");
+  const showReferences = addingReferences || needsReferences || !!references.trim();
   const [acceptance, setAcceptance] = useState(()=>restoreCriteria(revision).manual);
   const [checks, setChecks] = useState<Array<{ executable: string; args: string; cwd: string }>>(()=>restoreCriteria(revision).checks);
   const editCheck = (index: number, field: "executable" | "args" | "cwd", value: string) => {
@@ -58,15 +81,24 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
   };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Keep this editor mounted while member settings temporarily has focus.
+  useLayoutEffect(() => {
+    const panel = dialog.current!;
+    if (suspended) return;
+    panel.showModal();
+    return () => panel.close();
+  }, [suspended]);
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    dialog.current?.showModal();
-    return () => { previous?.focus(); };
-  }, []);
+    if (error) dialog.current?.querySelector(".plan-dialog-error")?.scrollIntoView({ block:"nearest" });
+  }, [error]);
   const save = async (reviewNow: boolean) => {
     if (busy) return;
     const lines = (value: string) => value.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
     const criteria = lines(acceptance);
+    if (!title.trim() || !body.trim() || paths.some(p => !p.path.trim()) || (needsReferences && !lines(references).length)) {
+      setError("请填写目标、方案内容和文件路径。");
+      return;
+    }
     if (!criteria.length && !checks.length) {
       setError("请填写可核对的验收条件");
       return;
@@ -105,7 +137,7 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
   return (
     <dialog
       ref={dialog}
-      className="plan-draft-dialog"
+      className="plan-draft-dialog plan-editor"
       aria-labelledby="plan-draft-title"
       onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
       onClick={event => {
@@ -122,7 +154,7 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
         <header className="plan-dialog-header">
           <div className="plan-dialog-head-text">
             <h2 id="plan-draft-title">{revision ? "确认返修方案" : "整理为方案"}</h2>
-            <p className="plan-dialog-subtitle">{revision ? "批注已合并。请复核范围和命令，保存后进入新轮次。" : "保存方案不会修改文件。送审前需指定两位 AI 成员，一位负责实施，另一位独立审核。"}</p>
+            {revision && <p className="plan-dialog-subtitle">已合并批注。核对后保存为新一轮，原版本将无法再采纳。</p>}
           </div>
           <button
             type="button"
@@ -137,10 +169,14 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
         </header>
 
         <div className="plan-dialog-body">
-          {preview}
           <fieldset className="plan-dialog-fieldset" disabled={busy}>
             <section className="plan-dialog-section">
-              <h3 className="plan-section-title">基本信息</h3>
+              <div className="plan-target">
+              <label className="plan-field-label">
+                <span>目标</span>
+                <input autoFocus required className="ctrl" value={title}
+                  onChange={e => setTitle(e.target.value)} placeholder="这次要完成什么？" />
+              </label>
               {tasks.length > 0 && <label className="plan-field-label">
                 <span>归属任务</span>
                 <select className="ctrl" value={taskId} disabled={!!revision?.taskId} onChange={e => setTaskId(e.target.value)}>
@@ -148,23 +184,14 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
                   {tasks.map(t => <option key={t.id} value={t.id}>追加轮次 · {t.label}</option>)}
                 </select>
               </label>}
+              </div>
               <label className="plan-field-label">
-                <span>目标</span>
-                <input
-                  autoFocus
-                  required
-                  className="ctrl"
-                  value={title}
-                  onChange={e => setTitle(e.target.value)}
-                  placeholder="这次要完成什么？"
-                />
-              </label>
-              <label className="plan-field-label">
-                <span>方案内容</span>
                 <textarea
+                  aria-label="方案内容"
+                  placeholder="补充想法和限制"
                   required
                   className="ctrl"
-                  rows={5}
+                  rows={3}
                   value={body}
                   onChange={e => setBody(e.target.value)}
                 />
@@ -172,10 +199,9 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
             </section>
 
             <section className="plan-dialog-section">
-              <h3 className="plan-section-title">文件范围与参考</h3>
               <div className="draft-files">
                 <div className="row-between">
-                  <span className="plan-field-heading">文件范围</span>
+                  <span className="plan-field-heading">要改的文件</span>
                   <button
                     type="button"
                     className="btn btn-soft btn-xs"
@@ -228,33 +254,41 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
                   ))}
                 </div>
               </div>
+            </section>
+            <section className="plan-dialog-section">
               <label className="plan-field-label">
+                <span>验收条件</span>
+                <textarea
+                  required={!checks.length}
+                  aria-label="验收条件"
+                  className="ctrl"
+                  rows={2}
+                  placeholder="每行一个可检查的结果"
+                  value={acceptance}
+                  onChange={e => setAcceptance(e.target.value)}
+                />
+              </label>
+              <div className="plan-extra">
+                {!showReferences && <button type="button" className="btn btn-ghost"
+                  onClick={() => setAddingReferences(true)}>添加参考文件</button>}
+                <button type="button" className="btn btn-ghost"
+                  onClick={() => setChecks([...checks, { executable: "", args: "", cwd: "" }])}>
+                  添加自动化检查
+                </button>
+              </div>
+              {showReferences && <label className="plan-field-label">
                 <span>
-                  参考文件{paths.every(p => p.operation === "add") ? "（至少一个已有文件）" : "（可选）"}
+                  参考文件{needsReferences ? "（至少一个已有文件）" : "（可选）"}
                 </span>
                 <textarea
-                  required={paths.every(p => p.operation === "add")}
+                  required={needsReferences}
                   className="ctrl mono"
                   rows={2}
                   placeholder="每行一个已有文件或目录"
                   value={references}
                   onChange={e => setReferences(e.target.value)}
                 />
-              </label>
-            </section>
-
-            <section className="plan-dialog-section">
-              <h3 className="plan-section-title">验收条件</h3>
-              <textarea
-                required={!checks.length}
-                aria-label="验收条件"
-                className="ctrl"
-                rows={3}
-                placeholder="每行一个可检查的结果"
-                value={acceptance}
-                onChange={e => setAcceptance(e.target.value)}
-              />
-              <small className="meta">至少填写一项验收条件或添加一项自动化检查。审核人会独立复核结果。</small>
+              </label>}
               {checks.map((check, index) => (
                 <fieldset className="plan-dialog-fieldset" key={index}>
                   <legend>自动化检查 {index + 1}</legend>
@@ -274,25 +308,20 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
                     onClick={() => setChecks(checks.filter((_, i) => i !== index))}>移除检查</button>
                 </fieldset>
               ))}
-              <button type="button" className="btn btn-soft"
-                onClick={() => setChecks([...checks, { executable: "", args: "", cwd: "" }])}>
-                添加自动化检查
-              </button>
             </section>
+            {preview}
           </fieldset>
 
           {error && (
             <div role="alert" className="error plan-dialog-error">
               {error}
-              <p>已完成的步骤会保留，重试不会重复创建任务。</p>
+              {submitted.current && <p>已完成的步骤会保留，重试不会重复创建任务。</p>}
             </div>
           )}
         </div>
 
         <footer className="plan-dialog-footer">
-          <span className="muted">
-            {message.audience?.length ? "保留原消息的可见范围" : "对项目成员可见"}
-          </span>
+          {message.audience?.length ? <span className="muted">保留原消息的可见范围</span> : null}
           <div className="btn-row">
             <button type="button" className="btn btn-soft" disabled={busy} onClick={onClose}>
               取消
@@ -300,7 +329,7 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
             <button type="submit" className={canReview ? "btn btn-soft" : "btn btn-primary"} disabled={busy}>
               {busy ? "保存中…" : error ? "重试保存" : "保存方案"}
             </button>
-            {canReview && <button type="submit" value="review" className="btn btn-primary" disabled={busy}>
+            {configured && <button type="submit" value="review" className="btn btn-primary" disabled={busy || !canReview}>
               保存并送审
             </button>}
           </div>

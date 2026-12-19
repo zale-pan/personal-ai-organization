@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { MessageBody } from "./MessageBody.tsx";
 import { planReviewText } from "./reviewMessage.ts";
+import type { PlanReadiness } from "../features/workbench/ExecutionPreview.tsx";
+import { PlanSupervision, samePlan, type PlanSession } from "../features/delegation/PlanSupervision.tsx";
 
 export interface PlanPathItem {
   path: string;
@@ -96,11 +98,11 @@ function readCriterion({ id, assertion }: PlanAcceptanceItem) {
 
 export function PlanCard({
   plan,
-  pairLabel, onConfigurePair, superseded,
+  pairLabel, onConfigurePair, superseded, readiness, session,
   viewer,
   viewerDisplayName,
   readOnly,
-  busy,
+  busy: workspaceBusy,
   showTechnicalDetails = false,
   hasDevelopmentRound = false,
   onReview,
@@ -109,6 +111,8 @@ export function PlanCard({
 }: {
   plan: PlanSummary;
   pairLabel?: string | null;
+  readiness: PlanReadiness;
+  session?: PlanSession;
   onConfigurePair?: (opener: HTMLElement) => void;
   superseded?: boolean;
   viewer: string;
@@ -123,6 +127,8 @@ export function PlanCard({
 }) {
   const [discarding, setDiscarding] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const busy = workspaceBusy || submitting;
   const isOwner = viewer === "owner";
   const criteria = plan.acceptance.map(readCriterion);
   const commands = criteria.filter(c => c.kind === "command");
@@ -131,6 +137,11 @@ export function PlanCard({
     : criteria.some(c => c.kind === "invalid") || (!commands.length && (!criteria.length || criteria.some(c => c.kind !== "review")))
       ? "请从来源消息重新整理方案，选择独立审查或添加自动化检查。"
       : "";
+  const attached = samePlan(session?.watch, plan) && session?.watch &&
+    !["stopped","done"].includes(session.watch.status);
+  const managed = attached && session?.watch?.status === "watching";
+  const eligible = pairLabel && !unsupported && !commands.length && !hasDevelopmentRound &&
+    (plan.state === "review_pending" || plan.state === "awaiting_user");
   const approve = () => {
     if (unsupported) return;
     const commandList = commands.map(c => c.text).join("\n");
@@ -185,16 +196,20 @@ export function PlanCard({
       {plan.state === "draft" && (
         <>
           {pairLabel && <p className="meta">{pairLabel}</p>}
+          {isOwner && !readOnly && pairLabel && readiness.error &&
+            <p className="at-warning" role="status">{readiness.error}</p>}
           <div className="button-row btn-row">
             {discarding ? <>
               <button type="button" className="btn btn-danger-soft" disabled={busy || readOnly || !isOwner}
                 onClick={() => void onDecide(plan, "reject", "已放弃草稿")}>确认放弃草稿</button>
               <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setDiscarding(false)}>取消</button>
             </> : <>
-              <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner || !!unsupported}
-                onClick={e => pairLabel ? void onReview(plan) : onConfigurePair?.(e.currentTarget)}>
-                {pairLabel ? "提交独立审核" : "设置实施人与审核人"}
+              <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner || !!unsupported || readiness.checking}
+                onClick={e => pairLabel && readiness.ready ? void onReview(plan) : onConfigurePair?.(e.currentTarget)}>
+                {!pairLabel ? "设置实施人与审核人" : readiness.checking ? "正在核对成员…" : readiness.ready ? "提交独立审核" : "检查成员设置"}
               </button>
+              {isOwner && !readOnly && readiness.error && <button type="button" className="btn btn-ghost"
+                disabled={busy} onClick={readiness.refresh}>重新检查</button>}
               <button type="button" className="btn btn-ghost" disabled={readOnly || busy || !isOwner} onClick={() => setDiscarding(true)}>放弃草稿</button>
             </>}
           </div>
@@ -211,8 +226,8 @@ export function PlanCard({
             <summary>审核意见</summary>
             <MessageBody body={planReviewText(plan.reviewBrief)} />
           </details>}
-          {!unsupported && <p className="meta">修改完成后由审核人验收，是否采纳由你决定。</p>}
-          <div className="button-row btn-row">
+          {!unsupported && !managed && <p className="meta">修改完成后由审核人验收，是否采纳由你决定。</p>}
+          {!managed && <div className="button-row btn-row">
             <button
               type="button"
               className="btn btn-primary"
@@ -238,7 +253,7 @@ export function PlanCard({
             >
               驳回方案
             </button>
-          </div>
+          </div>}
           {!isOwner && <div className="meta">当前为角色视角（{viewerDisplayName || viewer}），仅项目拥有者可批准或驳回方案。</div>}
         </>
       )}
@@ -248,7 +263,7 @@ export function PlanCard({
             {plan.decidedBy === "watch" && "助手已代你批准。"}
             {hasDevelopmentRound ? "已安排实施。" : "可以开始实施了。"}
           </div>
-          {!hasDevelopmentRound && onFreezeAndDispatch && (
+          {!managed && !hasDevelopmentRound && onFreezeAndDispatch && (
             <div className="button-row btn-row">
               <button
                 type="button"
@@ -267,6 +282,9 @@ export function PlanCard({
           驳回原因 · {plan.decisionReason}
         </div>
       )}
+      {session && isOwner && !readOnly && !plan.visibility.length && session.binding.projectId === plan.projectId && (eligible || attached) &&
+        <PlanSupervision key={plan.fingerprint} plan={plan} session={session} busy={busy}
+          setPending={setSubmitting} onSettings={onConfigurePair}/>}
       </>}
     </article>
   );

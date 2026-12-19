@@ -1,9 +1,10 @@
 import { TaskBoard, type Board, type BoardBookmark } from "./features/tasks/TaskBoard.tsx";
 import { AssistantButton, type AssistantEntry } from "./features/delegation/AssistantButton.tsx";
+import type { PlanSession } from "./features/delegation/PlanSupervision.tsx";
 import type { ReviewDraft, ReviewKind } from "../../../packages/contracts/review.ts";
 import type { WorkSummary } from "../../../packages/graph/work-summary.ts";
 import { ReviewPage, type ReviewSession } from "./features/review/DeferredReview.tsx";
-import { ExecutionPreview } from "./features/workbench/ExecutionPreview.tsx";
+import { ExecutionPreview, usePlanReadiness } from "./features/workbench/ExecutionPreview.tsx";
 import { ConversationSearch } from "./features/workbench/ConversationSearch.tsx";
 import "./features/workbench/workbench.css";
 import { taskProgressGraph } from "./components/TaskFlow.tsx";
@@ -212,6 +213,7 @@ export function App() {
   const [desktopBootstrapping, setDesktopBootstrapping] = useState(desktopMode);
   const [board, setBoard] = useState<Board | null>(null);
   const [assistant, setAssistant] = useState<AssistantEntry | null>(null);
+  const [planSession, setPlanSession] = useState<PlanSession>();
   type ReviewTarget = { kind: ReviewKind; id: string; initialPath?: string };
   const [review, setReview] = useState<(ReviewTarget & { back?: ReviewTarget }) | null>(null);
   const reviewSession = useRef(new Map<string, ReviewSession>());
@@ -432,6 +434,8 @@ export function App() {
   }, [anchor, conversationSwitching, board, review, state]);
   const chatPlanTaskRef = useRef<{ requestId: string; title: string } | null>(null);
   const [draftMessage, setDraftMessage] = useState<TimelineMessage | null>(null);
+  const planReadiness = usePlanReadiness(state, api.postJson, loadedViewer === viewer && viewer === "owner" &&
+    (!!draftMessage || !!state?.collaboration?.plans?.some(plan => plan.state === "draft")), settings);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsOpenerRef = useRef<HTMLElement | null>(null);
@@ -1568,6 +1572,7 @@ export function App() {
 
   const reviewPlanAction = (plan: PlanSummary) =>
     runCollabAction("提交独立审核", async () => {
+      if (!planReadiness.ready) throw new Error(planReadiness.error || "请先核对实施人和审核人的配置。");
       await post(`/api/collaboration/plans/${encodeURIComponent(plan.planId)}/review`, {
         workspaceBinding: state?.workspaceBinding,
         requestId: crypto.randomUUID(),
@@ -2930,6 +2935,7 @@ export function App() {
             <span className="atelier-topbar-title">ATELIER</span>
           </div>
           {viewer === "owner" && !isRestoredReadOnly && <AssistantButton
+            onSession={setPlanSession}
             entry={assistant} onEntry={setAssistant}
             binding={state.workspaceBinding ?? null}
             projectName={state.workspace?.name ?? ""} recent={validRecentProjects}
@@ -3187,6 +3193,9 @@ export function App() {
               onResumeDiscussion={resumeDiscussionAction}
               onCancelDiscussion={cancelDiscussionAction}
               onReviewPlan={reviewPlanAction}
+              planReadiness={planReadiness}
+              planSession={viewer === "owner" && !isRestoredReadOnly && planSession &&
+                bindingKey(planSession.binding) === bindingKey(state.workspaceBinding) ? planSession : undefined}
               pair={state.collaboration?.config}
               onDecidePlan={decidePlanAction}
               onFreezeAndDispatchPlan={freezeAndDispatchPlanAction}
@@ -3310,8 +3319,10 @@ export function App() {
       {isBound && draftMessage && <PlanDraftDialog message={draftMessage}
         tasks={revision?.taskId ? [{id:revision.taskId,label:state.graph?.nodes.find(n=>n.id===revision.taskId)?.label ?? revision.title}] : taskOptions}
         revision={revision}
-        preview={<ExecutionPreview state={state} post={api.postJson}/>}
-        canReview={Boolean(state.collaboration?.config?.implementationRoleId && state.collaboration?.config?.reviewRoleId)}
+        preview={<ExecutionPreview status={planReadiness} onConfigure={opener => openSettingsFrom(opener, {taskId:"", tab:"members"})}/>}
+        suspended={settings}
+        configured={planReadiness.configured}
+        canReview={planReadiness.ready}
         suggestedTaskId={draftTaskId ?? state.graph?.messageBindings?.[draftMessage.id]?.taskId}
         onClose={() => {setDraftMessage(null);setRevision(undefined);setDraftTaskId(undefined);}} onSave={saveChatPlan} />}
       {isBound && handoffDraft && currentConversation && (
@@ -3350,7 +3361,7 @@ export function App() {
         <GroupSettings
           token={token}
           initialTab={settingsTab}
-          hasModalAbove={(!isDesktopViewport && navOpen) || shortcutHelpOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
+          hasModalAbove={(!isDesktopViewport && navOpen) || shortcutHelpOpen || Boolean(handoffDraft)}
           showTechnicalDetails={showTechnicalDetails}
           onShowTechnicalDetails={setShowTechnicalDetails}
           themePreference={themePreference}

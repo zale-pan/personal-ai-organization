@@ -10,15 +10,18 @@ import { basename, chatWindow, findProjects, messageBytes, needsAttention, pathK
 import { Authorization, Report, type Control } from "./DelegationCards.tsx";
 import { WatchCard, watchLabel, type WatchControl } from "./WatchCard.tsx";
 import { ProgressAnswer } from "./ProgressAnswer.tsx";
+import type { PlanSession } from "./PlanSupervision.tsx";
 import "./assistant.css";
 
 export interface AssistantEntry {
+  activityId?: string;
   message?: { id: string; body: string };
   scope?: string;
   conversationId?: string;
 }
 
 interface Props {
+  onSession: (state: PlanSession | undefined) => void;
   entry: AssistantEntry | null;
   onEntry: (entry: AssistantEntry | null) => void;
   binding: WorkspaceBinding | null;
@@ -58,7 +61,7 @@ export function AssistantButton(props: Props) {
     }}/>;
 }
 
-function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conversationId,
+function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conversationId, onSession,
   changeSeq, recent, onSettings, onReview, work, onOpenWork, hasInbox, onOpenBoard, projectBusy, onSwitch, carry }: Props & {
     carry?: Transfer; onSwitch: (target: Destination, next: Omit<Transfer,"path">) => Promise<void>;
   }) {
@@ -148,6 +151,17 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const inActivity = screen === "activity";
   const canUseMessage = source.current?.conversationId === conversationId;
   const working = pending || !!readError;
+  // Every plan shares the assistant's existing owner-only read. Never start
+  // another status poll per card or expose the private chat and its history.
+  useLayoutEffect(() => {
+    if (!binding || !list) { onSession(undefined); return; }
+    onSession({
+      binding, api, providers:list.providers, watch, disabled:working, refresh,
+      accept: next => { if (live.current) acceptWatch(next); },
+      open: activityId => { if (live.current) onEntry({activityId}); },
+    });
+    return () => onSession(undefined);
+  }, [scopeKey(binding), api, list, working, refresh, acceptWatch, onEntry, onSession]);
   const prompt = text.trim();
   const matching = prompt && prompt !== confirmedName.trim() ? findProjects(allProjects, prompt) : [];
   const unknown = prompt !== confirmedName.trim() && !matching.length ? projectAddress(prompt) : undefined;
@@ -187,6 +201,12 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     if (!entry && fromMessage) { resetChat(true); return; }
     if (!entry || lastEntry.current === entry) return;
     lastEntry.current = entry;
+    if (entry.activityId) {
+      setDetails(false); setTargets(null);
+      setScreen(entry.activityId === watch?.id ? "activity" : "talk");
+      setSeenActivity(true);
+      return;
+    }
     if (entry.message && entry.scope === scopeKey(binding) && entry.conversationId === conversationId) {
       const previous = { turns, text, draft, progressQuestion, confirmedName, providerId, error,
         caret: caret.current, retry: unconfirmed.current };

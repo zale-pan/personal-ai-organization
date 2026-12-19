@@ -1,40 +1,80 @@
 import { useEffect, useState } from "react";
-import type { ExecutionPreview as Result, ExecutionPhase } from "../../../../../packages/contracts/review.ts";
+import type { ExecutionPreview as Result } from "../../../../../packages/contracts/review.ts";
 import type { State, WorkspaceBinding } from "../../types.ts";
 import "./ExecutionPreview.css";
 
-const phases = {implementation:"实施", verification:"独立验收", plan_review:"方案审核", discussion:"讨论", direct:"快速修改"};
 const access = {read:"只读",candidate:"写入副本",patch:"提交补丁",none:"没有权限"};
 export type PreviewPost = <T>(path:string,payload:unknown)=>Promise<T>;
-export function ExecutionPreview({ state, post }: {state:State;post:PreviewPost}) {
-  const [results,setResults]=useState<Result[]>([]);
-  const [error,setError]=useState("");
-  const pair=state.collaboration?.config;
-  const roleMap=new Map(state.roles?.map(r=>[r.id,r]));
-  const checks: [ExecutionPhase,string | null | undefined][] = [
-    ["plan_review",pair?.reviewRoleId],["implementation",pair?.implementationRoleId],["verification",pair?.reviewRoleId]
-  ];
-  const signature=JSON.stringify(checks.map(([phase,id])=>[phase,id,id && roleMap.get(id)?.configVersion]));
-  const key=state.workspaceBinding?.instanceId;
-  useEffect(()=>{
-    let alive=true;
-    setResults([]); setError("");
-    if(checks.some(([,id])=>!id))return;
-    void Promise.all(checks.map(([phase,roleId])=>post<Result>("/api/execution/preview",{
-      phase,roleId,viewerRoleId:"owner",workspaceBinding:state.workspaceBinding,
-      configVersion:roleMap.get(roleId!)?.configVersion,
-    }))).then(values=>{if(alive)setResults(values);},e=>{if(alive)setError(e.message);});
-    return ()=>{ alive=false; };
-  },[signature,key,post]);
-  return <section className="at-preflight" aria-label="执行预检">
-    <strong>执行预检</strong>
-    {checks.some(([,id])=>!id) ? <p>可以先保存草稿。送审前请在成员设置中指定实施人和审核人。</p> :
-      error ? <p role="alert">{error}</p> : !results.length ? <p>正在核对成员配置…</p> :
-      results.map(r=><div key={r.phase} className={r.available?"":"at-warning"}>
-        <b>{phases[r.phase]} · {roleMap.get(r.roleId)?.name}</b>
-        <span>{r.backend}{r.model && " / "+r.model} · {access[r.access]}</span>
-        {!r.available && <p>{r.reason ?? "请检查成员配置"}。可在成员设置中重新探测。</p>}
-      </div>)}
+
+type PairPreview = { key: string; error: string; results: Result[] };
+
+// One set of checks is shared by drafts in the timeline and the open editor.
+// Tie every result to all three phases and to the exact current role versions.
+export function usePlanReadiness(state: State | null, post: PreviewPost, enabled: boolean, settings: boolean) {
+  const [result, setResult] = useState<PairPreview>();
+  const [revision, setRevision] = useState(0);
+  const pair = state?.collaboration?.config;
+  const impl = state?.roles?.find(member => member.id === pair?.implementationRoleId);
+  const review = state?.roles?.find(member => member.id === pair?.reviewRoleId);
+  const configured = !!impl && !!review && impl.id !== review.id;
+  const checks = ([
+    ["plan_review", review], ["implementation", impl], ["verification", review],
+  ] as const).map(([phase, member]) => ({
+    workspaceBinding: state?.workspaceBinding, phase, roleId: member?.id,
+    configVersion: member?.configVersion, viewerRoleId: "owner",
+  }));
+  const payload = JSON.stringify(checks);
+  const key = JSON.stringify([payload, settings, revision, ...[impl,review].map(role =>
+    [role?.configValid,role?.providerStatus,role?.configReason,role?.model])]);
+  const check = enabled && configured && state?.workspaceBinding?.workspaceMode === "read-write";
+  useEffect(() => {
+    if (!check) { setResult(undefined); return; }
+    let alive = true;
+    setResult(undefined);
+    void Promise.all(JSON.parse(payload).map((input: unknown) =>
+      post<Result>("/api/execution/preview", input))).then(results => {
+      if (alive) setResult({ key, results, error: "" });
+    }, () => {
+      if (alive) setResult({ key, results: [], error: "未能核对成员配置，请重新检查。" });
+    });
+    return () => { alive = false; };
+  }, [check, key, payload, post]);
+  const current = check && key === result?.key ? result : undefined;
+  const checking = !!check && !current;
+  let error = current?.error ?? "";
+  if (current && !error) for (const [i, request] of checks.entries()) {
+    const entry = current.results[i];
+    const member = request.phase === "implementation" ? impl : review;
+    if (!entry || !member || entry.phase !== request.phase || entry.roleId !== member.id ||
+        entry.configVersion !== member.configVersion) {
+      error = "成员配置已变化，请重新检查。";
+    } else if (entry.modelMismatch || (member.model && entry.model !== member.model)) {
+      error = member.name + " 的模型 " + (member.model ?? "") + " 不可用，请重新选择模型。";
+    } else if (!entry.available || entry.reason || entry.access === "none") {
+      const reason = entry.reason && !/[\x00-\x1f]|[\\/]/.test(entry.reason) && /[\u4e00-\u9fff]/.test(entry.reason)
+        ? entry.reason : "请检查成员的模型和连接。";
+      error = member.name + " 暂不可用。" + reason;
+    }
+    if (error) break;
+  }
+  return { impl, review, configured, checking, error, ready: !!current && !error,
+    refresh: () => setRevision(n => n + 1) };
+}
+
+export type PlanReadiness = ReturnType<typeof usePlanReadiness>;
+
+export function ExecutionPreview({ status, onConfigure }: {
+  status: PlanReadiness; onConfigure: (opener: HTMLElement) => void;
+}) {
+  const { impl, review, configured, checking, error } = status;
+  return <section className="plan-check" aria-label="执行预检">
+    <div role="status">
+      {!configured ? "送审前请选择两位成员，一位负责实施，另一位独立审核。" :
+       checking ? "正在核对成员配置…" : error ? <span className="at-warning">{error}</span> :
+       <>实施 <b title={impl?.model ?? ""}>{impl?.name}</b>　独立审核 <b title={review?.model ?? ""}>{review?.name}</b></>}
+    </div>
+    {error && <button type="button" className="btn btn-ghost" onClick={status.refresh}>重新检查</button>}
+    {!checking && <button type="button" className="btn btn-ghost" onClick={e => onConfigure(e.currentTarget)}>成员设置</button>}
   </section>;
 }
 
