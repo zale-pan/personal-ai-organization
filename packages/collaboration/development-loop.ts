@@ -3393,8 +3393,8 @@ export class DevelopmentLoopController {
   // A retry shares its parent's candidate. Once adopted, an earlier completed
   // implementation turn must not pin that candidate forever. Leave unrelated
   // discussions, investigative pins and any unfinished attempts alone.
-  private closeSupersededSessions(round: DevelopmentRoundRecord): void {
-    if (round.state !== "applied") return;
+  private closeSupersededSessions(round: DevelopmentRoundRecord, hasReplacement: boolean): void {
+    if (round.state !== "applied" && !(round.state === "verified" && hasReplacement)) return;
     const reviews = this.store.db.prepare(
       "SELECT s.session_id, s.job_id FROM collaboration_plans p " +
       "JOIN collaboration_discussions d ON d.id = p.review_discussion_id AND d.project_id = p.project_id " +
@@ -3408,6 +3408,8 @@ export class DevelopmentLoopController {
     if (reviews.length === 1 && typeof review.session_id === "string" && typeof review.job_id === "string") {
       this.closeDedicatedCodexReview(round, review.session_id, review.job_id, round.manifest.reviewResultMessageId);
     }
+    // Saving a replacement never grants permission to retire parent executions.
+    if (round.state !== "applied") return;
     const seen = new Set([round.id]);
     let id = round.parentRoundId;
     while (id && !seen.has(id)) {
@@ -3572,7 +3574,12 @@ export class DevelopmentLoopController {
 
       // Stage 3: references_released (also re-evaluates whenever blockedResources remain)
       if (closureStageRank(closure.stage) < 3 || closure.blockedResources.length > 0) {
-        this.closeSupersededSessions(round);
+        const successor = round.state === "verified" ? reviewSuccessor(this.store, "round", round.id) : undefined;
+        const hasReplacement = !!successor && !!this.store.db.prepare(
+          "SELECT 1 FROM collaboration_plans WHERE project_id = ? AND task_id = ? AND plan_id = ? " +
+          "AND plan_id <> ? AND candidate_id <> ? AND version = 1",
+        ).get(this.store.projectId, round.taskId, successor.plan_id, round.planId, round.candidateId);
+        this.closeSupersededSessions(round, hasReplacement);
         const resStore = new ResourceStore(this.store);
         const allResources = resStore.list();
         const ownConsumerId = `dev-round-${round.id}`;
@@ -3589,7 +3596,7 @@ export class DevelopmentLoopController {
         // Explicit closure retires only the candidate replaced by a saved
         // revision. Other consumers retain their own leases and investigation pins.
         const isUnappliedCandidate = round.state === "apply_conflict" ||
-          (round.state === "verified" && !reviewSuccessor(this.store, "round", round.id));
+          (round.state === "verified" && !hasReplacement);
         const isTerminalFailureOrUnknown = round.state === "failed" || round.state === "unknown";
 
         for (const res of allResources) {
