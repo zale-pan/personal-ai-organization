@@ -493,6 +493,7 @@ export function GroupSettings({
   token = "",
   initialTab = "members",
   showAssignments,
+  connectionTarget,
   refreshFailed,
   hasModalAbove = false,
   showTechnicalDetails = false,
@@ -603,6 +604,7 @@ export function GroupSettings({
   token?: string;
   initialTab?: SettingsTabId;
   showAssignments?: boolean;
+  connectionTarget?: "openai-api" | "deepseek-api" | "codex-cli";
   refreshFailed?: boolean;
   hasModalAbove?: boolean;
   showTechnicalDetails?: boolean;
@@ -756,6 +758,7 @@ export function GroupSettings({
   const [savedMember, setSavedMember] = useState(false);
   const newMemberRef = useRef<HTMLDivElement | null>(null);
   const connectionRef = useRef<HTMLDetailsElement | null>(null);
+  const connectionFocused = useRef(false);
   const openConnections = () => {
     if (!connectionRef.current) return;
     connectionRef.current.open = true;
@@ -830,6 +833,10 @@ export function GroupSettings({
   const candidates = (state.candidates ?? []).filter((candidate) => !candidate.materialsCleaned);
 
   useLayoutEffect(() => {
+    if (connectionTarget && connectionRef.current) {
+      if (!connectionFocused.current) openConnections();
+      return;
+    }
     if (showAssignments && assignmentRef.current) {
       assignmentRef.current.open = true;
       assignmentRef.current.querySelector("summary")?.focus({ preventScroll: true });
@@ -837,7 +844,22 @@ export function GroupSettings({
       return;
     }
     closeBtnRef.current?.focus();
-  }, [showAssignments]);
+  }, [showAssignments, connectionTarget]);
+
+  // The settings chunk and credential metadata may finish in either order.
+  // Once the user moves on, a later refresh must not steal keyboard focus.
+  useLayoutEffect(() => {
+    if (!connectionTarget || connectionFocused.current || !connectionRef.current?.open) return;
+    const panel = connectionRef.current;
+    if (document.activeElement !== panel.querySelector("summary")) return;
+    const control = panel.querySelector<HTMLElement>(connectionTarget === "codex-cli"
+      ? '[aria-label="probe-backend-codex-app-server"]'
+      : '[aria-label="' + connectionTarget + '-api-key"]');
+    if (!control || control.matches(":disabled")) return;
+    connectionFocused.current = true;
+    control.focus({ preventScroll: true });
+    control.closest(".provider-card")?.scrollIntoView({ block: "nearest" });
+  }, [connectionTarget, modelCredentials, credentialsBusy, probeBusy]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

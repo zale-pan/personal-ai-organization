@@ -257,4 +257,3 @@ export function rollbackAppliedChanges(store: WorkspaceStore, kind: ApplyKind, o
   }
   return { paths: history.paths, status: "reverted" };
 }
-

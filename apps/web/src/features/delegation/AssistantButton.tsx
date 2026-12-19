@@ -35,7 +35,7 @@ interface Props {
   projectBusy: boolean;
   api: Api;
   onBind: (path: string, name?: string) => Promise<void>;
-  onSettings: (opener: HTMLElement) => void;
+  onSettings: (opener: HTMLElement, backend?: DelegationProvider["backendId"]) => void;
   onReview: (directId: string) => void;
   inboxCount: number;
   rounds: DevelopmentRoundSummary[];
@@ -372,7 +372,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     }
     if (noModel) {
       if (chooseForChat || (unavailable && (apiDefault || usingLocal))) setDetails(true);
-      else if (input.current) onSettings(input.current);
+      else if (input.current) onSettings(input.current, choice?.backendId);
       return;
     }
     if (!value || !provider) return;
@@ -499,7 +499,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     available={providers.some(p => p.available && p.backendId === watch.backendId &&
       (p.backendId !== "codex-cli" || p.model === watch.model))}
     checking={probing === "resume"}
-    onOpen={onOpenBoard} onControl={action => void controlWatch(action)} onSettings={onSettings}/>;
+    onOpen={onOpenBoard} onControl={action => void controlWatch(action)} onSettings={node => onSettings(node, watch.backendId)}/>;
   return <>
     <button className="da-trigger" type="button" aria-label="助手" aria-haspopup="dialog" aria-expanded={visible}
       title={label ? "助手 · " + label : "打开助手，跟进项目任务"} disabled={pending && !entry}
@@ -588,7 +588,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
                 {modelLabel(p)}
               </option>)}
             </select>
-            <button type="button" disabled={pending} onClick={e => onSettings(e.currentTarget)}>模型设置</button>
+            <button type="button" disabled={pending} onClick={e => onSettings(e.currentTarget, choice?.backendId)}>模型设置</button>
           </div>}
           {binding && list && !local && <div className="da-tools-row">{probe}</div>}
           <details className="da-limits" open={showFees}>
@@ -661,7 +661,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
           disabled={working || locked || noModel} pending={pending} setPending={setPending}
           onStart={item => { if (live.current) started(item); }}
           onBack={() => { if (fromMessage) resetChat(true); else { setScreen("talk"); setError(""); } }}
-          onSettings={onSettings} reportError={message => { setError(message); void refresh(); }}/>}
+          onSettings={node => onSettings(node, choice?.backendId)} reportError={message => { setError(message); void refresh(); }}/>}
         {!details && screen === "history" && <>
           <h3>托管记录</h3>
           {records.map(item => <button key={item.id} type="button" className="da-choice" onClick={() => selectReport(item)}>
@@ -670,7 +670,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
           <button type="button" className="da-link" onClick={() => setScreen("talk")}>返回助手</button>
         </>}
         {!details && screen === "report" && (selected ? <Report item={selected} disabled={working} providerReady={!!list?.providers.find(p => p.backendId===selected.backendId)?.available}
-          onControl={action => void control(selected, action)} onSettings={onSettings} onReview={onReview}
+          onControl={action => void control(selected, action)} onSettings={node => onSettings(node, selected.backendId)} onReview={onReview}
           onRepeat={() => reviewDraft({ goal: selected.goal, paths: selected.paths })} onBack={() => setScreen("talk")}/> :
           <p>未找到该托管记录，请刷新后重试。</p>)}
       </div>

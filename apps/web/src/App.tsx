@@ -221,6 +221,7 @@ export function App() {
   const projectPathInputRef = useRef<HTMLInputElement | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("members");
   const [showAssignments, setShowAssignments] = useState(false);
+  const [connectionTarget, setConnectionTarget] = useState<ModelApiBackendId | "codex-cli">();
   const [recentProjects, setRecentProjects] = useState<RecentProjectItem[]>([]);
   const [desktopCorruptWarning, setDesktopCorruptWarning] = useState<string | null>(null);
   const [state, setState] = useState<State | null>(null);
@@ -2546,9 +2547,10 @@ export function App() {
   };
 
   const openSettingsFrom = useCallback(
-    (opener: HTMLElement | null, target?: { taskId: string; roundId?: string; tab?: SettingsTabId }) => {
+    (opener: HTMLElement | null, target?: { taskId: string; roundId?: string; tab?: SettingsTabId; connection?: ModelApiBackendId | "codex-cli" }) => {
       settingsOpenerRef.current = opener ?? settingsBtnRef.current;
       setShowAssignments(opener?.dataset.settingsSection === "assignments");
+      setConnectionTarget(target?.connection ?? (opener?.dataset.settingsSection === "connections" ? "deepseek-api" : undefined));
       if (target?.taskId) {
         setSelectedTaskId(target.taskId);
         setSelectedRoundId(target.roundId ?? "");
@@ -3062,7 +3064,7 @@ export function App() {
             changeSeq={state.changeSeq} settingsOpen={settings}
             projectBusy={isHostBusy || bindingBusy || waitingForConversation || backupBusy}
             api={api} onBind={bind}
-            onSettings={opener => openSettingsFrom(opener, {taskId: "", tab: "members"})}
+            onSettings={(opener, connection = "deepseek-api") => openSettingsFrom(opener, { taskId: "", tab: "members", connection })}
             onReview={id => { setAssistant(null); openReview("direct", id); }}
             inboxCount={pendingApprovalsCount + work.filter(item => item.group === "attention").length}
             rounds={developmentRounds}
@@ -3510,6 +3512,7 @@ export function App() {
           token={token}
           initialTab={settingsTab}
           showAssignments={showAssignments}
+          connectionTarget={connectionTarget}
           hasModalAbove={(!isDesktopViewport && navOpen) || shortcutHelpOpen || Boolean(handoffDraft)}
           showTechnicalDetails={showTechnicalDetails}
           onShowTechnicalDetails={setShowTechnicalDetails}

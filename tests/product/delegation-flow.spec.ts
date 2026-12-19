@@ -1064,6 +1064,8 @@ test("missing API settings keep the draft; active work can pause before the next
     await expect(dialog.getByRole("button",{name:"配置 API Key"})).toBeVisible();
     await dialog.getByLabel("告诉助手").press("Enter");
     await expect(page.getByLabel("deepseek-api-api-key")).toBeVisible();
+    await expect(page.getByLabel("deepseek-api-api-key")).toBeInViewport();
+    await expect(page.getByLabel("deepseek-api-api-key")).toBeFocused();
     await page.unrouteAll({behavior:"wait"});
     await page.keyboard.press("Escape");
     await expect(dialog.getByLabel("告诉助手")).toHaveValue(goal);

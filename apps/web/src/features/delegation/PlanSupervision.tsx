@@ -83,7 +83,7 @@ export function PlanSupervision({ plan, session, busy, onSettings, setPending }:
     </div> : expanded ? <>
       <p>只跟进第 {plan.version} 版。独立审核通过后，助手可代你批准并安排实施和验收。最后由你采纳。</p>
       <div className="plan-watch-line">
-        {!available.length ? <button type="button" className="btn btn-soft"
+        {!available.length ? <button type="button" className="btn btn-soft" data-settings-section="connections"
           disabled={busy} onClick={e => onSettings?.(e.currentTarget)}>配置助手模型</button> :
           available.length === 1 && selected && selected.backendId !== "codex-cli" ? <strong>{modelLabel(selected)}</strong> :
           <select aria-label="托管模型" className="ctrl" disabled={disabled} value={selected?.backendId ?? ""}
