@@ -5,6 +5,7 @@ import type { WorkspaceBinding } from "../../types.ts";
 import type { PlanSummary } from "../../components/PlanCard.tsx";
 import type { Api } from "./assistant.ts";
 import { watchLabel } from "./WatchCard.tsx";
+import { assistantTarget, availableChoice, modelLabel } from "./assistantProviders.ts";
 
 export type PlanSession = {
   binding: WorkspaceBinding;
@@ -22,10 +23,6 @@ export function samePlan(watch: WatchState | undefined, plan: PlanSummary) {
     watch.plan.version === plan.version && watch.plan.fingerprint === plan.fingerprint;
 }
 
-function modelLabel(provider: DelegationProvider) {
-  return (provider.backendId === "openai-api" ? "OpenAI" : "DeepSeek") + " · " + provider.model;
-}
-
 export function PlanSupervision({ plan, session, busy, onSettings, setPending }: {
   plan: PlanSummary; session: PlanSession; busy: boolean; onSettings?: (node: HTMLElement) => void;
   setPending: (value: boolean) => void;
@@ -38,7 +35,7 @@ export function PlanSupervision({ plan, session, busy, onSettings, setPending }:
   // Pin a displayed choice until the owner explicitly selects another one.
   // A disappearing model must never shift consent to a newly available one.
   const [chosen, setChosen] = useState<DelegationProvider>();
-  const selected = available.find(p => p.backendId === chosen?.backendId && p.model === chosen.model);
+  const selected = availableChoice(available, chosen);
   const [error, setError] = useState("");
   const attempt = useRef<{ key: string; requestId: string } | null>(null);
   const inFlight = useRef(false);
@@ -48,7 +45,7 @@ export function PlanSupervision({ plan, session, busy, onSettings, setPending }:
     const scope = { workspaceBinding:binding, viewerRoleId:"owner" };
     const body = current?.status === "watching"
       ? { ...scope, id:current.id, expectedRevision:current.revision }
-      : !active && selected ? { ...scope, backendId:selected.backendId,
+      : !active && selected ? { ...scope, ...assistantTarget(selected),
         planId:plan.planId, version:plan.version, fingerprint:plan.fingerprint } : undefined;
     if (!body) return;
     const key = JSON.stringify(body);
@@ -88,7 +85,7 @@ export function PlanSupervision({ plan, session, busy, onSettings, setPending }:
       <div className="plan-watch-line">
         {!available.length ? <button type="button" className="btn btn-soft"
           disabled={busy} onClick={e => onSettings?.(e.currentTarget)}>配置助手模型</button> :
-          available.length === 1 && selected ? <strong>{modelLabel(selected)}</strong> :
+          available.length === 1 && selected && selected.backendId !== "codex-cli" ? <strong>{modelLabel(selected)}</strong> :
           <select aria-label="托管模型" className="ctrl" disabled={disabled} value={selected?.backendId ?? ""}
             onChange={e => {setChosen(available.find(p => p.backendId === e.target.value));setError("");}}>
             <option value="">选择托管模型</option>
@@ -101,7 +98,7 @@ export function PlanSupervision({ plan, session, busy, onSettings, setPending }:
           disabled={disabled || !selected} onClick={() => void submit()}>开始托管</button>}
       </div>
     </> : <button type="button" className="btn btn-soft" disabled={disabled}
-      onClick={() => {setChosen(available.length === 1 ? available[0] : undefined);setExpanded(true);}}>
+      onClick={() => {setChosen(available.length === 1 && available[0].backendId !== "codex-cli" ? available[0] : undefined);setExpanded(true);}}>
       托管这份方案
     </button>}
     {error && <p className="at-warning" role="alert">{error}</p>}

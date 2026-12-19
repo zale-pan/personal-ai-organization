@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Delegation, DelegationBackend } from "../../../../../packages/contracts/delegation.ts";
+import type { Delegation, DelegationProvider } from "../../../../../packages/contracts/delegation.ts";
 import type { WatchState } from "../../../../../packages/contracts/watch.ts";
 import type { WorkSummary } from "../../../../../packages/graph/work-summary.ts";
 import type { WorkspaceBinding } from "../../types.ts";
@@ -11,6 +11,7 @@ import { Authorization, Report, type Control } from "./DelegationCards.tsx";
 import { WatchCard, watchLabel, type WatchControl } from "./WatchCard.tsx";
 import { ProgressAnswer } from "./ProgressAnswer.tsx";
 import type { PlanSession } from "./PlanSupervision.tsx";
+import { assistantTarget, availableChoice, modelLabel } from "./assistantProviders.ts";
 import "./assistant.css";
 
 export interface AssistantEntry {
@@ -42,7 +43,7 @@ interface Props {
 }
 
 type Submit = "send" | "manual";
-type Transfer = { path: string; text: string; submit?: Submit; fromMessage: boolean };
+type Transfer = { path: string; text: string; submit?: Submit; fromMessage: boolean; provider?: DelegationProvider };
 type Screen = "talk" | "authorize" | "history" | "report" | "activity";
 const followExample = "帮我盯着这个项目，有问题告诉我。";
 
@@ -101,7 +102,8 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const [fromMessage, setFromMessage] = useState(!!carry?.fromMessage);
   const [reply, setReply] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [providerId, setProviderId] = useState<DelegationBackend>();
+  const [choice, setChoice] = useState<DelegationProvider | undefined>(carry?.provider);
+  const [probing, setProbing] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [targets, setTargets] = useState<Destination[] | null>(null);
@@ -120,7 +122,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   // conversation. Keep its text, retry token and cursor separate from chat.
   const suspended = useRef<{
     turns: Turn[]; text: string; draft: Draft | null; progressQuestion: string; confirmedName: string;
-    providerId?: DelegationBackend; error: string; caret: typeof caret.current; retry: typeof unconfirmed.current;
+    choice?: DelegationProvider; error: string; caret: typeof caret.current; retry: typeof unconfirmed.current;
   } | null>(null);
   const rememberCaret = (node: HTMLTextAreaElement) => {
     caret.current = { value: node.value, start: node.selectionStart, end: node.selectionEnd };
@@ -139,8 +141,17 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const lastEntry = useRef<AssistantEntry | null>(null);
   const live = useRef(true);
   const selected = list?.items.find(item => item.id === selectedId);
-  const provider = list?.providers.find(p => p.backendId === providerId)
-    ?? list?.providers.find(p => p.available) ?? list?.providers[0];
+  const providers = list?.providers ?? [];
+  const apiDefault = providers.find(p => p.backendId !== "codex-cli" && p.available);
+  const local = providers.find(p => p.backendId === "codex-cli" && p.available);
+  const provider = choice ? availableChoice(providers, choice) : apiDefault;
+  const usingLocal = choice?.backendId === "codex-cli";
+  const unavailable = !!list && !!choice && !provider;
+  // Pin the first available API for this session. The local login is opt-in,
+  // even when it is the only provider or a previously selected API vanished.
+  useLayoutEffect(() => {
+    if (visible && !choice && apiDefault) setChoice(apiDefault);
+  }, [visible, choice, apiDefault]);
   const current = binding ? { name: projectName, path: binding.root } : undefined;
   const allProjects = [...(current ? [current] : []), ...recent.filter(p => pathKey(p.path) !== pathKey(binding?.root ?? ""))];
   const records = list?.items ?? [];
@@ -151,12 +162,38 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const inActivity = screen === "activity";
   const canUseMessage = source.current?.conversationId === conversationId;
   const working = pending || !!readError;
+  const chooseModel = (next: DelegationProvider | undefined) => {
+    if (!next?.available || working) return;
+    setChoice(next);
+    setTurns([]); setDraft(null); setProgressQuestion(""); setReply(""); setError("");
+    unconfirmed.current = null;
+    continuation.current = undefined;
+  };
+  async function probeLocal(expected?: string) {
+    if (!binding || pending || posting.current) return;
+    posting.current = true; setProbing(true); setPending(true); setError("");
+    try {
+      const {results} = await api.postJson<{results: Record<string, {ok:boolean}>}>("/api/backends/probe",
+        { backend: "codex-app-server", workspaceBinding: binding });
+      if (!live.current) return;
+      const snapshot = await refresh();
+      if (!live.current || !snapshot) return;
+      const found = snapshot.providers.find(p => p.backendId === "codex-cli" && p.available);
+      if (!results["codex-app-server"]?.ok || !found) setError("未找到可用的本机 Codex，请检查安装、登录和模型后重试。");
+      else if (expected && found.model !== expected) setError("原跟进使用的 " + expected + " 不可用，请先在模型设置中恢复它。");
+    } catch {
+      if (live.current) setError("无法检查本机 Codex，请稍后重试。");
+    } finally {
+      posting.current = false;
+      if (live.current) { setProbing(false); setPending(false); }
+    }
+  }
   // Every plan shares the assistant's existing owner-only read. Never start
   // another status poll per card or expose the private chat and its history.
   useLayoutEffect(() => {
     if (!binding || !list) { onSession(undefined); return; }
     onSession({
-      binding, api, providers:list.providers, watch, disabled:working, refresh,
+      binding, api, providers:list.providers, watch, disabled:working, refresh: async () => { await refresh(); },
       accept: next => { if (live.current) acceptWatch(next); },
       open: activityId => { if (live.current) onEntry({activityId}); },
     });
@@ -168,6 +205,11 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const other = matching.some(p => pathKey(p.path) !== pathKey(binding?.root ?? ""));
   const needsProject = !binding || other || !!unknown;
   const reviewDraft = (next: Draft) => {
+    if (usingLocal) {
+      setDetails(true);
+      setError("指定文件修改请切换到 API 模型，或在项目对话中整理为方案。");
+      return;
+    }
     setDetails(false);
     setDraft(next);
     setError("");
@@ -191,7 +233,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     setFromMessage(false); continuation.current = undefined;
     caret.current = saved?.caret ?? null;
     unconfirmed.current = saved?.retry ?? null;
-    if (saved) setProviderId(saved.providerId);
+    if (saved) setChoice(saved.choice);
   };
   useLayoutEffect(() => {
     live.current = true;
@@ -208,7 +250,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
       return;
     }
     if (entry.message && entry.scope === scopeKey(binding) && entry.conversationId === conversationId) {
-      const previous = { turns, text, draft, progressQuestion, confirmedName, providerId, error,
+      const previous = { turns, text, draft, progressQuestion, confirmedName, choice, error,
         caret: caret.current, retry: unconfirmed.current };
       resetChat();
       suspended.current = previous;
@@ -268,7 +310,8 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     if (locked) { setError("当前项目仍在执行，请等任务结束或先暂停。"); return; }
     setPending(true); setError("");
     try {
-      await onSwitch(target, { text: value, submit: value ? submit : undefined, fromMessage });
+      await onSwitch(target, { text: value, submit: value ? submit : undefined, fromMessage,
+        provider: value && submit ? choice : undefined });
     } catch {
       setError("未能打开该目录，请检查路径、当前项目的执行状态和未保存的草稿。");
     } finally { if (live.current) setPending(false); }
@@ -303,7 +346,8 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
       return;
     }
     if (noModel) {
-      if (input.current) onSettings(input.current);
+      if (unavailable && (apiDefault || usingLocal)) setDetails(true);
+      else if (input.current) onSettings(input.current);
       return;
     }
     if (!value || !provider) return;
@@ -313,7 +357,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     }
     setError(""); setPending(true); posting.current = true;
     const payload = { workspaceBinding: binding, viewerRoleId: "owner",
-      backendId: provider.backendId, messages: chatWindow(turns, value) };
+      ...assistantTarget(provider), messages: chatWindow(turns, value) };
     const key = JSON.stringify(payload);
     const requestId = unconfirmed.current?.key === key ? unconfirmed.current.requestId : crypto.randomUUID();
     try {
@@ -332,13 +376,16 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
       setTurns(history);
       setText(""); setReply("");
       const paths = result.paths?.length ? result.paths : suggestedPaths(value);
-      setDraft(!result.watch && result.goal?.trim() ? { goal: result.goal, paths, sourceMessageId } : null);
+      const offered = !result.watch && result.goal?.trim();
+      setDraft(offered && !usingLocal ? { goal: offered, paths, sourceMessageId } : null);
+      if (offered && usingLocal) setReply("指定文件修改请切换到 API 模型，或在项目对话中整理为方案。");
       if (result.watch) acceptWatch(result.watch);
     } catch (err) {
       if (live.current) {
         const status = (err as {status?: number})?.status;
         unconfirmed.current = !status || status >= 500 ? { key, requestId, previous: watch?.id, value } : null;
-        setError("未收到确认，请先核对跟进状态与模型配置。重发可能另计费用。");
+        setError(usingLocal ? "未收到确认，请先核对跟进状态和本机 Codex 登录。重发可能再次使用账号额度。"
+          : "未收到确认，请先核对跟进状态与模型配置。重发可能另计费用。");
         void refresh();
       }
     } finally { posting.current = false; if (live.current) setPending(false); }
@@ -390,6 +437,10 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     (highlight && (running(highlight) || needsAttention(highlight)) ? statusLabel[highlight.status] : "");
   const sendOnPick = afterPick === "send" && !!requestedText && !fromMessage;
   const configure = !!binding && !!list && noModel && !fromMessage && !needsProject;
+  const switchModel = configure && unavailable && (!!apiDefault || usingLocal);
+  const probe = <button className="da-action" type="button" disabled={pending} onClick={() => void probeLocal()}>
+    {probing ? "查找中…" : "查找本机 Codex"}
+  </button>;
   const last = turns.at(-1);
   // A reply can arrive after a new decision it never saw. Only collapse a
   // summary that is already displayed verbatim in the adjacent conversation.
@@ -402,7 +453,9 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     compact={!!last || !!progressQuestion || !!reply || screen === "authorize"}
     activity={inActivity} since={since}
     details={details} answered={answered} hasInbox={hasInbox} links={links} onOpenWork={onOpenWork}
-    available={!!list?.providers.find(p => p.backendId === watch.backendId)?.available}
+    available={providers.some(p => p.available && p.backendId === watch.backendId &&
+      (p.backendId !== "codex-cli" || p.model === watch.model))}
+    onProbe={() => void probeLocal(watch.model)}
     onOpen={onOpenBoard} onControl={action => void controlWatch(action)} onSettings={onSettings}/>;
   return <>
     <button className="da-trigger" type="button" aria-label="助手" aria-haspopup="dialog" aria-expanded={visible}
@@ -485,19 +538,23 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
               disabled={pending} onClick={() => void refresh()}><RefreshIcon size={15}/></button>
           </div>}
           {binding && <div className="da-tools-row">
-            <select aria-label="助手模型" disabled={pending || !list} value={provider?.backendId ?? ""}
-              onChange={e => { setProviderId(e.target.value as DelegationBackend); setTurns([]); setDraft(null); setProgressQuestion(""); }}>
-              {list?.providers.map(p => <option key={p.backendId} value={p.backendId}>
-                {p.backendId === "openai-api" ? "OpenAI" : "DeepSeek"} · {p.available ? p.model : "未配置"}
+            <select aria-label="助手模型" disabled={working || !list} value={provider?.backendId ?? ""}
+              onChange={e => chooseModel(providers.find(p => p.backendId === e.target.value))}>
+              {!provider && <option value="" disabled>{unavailable ? "原模型不可用" : "选择助手模型"}</option>}
+              {providers.map(p => <option key={p.backendId} value={p.backendId} disabled={!p.available}>
+                {modelLabel(p)}
               </option>)}
             </select>
             <button type="button" disabled={pending} onClick={e => onSettings(e.currentTarget)}>模型设置</button>
           </div>}
+          {binding && list && !local && <div className="da-tools-row">{probe}</div>}
           <details className="da-limits" open={showFees}>
             <summary>权限与费用</summary>
             <p>只观察时不操作任务。授权推进后，助手可批准已审核的方案、安排实施和验收。项目文件由你决定是否写回。</p>
             <p>跟进最多 24 小时。请保持应用运行，切换项目或重启后需手动继续。</p>
-            <p>最近对话和跟进所需的任务摘要会发送给模型。每条消息调用 1 次，预算上限 $0.10。跟进最多 24 次决策，另有 $0.10 预算。成员执行费用另计。</p>
+            <p>最近对话和跟进所需的任务摘要会发送给模型。{usingLocal || (!provider && local)
+              ? "本机 Codex 使用登录账号额度，支持对话和跟进。指定文件修改需切换到 API 模型。"
+              : "API 模型每条消息调用 1 次，预算上限 $0.10。API 跟进另有 $0.10 预算。"}跟进最多 24 次决策。成员执行费用另计。</p>
           </details>
         </div>}
         {inTalk && <>
@@ -554,7 +611,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
             </div>}
             <button className="da-link" type="button" onClick={() => setTargets(null)} disabled={pending}>返回</button>
           </div>}
-          {pending && <p className="da-hint" role="status">{targets ? "正在打开项目…" : "助手正在整理…"}</p>}
+          {pending && !probing && <p className="da-hint" role="status">{targets ? "正在打开项目…" : "助手正在整理…"}</p>}
         </>}
         {screen === "authorize" && draft && binding && <Authorization key={conversationId}
           api={api} binding={binding} conversationId={conversationId} draft={draft} provider={provider}
@@ -575,7 +632,13 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
           <p>未找到该托管记录，请刷新后重试。</p>)}
       </div>
       {inTalk && !targets && <footer className="da-compose">
-        {!watch && !turns.length && !fromMessage && !progressQuestion && <p className="da-notice">
+        {configure ? <div className="da-connect">
+          {unavailable && <span role="status">原模型不可用</span>}
+          {local && !apiDefault ? <button className="da-action" type="button" disabled={working}
+            title={modelLabel(local)} onClick={() => { chooseModel(local); requestAnimationFrame(focusComposer); }}>
+            使用本机 Codex<span>{local.model} · 使用登录账号额度</span>
+          </button> : !local && !apiDefault ? probe : null}
+        </div> : !usingLocal && !watch && !turns.length && !fromMessage && !progressQuestion && <p className="da-notice">
           模型按量计费。<button type="button" onClick={() => { setShowFees(true); setDetails(true); }}>查看详情</button>
         </p>}
         <div className="da-input">
@@ -589,9 +652,9 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
               }
             }}/>
           <button type="button" className="da-primary" disabled={pending || (!!binding && (!list || (!noModel && (!text.trim() || working))))}
-            aria-label={needsProject ? "选项目" : fromMessage ? "填写交办" : configure ? "配置 API Key" : "发送"}
+            aria-label={needsProject ? "选项目" : fromMessage ? "填写交办" : switchModel ? "切换模型" : configure ? "配置 API Key" : "发送"}
             onClick={() => void send(false)}>
-            {needsProject ? "选项目" : fromMessage ? "填写交办" : configure ? "配置模型" : <SendIcon size={17}/>}
+            {needsProject ? "选项目" : fromMessage ? "填写交办" : switchModel ? "切换模型" : configure ? "配置模型" : <SendIcon size={17}/>}
           </button>
         </div>
       </footer>}

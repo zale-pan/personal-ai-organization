@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { providerName } from "./assistantProviders.ts";
 import { WATCH_MAX_COST_USD, WATCH_MAX_REQUESTS, type WatchState } from "../../../../../packages/contracts/watch.ts";
 import type { WorkSummary } from "../../../../../packages/graph/work-summary.ts";
 
@@ -50,7 +51,7 @@ function actionFor(row: WorkSummary): string {
   return "查看任务";
 }
 
-export function WatchCard({ item, disabled, available, hasInbox, details, activity, since, answered, compact, links, onOpenWork, onControl, onSettings, onOpen }: {
+export function WatchCard({ item, disabled, available, hasInbox, details, activity, since, answered, compact, links, onOpenWork, onControl, onSettings, onProbe, onOpen }: {
   item: WatchState; disabled: boolean; available: boolean; hasInbox: boolean;
   activity: boolean; since: number;
   details: boolean; answered: boolean; compact: boolean;
@@ -58,6 +59,7 @@ export function WatchCard({ item, disabled, available, hasInbox, details, activi
   onOpenWork: (row: WorkSummary) => void;
   onControl: (action: WatchControl) => void;
   onSettings: (node: HTMLElement) => void;
+  onProbe: () => void;
   onOpen: (inbox: boolean) => void;
 }) {
   const [confirmStop, setConfirmStop] = useState(false);
@@ -79,6 +81,7 @@ export function WatchCard({ item, disabled, available, hasInbox, details, activi
   </button>;
   const resume = available
     ? <button type="button" className="da-action" disabled={disabled} onClick={() => onControl("resume")}>继续跟进</button>
+    : item.backendId === "codex-cli" ? <button type="button" className="da-action" disabled={disabled} onClick={onProbe}>重新检查 Codex</button>
     : <button type="button" className="da-action" disabled={disabled} onClick={e => onSettings(e.currentTarget)}>配置 API Key</button>;
   const pause = <button type="button" className="da-action" disabled={disabled} onClick={() => onControl("pause")}>
     <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
@@ -103,7 +106,9 @@ export function WatchCard({ item, disabled, available, hasInbox, details, activi
     <summary>{activity ? "我的要求和时限" : "跟进记录"}</summary>
     <p>你的要求 · {item.goal}</p>
     <p>{shortTime(item.expiresAt)} 截止{item.lastCheckedAt && " · 上次检查 " + shortTime(item.lastCheckedAt)}</p>
-    <p>{item.backendId === "openai-api" ? "OpenAI" : "DeepSeek"} · {item.usage.requests} / {WATCH_MAX_REQUESTS} 次决策 · 上限 ${WATCH_MAX_COST_USD.toFixed(2)}</p>
+    <p>{providerName[item.backendId]}{item.model && " · " + item.model}
+      {" · "}{item.usage.requests} / {WATCH_MAX_REQUESTS} 次决策 · {item.backendId === "codex-cli"
+        ? "使用登录账号额度" : "上限 $" + WATCH_MAX_COST_USD.toFixed(2)}</p>
     {!activity && <ActivityLog item={item} earlierOnly/>}
   </details>;
   return <section className={activity ? "da-watch da-activity" : "da-watch"} aria-label={activity ? "跟进动态" : "跟进详情"}>

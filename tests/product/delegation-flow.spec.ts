@@ -318,6 +318,115 @@ function watchFixture(rows: WorkSummary[]): WatchState {
   };
 }
 
+test("local Codex is opt-in after probing, preserves the question and never approves a one-off file edit", async ({page}) => {
+  const local = {backendId:"codex-cli",model:"gpt-local",available:true} as const;
+  let probed = false;
+  const probes: unknown[] = [];
+  const posts: any[] = [];
+  let watch: WatchState | undefined;
+  await page.route("**/api/delegations?*",async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    await route.fulfill({response,json:{...data,watch,providers:probed ? [local] : []}});
+  });
+  await page.route("**/api/backends/probe",async route => {
+    probes.push(route.request().postDataJSON());
+    probed = true;
+    await route.fulfill({json:{results:{"codex-app-server":{ok:true}}}});
+  });
+  await page.route("**/api/delegations/chat",async route => {
+    posts.push(route.request().postDataJSON());
+    if (posts.length === 1) return route.fulfill({json:chat});
+    watch = {...watchFixture([]), backendId:local.backendId, model:local.model,
+      usage:{requests:1,inputTokens:40,outputTokens:10}};
+    await route.fulfill({json:{reply:"我会跟进。",watch}});
+  });
+  await withProject(page,async ({calls}) => {
+    await page.setViewportSize({width:320,height:568});
+    const dialog = await openAssistant(page);
+    const input = dialog.getByLabel("告诉助手");
+    await input.fill(goal);
+    expect(probes).toHaveLength(0);
+    await dialog.getByRole("button",{name:"查找本机 Codex"}).click();
+    const connect = dialog.getByRole("button",{name:/使用本机 Codex/});
+    await expect(connect).toBeInViewport({ratio:0.99});
+    await expect(connect).toContainText("使用登录账号额度");
+    await expect(input).toHaveValue(goal);
+    expect(probes).toEqual([expect.objectContaining({backend:"codex-app-server"})]);
+    await expect(dialog.getByRole("button",{name:"发送",exact:true})).toHaveCount(0);
+    await connect.click();
+    await expect(input).toBeFocused();
+    expect(posts).toHaveLength(0);
+    await input.press("Enter");
+    await expect(dialog).toContainText("指定文件修改请切换到 API");
+    await expect(dialog).not.toContainText("核对托管范围");
+    await showDetails(dialog);
+    await dialog.getByRole("button",{name:"手动交办"}).click();
+    await expect(dialog.getByRole("alert")).toContainText("指定文件修改请切换到 API");
+    await expect(dialog.locator(".da-auth")).toHaveCount(0);
+    await returnToChat(dialog);
+    await input.fill("请跟进这个项目");
+    await input.press("Enter");
+    await dialog.getByRole("button",{name:"跟进动态",exact:true}).click();
+    await dialog.getByText("我的要求和时限").click();
+    await expect(dialog).toContainText("本机 Codex · gpt-local");
+    await expect(dialog).not.toContainText("$");
+    await dialog.getByRole("button",{name:"返回对话"}).click();
+    await showDetails(dialog);
+    await dialog.getByText("权限与费用").click();
+    await expect(dialog).not.toContainText("$");
+    expect(posts).toHaveLength(2);
+    expect(posts.every(p => p.backendId === local.backendId && p.model === local.model)).toBeTruthy();
+    expect(calls).toEqual([]);
+  });
+});
+
+test("API chat stays on its provider and changing the local Codex model requires a fresh selection", async ({page}) => {
+  let local = {backendId:"codex-cli",model:"local-first",available:true};
+  const posts: any[] = [];
+  await page.route("**/api/delegations?*",async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    await route.fulfill({response,json:{...data,providers:[local,...data.providers]}});
+  });
+  await page.route("**/api/delegations/chat",async route => {
+    posts.push(route.request().postDataJSON());
+    await route.fulfill({json:{reply:"收到 " + posts.length}});
+  });
+  await withProject(page,async ({calls}) => {
+    const dialog = await openAssistant(page);
+    const input = dialog.getByLabel("告诉助手");
+    await input.fill("仅发给原模型的内容");
+    await dialog.getByRole("button",{name:"发送",exact:true}).click();
+    await expect(dialog).toContainText("收到 1");
+    expect(posts[0].backendId).toMatch(/-api$/);
+    expect(posts[0]).not.toHaveProperty("model");
+    await showDetails(dialog);
+    await dialog.getByLabel("助手模型").selectOption("codex-cli");
+    await returnToChat(dialog);
+    await input.fill("检查任务进展");
+    await input.press("Enter");
+    await expect(dialog).toContainText("收到 2");
+    expect(posts[1]).toMatchObject({backendId:"codex-cli",model:"local-first"});
+    expect(JSON.stringify(posts[1])).not.toContain("仅发给原模型的内容");
+    await input.fill("保持草稿");
+    local = {...local,model:"local-second"};
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(dialog.getByRole("button",{name:"切换模型"})).toBeVisible();
+    await input.press("Enter");
+    await expect(dialog.getByLabel("助手模型")).toHaveValue("");
+    expect(posts).toHaveLength(2);
+    await dialog.getByLabel("助手模型").selectOption("codex-cli");
+    await returnToChat(dialog);
+    await expect(input).toHaveValue("保持草稿");
+    await input.press("Enter");
+    await expect(dialog).toContainText("收到 3");
+    expect(posts[2]).toMatchObject({backendId:"codex-cli",model:"local-second"});
+    expect(JSON.stringify(posts[2])).not.toContain("检查任务进展");
+    expect(calls).toEqual([]);
+  });
+});
+
 test("work links reject changes in identity, version, ambiguity, completed work, or expired watch", () => {
   const row: WorkSummary = {kind:"plan",id:"plan",taskId:"task",title:"封面",label:"待审核",group:"attention",
     updatedAt:new Date().toISOString(),detail:"等待决定",conversations:["one"]};

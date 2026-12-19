@@ -94,6 +94,9 @@
 .da-compose { flex: none; padding: 8px 15px 15px; }
 .da .da-notice { display: flex; align-items: center; color: var(--ink-secondary); margin: 0 4px 5px; font-size: 13px; }
 .da-notice button { padding: 0; text-decoration: underline; text-underline-offset: 3px; }
+.da .da-connect { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.da .da-connect .da-action { flex-wrap: wrap; gap: 3px 10px; }
+.da .da-connect span { color: var(--ink-secondary); font-size: 13px; font-weight: 400; }
 .da-input { display: flex; align-items: flex-end; padding: 6px; border: 1px solid var(--rule-hair); border-radius: 10px; gap: 5px; }
 .da-input:focus-within { border-color: var(--rule-strong); }
 .da .da-input textarea { border: 0; background: transparent; padding: 5px 6px; font: 14px/1.6 var(--font-sans); min-height: 38px; max-height: min(112px,24dvh); resize: none; }

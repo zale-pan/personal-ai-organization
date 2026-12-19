@@ -30,10 +30,10 @@ export function Authorization({ api, binding, draft, conversationId, provider, d
   const rule = files.error || (goal.trim().length > 400 ? "目标请精简至 400 字内。"
     : all.length > 6 ? "最多选择 6 个文件。" : invalid ? "请使用项目内的相对路径，跳过隐藏文件。"
     : !Number.isInteger(minutes) || minutes < 1 || minutes > 30 ? "时限为 1 至 30 分钟。" : "");
-  const valid = !disabled && !rule && all.length > 0 && !!goal.trim() && provider?.available;
+  const valid = !disabled && !rule && all.length > 0 && !!goal.trim() && provider?.available && provider.backendId !== "codex-cli";
   const suggestions = suggestedPaths(goal).filter(p => !all.includes(p));
   const start = async () => {
-    if (!valid || pending || !provider) return;
+    if (!valid || pending || !provider || provider.backendId === "codex-cli") return;
     setPending(true);
     try {
       const item = await api.postJson<Delegation>("/api/delegations", {

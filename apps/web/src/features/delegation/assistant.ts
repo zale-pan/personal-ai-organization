@@ -111,6 +111,7 @@ export function useDelegations(api: Api, binding: WorkspaceBinding | null, visib
       }
       setList(data);
       setError("");
+      return data;
     } catch {
       if (!signal.aborted) setError("无法更新托管记录，请检查本地服务。");
     }
