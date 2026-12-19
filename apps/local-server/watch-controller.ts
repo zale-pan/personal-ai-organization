@@ -8,6 +8,7 @@ import {
   WATCH_MAX_COST_USD, WATCH_MAX_REQUESTS, type WatchMode, type WatchPendingItem, type WatchScope, type WatchState,
 } from "../../packages/contracts/watch.ts";
 import { decideWatch } from "../../packages/execution/watch-model.ts";
+import { ModelRequestFailure } from "../../packages/execution/delegation-model/provider.ts";
 import type { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import type { connection } from "./delegation-controller.ts";
 
@@ -21,6 +22,7 @@ type Stored = {
   stallNotified?: boolean;
   attempted: string[];
   pending?: "model" | "tool";
+  retry?: { at: number; count: number };
   // Only a verified handoff with a current review digest may be excluded from
   // future model requests. Navigation-only links are cleared on resume.
   handoffs?: { token: string; item: WatchPendingItem; digest?: string }[];
@@ -38,6 +40,18 @@ type Runtime = WatchHooks & {
 };
 const prefix = "__pa_internal__:watch:v1:";
 const pollingMs = 2000;
+const retryDelays = [10_000, 60_000];
+const modelProblem = {
+  rate: "模型请求过于频繁", timeout: "连接模型超时", network: "暂时连不上模型", service: "模型服务暂时不可用",
+  access: "模型访问被拒绝，请检查密钥和访问权限", quota: "模型账户额度不足，请检查账户余额",
+  response: "模型没有给出可用的判断，请核对任务进度",
+};
+
+function retryNotice(milliseconds: number) {
+  const delay = milliseconds < 60_000 ? Math.ceil(milliseconds / 1000) + " 秒" : Math.ceil(milliseconds / 60_000) + " 分钟";
+  return delay + "后自动重试。";
+}
+
 const actionLabel = new Map([
   ["approve", "正在批准方案"], ["freeze", "正在核对修改范围和验收条件"], ["dispatch", "正在安排实施"],
   ["submit", "正在提交修改"], ["verify", "正在请审核人验收"],
@@ -224,7 +238,8 @@ export class WatchController {
       record.pending = undefined;
       record.owner = process.pid;
       state.status = "watching";
-      note(record, "已继续跟进，沿用剩余额度。");
+      note(record, record.retry && record.retry.at > Date.now()
+        ? "已继续跟进，" + retryNotice(record.retry.at - Date.now()) : "已继续跟进，沿用剩余额度。");
       persisted(this.runtime.store, record);
       this.arm();
     } else {
@@ -292,6 +307,40 @@ export class WatchController {
     this.timer.unref();
   }
 
+  private modelFailed(record: Stored, failure: ModelRequestFailure) {
+    const problem = modelProblem[failure.kind];
+    const count = record.retry?.count ?? 0;
+    record.pending = undefined;
+    record.retry = undefined;
+    // Force a fresh board, scope check and new per-request tokens on the next
+    // observation, even when no project data changed during the outage.
+    record.observed = undefined;
+    if (failure.retryAfterMs === undefined) {
+      this.halt("attention", problem + "。");
+      return;
+    }
+    if (!failure.canReserveAgain) {
+      this.halt("stopped", "剩余跟进额度不足以重试，已停止跟进。");
+      return;
+    }
+    const delay = Math.max(retryDelays[count] ?? 0, failure.retryAfterMs);
+    const at = Date.now() + delay;
+    if (at >= Date.parse(record.state.expiresAt)) {
+      this.halt("stopped", problem + "，重试将超过跟进时限，已停止跟进。");
+      return;
+    }
+    if (count >= retryDelays.length) {
+      // A manual resume still needs to respect the last Retry-After.
+      if (delay) record.retry = { at, count: 0 };
+      this.halt("attention", problem + "，两次重试都没成功。请检查连接后继续。");
+      return;
+    }
+    record.retry = { at, count: count + 1 };
+    note(record, problem + "，" + retryNotice(delay));
+    persisted(this.runtime.store, record);
+    this.runtime.notify();
+  }
+
   private async poll() {
     const runtime = this.runtime;
     const record = this.record!;
@@ -311,6 +360,7 @@ export class WatchController {
       this.expire();
       if (state.status !== "watching" || runtime.busy() || !runtime.available()) return;
       guard();
+      if (record.retry && Date.now() < record.retry.at) return;
       const loop = runtime.loop();
       const scope = resolveWatchScope(loop, { taskId: state.taskId, taskTitle: state.taskTitle });
       if (!scope) {
@@ -345,6 +395,7 @@ export class WatchController {
       record.observed = signature;
       record.stallNotified = false;
       if (!current.length) {
+        record.retry = undefined;
         if (scope.taskTitle || scope.taskId) {
           this.halt("attention", "没有找到唯一匹配的任务。请核对任务名称或编号。");
           return;
@@ -381,9 +432,11 @@ export class WatchController {
       }, { goal: state.goal, targets: offered, history: state.events.slice(-2).map(e => safeProgress(e.text, 160)).filter(Boolean) });
       guard();
       record.pending = undefined;
+      record.retry = undefined;
       const changed = () => fingerprint(watchBoard(loop, scope)) !== signature ||
         (project !== board && fingerprint(watchBoard(loop, {})) !== fingerprint(project));
       if (changed()) {
+        record.observed = undefined;
         note(record, "任务有了新进展，我会重新核对。");
         save();
         return;
@@ -411,6 +464,7 @@ export class WatchController {
             ? await pendingReviewDigest(loop, work) : undefined;
           guard();
           if (changed()) {
+            record.observed = undefined;
             note(record, "任务有了新进展，我会重新核对。");
             save();
             return;
@@ -476,10 +530,11 @@ export class WatchController {
       if (abort.signal.aborted || this.closed || state.status !== "watching") return;
       const message = error instanceof Error ? error.message : "";
       if (Date.now() >= deadline) this.expire();
+      else if (record.pending === "tool") this.halt("attention", "不确定这一步是否完成。请先核对任务进度，我不会重复执行。");
+      else if (record.pending === "model" && error instanceof ModelRequestFailure) this.modelFailed(record, error);
       else if (/费用上限|请求次数已用完/.test(message)) this.halt("stopped", "剩余额度不足，已停止跟进。");
-      else this.halt("attention", record.pending === "tool"
-        ? "不确定这一步是否完成。请先核对任务进度，我不会重复执行。"
-        : "跟进暂时中断。请检查模型设置和剩余额度后再继续。");
+      else if (message === "跟进决策不在本次授权范围内。") this.halt("attention", "模型建议的操作超出本次授权，已暂停跟进。");
+      else this.halt("attention", "跟进暂时中断。请检查模型设置和剩余额度后再继续。");
     } finally {
       if (this.flight === abort) this.flight = undefined;
       if (!this.closed && this.record === record && state.status === "watching") this.schedule(delay);

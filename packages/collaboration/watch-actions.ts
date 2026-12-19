@@ -26,6 +26,29 @@ function token(...parts: unknown[]) {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
 }
 
+// Use the same bounded description in the local log and the model's next
+// snapshot. Only the verifier writes these exact verdicts after binding a
+// successful review to its session. Never copy raw diagnostics or a reply.
+function failureDetail(round: Round): string {
+  if (!round.submission && !round.reviewJobId) {
+    if (round.state === "unknown") return "实施结果不明确，请先核对运行记录。";
+    if (round.jobState === "cancelled") return "实施已取消，请核对任务进度。";
+    if (round.jobState === "timed_out") return "实施超时，请核对运行记录。";
+    return "实施没能完成，请检查成员连接或运行记录。";
+  }
+  if (round.state === "unknown") return "验收结果不明确，请先核对运行记录。";
+  if (round.checks.some(check => check.exitCode !== 0)) return "自动化检查未通过，请查看验收记录。";
+  if (round.reviewJobId) {
+    if (round.failureReason === "independent review explicitly rejected candidate (REVIEW REJECTED)") {
+      return "审核人明确拒绝了这次修改，请查看审核意见。";
+    }
+    if (round.failureReason === "independent review did not produce an explicit REVIEW APPROVED decision") {
+      return "审核人未给出明确结论，请查看审核意见。";
+    }
+  }
+  return "验收没能完成，请检查成员连接或运行记录。";
+}
+
 function nextStep(loop: Loop, plan: Plan, round: Round | undefined, busy: boolean, declined: boolean): Step {
   if (declined) return ["存在已拒绝的命令或文件审批，请人工检查范围并调整方案。"];
   if (round) {
@@ -33,7 +56,8 @@ function nextStep(loop: Loop, plan: Plan, round: Round | undefined, busy: boolea
       case "verified": return ["独立验收通过，等待用户检查并采纳。"];
       case "applying": return ["用户正在采纳。"];
       case "applied": return ["已采纳。"];
-      case "failed": case "unknown": case "apply_conflict": return ["执行异常，请人工核查后决定如何继续。"];
+      case "failed": case "unknown": return [failureDetail(round)];
+      case "apply_conflict": return ["采纳时遇到冲突，请先核对本地文件。"];
       case "verifying": return ["正在独立验收。"];
       case "dispatched": case "running":
         if (round.jobState !== "succeeded") return [["queued", "running", "starting"].includes(round.jobState ?? "")
@@ -317,6 +341,7 @@ export async function executeWatchAction(loop: Loop, target: WatchTarget, operat
   const action = { requestId, expectedRevision: round.revision, manifestHash: round.manifestHash };
   if (operation === "dispatch") {
     const updated = await loop.dispatchRound(round.id, action);
+    if (updated.state === "failed" || updated.state === "unknown") return failureDetail(updated);
     return updated.jobState === "succeeded" ? "修改已完成，准备提交验收。" : "任务已交给实施成员，请查看进度。";
   }
   if (operation === "submit") {
@@ -325,7 +350,9 @@ export async function executeWatchAction(loop: Loop, target: WatchTarget, operat
   }
   if (operation === "verify") {
     const updated = await loop.verifyRound(round.id, action);
-    return updated.state === "verified" ? "验收通过。请查看改动，决定是否采纳。" : "验收未通过，请查看审核意见。";
+    if (updated.state === "verified") return "验收通过。请查看改动，决定是否采纳。";
+    if (updated.state === "failed" || updated.state === "unknown") return failureDetail(updated);
+    return "尚未得到验收结果，请查看任务进度。";
   }
   throw new Error("不支持此操作。");
 }

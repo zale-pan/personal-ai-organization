@@ -77,3 +77,34 @@ test("supervisor advances a reviewed plan one step at a time and leaves the orig
   assert.deepEqual(direct[0].actions, []);
   assert(!JSON.stringify(direct).includes("PRIVATE_ERROR"));
 });
+
+test("an unavailable verification member is distinct from a rejection in the activity and the next model prompt",
+  { timeout: 60_000 }, async t => {
+    const { loop } = await watchPlan(t);
+    const target = () => collectWatchTargets(loop)[0];
+    for (const op of ["approve", "freeze", "dispatch", "submit"]) {
+      await executeWatchAction(loop, target(), op, op, () => {});
+    }
+    const submitted = loop.listRounds()[0];
+    const request = target();
+    assert.deepEqual(request.actions, ["verify"]);
+    const diagnostics = "account/read timed out PRIVATE_ERROR";
+    for (const [state, failureReason, expected] of [
+      ["failed", diagnostics, /验收没能完成.*成员连接/],
+      ["failed", "independent review turn ended with state 'failed'", /验收没能完成/],
+      ["failed", "independent review explicitly rejected candidate (REVIEW REJECTED)", /审核人明确拒绝/],
+      ["failed", "independent review did not produce an explicit REVIEW APPROVED decision", /未给出明确结论/],
+      ["unknown", diagnostics, /验收结果不明确/],
+    ] as const) {
+      const result = { ...submitted, state, failureReason, reviewJobId: "review" };
+      loop.listRounds = () => [submitted];
+      loop.verifyRound = async () => result;
+      const event = await executeWatchAction(loop, request, "verify", "verify", () => {});
+      loop.listRounds = () => [result];
+      const followup = target();
+      assert.deepEqual(followup.actions, []);
+      assert.match(event, expected);
+      assert.equal(followup.detail, event);
+      assert.doesNotMatch(JSON.stringify(followup), /account|PRIVATE|REVIEW|independent review/);
+    }
+  });

@@ -9,6 +9,7 @@ import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { createCandidate } from "../../packages/workspace/candidates.ts";
 import { collectWatchTargets, executeWatchAction, watchBoard } from "../../packages/collaboration/watch-actions.ts";
 import type { WatchState, WatchTarget } from "../../packages/contracts/watch.ts";
+import { ModelRequestFailure } from "../../packages/execution/delegation-model/provider.ts";
 import { createTempTestDir } from "./test-root.ts";
 import { watchPlan } from "./fixtures/watch-plan.ts";
 
@@ -39,6 +40,7 @@ function mockProvider(stub: Stub) {
       const value = targets
         ? await stub.decision?.(targets) ?? { action: "wait", reason: "等待任务变化" }
         : { reply: "已记录", ...stub.chat };
+      if (value instanceof Response) return value;
       return Response.json({
         id: "mock", model: req.model, choices: [{ index: 0,
           message: { role: "assistant", content: JSON.stringify(value) }, finish_reason: "stop" }],
@@ -356,6 +358,149 @@ test("watch decisions respect the configured request cap", async t => {
   const final = await env.until(state => state.status === "stopped");
   assert.equal(final.usage.requests, 1);
   assert.equal(env.decisions.length, 1);
+});
+
+test("model backoff honors Retry-After through a pause and restart, then observes fresh tasks and fresh tokens", async t => {
+  let calls = 0;
+  const env = await fixture(t, { chat: { watch: true }, decision: () => {
+    if (++calls === 1) return new Response("PRIVATE_HTTP", { status: 503, headers: { "Retry-After": "45" } });
+    return { action: "wait", reason: "已恢复" };
+  } });
+  const start = Date.now();
+  let offset = 0;
+  t.mock.method(Date, "now", () => start + offset);
+  env.store().createDraftTask("原任务");
+  await env.chat();
+  const failed = await env.until(w => w.events.length > 1);
+  assert.equal(failed.status, "watching");
+  assert.match(failed.summary, /45 秒后/);
+  assert.equal(failed.usage.requests, 1);
+  assert(failed.usage.estimatedCostUsd > 0);
+  assert(!JSON.stringify(failed).includes("PRIVATE_HTTP"));
+  await env.control(failed, "pause");
+  await env.restart();
+  const paused = (await env.latest())!;
+  assert.equal(paused.status, "paused");
+  env.store().createDraftTask("新任务");
+  offset = 44_000;
+  await env.control(paused, "resume");
+  await wait(350);
+  assert.equal(calls, 1);
+  offset = 45_000;
+  const recovered = await env.until(w => w.summary === "已恢复");
+  assert.equal(calls, 2);
+  assert.equal(env.decisions[1].length, 2);
+  assert(env.decisions[1].every(t => t.id !== env.decisions[0][0].id));
+  assert.equal(recovered.usage.requests, 2);
+  assert(recovered.usage.estimatedCostUsd > failed.usage.estimatedCostUsd);
+  await wait(2300);
+  assert.equal(calls, 2);
+});
+
+test("an unchanged task is reconsidered only twice on consecutive transient failures, then needs help", async t => {
+  const env = await fixture(t, { chat: { watch: true }, decision: () => {
+    throw Object.assign(new TypeError("PRIVATE_FETCH"), { cause: { code: "ETIMEDOUT" } });
+  } });
+  const start = Date.now();
+  let offset = 0;
+  t.mock.method(Date, "now", () => start + offset);
+  env.store().createDraftTask("任务");
+  await env.chat();
+  const failed = await env.until(w => w.events.length > 1);
+  assert.match(failed.summary, /10 秒后/);
+  assert.equal(failed.status, "watching");
+  offset = 10_000;
+  const second = await env.until(w => w.events.length > 2);
+  assert.match(second.summary, /1 分钟后|60 秒后/);
+  assert.equal(second.status, "watching");
+  offset = 70_000;
+  const final = await env.until(w => w.status === "attention");
+  assert.equal(final.usage.requests, 3);
+  assert.equal(final.usage.estimatedCostUsd, 3 * failed.usage.estimatedCostUsd);
+  assert.match(final.summary, /超时/);
+  assert(!JSON.stringify(final).includes("PRIVATE_FETCH"));
+  await wait(2300);
+  assert.equal(env.decisions.length, 3);
+});
+
+test("a rate-limited watch stops when its reserved request uses the last allowance", async t => {
+  const env = await fixture(t, { chat: { watch: true }, decision: () => new Response(null, { status: 429 }) });
+  env.config.maxRequests = 1;
+  env.store().createDraftTask("任务");
+  await env.chat();
+  const final = await env.until(w => w.events.length > 1);
+  assert.equal(final.status, "stopped");
+  assert.equal(final.usage.requests, 1);
+  assert.match(final.summary, /额度|次数/);
+});
+
+test("a retry that would outlive the authorization stops without further calls", async t => {
+  const env = await fixture(t, { chat: { watch: true },
+    decision: () => new Response(null, { status: 429, headers: { "Retry-After": "86400" } }) });
+  env.store().createDraftTask("任务");
+  await env.chat();
+  const final = await env.until(w => w.events.length > 1);
+  assert.equal(final.status, "stopped");
+  assert.match(final.summary, /时限/);
+  assert.equal(final.usage.requests, 1);
+});
+
+test("a scoped decision invalidated by another task gets reconsidered, but a lost write response is never replayed",
+  { timeout: 60_000 }, async t => {
+    const { decisions, config } = mockProvider({
+      chat: { watch: true, mode: "advance", taskTitle: "日期分组" },
+      decision: targets => {
+        if (decisions.length === 1) store.createDraftTask("新任务");
+        return { action: "act", targetId: targets[0].id, operation: "approve", reason: "确认" };
+      },
+    });
+    const { store, loop, plan, server, headers, post } = await watchPlan(t, { deepSeekApiConfig: config });
+    const approve = loop.collabStore.decidePlan.bind(loop.collabStore);
+    let writes = 0;
+    loop.collabStore.decidePlan = (...args) => {
+      writes++;
+      approve(...args);
+      throw new ModelRequestFailure("timeout", 0);
+    };
+    await post(base + "/chat", { viewerRoleId: "owner", requestId: randomUUID(), backendId: "deepseek-api",
+      messages: [{ role: "user", content: "请帮我跟进日期分组并安排实施" }] });
+    const read = async (): Promise<WatchState> => (await (await fetch(server.url + base, { headers })).json()).watch;
+    let state = await read();
+    for (let i = 0; i < 150 && state.status === "watching"; i++) {
+      await wait(50);
+      state = await read();
+    }
+    assert.equal(state.status, "attention", JSON.stringify(state));
+    assert.match(state.summary, /不会重复执行/);
+    assert.equal(decisions.length, 2);
+    assert(decisions.every(batch => batch.length === 1));
+    assert.notEqual(decisions[0][0].id, decisions[1][0].id);
+    assert.equal(writes, 1);
+    assert.equal(loop.collabStore.getPlan(plan.planId).decidedBy, "watch");
+    await wait(2300);
+    assert.equal((await read()).status, "attention");
+    assert.equal(decisions.length, 2);
+    assert.equal(writes, 1);
+  });
+
+test("401, provider quota, malformed output and refusal stay blocked without returning private bodies", async t => {
+  const responses = [
+    new Response("PRIVATE_AUTH", { status: 401 }),
+    Response.json({ error: { code: "insufficient_quota", message: "PRIVATE_QUOTA" } }, { status: 429 }),
+    new Response("PRIVATE_BODY"),
+    Response.json({ choices: [{ finish_reason: "stop", message: { refusal: "PRIVATE_REFUSAL" } }] }),
+  ];
+  const env = await fixture(t, { chat: { watch: true }, decision: () => responses.shift()! });
+  env.store().createDraftTask("任务");
+  let current = (await env.chat()).watch;
+  for (const reason of [/密钥|权限/, /额度/, /回复|判断/, /回复|判断/]) {
+    if (current.status === "attention") await env.control(current, "resume");
+    current = await env.until(w => w.usage.requests === 4 - responses.length && w.events.length > 1 &&
+      (w.status !== "watching" || w.summary.includes("重试")));
+    assert.equal(current.status, "attention");
+    assert.match(current.summary, reason);
+    assert(!JSON.stringify(current).includes("PRIVATE_"));
+  }
 });
 
 test("opening and closing a second server does not pause or duplicate the active watch on the first", async t => {
