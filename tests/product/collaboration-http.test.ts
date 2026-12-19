@@ -395,7 +395,7 @@ test("CO10/CO12: HTTP endpoints, unknown field rejection, viewerRoleId projectio
   }
 });
 
-test("P3-F03: unknown discussion rejects plain resume until queue job acknowledged + rebuildSession, and cumulative time budget persists across reopen", async () => {
+test("P3-F03: unknown discussion rejects plain resume until queue job acknowledged + rebuildSession, and cumulative time budget persists across reopen", async (context) => {
   // 1. Unknown discussion boundary
   const base1 = mkdtempSync(join(tmpdir(), "pa-collab-unk-"));
   const proj1 = join(base1, "proj");
@@ -653,6 +653,25 @@ test("P3-F03: unknown discussion rejects plain resume until queue job acknowledg
     { id: "review", name: "Review", kind: "review", agentConfig: CODEX_BACKEND_ID },
   ]);
   let budgetInjected = false;
+  const startedJobs = new Set<string>();
+  const stepMs = 4000;
+  const totalMs = 7000;
+  // Charge a deterministic duration for a real job. Only Date.now during the
+  // step is controlled. HTTP, polling, subprocesses and shutdown use real timers.
+  const chargeStep = (host: WorkspaceHost, expectedId?: string) => {
+    const queue = host.queue!;
+    const start = queue.startNext.bind(queue);
+    let now = Date.now();
+    context.mock.method(Date, "now", () => now);
+    context.mock.method(queue, "startNext", async (id?: string) => {
+      const job = await start(id);
+      if (job && job.id === expectedId) {
+        startedJobs.add(job.id);
+        now += stepMs;
+      }
+      return job;
+    }, { times: 1 });
+  };
   const hB1: WorkspaceHost = {
     store: stB1,
     codexConfig: {
@@ -663,8 +682,10 @@ test("P3-F03: unknown discussion rejects plain resume until queue job acknowledg
       appServerArgs: [FIXTURE_SERVER, "budget-delay", traceB],
     },
     collaborationOptions: {
-      onStage: (s) => {
+      onStage: (s, step) => {
+        if (s === "after_job_enqueue") chargeStep(hB1, step.jobId);
         if (s === "after_job_terminal" && !budgetInjected) {
+          context.mock.reset();
           budgetInjected = true;
           throw new Error("BUDGET_CHECKPOINT");
         }
@@ -705,7 +726,7 @@ test("P3-F03: unknown discussion rejects plain resume until queue job acknowledg
         participantRoleIds: ["impl", "review"],
         maxTurns: 2,
         timeoutMs: 10000,
-        totalTimeMs: 7000,
+        totalTimeMs: totalMs,
       }),
     })).body;
     budgetDiscId = String(d.id);
@@ -719,6 +740,7 @@ test("P3-F03: unknown discussion rejects plain resume until queue job acknowledg
     assert.equal(budgetInjected, true);
     await new Promise((res) => setTimeout(res, 60));
   } finally {
+    context.mock.reset();
     await srvB1.close();
     await hB1.queue?.close();
     await hB1.codex?.close();
@@ -728,6 +750,12 @@ test("P3-F03: unknown discussion rejects plain resume until queue job acknowledg
   const stB2 = WorkspaceStore.open(projB);
   const hB2: WorkspaceHost = {
     store: stB2,
+    collaborationOptions: {
+      onStage: (s, step) => {
+        if (s === "after_job_enqueue") chargeStep(hB2, step.jobId);
+        if (s === "after_job_terminal") context.mock.reset();
+      },
+    },
     codexConfig: {
       executable: process.execPath,
       expectedVersion: "0.169.0-alpha.11.1",
@@ -740,6 +768,11 @@ test("P3-F03: unknown discussion rejects plain resume until queue job acknowledg
   try {
     const reopened = (await apiJson(srvB2.url, tokB, `/api/collaboration/discussions/${budgetDiscId}`)).body;
     assert.equal(reopened.state, "paused");
+    assert.equal(startedJobs.size, 1);
+    assert.equal(reopened.completedTurns, 1);
+    const firstMs = Number(reopened.elapsedMs);
+    assert.equal(firstMs, stepMs);
+    assert.ok(firstMs < totalMs);
     const b2 = (await apiJson(srvB2.url, tokB, "/api/state")).body.workspaceBinding;
     const resResp = await apiJson(srvB2.url, tokB, `/api/collaboration/discussions/${budgetDiscId}/resume`, {
       method: "POST",
@@ -753,7 +786,12 @@ test("P3-F03: unknown discussion rejects plain resume until queue job acknowledg
     }
     assert.equal(end.state, "budget_exhausted");
     assert.ok(Number(end.reservedTurns) <= 2);
+    assert.equal(startedJobs.size, 2);
+    const secondMs = Number(end.elapsedMs) - firstMs;
+    assert.equal(secondMs, stepMs);
+    assert.ok(secondMs < totalMs && firstMs + secondMs > totalMs);
   } finally {
+    context.mock.reset();
     await srvB2.close();
     await hB2.queue?.close();
     await hB2.codex?.close();
