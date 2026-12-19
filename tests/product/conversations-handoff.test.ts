@@ -303,6 +303,46 @@ test("message isolation between conversations and auto-titling from first owner 
   }
 });
 
+test("public handoff selection rechecks each source, keeps the legacy scope and binds retries to the selection mode", async () => {
+  const path = root();
+  const store = WorkspaceStore.initialize(path, "交接", [{ id: "editor", name: "编者", kind: "implementation" }]);
+  const server = await startServer({ store, autoDiscoverEnabled: false }, { token: "public-selection" });
+  const headers = { "content-type": "application/json", "x-pa-token": "public-selection", origin: server.url };
+  const submit = async (payload: object, expected: number) => {
+    const response = await fetch(server.url + "/api/conversations/default/handoff", {
+      method: "POST", headers, body: JSON.stringify(payload),
+    });
+    const data = await response.json();
+    assert.equal(response.status, expected, JSON.stringify(data));
+    return data;
+  };
+  try {
+    const visible = store.sendMessage({ author: "owner", body: "行程" });
+    const restricted = store.sendMessage({ author: "owner", audience: ["editor"], body: "仅编者可见" });
+    const internal = store.sendMessage({ author: "system", body: "内部记录" });
+    const prompt = store.sendMessage({ author: "user", body: "[方案评审] 旧版审核 (v2)\n请求" });
+    const submission = store.sendMessage({ author: "editor", roleId: "editor", body: '{"files":[{"path":"a","content":"b"}]}' });
+    const payload = { requestId: "selection", content: "交接内容已修改", publicSelection: true, sourceMessageIds: [visible.id] };
+    for (const source of [restricted, internal, prompt, submission]) {
+      await submit({ ...payload, sourceMessageIds: [visible.id, source.id] }, 403);
+    }
+    await submit({ ...payload, taskId: "unrelated" }, 400);
+    assert.equal(store.listConversationHandoffs().length, 0);
+    assert.equal(store.listConversations().length, 1);
+    const first = await submit(payload, 201);
+    assert.deepEqual(await submit(payload, 201), first);
+    await submit({ ...payload, publicSelection: undefined }, 409);
+    const legacy = await submit({ ...payload, publicSelection: undefined, requestId: "single",
+      sourceMessageIds: [restricted.id] }, 201);
+    assert.deepEqual(legacy.message.audience, ["editor"]);
+    assert.equal(store.listConversationHandoffs().length, 2);
+  } finally {
+    await server.close();
+    store.close();
+    cleanup(path);
+  }
+});
+
 test("conversation handoff to new Build conversation and to existing conversation without polluting source", async () => {
   const path = root();
   const store = WorkspaceStore.initialize(path, "ConvHandoff", [

@@ -63,6 +63,14 @@ export function readTimeline(
     json(response, 404, { error: "conversation not found" });
     return;
   }
+  const outline = parameter(url, "outline");
+  if (outline) {
+    if (outline !== "1" || !before || taskId) throw new CollaborationError("invalid_input", "invalid outline filters");
+    const result = store.earlierQuestions(conversationId, before, roleId);
+    if (!result) json(response, 404, { error: "message not found" });
+    else json(response, 200, { workspaceBinding, conversationId, viewerRoleId: roleId ?? "owner", ...result });
+    return;
+  }
   if (query) {
     const messageIds = store.searchMessageIds(conversationId, query.trim(), roleId);
     json(response, 200, { workspaceBinding, conversationId, messageIds });

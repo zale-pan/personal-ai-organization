@@ -248,3 +248,56 @@ test("project search keeps snippets short, orders by insertion and never returns
   assert.equal(data.more, false);
   assert.deepEqual((await get(search + "&before=" + dead.id)).hits, []);
 });
+
+test("conversation outline only returns visible requests and uses the same cursor order as history", async t => {
+  const { store, get } = await fixture(t);
+  const prompts = Array.from({ length: 34 }, (_, i) =>
+    store.sendMessage({ author: i % 2 ? "user" : "owner", body: "第" + i + "个问题" }));
+  const quote = store.sendMessage({ author: "owner", body: "> 编者的原文\n> 第二行\n\n实际的问题" });
+  const hidden = store.sendMessage({ author: "owner", body: "限制内容", audience: ["one"] });
+  store.sendMessage({ author: "system", body: "系统通知" });
+  store.sendMessage({ author: "user", body: "[方案评审] 附录 (v1)\n审核要求" });
+  store.sendMessage({ author: "owner", body: "【来自「前言」的会话流转】\n摘要" });
+  const last = store.sendMessage({ roleId: "two", author: "two", body: "独立审核意见" });
+  const other = store.createConversation({ title: "其他" });
+  const foreign = store.sendMessage({ conversationId: other.id, author: "owner", body: "其他提问" });
+  // The database order of ties must match the timeline's (created_at, id).
+  store.db.prepare("UPDATE messages SET created_at='2024' WHERE id IN (SELECT value FROM json_each(?))")
+    .run(JSON.stringify(prompts.map(m => m.id)));
+  store.db.prepare("UPDATE messages SET created_at='2030' WHERE id=?").run(last.id);
+  const route = "/api/conversations/default/messages?outline=1&roleId=two&before=";
+  const page = await get(route + last.id);
+  assert.equal(page.more, true);
+  assert.equal(page.questions.length, 24);
+  assert.deepEqual(page.questions.at(-1), { id: quote.id, label: "实际的问题", private: false });
+  const earlier = await get(route + page.questions[0].id);
+  assert.equal(earlier.more, false);
+  assert.deepEqual([...earlier.questions, ...page.questions].map(q => q.id),
+    [...prompts.map(m => m.id).sort(), quote.id]);
+  const owner = await get("/api/conversations/default/messages?outline=1&before=" + last.id);
+  assert.ok(owner.questions.some((q: { id: string; private: boolean }) => q.id === hidden.id && q.private));
+  for (const cursor of [hidden.id, foreign.id, "absent"]) await get(route + cursor, 404);
+  await get(route + last.id + "&viewerRoleId=owner", 403);
+  await get(route + last.id + "&taskId=second", 400);
+  await get(route + last.id + "&q=secret", 400);
+  const restored = WorkspaceStore.open(store.root, { readOnly: true });
+  try {
+    assert.deepEqual(restored.earlierQuestions("default", last.id, "two")?.questions, page.questions);
+  } finally { restored.close(); }
+});
+
+test("read-only legacy default outline tolerates missing conversation and agent columns", async t => {
+  const { store } = await fixture(t);
+  const start = store.sendMessage({ author: "user", body: "最初的问题" });
+  const end = store.sendMessage({ author: "system", body: "结束" });
+  store.db.prepare("UPDATE messages SET created_at='2024' WHERE id=?").run(start.id);
+  store.db.exec("DROP INDEX messages_by_conversation_time; ALTER TABLE messages DROP COLUMN conversation_id;");
+  store.db.exec("ALTER TABLE messages DROP COLUMN agent_session_id; ALTER TABLE messages DROP COLUMN agent_turn_id;");
+  const legacy = WorkspaceStore.open(store.root, { readOnly: true });
+  try {
+    assert.deepEqual(legacy.earlierQuestions("default", end.id)?.questions,
+      [{ id: start.id, label: "最初的问题", private: false }]);
+    assert.equal(legacy.earlierQuestions("other", end.id), null);
+    assert.equal(legacy.listMessagePage({ conversationId: "default", around: start.id, limit: 8 })?.messages[0].id, start.id);
+  } finally { legacy.close(); }
+});

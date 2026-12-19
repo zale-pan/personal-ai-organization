@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { avatarInitial, roleToneIndex } from "../role-tone.ts";
 import { CloseIcon } from "./Icons.tsx";
+import { ConversationOutline, type OutlineProps } from "./ConversationOutline.tsx";
 import type { Role } from "../types.ts";
 import type { DirectBuildItem } from "./DirectBuildCard.tsx";
 import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
@@ -17,7 +18,8 @@ export interface StudioInspectorProps {
   openReview: (kind:"direct"|"round",id:string,initialPath?:string)=>void;
   roles: Role[];
   workMode: "plan" | "build";
-  messageCount: number;
+  outline?: OutlineProps;
+  drawer?: boolean;
   readOnly: boolean;
   plans: PlanSummary[];
   developmentRounds: DevelopmentRoundSummary[];
@@ -99,6 +101,7 @@ export function StudioInspector({
   work, onWork, openReview, canReview,
   roles,
   workMode,
+  outline, drawer,
   readOnly,
   plans,
   developmentRounds,
@@ -165,6 +168,7 @@ export function StudioInspector({
           {!!round?.checks?.length && <p>自动检查通过 {round.checks.filter(c=>c.exitCode===0).length} / {round.checks.length}</p>}
         </div>}
       </section>}
+      {outline && <ConversationOutline key={outline.scope} {...outline} />}
       <section className="inspector-card" aria-label="团队成员">
         <header className="inspector-card-head">
           <div className="inspector-card-title-row">
@@ -197,17 +201,18 @@ export function StudioInspector({
               const isReady = isMemberReady(role);
               const dotClass = memberStatusDotClass(role);
               const statusText = memberStatusTooltip(role);
+              const model = memberSubtitle(role);
               return (
                 <li key={role.id}>
                   <button
                     type="button"
                     className={`inspector-member-row role-tone-${toneIndex}${isReady ? "" : " is-unready"}`}
                     disabled={isReady && readOnly}
-                    title={
+                    title={model + " · " + (
                       isReady
                         ? `点击 @ 提及 ${role.name}（${role.providerStatus === "configured" ? "已配置，尚未测试连接" : statusText}）`
                         : `配置未就绪（${statusText}），点击前往配置`
-                    }
+                    )}
                     onClick={(e) => {
                       if (isReady) {
                         onMentionRole(role);
@@ -221,7 +226,6 @@ export function StudioInspector({
                     </span>
                     <span className="inspector-member-info">
                       <span className="inspector-member-name">{role.name}</span>
-                      <span className="inspector-member-sub">{memberSubtitle(role)}</span>
                     </span>
                     <span className="inspector-member-right">
                       <span className="inspector-at-cue" aria-hidden="true">
@@ -253,12 +257,12 @@ export function StudioInspector({
       </section>
 
 
-      <section className="inspector-card" aria-label="当前会话">
-        <p className="inspector-next-mode">
-          {readOnly ? "恢复副本只读" : workMode === "build" ? "下一条消息将修改副本" : "下一条消息只讨论，不改文件"}
-        </p>
+      {(drawer || readOnly || workMode === "build") && <section className="inspector-card" aria-label="当前会话">
+        {(readOnly || workMode === "build") && <p className="inspector-next-mode">
+          {readOnly ? "恢复副本只读" : "下一条消息将修改副本"}
+        </p>}
 
-        <button
+        {drawer && <button
           type="button"
           className="inspector-handoff-link"
           disabled={readOnly || !onHandoff}
@@ -266,8 +270,8 @@ export function StudioInspector({
           onClick={onHandoff}
         >
           流转到其他对话 →
-        </button>
-      </section>
+        </button>}
+      </section>}
 
     </aside>
   );

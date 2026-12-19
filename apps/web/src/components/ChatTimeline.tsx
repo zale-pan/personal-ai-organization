@@ -4,6 +4,7 @@ import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import type { RollbackHandler } from "./RollbackAction.tsx";
 import { copyText, MessageBody } from "./MessageBody.tsx";
 import { QuoteAction, QuoteSelection } from "./MessageQuote.tsx";
+import { isFileSubmission } from "../../../../packages/contracts/handoff.ts";
 import { reviewMessageText } from "./reviewMessage.ts";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
@@ -128,16 +129,6 @@ function parseHandoffMessage(body: string): { sourceTitle: string; content: stri
     sourceTitle: match[1],
     content: match[2] ?? "",
   };
-}
-
-function isFileSubmission(body: string) {
-  if (body.trimStart().startsWith("{")) {
-    try {
-      const files: unknown = JSON.parse(body)?.files;
-      return Array.isArray(files) && files.length > 0 && files.every(f => typeof f?.path === "string" && typeof f.content === "string");
-    } catch { /* Ordinary chat text. */ }
-  }
-  return false;
 }
 
 function AgentReply({ body, submission = isFileSubmission(body) }: { body: string; submission?: boolean }) {
@@ -767,7 +758,6 @@ export function ChatTimeline({
                       )}
                       <div className={`msg-action-bar right${copyResult?.id === message.id ? " is-visible" : ""}`}>
                         {copyAction(message)}
-                        {canQuote && <QuoteAction text={displayBody} onQuote={quote} />}
                         {viewer === "owner" && !readOnly && onDraftPlan && (
                           <button
                             type="button"
@@ -778,6 +768,7 @@ export function ChatTimeline({
                             整理为方案
                           </button>
                         )}
+                        {canQuote && <QuoteAction text={displayBody} onQuote={quote} />}
                         {viewer === "owner" && !readOnly && onDelegate && !message.audience?.length && message.body.trim() && (
                           <button type="button" className="msg-action-btn" disabled={busy} onClick={() => onDelegate(message)}
                             title="带入这条消息的文字，确认后再交办">交给助手</button>
@@ -970,7 +961,6 @@ export function ChatTimeline({
                   </div>
                   <div className={`msg-action-bar left${copyResult?.id === message.id ? " is-visible" : ""}`}>
                     {copyAction(message)}
-                    {canQuote && <QuoteAction text={message.body} onQuote={quote} />}
                     {viewer === "owner" && !readOnly && onDraftPlan && (
                       <button
                         type="button"
@@ -981,6 +971,7 @@ export function ChatTimeline({
                         整理为方案
                       </button>
                     )}
+                    {canQuote && <QuoteAction text={message.body} onQuote={quote} />}
                     {!readOnly && onHandoffMessage && (
                       <button
                         type="button"

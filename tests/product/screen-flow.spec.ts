@@ -337,6 +337,133 @@ test.describe("touch message controls", () => {
   });
 });
 
+test("handoff starts at the visible search result and keeps historical, latest and edited messages separate", async ({ page }) => {
+  await withProject(page, async store => {
+    store.renameConversation("default", "行程");
+    const other = store.createConversation({ title: "地理索引", mode: "plan" });
+    const insert = store.db.prepare(
+      "INSERT INTO messages(id, conversation_id, author, body, audience, created_at) VALUES (?, 'default', ?, ?, ?, ?)",
+    );
+    store.db.exec("BEGIN");
+    for (let n = 0; n < 110; n++) {
+      const author = n === 4 ? "system" : "owner";
+      insert.run("m-" + n, author, "行程 " + n + " · " + (n === 20 ? "星河".repeat(60) : "逐日记录"), n === 3 ? "reader" : "",
+        new Date(1700000000000 + n * 60000).toISOString());
+    }
+    store.db.exec("COMMIT");
+    await page.reload();
+    await page.getByLabel("对话列表", { exact: true }).getByText("行程", { exact: true }).click();
+    await page.keyboard.press("Control+f");
+    await page.getByRole("searchbox", { name: "消息关键词" }).fill("行程 2 ·");
+    await expect(page.locator(".at-found")).toContainText("行程 2 ·");
+    await expect(page.locator(".at-found")).toBeInViewport();
+    const open = page.getByRole("button", { name: "会话流转", exact: true });
+    const dialog = page.getByRole("dialog", { name: "会话流转" });
+    const picker = page.getByRole("dialog", { name: "选择消息" });
+    const choose = dialog.getByRole("button", { name: "选择消息" });
+    const content = dialog.getByLabel("交接内容");
+    const title = dialog.getByLabel("新对话标题");
+    const item = (n: number) => picker.getByRole("checkbox", { name: new RegExp("行程 " + n + " ·") });
+    await open.click();
+    await expect(content).toHaveValue("行程 2 · 逐日记录");
+    await expect(dialog).toContainText("正在阅读");
+    await page.keyboard.press("Escape");
+    await page.getByRole("searchbox", { name: "消息关键词" }).press("Escape");
+    await page.keyboard.press("Control+k");
+    await page.getByLabel("搜索对话或项目").fill("行程 2 ·");
+    await page.getByRole("region", { name: "匹配消息" }).getByRole("button").first().click();
+    await expect(page.locator(".at-found")).toBeInViewport();
+    await page.getByLabel("消息关键词").press("Escape");
+    await expect(page.locator(".at-found")).toHaveCount(0);
+    await open.click();
+    await expect(content).toHaveValue("行程 2 · 逐日记录");
+    await page.keyboard.press("Escape");
+    await page.locator(".messages.stream-scroll").evaluate(el => { el.scrollTop += 140; });
+    await open.click();
+    await expect(content).toHaveValue("");
+    await expect(dialog).not.toContainText("正在阅读");
+    await choose.click();
+    await item(2).check();
+    await picker.getByRole("button", { name: "带入 1 条" }).click();
+    await title.fill("我保留的标题");
+    await dialog.getByRole("radio", { name: "快速修改" }).click();
+    await content.fill("我编辑的草稿");
+    await choose.click();
+    await expect(item(2)).toBeChecked();
+    await expect(item(3)).toHaveCount(0);
+    await expect(item(4)).toHaveCount(0);
+    await expect(item(103)).toHaveCount(0);
+    await expect(item(104)).toHaveCount(1);
+    await item(109).check();
+    await page.keyboard.press("Escape");
+    await expect(content).toHaveValue("我编辑的草稿");
+    await expect(title).toHaveValue("我保留的标题");
+    await expect(dialog.getByRole("radio", { name: "快速修改" })).toBeChecked();
+    await choose.click();
+    await expect(item(109)).not.toBeChecked();
+    await item(109).check();
+    await picker.getByRole("button", { name: "替换已编辑内容" }).click();
+    await expect(content).toHaveValue(/行程 2 ·[\s\S]+行程 109 ·/);
+    await dialog.getByRole("button", { name: "撤销替换" }).click();
+    await expect(content).toHaveValue("我编辑的草稿");
+    await dialog.getByText("发送到已有对话").click();
+    await dialog.getByRole("radio", { name: "切换为快速修改" }).click();
+    await choose.click();
+    await item(107).check();
+    await picker.getByRole("searchbox").fill("星河");
+    await picker.getByRole("button", { name: "全文" }).click();
+    await expect(picker.getByRole("button", { name: "收起" })).toBeVisible();
+    await item(20).check();
+    await picker.getByRole("searchbox").clear();
+    await picker.getByRole("button", { name: "已选 3 条" }).click();
+    await expect(picker.getByRole("checkbox")).toHaveCount(3);
+    await picker.getByRole("button", { name: "替换已编辑内容" }).click();
+    await expect(dialog.getByLabel("选择已有对话")).toHaveValue(other.id);
+    await expect(dialog.getByRole("radio", { name: "切换为快速修改" })).toBeChecked();
+    const expected = "【我】\n行程 2 · 逐日记录\n\n【我】\n行程 20 · " + "星河".repeat(60) + "\n\n【我】\n行程 107 · 逐日记录";
+    await expect(content).toHaveValue(expected);
+    await dialog.getByRole("button", { name: "确认流转并切换" }).click();
+    await expect(page.getByRole("heading", { name: "地理索引", exact: true })).toBeVisible();
+    const stored = store.listConversationHandoffs();
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      sourceMessageIds: ["m-2", "m-20", "m-107"], content: expected, mode: "build", toConversationId: other.id,
+    });
+  });
+});
+
+test("handoff to a new conversation excludes private text in the picker and preserves it only on single transfer", async ({ page }) => {
+  await withProject(page, async store => {
+    store.addRole({ id: "editor", name: "编者", kind: "review", agentConfig: "none", backend: "none" });
+    const first = store.sendMessage({ author: "owner", body: "公开行程" });
+    const secret = store.sendMessage({ author: "owner", body: "私人计划", audience: ["editor"] });
+    store.sendMessage({ author: "system", body: "内部通知" });
+    store.sendMessage({ author: "user", body: "[方案评审] 审核提示 (v1)\n不要带入" });
+    await page.reload();
+    await page.locator('[data-entry-id="msg:' + secret.id + '"]').getByRole("button", { name: "流转", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "会话流转" });
+    await expect(dialog.getByLabel("交接内容")).toHaveValue("私人计划");
+    await expect(dialog.getByRole("button", { name: "选择消息" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "会话流转", exact: true }).click();
+    await expect(dialog.getByLabel("交接内容")).toHaveValue("公开行程");
+    await dialog.getByRole("button", { name: "选择消息" }).click();
+    const picker = page.getByRole("dialog", { name: "选择消息" });
+    await expect(picker.getByRole("checkbox")).toHaveCount(1);
+    await picker.getByRole("button", { name: "清空", exact: true }).click();
+    await picker.getByRole("button", { name: "清空并手写" }).click();
+    await expect(dialog.getByLabel("交接内容")).toHaveValue("");
+    await dialog.getByRole("button", { name: "选择消息" }).click();
+    await picker.getByRole("checkbox", { name: /公开行程/ }).check();
+    await picker.getByRole("button", { name: "带入 1 条" }).click();
+    await dialog.getByLabel("新对话标题").fill("行程副本");
+    await dialog.getByRole("button", { name: "确认流转并切换" }).click();
+    await expect(page.getByRole("heading", { name: "行程副本", exact: true })).toBeVisible();
+    expect(store.listConversationHandoffs()[0].sourceMessageIds).toEqual([first.id]);
+    await expect(page.locator(".messages")).not.toContainText(/私人计划|内部通知|不要带入/);
+  });
+});
+
 test("handoff reads task messages beyond the current page and preserves each edited draft", async ({ page }) => {
   await withProject(page, async store => {
     const source = "核对旧方案中的图片";
@@ -347,6 +474,13 @@ test("handoff reads task messages beyond the current page and preserves each edi
     await page.getByPlaceholder("每行一个可检查的结果").fill("图文一致");
     await page.getByRole("button", { name: "保存方案" }).click();
     await expect(page.getByTestId("plan-card")).toBeVisible();
+    const sourceId = store.listMessages().find(message => message.body === source)!.id;
+    expect(() => store.handoffConversation({
+      fromConversationId: "default", publicSelection: true, content: "重新编辑", sourceMessageIds: [sourceId],
+    })).toThrow(/可选范围/);
+    await page.getByRole("button", { name: "会话流转", exact: true }).click();
+    await expect(page.getByRole("dialog").getByRole("button", { name: "选择消息" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     for (let i = 0; i < 60; i++) store.sendMessage({ author: "owner", body: "普通消息 " + i });
     await page.reload();
     await expect(page.locator(".messages")).toContainText("普通消息 59");

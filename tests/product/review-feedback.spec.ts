@@ -150,7 +150,8 @@ test("Atelier sends two file comments through local HTTP into a fresh revision p
     await expect(card.locator(".btn-primary")).toHaveCount(1);
     await expect(card.locator(".direct-build-files")).toHaveCount(0);
     await page.getByRole("radio", { name: "讨论" }).click();
-    await expect(inspector).toContainText("下一条消息只讨论");
+    await expect(page.getByRole("radio", { name: "讨论" })).toBeChecked();
+    await expect(inspector).not.toContainText("下一条消息");
     await expect(inspector).toContainText("待采纳");
     await inspector.getByRole("button", { name: "定位当前进度" }).click();
     await expect(page.locator('[data-entry-id^="direct-build:"]')).toBeFocused();

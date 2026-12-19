@@ -144,6 +144,7 @@ export async function handleConversationsPost(
     mode: data.mode === undefined || data.mode === null ? undefined : (data.mode as ConversationMode),
     content: typeof data.content === "string" ? data.content : "",
     sourceMessageIds: data.sourceMessageIds as string[] | undefined,
+    publicSelection: data.publicSelection as boolean | undefined,
   });
   json(response, 201, result);
   return true;

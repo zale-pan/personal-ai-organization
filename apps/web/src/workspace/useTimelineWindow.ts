@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MESSAGE_PAGE_SIZE, type createApiClient } from "../api.ts";
 import type { Message, MessagePage, WorkspaceBinding } from "../types.ts";
+import type { Question } from "../../../../packages/contracts/question.ts";
 
 interface WindowPage {
   messages: Message[];
@@ -131,8 +132,18 @@ export function useTimelineWindow({ api, viewer, conversationId, binding, messag
     const data = await read<{ workspaceBinding: WorkspaceBinding; messageIds: string[] }>({ q }, signal);
     return data.messageIds;
   };
+  const earlierQuestions = useCallback(async (before: string, signal: AbortSignal) => {
+    const result = await read<{
+      workspaceBinding: WorkspaceBinding; conversationId: string; viewerRoleId: string;
+      questions: Question[]; more: boolean;
+    }>({ outline: "1", before }, signal);
+    if (result.conversationId !== conversationId || result.viewerRoleId !== viewer ||
+        result.workspaceBinding.root !== binding?.root) throw new Error("对话已切换。");
+    return result;
+  }, [binding?.root, conversationId, read, viewer]);
   return {
     scope,
+    earlierQuestions,
     messages: current.messages,
     search: latest.hasMore ? search : undefined,
     paging: {

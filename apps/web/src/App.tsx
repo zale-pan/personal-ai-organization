@@ -15,6 +15,7 @@ import { WorkspaceWelcome } from "./components/WorkspaceWelcome.tsx";
 import { InspectorDrawer, StudioInspector } from "./components/StudioInspector.tsx";
 import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
+import { captureHandoffHit, startPublicHandoff, taskDigest, type HandoffHit, type HandoffSources } from "./components/handoffSources.ts";
 import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.tsx";
 import { ChatTimeline, type PendingTimelineMessage, type TimelineMessage } from "./components/ChatTimeline.tsx";
 import { ProjectNavigation } from "./components/ProjectNavigation.tsx";
@@ -55,7 +56,6 @@ import type {
   ConversationItem,
   Message,
   ModelApiBackendId,
-  Role,
   Run,
   State,
   WorkspaceBinding,
@@ -176,32 +176,6 @@ function focusComposer() {
 function bindingKey(binding?: WorkspaceBinding | null): string {
   if (!binding) return "";
   return `${binding.epoch}:${binding.instanceId}:${binding.projectId}:${binding.workspaceMode}`;
-}
-
-function buildHandoffDigest(
-  messages: Message[],
-  roles: Role[],
-): { content: string; sourceMessageIds: string[] } {
-  const recent = messages.slice(-6);
-  if (recent.length === 0) {
-    return { content: "", sourceMessageIds: [] };
-  }
-  if (recent.length === 1) {
-    return { content: recent[0].body, sourceMessageIds: [recent[0].id] };
-  }
-  const content = recent
-    .map((msg) => {
-      const role = msg.roleId ? roles.find((r) => r.id === msg.roleId) : undefined;
-      const speaker =
-        msg.author === "user" || msg.author === "owner"
-          ? "用户"
-          : msg.author === "system"
-            ? "系统"
-            : role?.name ?? msg.author ?? "成员";
-      return `【${speaker}】\n${msg.body}`;
-    })
-    .join("\n\n");
-  return { content, sourceMessageIds: recent.map((m) => m.id) };
 }
 
 export function App() {
@@ -378,10 +352,14 @@ export function App() {
   const onFollowingChange = useCallback((following: boolean) => {
     setFollowingScope(following ? timeline.scope : null);
   }, [timeline.scope]);
+  const lastHandoffHit = useRef<HandoffHit | undefined>(undefined);
+  useLayoutEffect(() => { lastHandoffHit.current = undefined; }, [timeline.scope, timeline.paging.goLatest]);
+  useLayoutEffect(() => { if (findOpen) lastHandoffHit.current = undefined; }, [findOpen]);
   const [handoffDraft, setHandoffDraft] = useState<{
     content: string;
     sourceMessageIds?: string[];
     single?: boolean;
+    sources?: HandoffSources;
   } | null>(null);
   const [starterPrompt, setStarterPrompt] = useState<{ text: string; seq: number } | null>(null);
   const quoteInComposer = useRef<((text: string) => boolean) | null>(null);
@@ -436,17 +414,26 @@ export function App() {
   }
   useEffect(() => {
     if (!anchor || conversationSwitching || board || review || !state) return;
+    if (anchor.kind === "msg" && timeline.paging.busy) return;
     const target = anchor.kind + ":" + anchor.id;
     const frame = requestAnimationFrame(() => {
-      const card = document.querySelector<HTMLElement>('[data-entry-id="'+CSS.escape(target)+'"],[data-entry-id^="'+CSS.escape(target)+':v"]');
+      const card = document.querySelector<HTMLElement>('[data-entry-id="'+CSS.escape(target)+'"]' +
+        (anchor.kind === "msg" ? "" : ',[data-entry-id^="'+CSS.escape(target)+':v"]'));
       if (card) {
-        card.scrollIntoView({ block: "center" });
-        card.focus({preventScroll:true});
+        if (anchor.kind === "msg") {
+          card.scrollIntoView({ block: "start" });
+          if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            card.animate([{ backgroundColor: "var(--bg-pane-active)" }, { backgroundColor: "transparent" }], 900);
+          }
+        } else {
+          card.scrollIntoView({ block: "center" });
+          card.focus({preventScroll:true});
+        }
       }
       setAnchor(null);
     });
     return () => cancelAnimationFrame(frame);
-  }, [anchor, conversationSwitching, board, review, state]);
+  }, [anchor, conversationSwitching, board, review, state, timeline.paging.busy]);
   const chatPlanTaskRef = useRef<{ requestId: string; title: string } | null>(null);
   const [draftMessage, setDraftMessage] = useState<TimelineMessage | null>(null);
   const planReadiness = usePlanReadiness(state, api.postJson, loadedViewer === viewer && viewer === "owner" &&
@@ -2955,14 +2942,26 @@ export function App() {
   const showAttachedInspector = chatVisible && isBound && isWideViewport && inspectorOpen;
   const showDrawerInspector = chatVisible && isBound && !isWideViewport && mobileInspectorOpen;
   const showInspector = showAttachedInspector || showDrawerInspector;
+  const outline = !waitingForConversation && timeline.messages.length ? {
+    scope: timeline.scope, messages: timeline.messages, earlier: timeline.earlierQuestions,
+    history: !!timeline.paging.before, newer: !!timeline.paging.after, busy: !!timeline.paging.busy,
+    jump: (id?: string) => {
+      setMobileInspectorOpen(false);
+      setFindOpen(false);
+      setAnchor(id ? { kind: "msg", id } : null);
+      if (!id) timeline.paging.latestPage();
+      else if (!timeline.messages.some(m => m.id === id)) void timeline.paging.reveal(id);
+    },
+  } : undefined;
   const activeConversationIndex = currentConversation
     ? Math.max(0, syncedConversations.findIndex((c) => c.id === currentConversation.id))
     : 0;
   const folioNumber = `P.${String(activeConversationIndex + 1).padStart(2, "0")}`;
   const openHandoffDialog = () => {
     if (!currentConversation || waitingForConversation || isRestoredReadOnly) return;
-    const digest = buildHandoffDigest(state.messages ?? [], state.roles ?? []);
-    setHandoffDraft(digest);
+    const hit = lastHandoffHit.current;
+    setHandoffDraft(startPublicHandoff(state, currentConversation.id, timeline.messages, !!timeline.paging.after,
+      hit?.scope === timeline.scope ? hit : undefined));
   };
 
   return (
@@ -3200,7 +3199,11 @@ export function App() {
               initial={findTarget}
               messages={timeline.messages} search={timeline.search} reveal={timeline.paging.reveal}
               total={activeMessageCount}
-              close={()=>{ setFindOpen(false); requestAnimationFrame(focusComposer); }}/>}
+              close={() => {
+                lastHandoffHit.current = captureHandoffHit(timeline.scope);
+                setFindOpen(false);
+                requestAnimationFrame(focusComposer);
+              }}/>}
             <ChatTimeline
               workspaceKey={bindingKey(state.workspaceBinding)}
               visible={chatVisible}
@@ -3326,7 +3329,7 @@ export function App() {
                 openReview={openReview}
                 roles={state.roles ?? []}
                 workMode={effectiveWorkMode}
-                messageCount={activeMessageCount}
+                outline={outline}
                 readOnly={isRestoredReadOnly}
                 plans={conversationPlans}
                 developmentRounds={conversationDevRounds}
@@ -3334,7 +3337,6 @@ export function App() {
                 onMentionRole={handleMentionRole}
                 onOpenMembers={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
                 onOpenTasks={() => openBoard("tasks")}
-                onHandoff={waitingForConversation ? undefined : openHandoffDialog}
               />
             )}
           </div>
@@ -3349,7 +3351,8 @@ export function App() {
                 openReview={openReview}
                 roles={state.roles ?? []}
                 workMode={effectiveWorkMode}
-                messageCount={activeMessageCount}
+                outline={outline}
+                drawer
                 readOnly={isRestoredReadOnly}
                 plans={conversationPlans}
                 developmentRounds={conversationDevRounds}
@@ -3389,6 +3392,7 @@ export function App() {
           fromConversation={currentConversation}
           otherConversations={conversations.filter((c) => c.id !== currentConversation.id)}
           initialContent={handoffDraft.content}
+          sources={handoffDraft.sources}
           sourceMessageIds={handoffDraft.sourceMessageIds}
           tasks={taskOptions.filter(t => {
             if (!handoffDraft.single) return true;
@@ -3407,7 +3411,7 @@ export function App() {
               viewer !== viewerRef.current || result.conversationId !== currentConversation.id) {
               throw new Error("对话或项目已切换，请重新打开会话流转。");
             }
-            return buildHandoffDigest(result.messages, state.roles ?? []);
+            return taskDigest(result.messages, state.roles ?? []);
           }}
           suggestedTaskId={handoffDraft.sourceMessageIds?.length === 1
             ? state.graph?.messageBindings?.[handoffDraft.sourceMessageIds[0]]?.taskId : undefined}

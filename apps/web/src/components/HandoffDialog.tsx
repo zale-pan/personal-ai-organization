@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { ConversationItem } from "../types.ts";
 import { CloseIcon } from "./Icons.tsx";
+import { HandoffPicker } from "./HandoffPicker.tsx";
+import { handoffDigest, type HandoffSources } from "./handoffSources.ts";
 
 export interface HandoffSubmitPayload {
   requestId: string;
@@ -10,9 +12,10 @@ export interface HandoffSubmitPayload {
   content: string;
   taskId?: string;
   sourceMessageIds?: string[];
+  publicSelection?: true;
 }
 
-interface HandoffDraft { content: string; sourceMessageIds?: string[] }
+interface HandoffDraft { content: string; sourceMessageIds?: string[]; edited?: boolean; chosen?: boolean }
 
 export function HandoffDialog({
   tasks,
@@ -22,6 +25,7 @@ export function HandoffDialog({
   otherConversations,
   initialContent,
   sourceMessageIds,
+  sources,
   onClose,
   onSubmit,
 }: {
@@ -32,6 +36,7 @@ export function HandoffDialog({
   otherConversations: ConversationItem[];
   initialContent: string;
   sourceMessageIds?: string[];
+  sources?: HandoffSources;
   onClose: () => void;
   onSubmit: (payload: HandoffSubmitPayload) => Promise<void>;
 }) {
@@ -54,6 +59,20 @@ export function HandoffDialog({
     new Map<string, HandoffDraft>([["", {content: initialContent, sourceMessageIds}]]));
   const current = drafts.get(taskId);
   const content = current?.content ?? "";
+  const pickerButton = useRef<HTMLButtonElement>(null);
+  const [picking, setPicking] = useState(false);
+  const [previousDraft, setPreviousDraft] = useState<HandoffDraft>();
+  const canPick = !taskId && sources && sources.rows.length > 0;
+  const leavePicker = () => {
+    setPicking(false);
+    requestAnimationFrame(() => pickerButton.current?.focus());
+  };
+  const count = current?.sourceMessageIds?.length ?? 0;
+  const sourceLabel = !current ? "" : taskId ? "继续任务，保留原对话和进度。" :
+    !sources ? "已带入这条消息，原对话会保留。" :
+    !count ? (sources.history && !current.chosen && canPick ? "请从已加载的公开消息中选择，或手写交接内容。" : "可以手写交接内容。") :
+    current.chosen ? "已选 " + count + " 条公开消息。" :
+    sources.history ? "已带入正在阅读的这条消息。" : "已带入最近 " + count + " 条公开消息。";
   // Keep the source pinned to this dialog. A task may have no messages in the
   // current page, and a late response must never replace a draft being edited.
   const readDigest = useRef(digestForTask);
@@ -90,7 +109,7 @@ export function HandoffDialog({
   }, []);
 
   const handleSubmit = async () => {
-    if (submitting.current || !current) return;
+    if (submitting.current || picking || !current) return;
     if (sourceId.current !== fromConversation.id) {
       setError("当前对话已变更，请关闭后重新流转。");
       return;
@@ -125,6 +144,7 @@ export function HandoffDialog({
               sourceMessageIds: current.sourceMessageIds,
             };
       if (taskId) payload.taskId = taskId;
+      else if (sources && count) payload.publicSelection = true;
       // The first write may have committed even if its response was lost.
       // IDs live only for this open dialog and are keyed on the exact payload.
       const key = JSON.stringify(payload);
@@ -149,11 +169,11 @@ export function HandoffDialog({
       aria-labelledby="handoff-dialog-title"
       onCancel={(event) => {
         event.preventDefault();
-        if (!busy) onClose();
+        if (!busy) picking ? leavePicker() : onClose();
       }}
       onClick={(event) => {
         if (event.target === dialogRef.current && !busy) {
-          onClose();
+          picking ? leavePicker() : onClose();
         }
       }}
     >
@@ -166,18 +186,16 @@ export function HandoffDialog({
       >
         <header className="plan-dialog-header">
           <div className="plan-dialog-head-text">
-            <h2 id="handoff-dialog-title">会话流转</h2>
+            <h2 id="handoff-dialog-title">{picking ? "选择消息" : "会话流转"}</h2>
             <p className="plan-dialog-subtitle">
-              {current?.sourceMessageIds?.length
-                ? `已带入 ${current.sourceMessageIds.length} 条消息，可编辑后转到其他对话。原对话会保留。`
-                : "可以手写交接内容，也可以从消息下方点「流转」。原对话会保留。"}
+              {picking ? "按对话顺序带入，确认流转前仍可编辑。" : sourceLabel}
             </p>
           </div>
           <button
             type="button"
             className="btn btn-ghost plan-dialog-close"
             disabled={busy}
-            onClick={onClose}
+            onClick={picking ? leavePicker : onClose}
             aria-label="关闭"
             title="关闭 (Esc)"
           >
@@ -185,6 +203,16 @@ export function HandoffDialog({
           </button>
         </header>
 
+        {picking && canPick && current ? (
+          <HandoffPicker sources={sources} initial={current.sourceMessageIds ?? []}
+            edited={!!current.edited} cancel={leavePicker}
+            apply={rows => {
+              setPreviousDraft(current);
+              setDrafts(new Map(drafts).set("", { ...handoffDigest(rows), chosen: true }));
+              setError("");
+              leavePicker();
+            }} />
+        ) : <>
         <div className="plan-dialog-body">
           <fieldset className="plan-dialog-fieldset" disabled={busy}>
             {tasks.length > 0 && (
@@ -315,11 +343,20 @@ export function HandoffDialog({
             </section>
 
             <section className="plan-dialog-section">
-              <div className="row-between">
+              <div className="row-between handoff-content-head">
                 <label className="plan-section-title" htmlFor="handoff-content-textarea">
                   交接内容
                 </label>
-                <span className="muted handoff-editable-hint">{current ? "可编辑" : loadFailure ? "" : "读取中…"}</span>
+                {canPick ? <div className="handoff-pick-actions">
+                  {previousDraft && <button type="button" className="btn btn-ghost"
+                    onClick={() => {
+                      setDrafts(new Map(drafts).set("", previousDraft));
+                      setPreviousDraft(undefined);
+                      setError("");
+                    }}>撤销替换</button>}
+                  <button type="button" className="btn btn-soft" ref={pickerButton}
+                    onClick={() => setPicking(true)}>选择消息</button>
+                </div> : !current && !loadFailure && <span role="status">读取中…</span>}
               </div>
               {loadFailure && <div role="alert" className="error">
                 {loadFailure}
@@ -332,7 +369,10 @@ export function HandoffDialog({
                 rows={5}
                 value={content}
                 disabled={!current}
-                onChange={e => setDrafts(new Map(drafts).set(taskId, { ...current, content: e.target.value }))}
+                onChange={e => {
+                  if (!taskId) setPreviousDraft(undefined);
+                  setDrafts(new Map(drafts).set(taskId, { ...current, content: e.target.value, edited: true }));
+                }}
                 placeholder="已确认的结论、需要保留的约束，以及下一步…"
               />
             </section>
@@ -358,6 +398,7 @@ export function HandoffDialog({
             </button>
           </div>
         </footer>
+        </>}
       </form>
     </dialog>
   );

@@ -1,5 +1,7 @@
 import { conversationTaskLinks } from "../graph/conversation-links.ts";
 import { HandoffVisibility } from "./handoff-visibility.ts";
+import { questionLabel, type Question } from "../contracts/question.ts";
+import { isHandoffText } from "../contracts/handoff.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync,
@@ -134,6 +136,7 @@ export interface ConversationHandoffInput {
   mode?: ConversationMode;
   content: string;
   sourceMessageIds?: string[];
+  publicSelection?: boolean;
   taskId?: string;
 }
 
@@ -928,6 +931,15 @@ export class WorkspaceStore {
 
   private messagesHasMentionsColumn: boolean | null = null;
   private messagesHasConversationIdColumn: boolean | null = null;
+  private messageSourceColumns: string[] | undefined;
+
+  private sourceColumns(): string[] {
+    if (this.messageSourceColumns) return this.messageSourceColumns;
+    const names = ["agent_session_id", "agent_turn_id", "agent_item_id", "agent_attempt"];
+    if (this.workspaceMode !== "restored-read-only") return this.messageSourceColumns = names;
+    const columns = this.db.prepare("PRAGMA table_info(messages)").all();
+    return this.messageSourceColumns = names.filter(name => columns.some(c => c.name === name));
+  }
 
   private hasMessageMentionsColumn(): boolean {
     if (this.messagesHasMentionsColumn === null) {
@@ -1260,9 +1272,13 @@ export class WorkspaceStore {
       throw new CollaborationError("invalid_input", "invalid handoff requestId");
     }
     const key = requestId && "__pa_internal__:handoff:" + fingerprint(requestId);
+    if (input.publicSelection !== undefined && (input.publicSelection !== true || input.taskId !== undefined)) {
+      throw new CollaborationError("invalid_input", "请选择公开对话消息，或单独流转任务");
+    }
     const print = key ? fingerprint({
       from: input.fromConversationId, to: input.toConversationId ?? null, task: input.taskId,
       title: input.targetTitle, content: input.content, mode: input.mode, sources: input.sourceMessageIds ?? [],
+      ...(input.publicSelection && { publicSelection: true }),
     }) : "";
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -1320,11 +1336,19 @@ export class WorkspaceStore {
     if (input.toConversationId?.trim() === fromConv.id) {
       throw new CollaborationError("invalid_input", "请选择另一个对话");
     }
+    // Re-check at write time: while the user edits a digest, a public message
+    // may have been bound to a task in another window. This also covers shared
+    // sources that have no single task in the viewer's graph projection.
+    const bound = input.publicSelection && sourceMessageIds.length
+      ? new Set(conversationTaskLinks(this).map(link => link.messageId)) : undefined;
     let audience: string[] = [];
     for (const id of sourceMessageIds) {
-      const row = this.db.prepare("SELECT conversation_id, audience FROM messages WHERE id = ?").get(id);
+      const row = this.db.prepare("SELECT conversation_id, audience, author, body FROM messages WHERE id = ?").get(id);
       if (!row || (row.conversation_id ?? DEFAULT_CONVERSATION_ID) !== fromConv.id) {
         throw new CollaborationError("invalid_input", "来源消息不属于当前对话");
+      }
+      if (bound && (row.audience || bound.has(id) || !isHandoffText(String(row.author), String(row.body)))) {
+        throw new CollaborationError("forbidden", "部分消息已不在可选范围内，请重新选择");
       }
       if (row.audience) {
         const allowed = String(row.audience).split(",");
@@ -1485,10 +1509,7 @@ export class WorkspaceStore {
       "body",
       "audience",
       ...(hasMentions ? ["mentions"] : []),
-      "agent_session_id",
-      "agent_turn_id",
-      "agent_item_id",
-      "agent_attempt",
+      ...this.sourceColumns(),
       "created_at",
     ].join(", ");
     const rows = this.db.prepare(
@@ -1614,6 +1635,36 @@ export class WorkspaceStore {
     return rows.filter(row => !row.handoff || !visibility ||
       visibility.body(String(row.id), String(row.handoff)).toLocaleLowerCase().includes(needle))
       .map(row => String(row.id));
+  }
+
+  // Only used on demand for prompts preceding the current timeline window.
+  // A cursor may be any visible message, including a reply before the first
+  // prompt in the loaded window. Never expose attachment or session details.
+  earlierQuestions(conversationId: string, before: string, roleId?: string) {
+    const { clauses, params } = this.messageScope(roleId, conversationId);
+    const scope = " FROM messages WHERE " + (clauses.join(" AND ") || "1");
+    const anchor = this.db.prepare("SELECT id, created_at" + scope + " AND id = ?").get(...params, before);
+    if (!anchor) return null;
+    const rows = this.db.prepare(
+      "SELECT id, body, audience" + scope + " AND (created_at, id) < (?, ?)" +
+      " AND role_id IS NULL AND lower(trim(author)) IN ('owner', 'user')" +
+      (this.sourceColumns().includes("agent_session_id") ? " AND agent_session_id IS NULL" : "") +
+      " ORDER BY created_at DESC, id DESC",
+    ).iterate(...params, String(anchor.created_at), String(anchor.id));
+    let visibility: HandoffVisibility | undefined;
+    const questions: Question[] = [];
+    for (const row of rows) {
+      let body = String(row.body);
+      if (roleId && body.includes("【来自「")) {
+        visibility ??= this.handoffVisibility(roleId);
+        body = visibility.body(String(row.id), body);
+      }
+      const label = questionLabel(body);
+      if (!label) continue;
+      if (questions.length === 24) return { questions: questions.reverse(), more: true };
+      questions.push({ id: String(row.id), label, private: !!row.audience });
+    }
+    return { questions: questions.reverse(), more: false };
   }
 
   // Scan newest insertions first. A rowid cursor lets SQLite stop as soon
