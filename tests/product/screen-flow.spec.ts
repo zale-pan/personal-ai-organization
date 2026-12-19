@@ -757,6 +757,28 @@ test("conversation mode failures restore the confirmed selection and preserve me
   });
 });
 
+test("conversation mode keeps sending locked if neither the save nor the verification can be confirmed", async ({ page }) => {
+  await withProject(page, async store => {
+    const field = page.getByTestId("message-body");
+    const send = page.getByRole("button", { name: "发送", exact: true });
+    const plan = page.getByRole("radio", { name: "讨论", exact: true });
+    await field.fill("恢复网络后再发");
+    await page.route("**/api/workbench*", route => route.abort());
+    await page.route("**/api/conversations/default", route => route.abort(), { times: 1 });
+    await field.press("Control+.");
+    await expect(page.getByRole("alert")).toContainText("暂时无法确认工作模式");
+    await expect(send).toBeDisabled();
+    await field.press("Enter");
+    await expect(field).toHaveValue("恢复网络后再发");
+    await page.unroute("**/api/workbench*");
+    await plan.click();
+    await expect(send).toBeEnabled();
+    await expect(page.getByText(/暂时无法确认工作模式/)).toHaveCount(0);
+    expect(store.listMessages()).toHaveLength(0);
+    expect(store.getConversation("default")?.mode).toBe("plan");
+  });
+});
+
 test("conversation mode changes serialize across navigation and cancel an in-progress attachment send", async ({ page }) => {
   await withProject(page, async store => {
     const other = store.createConversation({ title: "另一条对话", mode: "plan" });

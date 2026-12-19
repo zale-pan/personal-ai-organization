@@ -2,6 +2,25 @@ import type { BackendCapabilityItem, BackendProbeResultItem, ModelApiCredentialV
 
 export type ProviderStatusKind = NonNullable<BackendCapabilityItem["statusKind"]> | "invalid_key" | "configured" | "no_models";
 
+export function providerStatusLabel(status: string): string {
+  switch (status) {
+    case "configured":
+      return "已配置";
+    case "unconfigured":
+      return "未配置";
+    case "auth_required":
+      return "需登录";
+    case "ready":
+      return "可连接";
+    case "running":
+      return "运行中";
+    case "error":
+      return "故障";
+    default:
+      return "未连接";
+  }
+}
+
 export function providerName(cap: BackendCapabilityItem): string {
   switch (cap.id) {
     case "codex-app-server": return "Codex";

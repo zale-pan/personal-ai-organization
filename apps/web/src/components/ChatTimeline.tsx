@@ -30,7 +30,8 @@ import {
   type CandidateDiffPreviewData,
   type DevelopmentRoundSummary,
 } from "./DevelopmentRound.tsx";
-import { providerStatusLabel, type DiscussionSummary } from "./GroupSettings.tsx";
+import type { DiscussionSummary } from "./GroupSettings.tsx";
+import { providerStatusLabel } from "./settings/providerStatus.ts";
 import { discussionStateLabel, formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
 import { avatarInitial, roleToneIndex } from "../role-tone.ts";
 

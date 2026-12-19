@@ -1,11 +1,11 @@
 import { useState } from "react";
 import type { ContextDeliveryProjectionItem } from "../../App.tsx";
-import {
-  providerStatusLabel,
-  type AgentSessionSummary,
-  type CandidateSummary,
-  type CodexStatusSummary,
-  type QueueJob,
+import { providerStatusLabel } from "./providerStatus.ts";
+import type {
+  AgentSessionSummary,
+  CandidateSummary,
+  CodexStatusSummary,
+  QueueJob,
 } from "../GroupSettings.tsx";
 import type { TaskFlowGraph } from "../TaskFlow.tsx";
 

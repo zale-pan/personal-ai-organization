@@ -1,3 +1,12 @@
+.plan-draft-dialog.settings-load[open] {
+  width: min(340px, calc(100% - 24px));
+  animation-delay: 100ms;
+}
+.settings-load::backdrop { animation: motion-fade-in 120ms ease 100ms both; }
+.settings-load > div { padding: 20px; }
+.settings-load p { margin: 0 0 16px; font-size: var(--text-base); outline: none; }
+.settings-load .btn-row { justify-content: flex-end; }
+
 .member-settings, .member-connections, .member-assignments {
   min-width: 0;
   max-width: 100%;

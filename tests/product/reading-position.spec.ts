@@ -103,6 +103,64 @@ test("Atelier restores independent reading anchors after chat switches and backg
   });
 });
 
+test("settings loads on demand, protects the editor during a slow load and never reopens after dismissal", async ({ page }) => {
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  await page.route("**/assets/GroupSettings-*.js", async route => {
+    requests++;
+    await wait;
+    await route.continue();
+  });
+  await withWorkspace(page, () => {}, async store => {
+    const input = page.getByTestId("message-body");
+    const open = page.getByRole("button", { name: "应用设置" });
+    const close = page.getByRole("button", { name: "关闭 (Esc)" });
+    const pending = page.getByRole("dialog", { name: "打开设置" });
+    expect(requests).toBe(0);
+    await input.fill("保留这段文字");
+    const response = page.waitForResponse(r => /\/assets\/GroupSettings-.*\.js$/.test(r.url()));
+    try {
+      await page.keyboard.press("Control+,");
+      await expect(pending.getByRole("status")).toBeFocused();
+      await expect.poll(() => requests).toBe(1);
+      await page.keyboard.press("Enter");
+      await expect(pending).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(input).toBeFocused();
+    } finally { release(); }
+    await response;
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(input).toHaveValue("保留这段文字");
+    expect(store.listMessages()).toHaveLength(0);
+    for (let i = 0; i < 2; i++) {
+      await open.click();
+      await expect(close).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(open).toBeFocused();
+    }
+    expect(requests).toBe(1);
+  });
+});
+
+test("a failed settings import can be retried without reloading or losing the draft", async ({ page }) => {
+  let requests = 0;
+  await page.route("**/assets/GroupSettings-*.js", route => ++requests === 1 ? route.abort() : route.continue());
+  await withWorkspace(page, () => {}, async () => {
+    const input = page.getByTestId("message-body");
+    await input.fill("还没写完");
+    await page.keyboard.press("Control+,");
+    await expect(page.getByRole("alert")).toContainText("设置加载失败");
+    await page.getByRole("button", { name: "重试", exact: true }).click();
+    await expect(page.getByRole("button", { name: "关闭 (Esc)" })).toBeFocused();
+    await expect(page.getByRole("tablist", { name: "应用设置分区" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("还没写完");
+    expect(requests).toBe(2);
+  });
+});
+
 test("Atelier shows the first member action and a compact tab bar on narrow screens", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 });
   await withWorkspace(page, () => {}, async () => {

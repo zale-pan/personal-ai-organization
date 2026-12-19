@@ -62,26 +62,26 @@ import type {
   State,
   WorkspaceBinding,
 } from "./types.ts";
-import {
-  GroupSettings,
-  providerStatusLabel,
-  resolveSpaceRecoveryState,
-  type AgentApprovalSummary,
-  type AgentRequestSummary,
-  type AgentSessionSummary,
-  type BackendCapabilityItem,
-  type BackendProbeResultItem,
-  type BackupRestoreLocator,
-  type CodexStatusSummary,
-  type DiscussionSummary,
-  type KnowledgeSummary,
-  type MemberRuntimeSnapshotSummary,
-  type ModelApiCredentialView,
-  type QueueJob,
-  type SettingsTabId,
-  type SpaceExecutionResult,
-  type SpacePlan,
-  type SpaceSnapshot,
+import { GroupSettings } from "./components/DeferredSettings.tsx";
+import { providerStatusLabel } from "./components/settings/providerStatus.ts";
+import { resolveSpaceRecoveryState } from "./components/settings/spaceRecovery.ts";
+import type {
+  AgentApprovalSummary,
+  AgentRequestSummary,
+  AgentSessionSummary,
+  BackendCapabilityItem,
+  BackendProbeResultItem,
+  BackupRestoreLocator,
+  CodexStatusSummary,
+  DiscussionSummary,
+  KnowledgeSummary,
+  MemberRuntimeSnapshotSummary,
+  ModelApiCredentialView,
+  QueueJob,
+  SettingsTabId,
+  SpaceExecutionResult,
+  SpacePlan,
+  SpaceSnapshot,
 } from "./components/GroupSettings.tsx";
 
 export type { ContextDeliveryProjectionItem } from "./types.ts";
@@ -2962,7 +2962,9 @@ export function App() {
         closeSettings();
       } else {
         setNavOpen(false);
-        openSettingsFrom(null, { taskId: "", tab: isBound ? settingsTab : "members" });
+        const opener = document.activeElement;
+        openSettingsFrom(opener instanceof HTMLElement && opener !== document.body ? opener : null,
+          { taskId: "", tab: isBound ? settingsTab : "members" });
       }
     },
     toggleWorkMode: () => {
