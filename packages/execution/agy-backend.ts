@@ -119,23 +119,24 @@ function extractPrintableBlobText(blob: unknown): string {
   return raw.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function readNativeMaxStepIdx(dbPath: string): number {
-  if (!existsSync(dbPath)) return -1;
-  let db: DatabaseSync | null = null;
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    const row = db.prepare("SELECT COALESCE(MAX(idx), -1) AS max_idx FROM steps").get() as
-      | { max_idx?: number }
-      | undefined;
-    return typeof row?.max_idx === "number" && Number.isFinite(row.max_idx) ? row.max_idx : -1;
-  } catch {
-    return -1;
-  } finally {
+// AGY can briefly hold an exclusive SQLite lock even after the CLI exits.
+// Retry only the read, with no open connection or synchronous busy wait between attempts.
+async function readNativeSteps<T>(dbPath: string, read: (db: DatabaseSync) => T): Promise<T> {
+  const delays = [35, 90, 180, 350, 600, 900];
+  for (let attempt = 0; ; attempt++) {
+    let db: DatabaseSync | undefined;
     try {
+      db = new DatabaseSync(dbPath, { readOnly: true, timeout: 0 });
+      return read(db);
+    } catch (err) {
+      const sqlite = err as { code?: string; errcode?: number };
+      const primary = (sqlite?.errcode ?? 0) & 0xff;
+      // Include extended SQLITE_BUSY (5) and SQLITE_LOCKED (6) codes only.
+      if (attempt >= delays.length || sqlite?.code !== "ERR_SQLITE_ERROR" || (primary !== 5 && primary !== 6)) throw err;
+    } finally {
       db?.close();
-    } catch {
-      /* ignore */
     }
+    await new Promise(resolveDelay => setTimeout(resolveDelay, delays[attempt]));
   }
 }
 
@@ -150,21 +151,19 @@ interface NativeTrajectoryInspection {
 const NATIVE_DENIAL_PATTERN =
   /(permission check failed|user denied permission|permission denied|denied permission|tool denied|approval denied|access denied)/i;
 
-function inspectNativeConversationSteps(dbPath: string, afterIdx: number): NativeTrajectoryInspection {
+export async function inspectNativeConversationSteps(dbPath: string, afterIdx: number): Promise<NativeTrajectoryInspection> {
   if (!existsSync(dbPath)) {
     return {
       status: "unknown",
       reason: "native agy conversation trajectory database missing (unknown)",
     };
   }
-  let db: DatabaseSync | null = null;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    const rows = db
+    const rows = await readNativeSteps(dbPath, db => db
       .prepare(
         "SELECT idx, step_type, status, error_details, permissions, step_payload FROM steps WHERE idx > ? ORDER BY idx ASC",
       )
-      .all(afterIdx) as Array<{
+      .all(afterIdx)) as Array<{
       idx: number;
       step_type: number;
       status: number;
@@ -221,12 +220,6 @@ function inspectNativeConversationSteps(dbPath: string, afterIdx: number): Nativ
       status: "unknown",
       reason: `failed to read native agy trajectory: ${err instanceof Error ? err.message : String(err)}`,
     };
-  } finally {
-    try {
-      db?.close();
-    } catch {
-      /* ignore */
-    }
   }
 }
 
@@ -879,9 +872,30 @@ export class AgyBackend implements Backend, InternalCommandPreparableBackend {
 
     const env = buildSanitizedAgyEnv(this.options.env);
     const conversationsDir = resolveAgyConversationsDir(env);
-    const baselineMaxStepIdx = existingSession?.threadId
-      ? readNativeMaxStepIdx(join(conversationsDir, `${existingSession.threadId}.db`))
-      : -1;
+    let baselineMaxStepIdx = -1;
+    if (existingSession?.threadId) {
+      try {
+        const dbPath = join(conversationsDir, `${existingSession.threadId}.db`);
+        const row = await readNativeSteps(dbPath, db =>
+          db.prepare("SELECT COALESCE(MAX(idx), -1) AS max_idx FROM steps").get());
+        if (typeof row?.max_idx !== "number" || !Number.isSafeInteger(row.max_idx)) throw new Error("invalid step index");
+        baselineMaxStepIdx = row.max_idx;
+        if (!this.store.db.isOpen || !this.store.db.prepare(
+          "SELECT 1 FROM run_queue_jobs WHERE id = ? AND run_id = ? AND attempt = ? AND owner_token = ? AND state = 'starting'",
+        ).get(context.jobId, context.runId, context.attempt, context.ownerToken)) throw new Error("job no longer active");
+      } catch (err) {
+        // Never attribute old conversation steps to this request if the baseline is unreadable.
+        return {
+          sessionId: existingSession.id,
+          finished: Promise.resolve({
+            state: "failed", exitCode: 1,
+            endReason: `failed to read native agy trajectory baseline: ${err instanceof Error ? err.message : String(err)}`,
+          }),
+          cancel: async () => ({ confirmed: true }),
+          probe: async () => ({ running: false, identityConfirmed: true }),
+        };
+      }
+    }
     const child = spawn(status.executablePath, args, {
       cwd: boundCwd,
       env,
@@ -1231,7 +1245,6 @@ export class AgyBackend implements Backend, InternalCommandPreparableBackend {
         timeoutTimer = null;
       }
       this.activeChildren.delete(child);
-      this.activeCancels.delete(context.runId);
 
       const trailing = parser.flushRemainder();
       if (trailing && !malformedReason) {
@@ -1252,7 +1265,7 @@ export class AgyBackend implements Backend, InternalCommandPreparableBackend {
         } else if (resultStatus === "success" && exitCode === 0) {
           const dbPath = boundConversationId ? join(conversationsDir, `${boundConversationId}.db`) : "";
           const inspection = dbPath
-            ? inspectNativeConversationSteps(dbPath, baselineMaxStepIdx)
+            ? await inspectNativeConversationSteps(dbPath, baselineMaxStepIdx)
             : ({ status: "unknown", reason: "missing conversation_id for native agy trajectory check" } as const);
           nativeEvidenceStatus = inspection.status;
           nativeEvidenceReason = inspection.reason;
@@ -1264,6 +1277,7 @@ export class AgyBackend implements Backend, InternalCommandPreparableBackend {
         }
       }
 
+      this.activeCancels.delete(context.runId);
       if (context.artifactRoot) {
         try {
           mkdirSync(context.artifactRoot, { recursive: true });

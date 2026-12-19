@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
   AGY_BACKEND_ID,
   AGY_BACKEND_VERSION,
   AgyBackend,
   AgyStreamParser,
+  inspectNativeConversationSteps,
   resolveAgyExecutable,
 } from "../../packages/execution/agy-backend.ts";
 import { ProviderStore } from "../../packages/execution/provider-store.ts";
@@ -595,6 +597,37 @@ test("round-003: AgyBackend resume fails closed on permission_mode mismatch or t
       ctx.store.close();
       removeOwnedTestRoot(ctx.root);
     }
+  }
+});
+
+test("native AGY evidence waits asynchronously for a short writer lock, preserves denials and bounds permanent locks", async () => {
+  const root = mkdtempSync(join(testBase(), "pa-agy-read-lock-"));
+  const path = join(root, "fixture.db");
+  const db = new DatabaseSync(path);
+  let release: NodeJS.Timeout | undefined;
+  try {
+    db.exec("CREATE TABLE steps (idx INTEGER, step_type INTEGER, status INTEGER, error_details TEXT, permissions TEXT, step_payload TEXT)");
+    db.exec("INSERT INTO steps VALUES (0, 15, 3, NULL, NULL, NULL)");
+    db.exec("BEGIN EXCLUSIVE");
+    db.exec("INSERT INTO steps VALUES (1, 15, 3, NULL, NULL, NULL)");
+    release = setTimeout(() => db.exec("COMMIT"), 100);
+    assert.equal((await inspectNativeConversationSteps(path, 0)).status, "verified_clean");
+    db.exec("BEGIN EXCLUSIVE");
+    db.exec("INSERT INTO steps VALUES (2, 132, 7, 'permission check failed for write_file', NULL, NULL)");
+    release = setTimeout(() => db.exec("COMMIT"), 40);
+    assert.equal((await inspectNativeConversationSteps(path, 1)).status, "denied");
+    db.exec("BEGIN EXCLUSIVE");
+    const blocked = await inspectNativeConversationSteps(path, 0);
+    assert.equal(blocked.status, "unknown");
+    assert.match(blocked.reason!, /database is locked/);
+    db.exec("ROLLBACK; DROP TABLE steps");
+    const invalid = await inspectNativeConversationSteps(path, 0);
+    assert.equal(invalid.status, "unknown");
+    assert.match(invalid.reason!, /no such table/);
+  } finally {
+    clearTimeout(release);
+    db.close();
+    removeOwnedTestRoot(root);
   }
 });
 
