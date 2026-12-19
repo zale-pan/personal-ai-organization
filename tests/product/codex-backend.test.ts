@@ -241,6 +241,89 @@ test("check() handles version mismatch, auth_required, and ready without creatin
   }
 });
 
+function startupFixture(scenario: string, requestTimeoutMs?: number) {
+  const ctx = setupWorkspace(scenario);
+  const trace = join(ctx.root, "startup.jsonl");
+  const codex = createCodexBackend(ctx.store, {
+    executable: process.execPath,
+    appServerArgs: [FIXTURE, scenario, trace],
+    versionArgs: [FIXTURE, "--version", scenario],
+    requestTimeoutMs,
+  });
+  const methods = (): string[] => existsSync(trace) ? readFileSync(trace, "utf8").trim().split(/\r?\n/)
+    .filter(Boolean).map(line => JSON.parse(line).method).filter(Boolean) : [];
+  const close = async () => {
+    await codex.close();
+    ctx.store.close();
+    rmSync(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  };
+  return { ...ctx, codex, methods, close };
+}
+
+test("Codex account check recovers once from workspace routing timeout only, within caller timeouts", async () => {
+  for (const [scenario, timeout, reads, expected] of [
+    ["account-routing-retry", undefined, 2, "ready"],
+    ["account-routing-auth", undefined, 2, "auth_required"],
+    ["account-routing-down", undefined, 2, "error"],
+    ["account-routing-retry", 5_000, 1, "error"],
+    ["account-other-error", undefined, 1, "error"],
+    ["account-unauthorized", undefined, 1, "error"],
+    ["account-hang", 1_000, 1, "error"],
+    ["auth-required", undefined, 1, "auth_required"],
+  ] as const) {
+    const ctx = startupFixture(scenario, timeout);
+    try {
+      const status = await ctx.codex.check();
+      assert.equal(status.status, expected, scenario);
+      assert.deepEqual(ctx.methods(), ["initialize", "initialized", ...Array(reads).fill("account/read"),
+        ...(expected === "ready" ? ["model/list"] : [])], scenario);
+      if (scenario === "account-hang") assert.match(status.reason ?? "", /1000ms/);
+      if (scenario === "account-routing-down") assert.match(status.reason ?? "", /工作区/);
+    } finally {
+      await ctx.close();
+    }
+  }
+});
+
+test("Codex startup never repeats a turn and stops if cancelled while checking the account", async () => {
+  for (const scenario of ["account-routing-retry", "account-hang", "auth-required"]) {
+    const ctx = startupFixture(scenario);
+    const queue = new RunQueue(ctx.store, { backends: [ctx.codex] });
+    try {
+      const candidate = await setupCandidate(ctx.store, ctx.task.id, ctx.round.id, scenario);
+      const { request } = await new ProviderStore(ctx.store).createAgentRequest({
+        requestId: "ar-startup", taskId: ctx.task.id, roundId: ctx.round.id,
+        roleId: ctx.implRole.id, candidateId: candidate.candidateId, sessionId: null,
+        prompt: "startup test", model: "gpt-5.3-codex",
+      });
+      const job = queue.submit({
+        taskId: ctx.task.id, roundId: ctx.round.id, backend: CODEX_BACKEND_ID,
+        backendVersion: CODEX_BACKEND_VERSION, requestId: "q-startup", agentRequestId: request.id,
+      });
+      const start = queue.startNext();
+      if (scenario === "account-hang") {
+        await waitFor(ctx.methods, methods => methods.includes("account/read"));
+        await queue.cancel(job.id);
+        const cancelled = await Promise.race([start, new Promise<null>(resolve => setTimeout(resolve, 6_000, null).unref())]);
+        assert.equal(cancelled?.state, "interrupted_unknown");
+      } else {
+        await start;
+        const done = await waitFor(() => queue.get(job.id), row => ["failed", "succeeded"].includes(row.state));
+        assert.equal(done.state, scenario === "auth-required" ? "failed" : "succeeded");
+      }
+      const methods = ctx.methods();
+      assert.equal(methods.filter(m => m === "account/read").length, scenario === "account-routing-retry" ? 2 : 1);
+      for (const method of ["thread/start", "turn/start"]) {
+        assert.equal(methods.filter(m => m === method).length, scenario === "account-routing-retry" ? 1 : 0);
+      }
+      assert.equal(await readWriteLease(ctx.store), null);
+    } finally {
+      await queue.close();
+      await ctx.close();
+    }
+  }
+});
+
 test("implementation vs review roles isolate threads, write lease applies only to implementation, and thread/resume works", async () => {
   const ctx = setupWorkspace("roles-resume");
   const traceFile = join(ctx.root, "trace-roles.jsonl");

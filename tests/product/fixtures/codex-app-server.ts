@@ -41,6 +41,7 @@ if (hasVersionFlag) {
 }
 
 let initialized = false;
+let accountReads = 0;
 let currentThreadId = scenario.startsWith("thread-") ? scenario : `thr-${scenario}-1`;
 let currentTurnId = "";
 let turnCounter = 0;
@@ -296,7 +297,27 @@ function handleIncoming(msg: Record<string, unknown>): void {
   }
 
   if (method === "account/read") {
-    if (scenario === "auth-required") {
+    accountReads++;
+    if (scenario === "account-hang") return;
+    if ((["account-routing-retry", "account-routing-auth"].includes(scenario) && accountReads === 1) ||
+        scenario === "account-routing-down") {
+      sendError(id!, -32603, "workspace routing discovery timed out");
+      return;
+    }
+    if (scenario === "account-other-error") {
+      sendError(id!, -32603, "other operation timed out");
+      return;
+    }
+    if (scenario === "account-unauthorized") {
+      sendError(id!, -32001, "workspace routing discovery timed out");
+      return;
+    }
+    if (scenario === "account-routing-retry") {
+      // Notifications and duplicate replies must not fulfill the new read.
+      send({ method: "account/updated", params: { authMode: null } });
+      sendResult(Number(id) - 1, { account: null, requiresOpenaiAuth: true });
+    }
+    if (scenario === "auth-required" || scenario === "account-routing-auth") {
       sendResult(id!, { account: null, requiresOpenaiAuth: true });
     } else {
       sendResult(id!, {

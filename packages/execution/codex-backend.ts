@@ -224,6 +224,8 @@ interface PendingRpc {
   onSyncResult?: (value: unknown) => void;
 }
 
+class WorkspaceRoutingTimeout extends Error {}
+
 class StdioRpcClient {
   readonly child: ChildProcess;
   private readonly parser = new JsonRpcLineParser();
@@ -336,7 +338,10 @@ class StdioRpcClient {
         }
         this.pending.delete(frame.id);
         clearTimeout(req.timer);
-        if (frame.error) {
+        if (frame.error && req.method === "account/read" && frame.error.code === -32603 &&
+            frame.error.message === "workspace routing discovery timed out") {
+          req.reject(new WorkspaceRoutingTimeout("Codex 连接工作区超时。尚未发送任务，请检查网络后重试。"));
+        } else if (frame.error) {
           req.reject(new Error(`${req.method} RPC error (${frame.error.code}): ${frame.error.message}`));
         } else {
           req.onSyncResult?.(frame.result);
@@ -384,14 +389,16 @@ class StdioRpcClient {
     timeoutMs: number,
     onSyncResult?: (value: unknown) => void,
   ): Promise<unknown> {
-    if (this.closed || !this.child.stdin?.writable || this.child.stdin.destroyed) {
+    if (this.terminatePromise || this.closed || !this.child.stdin?.writable || this.child.stdin.destroyed) {
       return Promise.reject(new Error(`cannot send '${method}': app-server process closed`));
     }
     const id = this.nextId++;
     return new Promise((resolveReq, rejectReq) => {
       const timer = setTimeout(() => {
         if (this.pending.delete(id)) {
-          rejectReq(new Error(`RPC request '${method}' timed out after ${timeoutMs}ms`));
+          rejectReq(new Error(method === "account/read"
+            ? `Codex 账户检查超时（${timeoutMs}ms）。尚未发送任务，请检查网络后重试。`
+            : `RPC request '${method}' timed out after ${timeoutMs}ms`));
         }
       }, timeoutMs);
       timer.unref?.();
@@ -473,6 +480,28 @@ export function createCodexBackend(
   const providerStore = new ProviderStore(workspace);
   const activeClients = new Set<StdioRpcClient>();
   const activeTurnsByRunId = new Map<string, ActiveTurnController>();
+  const explicitTimeout = rawOptions.requestTimeoutMs != null;
+
+  // The CLI's own workspace discovery can take 15s before returning an RPC
+  // error. Allow that response to arrive. Only a definitive routing failure
+  // permits one more read on the same connection, never a replay of a turn.
+  const handshake = async (client: StdioRpcClient, ensureActive?: () => void) => {
+    const init = await client.request("initialize", buildInitializeParams(), options.requestTimeoutMs);
+    validateInitializeResponse(init);
+    client.sendNotification("initialized");
+    const deadline = performance.now() + 45_000;
+    const readAccount = async (timeoutMs: number) => {
+      ensureActive?.();
+      return validateGetAccountResponse(await client.request("account/read", { refreshToken: false }, timeoutMs));
+    };
+    try {
+      return await readAccount(explicitTimeout ? options.requestTimeoutMs : MAX_CODEX_REQUEST_TIMEOUT_MS);
+    } catch (err) {
+      const remaining = Math.floor(deadline - performance.now());
+      if (explicitTimeout || !(err instanceof WorkspaceRoutingTimeout) || remaining <= 0) throw err;
+      return readAccount(Math.min(remaining, MAX_CODEX_REQUEST_TIMEOUT_MS));
+    }
+  };
 
   let lastStatus: CodexStatus = {
     backend: CODEX_BACKEND_ID,
@@ -533,12 +562,7 @@ export function createCodexBackend(
         client = new StdioRpcClient(options.executable, options.appServerArgs, workspace.root);
         activeClients.add(client);
 
-        const initRaw = await client.request("initialize", buildInitializeParams(), options.requestTimeoutMs);
-        validateInitializeResponse(initRaw);
-        client.sendNotification("initialized");
-
-        const acctRaw = await client.request("account/read", {}, options.requestTimeoutMs);
-        const account = validateGetAccountResponse(acctRaw);
+        const account = await handshake(client);
 
         let discoveredModels: CodexDiscoveredModel[] = [];
         if (account.authenticated) {
@@ -739,13 +763,26 @@ export function createCodexBackend(
         };
       };
 
+      // Until start() returns its handle the queue can only signal cancellation
+      // through the job row. Don't wait out a slow account read or send a prompt
+      // for a job that is no longer ours.
+      const ensureStarting = () => {
+        if (!workspace.db.isOpen || !workspace.db.prepare(
+          "SELECT 1 FROM run_queue_jobs WHERE id = ? AND run_id = ? AND attempt = ? AND owner_token = ? AND state = 'starting'",
+        ).get(context.jobId, context.runId, context.attempt, context.ownerToken)) {
+          throw new Error("任务已停止，未发送给 Codex。");
+        }
+      };
+      const cancellation = setInterval(() => {
+        try { ensureStarting(); } catch {
+          clearInterval(cancellation);
+          void client.terminateAndConfirm(100).catch(() => undefined);
+        }
+      }, 500);
+      cancellation.unref();
       try {
-        const initRes = await client.request("initialize", buildInitializeParams(), options.requestTimeoutMs);
-        validateInitializeResponse(initRes);
-        client.sendNotification("initialized");
-
-        const acctRes = await client.request("account/read", {}, options.requestTimeoutMs);
-        const acct = validateGetAccountResponse(acctRes);
+        const acct = await handshake(client, ensureStarting);
+        ensureStarting();
         if (!acct.authenticated) {
           lastStatus = {
             ...lastStatus,
@@ -757,6 +794,8 @@ export function createCodexBackend(
         }
       } catch (err) {
         return await failPreTurn(`Codex handshake failed: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        clearInterval(cancellation);
       }
 
       let threadResultRaw: unknown;
@@ -798,6 +837,7 @@ export function createCodexBackend(
       let resolvedModel: string;
       let boundThreadPath: string | null = null;
       try {
+        ensureStarting();
         const validatedThread = validateThreadPolicyResponse(threadResultRaw, {
           cwd: candidateSourcePath,
           model: request.model,
