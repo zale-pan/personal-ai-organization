@@ -25,6 +25,10 @@ jobs:
           "PA_BUILD_DIR=$(Join-Path $env:RUNNER_TEMP 'atelier-web')" >> $env:GITHUB_ENV
           "PA_CHROMIUM_EXECUTABLE=$chrome" >> $env:GITHUB_ENV
       - run: npm ci
+      # Electron 45 downloads on first require. Playwright launches the
+      # executable directly, so a clean checkout needs the pinned runtime first.
+      - name: Install Electron runtime for desktop smoke
+        run: node node_modules/electron/install.js
       - run: npm run typecheck
       - run: npm run build
       - run: npm run test:product

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -54,11 +54,15 @@ async function closeWhileWatching(app: ElectronApplication, response: "cancel" |
 // All launches share only this test's temporary desktop profile and sample project.
 test("desktop distinguishes watch minimize and exit, protects drafts and pending sends, and restores appearance and navigation",
     { skip: process.platform !== "win32", timeout: 100_000 }, async () => {
+  const packaged = process.env.PA_ELECTRON_PATH;
+  const executablePath = resolve(packaged || "node_modules/electron/dist/electron.exe");
+  assert.ok(statSync(executablePath, { throwIfNoEntry: false })?.isFile(),
+    packaged ? "PA_ELECTRON_PATH must point to a packaged executable: " + executablePath
+      : "Missing Electron executable at " + executablePath + ". Run node node_modules/electron/install.js before desktop smoke.");
   const tmp = createTempTestDir("atelier-quit-");
   const profile = join(tmp, "profile");
   const project = join(tmp, "测试项目");
   mkdirSync(project);
-  const packaged = process.env.PA_ELECTRON_PATH;
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^PA_|CODEX|KEY|TOKEN|CREDENTIAL|DSH|AGY|OPENAI|SECRET|ANTHROPIC|ELECTRON|VITE|DEEPSEEK|PROXY|^NODE_/i.test(key),
   )) as Record<string, string>;
@@ -72,8 +76,8 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
 
   async function launch(run: (app: ElectronApplication, page: Page) => Promise<void>, explicitQuit = false, dataRoot = profile) {
     const app = await _electron.launch({
-      executablePath: packaged || resolve("node_modules/electron/dist/electron.exe"),
-      args: packaged ? [] : [resolve(".")], cwd: packaged ? dirname(packaged) : process.cwd(),
+      executablePath,
+      args: packaged ? [] : [resolve(".")], cwd: packaged ? dirname(executablePath) : process.cwd(),
       env: { ...env, PA_DESKTOP_DATA_ROOT: dataRoot },
     });
     const child = app.process();
