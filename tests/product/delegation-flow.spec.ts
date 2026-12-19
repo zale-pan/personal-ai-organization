@@ -318,6 +318,93 @@ function watchFixture(rows: WorkSummary[]): WatchState {
   };
 }
 
+test("a cold local watch resumes once with its original model and never opts chat in", async ({page}) => {
+  const local = {backendId:"codex-cli",model:"local-original",available:true} as const;
+  let watch:WatchState = {...watchFixture([]),status:"paused",backendId:local.backendId,model:local.model,
+    summary:"项目重开后可继续。",usage:{requests:1,inputTokens:0,outputTokens:0}};
+  let available = false;
+  let reconnected = false;
+  const requests:string[] = [];
+  await page.route("**/api/delegations?*",async route => {
+    if (available && !reconnected) {
+      reconnected = true;
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    }
+    const response = await route.fetch();
+    await route.fulfill({response,json:{...await response.json(),watch,providers:available ? [local] : []}});
+  });
+  await page.route("**/api/backends/probe",async route => {
+    requests.push("probe");
+    expect(route.request().postDataJSON().backend).toBe("codex-app-server");
+    available=true;
+    await route.fulfill({json:{results:{"codex-app-server":{ok:true}}}});
+  });
+  await page.route("**/api/delegations/watch/resume",async route => {
+    requests.push("resume");
+    expect(route.request().postDataJSON()).toMatchObject({id:watch.id,expectedRevision:1,viewerRoleId:"owner"});
+    watch = {...watch,status:"watching",revision:2,summary:"已继续跟进，沿用剩余额度。"};
+    await route.fulfill({json:watch});
+  });
+  await page.route("**/api/delegations/chat",async route => {
+    requests.push("chat");
+    await route.fulfill({json:{reply:"未授权的消息"}});
+  });
+  await withProject(page,async ({calls}) => {
+    const dialog=await openAssistant(page);
+    const resume=dialog.getByRole("button",{name:"继续跟进",exact:true});
+    await expect(resume).toBeVisible();
+    await expect(dialog.getByRole("button",{name:/查找本机 Codex|重新检查 Codex|使用本机 Codex|配置 API Key|发送/})).toHaveCount(0);
+    expect(requests).toEqual([]);
+    await resume.evaluate(node => { (node as HTMLButtonElement).click(); (node as HTMLButtonElement).click(); });
+    await expect(dialog.getByRole("button",{name:"暂停跟进"})).toBeEnabled();
+    await expect(dialog.getByRole("button",{name:/查找本机 Codex|使用本机 Codex|配置 API Key|发送/})).toHaveCount(0);
+    expect(requests).toEqual(["probe","resume"]);
+    const input=dialog.getByLabel("告诉助手");
+    await input.fill("进度如何？");
+    await input.press("Enter");
+    await expect(dialog.getByLabel("助手模型")).toHaveValue("");
+    await dialog.getByLabel("助手模型").selectOption("codex-cli");
+    await returnToChat(dialog);
+    await expect(input).toHaveValue("进度如何？");
+    await expect(dialog.getByRole("button",{name:"发送",exact:true})).toBeEnabled();
+    expect(requests).toEqual(["probe","resume"]);
+    expect(calls).toEqual([]);
+  });
+});
+
+test("resuming a local watch rejects a missing login, changed model and swapped watch", async ({page}) => {
+  let watch:WatchState = {...watchFixture([]),status:"paused",backendId:"codex-cli",model:"local-original",
+    summary:"已暂停跟进。",usage:{requests:1,inputTokens:0,outputTokens:0}};
+  let probes=0;
+  const writes:string[] = [];
+  await page.route("**/api/delegations?*",async route => {
+    const response=await route.fetch();
+    const providers=probes < 2 ? [] : [{backendId:"codex-cli",available:true,model:probes===2?"changed":"local-original"}];
+    await route.fulfill({response,json:{...await response.json(),watch,providers}});
+  });
+  await page.route("**/api/backends/probe",async route => {
+    probes++;
+    if(probes===3)watch={...watch,id:"replacement"};
+    await route.fulfill({json:{results:{"codex-app-server":{ok:probes>1}}}});
+  });
+  page.on("request",req => {
+    if(req.method()==="POST" && req.url().includes("/api/delegations")) writes.push(req.url());
+  });
+  await withProject(page,async ({calls}) => {
+    const dialog=await openAssistant(page);
+    const resume=dialog.getByRole("button",{name:"继续跟进"});
+    for (const reason of ["检查安装、登录","local-original 不可用","跟进状态已更新"]) {
+      await resume.click();
+      await expect(dialog.getByRole("alert")).toContainText(reason);
+      await expect(resume).toBeEnabled();
+      await expect(dialog.getByRole("button",{name:"暂停跟进"})).toHaveCount(0);
+    }
+    expect(probes).toBe(3);
+    expect(writes).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+});
+
 test("local Codex is opt-in after probing, preserves the question and never approves a one-off file edit", async ({page}) => {
   const local = {backendId:"codex-cli",model:"gpt-local",available:true} as const;
   let probed = false;

@@ -51,7 +51,7 @@ function actionFor(row: WorkSummary): string {
   return "查看任务";
 }
 
-export function WatchCard({ item, disabled, available, hasInbox, details, activity, since, answered, compact, links, onOpenWork, onControl, onSettings, onProbe, onOpen }: {
+export function WatchCard({ item, disabled, available, hasInbox, details, activity, since, answered, compact, links, onOpenWork, onControl, onSettings, checking, onOpen }: {
   item: WatchState; disabled: boolean; available: boolean; hasInbox: boolean;
   activity: boolean; since: number;
   details: boolean; answered: boolean; compact: boolean;
@@ -59,7 +59,7 @@ export function WatchCard({ item, disabled, available, hasInbox, details, activi
   onOpenWork: (row: WorkSummary) => void;
   onControl: (action: WatchControl) => void;
   onSettings: (node: HTMLElement) => void;
-  onProbe: () => void;
+  checking: boolean;
   onOpen: (inbox: boolean) => void;
 }) {
   const [confirmStop, setConfirmStop] = useState(false);
@@ -79,9 +79,11 @@ export function WatchCard({ item, disabled, available, hasInbox, details, activi
   const openTask = <button type="button" className="da-action" disabled={disabled} onClick={() => onOpen(inbox)}>
     {inbox ? "查看待处理" : "项目任务"} <span aria-hidden="true">→</span>
   </button>;
-  const resume = available
-    ? <button type="button" className="da-action" disabled={disabled} onClick={() => onControl("resume")}>继续跟进</button>
-    : item.backendId === "codex-cli" ? <button type="button" className="da-action" disabled={disabled} onClick={onProbe}>重新检查 Codex</button>
+  const resume = available || item.backendId === "codex-cli"
+    ? <button type="button" className="da-action" disabled={disabled} onClick={() => onControl("resume")}
+      title={item.backendId === "codex-cli" && item.model ? "沿用本机 Codex · " + item.model + " 和剩余额度" : undefined}>
+      {checking ? "正在检查 Codex…" : "继续跟进"}
+    </button>
     : <button type="button" className="da-action" disabled={disabled} onClick={e => onSettings(e.currentTarget)}>配置 API Key</button>;
   const pause = <button type="button" className="da-action" disabled={disabled} onClick={() => onControl("pause")}>
     <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">

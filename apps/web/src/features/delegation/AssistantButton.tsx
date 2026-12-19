@@ -103,7 +103,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const [reply, setReply] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [choice, setChoice] = useState<DelegationProvider | undefined>(carry?.provider);
-  const [probing, setProbing] = useState(false);
+  const [probing, setProbing] = useState<"chat" | "resume">();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [targets, setTargets] = useState<Destination[] | null>(null);
@@ -169,23 +169,34 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     unconfirmed.current = null;
     continuation.current = undefined;
   };
-  async function probeLocal(expected?: string) {
-    if (!binding || pending || posting.current) return;
-    posting.current = true; setProbing(true); setPending(true); setError("");
+  // Checking the original login is separate from choosing a model for chat.
+  async function checkLocal(expected?: string) {
+    setProbing(expected ? "resume" : "chat");
     try {
       const {results} = await api.postJson<{results: Record<string, {ok:boolean}>}>("/api/backends/probe",
         { backend: "codex-app-server", workspaceBinding: binding });
       if (!live.current) return;
-      const snapshot = await refresh();
-      if (!live.current || !snapshot) return;
-      const found = snapshot.providers.find(p => p.backendId === "codex-cli" && p.available);
-      if (!results["codex-app-server"]?.ok || !found) setError("未找到可用的本机 Codex，请检查安装、登录和模型后重试。");
+      const snapshot = await refresh(true);
+      if (!live.current) return;
+      const found = snapshot?.providers.find(p => p.backendId === "codex-cli" && p.available);
+      if (!snapshot) setError("无法核对跟进状态，请稍后重试。");
+      else if (!results["codex-app-server"]?.ok || !found) setError("未找到可用的本机 Codex，请检查安装、登录和模型后重试。");
       else if (expected && found.model !== expected) setError("原跟进使用的 " + expected + " 不可用，请先在模型设置中恢复它。");
+      else return snapshot;
     } catch {
       if (live.current) setError("无法检查本机 Codex，请稍后重试。");
     } finally {
+      if (live.current) setProbing(undefined);
+    }
+  }
+  async function probeLocal() {
+    if (!binding || pending || posting.current) return;
+    posting.current = true; setPending(true); setError("");
+    try {
+      await checkLocal();
+    } finally {
       posting.current = false;
-      if (live.current) { setProbing(false); setPending(false); }
+      if (live.current) setPending(false);
     }
   }
   // Every plan shares the assistant's existing owner-only read. Never start
@@ -346,7 +357,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
       return;
     }
     if (noModel) {
-      if (unavailable && (apiDefault || usingLocal)) setDetails(true);
+      if (chooseForChat || (unavailable && (apiDefault || usingLocal))) setDetails(true);
       else if (input.current) onSettings(input.current);
       return;
     }
@@ -413,13 +424,30 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     if (working || !watch || !binding || posting.current) return;
     posting.current = true; setPending(true); setError("");
     try {
+      if (action === "resume" && watch.backendId === "codex-cli") {
+        if (!watch.model) { setError("未找到原跟进使用的模型，无法继续。"); return; }
+        if (local?.model !== watch.model) {
+          const snapshot = await checkLocal(watch.model);
+          if (!live.current || !snapshot) return;
+          const current = snapshot.watch;
+          if (current?.id !== watch.id || current.revision !== watch.revision || current.status !== watch.status ||
+              current.backendId !== watch.backendId || current.model !== watch.model) {
+            setError("跟进状态已更新，请核对后再操作。");
+            return;
+          }
+        }
+      }
       const update = await api.postJson<WatchState>("/api/delegations/watch/" + action, {
         workspaceBinding: binding, viewerRoleId: "owner", requestId: crypto.randomUUID(),
         id: watch.id, expectedRevision: watch.revision,
       });
       if (live.current) { acceptWatch(update); setDetails(false); }
-    } catch {
-      if (live.current) { setError("操作未确认，请先核对最新跟进状态。"); void refresh(); }
+    } catch (err) {
+      if (live.current) {
+        const conflict = (err as {status?: number})?.status === 409 && err instanceof Error;
+        setError(conflict ? err.message : "操作未确认，请先核对最新跟进状态。");
+        void refresh();
+      }
     } finally { posting.current = false; if (live.current) setPending(false); }
   }
   async function control(item: Delegation, action: Control) {
@@ -437,9 +465,10 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     (highlight && (running(highlight) || needsAttention(highlight)) ? statusLabel[highlight.status] : "");
   const sendOnPick = afterPick === "send" && !!requestedText && !fromMessage;
   const configure = !!binding && !!list && noModel && !fromMessage && !needsProject;
+  const chooseForChat = configure && !!watchStatus && watch?.backendId === "codex-cli";
   const switchModel = configure && unavailable && (!!apiDefault || usingLocal);
   const probe = <button className="da-action" type="button" disabled={pending} onClick={() => void probeLocal()}>
-    {probing ? "查找中…" : "查找本机 Codex"}
+    {probing === "chat" ? "查找中…" : "查找本机 Codex"}
   </button>;
   const last = turns.at(-1);
   // A reply can arrive after a new decision it never saw. Only collapse a
@@ -455,7 +484,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     details={details} answered={answered} hasInbox={hasInbox} links={links} onOpenWork={onOpenWork}
     available={providers.some(p => p.available && p.backendId === watch.backendId &&
       (p.backendId !== "codex-cli" || p.model === watch.model))}
-    onProbe={() => void probeLocal(watch.model)}
+    checking={probing === "resume"}
     onOpen={onOpenBoard} onControl={action => void controlWatch(action)} onSettings={onSettings}/>;
   return <>
     <button className="da-trigger" type="button" aria-label="助手" aria-haspopup="dialog" aria-expanded={visible}
@@ -552,7 +581,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
             <summary>权限与费用</summary>
             <p>只观察时不操作任务。授权推进后，助手可批准已审核的方案、安排实施和验收。项目文件由你决定是否写回。</p>
             <p>跟进最多 24 小时。请保持应用运行，切换项目或重启后需手动继续。</p>
-            <p>最近对话和跟进所需的任务摘要会发送给模型。{usingLocal || (!provider && local)
+            <p>最近对话和跟进所需的任务摘要会发送给模型。{usingLocal || (!provider && (local || chooseForChat))
               ? "本机 Codex 使用登录账号额度，支持对话和跟进。指定文件修改需切换到 API 模型。"
               : "API 模型每条消息调用 1 次，预算上限 $0.10。API 跟进另有 $0.10 预算。"}跟进最多 24 次决策。成员执行费用另计。</p>
           </details>
@@ -632,7 +661,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
           <p>未找到该托管记录，请刷新后重试。</p>)}
       </div>
       {inTalk && !targets && <footer className="da-compose">
-        {configure ? <div className="da-connect">
+        {configure && !chooseForChat ? <div className="da-connect">
           {unavailable && <span role="status">原模型不可用</span>}
           {local && !apiDefault ? <button className="da-action" type="button" disabled={working}
             title={modelLabel(local)} onClick={() => { chooseModel(local); requestAnimationFrame(focusComposer); }}>
@@ -651,11 +680,11 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
                 e.preventDefault(); void send(false);
               }
             }}/>
-          <button type="button" className="da-primary" disabled={pending || (!!binding && (!list || (!noModel && (!text.trim() || working))))}
-            aria-label={needsProject ? "选项目" : fromMessage ? "填写交办" : switchModel ? "切换模型" : configure ? "配置 API Key" : "发送"}
+          {(!chooseForChat || !!prompt) && <button type="button" className="da-primary" disabled={pending || (!!binding && (!list || (!noModel && (!text.trim() || working))))}
+            aria-label={needsProject ? "选项目" : fromMessage ? "填写交办" : chooseForChat ? "选择对话模型" : switchModel ? "切换模型" : configure ? "配置 API Key" : "发送"}
             onClick={() => void send(false)}>
-            {needsProject ? "选项目" : fromMessage ? "填写交办" : switchModel ? "切换模型" : configure ? "配置模型" : <SendIcon size={17}/>}
-          </button>
+            {needsProject ? "选项目" : fromMessage ? "填写交办" : chooseForChat ? "选择模型" : switchModel ? "切换模型" : configure ? "配置模型" : <SendIcon size={17}/>}
+          </button>}
         </div>
       </footer>}
     </dialog>

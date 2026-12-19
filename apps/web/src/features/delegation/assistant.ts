@@ -94,11 +94,16 @@ export function useDelegations(api: Api, binding: WorkspaceBinding | null, visib
   const [list, setList] = useState<DelegationList>();
   const [error, setError] = useState("");
   const flight = useRef<AbortController | null>(null);
+  const checkingLogin = useRef<AbortController | null>(null);
   const scope = scopeKey(binding);
-  const refresh = useCallback(async () => {
-    if (!binding) return;
+  const refresh = useCallback(async (afterProbe = false) => {
+    // A reconnect or project event can arrive during a login probe. Do not
+    // abort the owner's in-progress check with a background refresh.
+    if (!binding || (!afterProbe && checkingLogin.current && !checkingLogin.current.signal.aborted)) return;
     flight.current?.abort();
-    const { signal } = flight.current = new AbortController();
+    const request = flight.current = new AbortController();
+    if (afterProbe) checkingLogin.current = request;
+    const { signal } = request;
     try {
       const data = await api.fetchJson<DelegationList>("/api/delegations?viewerRoleId=owner", signal);
       if (signal.aborted) return;
@@ -114,6 +119,8 @@ export function useDelegations(api: Api, binding: WorkspaceBinding | null, visib
       return data;
     } catch {
       if (!signal.aborted) setError("无法更新托管记录，请检查本地服务。");
+    } finally {
+      if (checkingLogin.current === request) checkingLogin.current = null;
     }
   }, [scope, api]);
   const active = list?.items.some(running);
