@@ -1,4 +1,6 @@
-import type { DelegationBackend, DelegationUsage } from "./delegation.ts";
+import type { AssistantBackend, DelegationUsage } from "./delegation.ts";
+
+export type WatchUsage = Omit<DelegationUsage, "estimatedCostUsd"> & { estimatedCostUsd?: number };
 
 export const WATCH_MAX_REQUESTS = 24;
 export const WATCH_MAX_COST_USD = 0.10;
@@ -36,12 +38,13 @@ export type WatchState = WatchScope & {
   id: string;
   goal: string;
   status: "watching" | "paused" | "stopped" | "attention" | "done";
-  backendId: DelegationBackend;
+  backendId: AssistantBackend;
+  model?: string;
   createdAt: string;
   expiresAt: string;
   lastCheckedAt?: string;
   summary: string;
-  usage: DelegationUsage;
+  usage: WatchUsage;
   events: { at: string; text: string }[];
   pendingItems?: WatchPendingItem[];
   revision: number;

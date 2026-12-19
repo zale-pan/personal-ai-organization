@@ -4,7 +4,7 @@ import type { DelegationModelContext as Context, DelegationStep } from "../contr
 import type { WatchMode, WatchScope } from "../contracts/watch.ts";
 import { applyFrozenCandidatePatch, parseCandidatePatchProposalJson } from "../workspace/candidate-patch.ts";
 import { digests, type Files, hash, readDelegationFiles, safeText, validatePaths, validateResult } from "./delegation-model/files.ts";
-import { cancelled, fits, type ModelCall, requestObject } from "./delegation-model/provider.ts";
+import { cancelled, fits, type AssistantModelCall, requestObject } from "./delegation-model/provider.ts";
 
 export { readDelegationFiles, validateDelegationPaths, delegationDigests } from "./delegation-model/files.ts";
 
@@ -27,7 +27,7 @@ export function validateDelegationGoal(goal: string): string {
 type ChatResponse = { reply: string; lookup?: "progress"; goal?: string; paths?: string[];
   watch?: true; mode?: WatchMode; projectName?: string } & WatchScope;
 
-export async function chatDelegation(ctx: ModelCall, messages: { role: "user" | "assistant"; content: string }[],
+export async function chatDelegation(ctx: AssistantModelCall, messages: { role: "user" | "assistant"; content: string }[],
     watch?: { status: string; summary: string; events: string[] }): Promise<ChatResponse> {
   if (!messages.length || messages.length > 20 || messages.at(-1)?.role !== "user") throw new Error("请先输入问题。");
   const history = messages.map(({ role, content }) => {
@@ -42,7 +42,10 @@ export async function chatDelegation(ctx: ModelCall, messages: { role: "user" | 
     '无论是否跟进，只要最后一句点名具体项目就逐字提取项目名称 projectName，不含项目二字，不猜测，指当前项目时不填。' +
     '最新一句只问当前项目进度或待办时，返回 {"reply":"查看进度","lookup":"progress"}，可附 projectName，不加其他字段。由应用本地展示，不猜进展或启动跟进。' +
     '若限定具体任务，必须逐字摘取用户指定的 taskId 或 taskTitle，不能推断；指代不清、限定多个任务时先询问，不得启动。' +
-    '咨询、引用、反问、假设、否定、润色或一次性修改都不启动跟进。单次修改可另加 goal（400字内）和 paths（用户提及的相对路径，未知留空），不得和 watch 混用。' +
+    '咨询、引用、反问、假设、否定、润色或一次性修改都不启动跟进。' +
+    (ctx.backendId === "codex-cli"
+      ? '本机 Codex 助手不支持单次文件交办，不加 goal 或 paths。用户要求单次改文件时，请提示去项目对话中安排。'
+      : '单次修改可另加 goal（400字内）和 paths（用户提及的相对路径，未知留空），不得和 watch 混用。') +
     '不能声称已启动、读取或修改项目。';
   const data: { messages: typeof history; watch?: typeof watch } = { messages: history };
   if (watch) {
@@ -52,7 +55,8 @@ export async function chatDelegation(ctx: ModelCall, messages: { role: "user" | 
     if (!fits(ctx, instruction, data)) delete data.watch;
   }
   const response = fields(await requestObject(ctx, instruction, data, 1),
-    ["reply", "lookup", "goal", "paths", "watch", "mode", "taskId", "taskTitle", "projectName"]);
+    ["reply", "lookup", "watch", "mode", "taskId", "taskTitle", "projectName",
+      ...(ctx.backendId === "codex-cli" ? [] : ["goal", "paths"])]);
   const reply = response.lookup === "progress" ? "查看项目进度" : text(response.reply, 2000);
   const answer: ChatResponse = { reply };
   if (response.projectName !== undefined) {

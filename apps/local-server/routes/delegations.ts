@@ -11,6 +11,17 @@ function backend(value: unknown): DelegationBackend {
   return value;
 }
 
+function assistant(data: Record<string, unknown>) {
+  if (data.backendId === "codex-cli") {
+    if (typeof data.model !== "string" || !data.model || data.model.length > 128 || data.model.trim() !== data.model) {
+      throw new CollaborationError("invalid_input", "请先选择已探测的本机 Codex 模型");
+    }
+    return { backendId: data.backendId, model: data.model } as const;
+  }
+  if (data.model !== undefined) throw new CollaborationError("invalid_input", "请勿指定额外的模型");
+  return { backendId: backend(data.backendId), model: undefined };
+}
+
 function value(input: unknown, max = 256): string {
   if (typeof input !== "string" || !input.trim() || input.includes("\0") || input.length > max) {
     throw new CollaborationError("invalid_input", "请检查托管请求中的文本和标识");
@@ -62,7 +73,8 @@ export async function delegationRoute(
   const common = ["workspaceBinding", "viewerRoleId", "requestId"];
   const requestId = value(data.requestId);
   if (url.pathname === "/api/delegations/chat") {
-    validateAllowedJsonBody(data, [...common, "backendId", "messages"], "assistant chat");
+    validateAllowedJsonBody(data, [...common, "backendId", "model", "messages"], "assistant chat");
+    const { backendId, model } = assistant(data);
     if (!Array.isArray(data.messages) || data.messages.length < 1 || data.messages.length > 8) {
       throw new CollaborationError("invalid_input", "请发送最近 1 至 8 条助手对话");
     }
@@ -76,16 +88,17 @@ export async function delegationRoute(
     if (messages.at(-1)?.role !== "user" || messages.reduce((n, m) => n + Buffer.byteLength(m.content), 0) > 2200) {
       throw new CollaborationError("invalid_input", "请精简对话，最多 2200 字节并以用户输入结尾");
     }
-    json(response, 200, await controller.chat(backend(data.backendId), requestId, messages));
+    json(response, 200, await controller.chat(backendId, requestId, messages, model));
     return;
   }
   if (url.pathname === "/api/delegations/watch/plan") {
-    validateAllowedJsonBody(data, [...common, "backendId", "planId", "version", "fingerprint"], "watch plan");
+    validateAllowedJsonBody(data, [...common, "backendId", "model", "planId", "version", "fingerprint"], "watch plan");
+    const { backendId, model } = assistant(data);
     const fingerprint = value(data.fingerprint, 64);
     if (!/^[0-9a-f]{64}$/.test(fingerprint)) throw new CollaborationError("invalid_input", "方案标识无效，请重新打开方案");
-    json(response, 200, controller.watch.startPlan(backend(data.backendId), requestId, {
+    json(response, 200, controller.watch.startPlan(backendId, requestId, {
       planId: value(data.planId), version: count(data.version, Number.MAX_SAFE_INTEGER), fingerprint,
-    }));
+    }, model));
     return;
   }
   const watch = /^\/api\/delegations\/watch\/(pause|resume|stop)$/.exec(url.pathname);

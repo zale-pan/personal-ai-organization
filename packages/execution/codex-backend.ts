@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { ChildProcess, execFile, spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
+import { isCodexWatchModel, resolveCodexWatchExecutable, runCodexWatch } from "./codex-watch-cli.ts";
 import { acquireWriteLease, releaseWriteLease, type WriteLeaseRecord } from "../workspace/write-lease.ts";
 import type { WorkspaceStore } from "../workspace/project-store.ts";
 import {
@@ -97,10 +98,18 @@ export interface CodexStatus {
   discoveredModels?: CodexDiscoveredModel[];
 }
 
+export interface CodexWatchConnection {
+  model: string;
+  identity: string;
+  run(input: Omit<Parameters<typeof runCodexWatch>[0], "executable" | "model">): ReturnType<typeof runCodexWatch>;
+}
+
 export interface CodexBackend extends InternalCommandPreparableBackend {
   readonly options: NormalizedCodexBackendOptions;
   check(): Promise<CodexStatus>;
   getStatus(): CodexStatus;
+  // Internal only. Neither program paths nor account details belong in the HTTP status.
+  getWatchConnection(): CodexWatchConnection | null;
   submitApprovalDecision(approval: AgentApprovalRecord): Promise<{ delivered: boolean; reason?: string }>;
   closeSession(sessionId: string): Promise<AgentSessionRecord>;
   close(): Promise<void>;
@@ -473,6 +482,30 @@ function newThreadName(workspace: WorkspaceStore, request: AgentRequestRecord, r
   return [subject, `${stage} ${ordinal}`, role, project].filter(Boolean).join(" · ");
 }
 
+// The isolated CLI uses low reasoning effort. Never offer a hidden model,
+// a saved project default or a model that cannot run with those settings.
+export function selectWatchModel(accountType: string | null, models: CodexDiscoveredModel[]) {
+  if (accountType !== "chatgpt") return;
+  const eligible = models.filter(m => !m.hidden && isCodexWatchModel(m.id) &&
+    (!m.efforts.length || m.efforts.includes("low")));
+  return (eligible.find(m => m.isDefault) ?? eligible[0])?.id;
+}
+
+// A member may use a wrapper or a test server. Never reuse those for an
+// unattended assistant, or execute a replacement from the project itself.
+function watchProgram(options: NormalizedCodexBackendOptions, root: string) {
+  const { appServerArgs, versionArgs } = options;
+  if (JSON.stringify(appServerArgs) !== '["app-server","--listen","stdio://"]' ||
+      JSON.stringify(versionArgs) !== '["--version"]') return;
+  try {
+    const executable = resolveCodexWatchExecutable(options.executable);
+    if (!executable || pathIsInsideOrEqual(executable, realpathSync.native(root))) return;
+    const file = statSync(executable, { bigint: true });
+    if (!file.isFile()) return;
+    return { executable, identity: [executable, file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join("|") };
+  } catch { return; }
+}
+
 export function createCodexBackend(
   workspace: WorkspaceStore,
   rawOptions: CodexBackendOptions,
@@ -516,6 +549,7 @@ export function createCodexBackend(
     running: false,
   };
 
+  let watchConnection: CodexWatchConnection | null = null;
   const hasActiveCodexJob = (): boolean => {
     if (activeTurnsByRunId.size > 0) return true;
     try {
@@ -554,11 +588,18 @@ export function createCodexBackend(
       };
     },
 
+    getWatchConnection() {
+      if (lastStatus.status !== "ready" || !watchConnection ||
+          watchConnection.identity !== watchProgram(options, workspace.root)?.identity) return null;
+      return { ...watchConnection };
+    },
+
     async check(): Promise<CodexStatus> {
       workspace.assertWritable("CodexBackend.check");
       const checkedAt = new Date().toISOString();
       let client: StdioRpcClient | null = null;
       try {
+        const program = watchProgram(options, workspace.root);
         const cliVersion = await verifyCliVersion(options, workspace.root);
         client = new StdioRpcClient(options.executable, options.appServerArgs, workspace.root);
         activeClients.add(client);
@@ -600,8 +641,14 @@ export function createCodexBackend(
           running: hasActiveCodexJob(),
           discoveredModels,
         };
+        const model = selectWatchModel(account.accountType, discoveredModels);
+        watchConnection = program && model &&
+          /^\d+\.\d+\.\d+/.test(cliVersion) && watchProgram(options, workspace.root)?.identity === program.identity
+          ? { model, identity: program.identity,
+            run: input => runCodexWatch({ ...input, executable: program.executable, model }) } : null;
         return this.getStatus();
       } catch (err) {
+        watchConnection = null;
         if (client) {
           await client.terminateAndConfirm(100).catch(() => undefined);
         }
@@ -653,6 +700,7 @@ export function createCodexBackend(
     },
 
     async close(): Promise<void> {
+      watchConnection = null;
       const clients = [...activeClients.values()];
       for (const client of clients) {
         await client.terminateAndConfirm(150).catch(() => undefined);

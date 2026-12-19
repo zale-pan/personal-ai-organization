@@ -623,6 +623,8 @@ export interface CodexDiscoveredModel {
   id: string;
   efforts: string[];
   defaultEffort: string | null;
+  isDefault?: boolean;
+  hidden?: boolean;
 }
 
 export const DEFAULT_VALID_CODEX_EFFORTS: ReadonlySet<string> = new Set([
@@ -865,7 +867,8 @@ export function validateModelListResponse(raw: unknown): CodexDiscoveredModel[] 
     const defaultEffort = defaultEffortRaw && (efforts.length === 0 || efforts.includes(defaultEffortRaw))
       ? defaultEffortRaw
       : (efforts[0] ?? null);
-    out.push({ id, efforts, defaultEffort });
+    out.push({ id, efforts, defaultEffort, ...(item.isDefault === true ? { isDefault: true } : {}),
+      ...(item.hidden === true ? { hidden: true } : {}) });
   }
   return out;
 }

@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import type { DelegationBackend, DelegationModelContext, DelegationRequest } from "../../packages/contracts/delegation.ts";
+import type {
+  AssistantBackend, DelegationBackend, DelegationModelContext, DelegationProvider, DelegationRequest,
+} from "../../packages/contracts/delegation.ts";
 import { CollaborationError, sha256Hex } from "../../packages/collaboration/contracts.ts";
 import { activeStatus, audit, checkDelegatedScope, commit, projectDelegation, publishReview, readDelegations,
   relatedMessage, reserveDelegation, saveRecord, type DelegationRecord } from "../../packages/collaboration/delegation-store.ts";
@@ -19,7 +21,7 @@ import { inspectProjectLeaseStrict } from "../../packages/workspace/write-lease.
 import type { WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import type { WorkspaceHost } from "./http-utils.ts";
 import { WatchController, type WatchHooks } from "./watch-controller.ts";
-import { WATCH_MAX_REQUESTS } from "../../packages/contracts/watch.ts";
+import { WATCH_MAX_REQUESTS, type WatchUsage } from "../../packages/contracts/watch.ts";
 
 const models = { "openai-api": OPENAI_API_DEFAULT_MODEL, "deepseek-api": DEEPSEEK_API_DEFAULT_MODEL };
 const inProcess = new Set<string>();
@@ -34,6 +36,9 @@ type Active = {
 };
 
 export function connection(host: WorkspaceHost, backendId: DelegationBackend, max = 5) {
+  if (backendId !== "openai-api" && backendId !== "deepseek-api") {
+    throw new CollaborationError("invalid_input", "单次文件交办需要选择 API 模型");
+  }
   const cfg = backendId === "openai-api" ? host.openAiApiConfig : host.deepSeekApiConfig;
   const apiKey = resolveModelApiKey(backendId, cfg ?? undefined);
   if (!apiKey) throw new CollaborationError("conflict", "请在设置中配置所选模型的 API Key");
@@ -54,6 +59,46 @@ export function connection(host: WorkspaceHost, backendId: DelegationBackend, ma
     fetchImpl: cfg?.fetchImpl, maxCostUsd: Math.min(0.1, cfg?.maxCostUsd ?? 0.1),
     maxRequests: Math.min(max, cfg?.maxRequests ?? max),
     maxInputTokens: cfg?.maxInputTokens, maxOutputTokens: cfg?.maxOutputTokens,
+  };
+}
+
+export function assistantConnection(host: WorkspaceHost, backendId: AssistantBackend, model?: string) {
+  if (backendId !== "codex-cli") return connection(host, backendId, WATCH_MAX_REQUESTS);
+  const cli = host.codex?.getWatchConnection?.();
+  if (!cli) throw new CollaborationError("conflict", "请登录本机 Codex 并重新探测可用模型。");
+  if (cli.model !== model) throw new CollaborationError("conflict", "本机 Codex 模型已变化，请重新选择。");
+  const run: typeof cli.run = input => {
+    // A custom local API credential may not resemble a standard token.
+    // Block a pasted key before handing any data to the isolated CLI.
+    const data = JSON.stringify(input.data);
+    for (const key of [resolveModelApiKey("openai-api", host.openAiApiConfig ?? undefined),
+      resolveModelApiKey("deepseek-api", host.deepSeekApiConfig ?? undefined)]) {
+      if (key && key.length >= 8 && data.includes(key)) throw new Error("请先移除内容中的凭据。");
+    }
+    return cli.run(input);
+  };
+  return { backendId, model: cli.model, identity: cli.identity, run, maxRequests: WATCH_MAX_REQUESTS } as const;
+}
+
+class DuplicateCliRequest extends CollaborationError {}
+
+// A chat has no watch record until the assistant interprets it. Reserve its
+// first turn atomically across windows. Do not store text or model/account data.
+function cliReceipt(store: WorkspaceStore, key: string) {
+  const id = "__pa_internal__:assistant-cli:v1:" + key;
+  let reserved = false;
+  return ({ requests, inputTokens, outputTokens }: WatchUsage) => {
+    store.assertWritable("assistant-cli");
+    const raw = JSON.stringify({ requests, inputTokens, outputTokens });
+    if (!reserved) {
+      const insert = store.db.prepare("INSERT INTO requests(key, fingerprint, result) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING");
+      if (!insert.run(id, sha256Hex(raw), raw).changes) {
+        throw new DuplicateCliRequest("conflict", "已提交该聊天请求，请勿重复发送");
+      }
+      reserved = true;
+      return;
+    }
+    store.db.prepare("UPDATE requests SET fingerprint=?,result=? WHERE key=?").run(sha256Hex(raw), raw, id);
   };
 }
 
@@ -184,7 +229,7 @@ export class DelegationController {
         this.attention?.(this.watch?.desktopSignal);
         notify();
       },
-      connect: backend => connection(host, backend, WATCH_MAX_REQUESTS),
+      connect: (backend, model) => assistantConnection(host, backend, model),
       available: () => !this.closed && !this.current &&
         this.store.db.isOpen && host.store === this.store && !host.hostLifecycle?.isStoppingOrStopped(),
     });
@@ -226,13 +271,16 @@ export class DelegationController {
 
   list() {
     this.expirePaused();
+    const providers: DelegationProvider[] = (Object.keys(models) as DelegationBackend[]).map(backendId => {
+      let available = false;
+      try { connection(this.host, backendId); available = true; } catch { /* Missing or unsupported configuration. */ }
+      return { backendId, model: models[backendId], available };
+    });
+    const cli = this.host.codex?.getWatchConnection?.();
+    if (cli) providers.push({ backendId: "codex-cli", model: cli.model, available: true });
     return {
       watch: this.watch.snapshot(),
-      providers: (Object.keys(models) as DelegationBackend[]).map(backendId => {
-        let available = false;
-        try { connection(this.host, backendId); available = true; } catch { /* Missing or unsupported configuration. */ }
-        return { backendId, model: models[backendId], available };
-      }),
+      providers,
       items: readDelegations(this.store).map(r => projectDelegation(this.store, r)),
     };
   }
@@ -244,38 +292,50 @@ export class DelegationController {
     this.store.assertWritable("delegation");
   }
 
-  async chat(backendId: DelegationBackend, requestId: string, messages: Parameters<typeof chatDelegation>[1]) {
+  async chat(backendId: AssistantBackend, requestId: string, messages: Parameters<typeof chatDelegation>[1], model?: string) {
     this.ensureOpen();
     const key = sha256Hex(requestId);
-    const payload = sha256Hex(JSON.stringify([backendId, messages]));
+    const payload = sha256Hex(JSON.stringify([backendId, messages, ...(backendId === "codex-cli" ? [model] : [])]));
     const previous = this.watch.replay(key, payload);
     if (previous) return { reply: "我已收到这次安排，请查看跟进进度。", watch: previous };
     if (this.chatAbort) throw new CollaborationError("busy", "请等待助手回答");
-    const provider = connection(this.host, backendId);
+    const provider = assistantConnection(this.host, backendId, model);
     if (this.chats.has(requestId)) throw new CollaborationError("conflict", "已提交该聊天请求，请勿重复发送");
     this.chats.add(requestId);
+    const startedAt = Date.now();
     const abort = this.chatAbort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 60_000);
+    const timer = setTimeout(() => abort.abort(), provider.backendId === "codex-cli" ? 120_000 : 60_000);
     try {
-      const response = await chatDelegation({
-        ...provider, requestId, maxRequests: 1, signal: abort.signal,
-        usage: { requests: 0, inputTokens: 0, outputTokens: 0, estimatedCostUsd: 0 },
-        saveUsage: () => {},
-      }, messages, this.watch.progress(provider));
+      const usage = { requests: 0, inputTokens: 0, outputTokens: 0 };
+      const call = { requestId, maxRequests: 1, signal: abort.signal };
+      const response = await chatDelegation(provider.backendId === "codex-cli"
+        ? { ...provider, ...call, usage, saveUsage: cliReceipt(this.store, key) }
+        : { ...provider, ...call, usage: { ...usage, estimatedCostUsd: 0 }, saveUsage: () => {} },
+      messages, this.watch.progress(provider));
       this.ensureOpen();
       if (abort.signal.aborted) throw new Error();
+      if (provider.backendId === "codex-cli" || response.watch) {
+        const latest = assistantConnection(this.host, backendId, model);
+        if (provider.backendId === "codex-cli") {
+          if (latest.backendId !== "codex-cli" || latest.identity !== provider.identity) throw new Error();
+        } else if (latest.backendId === "codex-cli" || latest.apiKey !== provider.apiKey ||
+            latest.baseUrl !== provider.baseUrl) throw new Error();
+      }
       if (response.projectName && response.projectName !== basename(this.store.root) &&
           response.projectName !== this.store.info().name) {
         return { reply: "你提到的项目与当前项目不一致。请先选择并打开目标项目，再安排任务。" };
       }
       if (response.watch) {
-        const latest = connection(this.host, backendId);
-        if (latest.apiKey !== provider.apiKey || latest.baseUrl !== provider.baseUrl) throw new Error();
         return this.watch.start(messages.at(-1)!.content, response.mode ?? "observe",
-          { taskId: response.taskId, taskTitle: response.taskTitle }, provider, key, payload);
+          { taskId: response.taskId, taskTitle: response.taskTitle }, provider, key, payload,
+          provider.backendId === "codex-cli" ? { usage, startedAt } : undefined);
       }
       return response;
-    } catch {
+    } catch (error) {
+      if (provider.backendId === "codex-cli") {
+        if (error instanceof DuplicateCliRequest) throw error;
+        throw new CollaborationError("conflict", "本机 Codex 没有完成回复。请检查登录和模型，已发送的请求不会自动重试。");
+      }
       throw new CollaborationError("conflict", "我没能完成回复。请检查网络和模型设置，重试可能另行计费。");
     } finally {
       clearTimeout(timer);

@@ -3,16 +3,16 @@ import { CollaborationError, sha256Hex } from "../../packages/collaboration/cont
 import { commit } from "../../packages/collaboration/delegation-store.ts";
 import type { DevelopmentLoopController } from "../../packages/collaboration/development-loop.ts";
 import { executeWatchAction, inspectPlanWatch, pendingReviewDigest, resolveWatchScope, watchBoard } from "../../packages/collaboration/watch-actions.ts";
-import type { DelegationBackend } from "../../packages/contracts/delegation.ts";
+import type { AssistantBackend, DelegationBackend } from "../../packages/contracts/delegation.ts";
 import {
-  WATCH_MAX_COST_USD, WATCH_MAX_REQUESTS, type WatchMode, type WatchPendingItem, type WatchPlanRef, type WatchScope, type WatchState,
+  WATCH_MAX_REQUESTS, type WatchMode, type WatchPendingItem, type WatchPlanRef, type WatchScope, type WatchState, type WatchUsage,
 } from "../../packages/contracts/watch.ts";
 import { decideWatch } from "../../packages/execution/watch-model.ts";
 import { ModelRequestFailure } from "../../packages/execution/delegation-model/provider.ts";
 import type { WorkspaceStore } from "../../packages/workspace/project-store.ts";
-import type { connection } from "./delegation-controller.ts";
+import type { assistantConnection } from "./delegation-controller.ts";
 
-type Provider = ReturnType<typeof connection>;
+type Provider = ReturnType<typeof assistantConnection>;
 type Stored = {
   state: WatchState;
   owner: number;
@@ -34,7 +34,7 @@ export type WatchHooks = {
 };
 type Runtime = WatchHooks & {
   store: WorkspaceStore;
-  connect: (backend: DelegationBackend) => Provider;
+  connect: (backend: AssistantBackend, model?: string) => Provider;
   notify: () => void;
   available: () => boolean;
 };
@@ -102,11 +102,12 @@ function note(record: Stored, text: string) {
 }
 
 function sameProvider(a: Provider, b: Provider) {
+  if (a.backendId === "codex-cli") return b.backendId === a.backendId && a.identity === b.identity && a.model === b.model;
   return Object.keys(a).every(key => a[key as keyof Provider] === b[key as keyof Provider]);
 }
 
 const providerId = (provider: Provider) => sha256Hex(JSON.stringify([
-  provider.backendId, provider.model, provider.baseUrl,
+  provider.backendId, provider.model, provider.backendId === "codex-cli" ? provider.identity : provider.baseUrl,
 ]));
 
 function safeProgress(text: string, limit: number) {
@@ -210,9 +211,10 @@ export class WatchController {
     return this.present(record);
   }
 
-  startPlan(backend: DelegationBackend, requestId: string, plan: WatchPlanRef) {
+  startPlan(backend: AssistantBackend, requestId: string, plan: WatchPlanRef, model?: string) {
     const key = sha256Hex(requestId);
-    const payload = sha256Hex(JSON.stringify(["watch/plan", backend, plan.planId, plan.version, plan.fingerprint]));
+    const payload = sha256Hex(JSON.stringify(["watch/plan", backend, plan.planId, plan.version, plan.fingerprint,
+      ...(backend === "codex-cli" ? [model] : [])]));
     const current = this.snapshot();
     const replay = this.replay(key, payload);
     if (replay && replay.id === current?.id) return { reply: replay.summary, watch: replay };
@@ -226,18 +228,22 @@ export class WatchController {
     if (match.status !== "current") throw new CollaborationError("conflict", match.message);
     const goal = "只跟进这版方案。独立审核明确通过后，代我确认并安排实施和验收。需要我决定时告诉我，最后由我采纳。";
     return this.start(goal, "advance", { taskId: match.taskId, taskTitle: match.taskTitle, plan },
-      this.runtime.connect(backend), key, payload);
+      this.runtime.connect(backend, model), key, payload);
   }
 
-  start(goal: string, mode: WatchMode, scope: WatchScope, provider: Provider, key: string, payload: string) {
+  start(goal: string, mode: WatchMode, scope: WatchScope, provider: Provider, key: string, payload: string,
+      initial?: { usage: Omit<WatchUsage, "estimatedCostUsd">; startedAt: number }) {
     this.expire();
     if (this.busy && this.record && !live(this.record.state)) {
       return { reply: "上一步还没结束，请稍后再试。", watch: this.record.state };
     }
+    const createdAt = initial?.startedAt ?? Date.now();
     const state: WatchState = {
       id: randomUUID(), status: "watching", mode, ...scope, goal, backendId: provider.backendId,
-      createdAt: now(), expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
-      usage: { requests: 0, inputTokens: 0, outputTokens: 0, estimatedCostUsd: 0 },
+      createdAt: new Date(createdAt).toISOString(), expiresAt: new Date(createdAt + 24 * 60 * 60_000).toISOString(),
+      ...(provider.backendId === "codex-cli"
+        ? { model: provider.model, usage: initial?.usage ?? { requests: 0, inputTokens: 0, outputTokens: 0 } }
+        : { usage: { requests: 0, inputTokens: 0, outputTokens: 0, estimatedCostUsd: 0 } }),
       revision: 0, events: [], summary: "",
     };
     const record: Stored = { state, providerId: providerId(provider), receipts: { [key]: payload },
@@ -260,7 +266,7 @@ export class WatchController {
     });
     if (existing) return { reply: "这个项目已有跟进任务。要换目标，请先停止当前跟进。", watch: this.present(existing) };
     this.record = record;
-    this.arm();
+    this.arm(provider);
     return { reply: state.summary, watch: state };
   }
 
@@ -280,7 +286,7 @@ export class WatchController {
     if (action === "resume") {
       if (state.status === "watching" || this.busy) throw new CollaborationError("busy", "请等待当前操作结束");
       if (this.finishPlan(record)) return this.present(record);
-      const provider = this.runtime.connect(state.backendId);
+      const provider = this.runtime.connect(state.backendId, state.model);
       if (record.providerId !== providerId(provider)) {
         throw new CollaborationError("conflict", "模型或接口地址已更换，请先停止当前跟进，再重新安排");
       }
@@ -294,7 +300,7 @@ export class WatchController {
       note(record, record.retry && record.retry.at > Date.now()
         ? "已继续跟进，" + retryNotice(record.retry.at - Date.now()) : "已继续跟进，沿用剩余额度。");
       persisted(this.runtime.store, record);
-      this.arm();
+      this.arm(provider);
     } else {
       if (action === "pause" && state.status !== "watching") throw new CollaborationError("conflict", "跟进已暂停或结束");
       record.receipts[key] = payload;
@@ -321,13 +327,14 @@ export class WatchController {
 
   private exhausted(provider: Provider) {
     const usage = this.record!.state.usage;
-    return usage.requests >= provider.maxRequests || usage.estimatedCostUsd >= provider.maxCostUsd;
+    return usage.requests >= provider.maxRequests || (provider.backendId !== "codex-cli" &&
+      (usage.estimatedCostUsd === undefined || usage.estimatedCostUsd >= provider.maxCostUsd));
   }
 
-  private arm() {
+  private arm(provider: Provider) {
     const record = this.record!;
     owners.add(record.state.id);
-    this.provider = this.runtime.connect(record.state.backendId);
+    this.provider = provider;
     this.deadline = setTimeout(() => this.expire(), Math.max(0, Date.parse(record.state.expiresAt) - Date.now()));
     this.deadline.unref();
     this.schedule(30);
@@ -406,7 +413,7 @@ export class WatchController {
     const guard = () => {
       if (this.record !== record || this.closed || abort.signal.aborted || state.status !== "watching" ||
           !runtime.available() || runtime.busy() || Date.now() >= deadline) throw new Error("interrupted");
-      if (!sameProvider(provider, runtime.connect(state.backendId))) throw new Error("credentials");
+      if (!sameProvider(provider, runtime.connect(state.backendId, state.model))) throw new Error("credentials");
     };
     const save = () => { persisted(runtime.store, record); runtime.notify(); };
     try {
@@ -441,6 +448,10 @@ export class WatchController {
         const reason = "这版修改已通过验收，请查看改动并决定是否采纳。";
         if (work) held.push({ token: current[0].id, item: { ...work, reason, at: now() } });
         this.halt("attention", reason);
+        return;
+      }
+      if (provider.backendId === "codex-cli" && this.exhausted(provider)) {
+        this.halt("stopped", "本次跟进已用完 " + provider.maxRequests + " 次本机 Codex 调用。如需继续，请重新安排。");
         return;
       }
       const fingerprint = (b: typeof board) => sha256Hex(JSON.stringify([b.targets, [...b.independent]]));
@@ -497,12 +508,15 @@ export class WatchController {
       // unchanged task, a token from an earlier response is invalid.
       const offered = current.map(target => ({ ...target, id: randomUUID().replaceAll("-", ""),
         actions: state.mode === "advance" ? target.actions : [] }));
-      const decision = await decideWatch({
-        ...provider, signal: abort.signal, requestId: state.id,
+      const call = {
+        signal: abort.signal, requestId: state.id,
         maxRequests: Math.min(WATCH_MAX_REQUESTS, provider.maxRequests),
-        maxCostUsd: Math.min(WATCH_MAX_COST_USD, provider.maxCostUsd),
-        usage: state.usage, saveUsage: usage => { guard(); state.usage = { ...usage }; save(); },
-      }, { goal: state.goal, targets: offered, history: state.events.slice(-2).map(e => safeProgress(e.text, 160)).filter(Boolean) });
+        saveUsage: (usage: WatchUsage) => { guard(); state.usage = { ...usage }; save(); },
+      };
+      const decision = await decideWatch(provider.backendId === "codex-cli"
+        ? { ...provider, ...call, usage: state.usage }
+        : { ...provider, ...call, usage: { ...state.usage, estimatedCostUsd: state.usage.estimatedCostUsd! } },
+      { goal: state.goal, targets: offered, history: state.events.slice(-2).map(e => safeProgress(e.text, 160)).filter(Boolean) });
       guard();
       record.pending = undefined;
       record.retry = undefined;
@@ -605,9 +619,15 @@ export class WatchController {
       const message = error instanceof Error ? error.message : "";
       if (Date.now() >= deadline) this.expire();
       else if (record.pending === "tool") this.halt("attention", "不确定这一步是否完成。请先核对任务进度，我不会重复执行。");
-      else if (record.pending === "model" && error instanceof ModelRequestFailure) this.modelFailed(record, error);
+      else if (provider.backendId !== "codex-cli" && record.pending === "model" && error instanceof ModelRequestFailure) {
+        this.modelFailed(record, error);
+      }
       else if (/费用上限|请求次数已用完/.test(message)) this.halt("stopped", "剩余额度不足，已停止跟进。");
       else if (message === "跟进决策不在本次授权范围内。") this.halt("attention", "模型建议的操作超出本次授权，已暂停跟进。");
+      else if (provider.backendId === "codex-cli" && (record.pending === "model" || message === "credentials" ||
+          error instanceof CollaborationError)) {
+        this.halt("attention", "本机 Codex 未能完成判断。请检查登录和模型后再继续，已发送的请求不会自动重试。");
+      }
       else this.halt("attention", "跟进暂时中断。请检查模型设置和剩余额度后再继续。");
     } finally {
       if (this.flight === abort) this.flight = undefined;

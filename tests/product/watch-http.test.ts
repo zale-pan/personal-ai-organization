@@ -508,7 +508,7 @@ test("model backoff honors Retry-After through a pause and restart, then observe
   assert.equal(failed.status, "watching");
   assert.match(failed.summary, /45 秒后/);
   assert.equal(failed.usage.requests, 1);
-  assert(failed.usage.estimatedCostUsd > 0);
+  assert(failed.usage.estimatedCostUsd !== undefined && failed.usage.estimatedCostUsd > 0);
   assert(!JSON.stringify(failed).includes("PRIVATE_HTTP"));
   await env.control(failed, "pause");
   await env.restart();
@@ -525,7 +525,7 @@ test("model backoff honors Retry-After through a pause and restart, then observe
   assert.equal(env.decisions[1].length, 2);
   assert(env.decisions[1].every(t => t.id !== env.decisions[0][0].id));
   assert.equal(recovered.usage.requests, 2);
-  assert(recovered.usage.estimatedCostUsd > failed.usage.estimatedCostUsd);
+  assert(recovered.usage.estimatedCostUsd !== undefined && recovered.usage.estimatedCostUsd > failed.usage.estimatedCostUsd);
   await wait(2300);
   assert.equal(calls, 2);
 });
@@ -549,6 +549,7 @@ test("an unchanged task is reconsidered only twice on consecutive transient fail
   offset = 70_000;
   const final = await env.until(w => w.status === "attention");
   assert.equal(final.usage.requests, 3);
+  assert(failed.usage.estimatedCostUsd !== undefined);
   assert.equal(final.usage.estimatedCostUsd, 3 * failed.usage.estimatedCostUsd);
   assert.match(final.summary, /超时/);
   assert(!JSON.stringify(final).includes("PRIVATE_FETCH"));

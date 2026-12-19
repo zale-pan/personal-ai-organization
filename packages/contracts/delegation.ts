@@ -1,4 +1,5 @@
 export type DelegationBackend = "openai-api" | "deepseek-api";
+export type AssistantBackend = DelegationBackend | "codex-cli";
 export type DelegationStatus = "planning" | "implementing" | "reviewing" | "paused" | "blocked" |
   "cancelled" | "ready" | "applied" | "failed" | "discarded" | "reverted";
 
@@ -39,7 +40,7 @@ export interface Delegation extends DelegationRequest {
 }
 
 export interface DelegationProvider {
-  backendId: DelegationBackend;
+  backendId: AssistantBackend;
   model: string;
   available: boolean;
 }
