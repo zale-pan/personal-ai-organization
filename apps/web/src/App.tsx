@@ -2759,8 +2759,10 @@ export function App() {
     }
   };
   const latestPlanById = new Map<string, PlanSummary>();
+  const reviewPlans = new Map<string, PlanSummary>();
   for (const plan of state.collaboration?.plans ?? []) {
     latestPlanById.set(plan.planId, plan);
+    if (plan.reviewDiscussionId) reviewPlans.set(plan.reviewDiscussionId, plan);
   }
   const latestPlans = [...latestPlanById.values()];
   const developmentRounds = state.developmentRounds ?? state.collaboration?.developmentRounds ?? [];
@@ -2783,6 +2785,19 @@ export function App() {
   const taskOptions = (progressGraph?.nodes ?? []).filter(n => n.kind === "task" &&
     links[n.id]?.includes(currentConversationId ?? "default"));
   const conversationDevRounds = developmentRounds.filter(dr => activeTaskIds.has(dr.taskId));
+  // Include older versions and triggers reached by paging or search. The latest
+  // visible page alone may contain neither the request nor its source message.
+  const reviewRequests = new Map<string, { version: number; state: string }>();
+  for (const discussion of state.collaboration?.discussions ?? []) {
+    const plan = reviewPlans.get(discussion.id);
+    if (!plan || !activeTaskIds.has(plan.taskId) || plan.taskId !== discussion.taskId ||
+        plan.roundId !== discussion.roundId || plan.candidateId !== discussion.candidateId ||
+        !discussion.triggerMessageId || discussion.triggerMessageId === plan.sourceMessageId) continue;
+    reviewRequests.set(discussion.triggerMessageId, {
+      version: plan.version,
+      state: discussion.state === "completed" && plan.state === "draft" ? "incomplete" : discussion.state,
+    });
+  }
   const discussions = (state.collaboration?.discussions ?? []).filter(d =>
     d.triggerMessageId
       ? activeMessageIds.has(d.triggerMessageId) || linkedWork.some(w => w.kind === "discussion" && w.id === d.id)
@@ -3164,6 +3179,7 @@ export function App() {
                   item.conversationId === (currentConversationId ?? "default"),
               )}
               discussions={waitingForConversation ? [] : discussions}
+              reviewRequests={reviewRequests}
               plans={waitingForConversation ? [] : conversationPlans}
               developmentRounds={waitingForConversation ? [] : conversationDevRounds}
               directBuilds={waitingForConversation ? [] : directBuilds}

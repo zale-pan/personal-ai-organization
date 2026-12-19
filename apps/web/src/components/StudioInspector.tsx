@@ -160,7 +160,7 @@ export function StudioInspector({
         </div>}
         {!!plan?.acceptance.length && <div className="at-criteria">
           <strong>验收条件 · {plan.acceptance.length}</strong>
-          {plan.acceptance.map(c=><p key={c.id}>{c.id}　{c.assertion.replace(/^\[独立审查\]\s*/, "")}</p>)}
+          {plan.acceptance.map((c,index)=><p key={c.id}>{index + 1}. {c.assertion.replace(/^\[独立审查\]\s*/, "")}</p>)}
           {!!round?.checks?.length && <p>自动检查通过 {round.checks.filter(c=>c.exitCode===0).length} / {round.checks.length}</p>}
         </div>}
       </section>}

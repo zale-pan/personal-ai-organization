@@ -67,7 +67,8 @@ test("plan scope and one-off file authorization show relative paths and block an
     expect(calls).toHaveLength(0);
   });
 });
-async function withPlan(page: Page, run: (file: string, calls: string[]) => Promise<void>, twoProviders = false) {
+async function withPlan(page: Page, run: (file: string, calls: string[], store: NonNullable<WorkspaceHost["store"]>) => Promise<void>,
+  twoProviders = false, scenario = "watch-approved") {
   const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
   if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
   const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
@@ -98,7 +99,7 @@ async function withPlan(page: Page, run: (file: string, calls: string[]) => Prom
         usage:{prompt_tokens:15,completion_tokens:12},
       }));
     }},
-    codexConfig: { executable: process.execPath, appServerArgs: [fixture, "watch-approved", join(base, "trace.jsonl")],
+    codexConfig: { executable: process.execPath, appServerArgs: [fixture, scenario, join(base, "trace.jsonl")],
       versionArgs: [fixture, "--version", "ready"], expectedVersion: "0.169.0-alpha.11.1", model: "gpt-5.3-codex" },
     dshConfig: { executable: process.execPath, dshArgs: [
       resolve("tests/product/fixtures/dsh-runtime.ts"), "proposal-json", join(base, "dsh.jsonl"),
@@ -109,7 +110,7 @@ async function withPlan(page: Page, run: (file: string, calls: string[]) => Prom
   try {
     await page.addInitScript((value: string) => localStorage.setItem("pa_token", value), token);
     await page.goto(server.url);
-    await run(file,calls);
+    await run(file,calls,store);
   } finally {
     await server.close();
     await host.orchestrator?.close();
@@ -168,6 +169,81 @@ test("an unavailable reviewer model blocks both submission paths and keeps the p
     expect(calls).toEqual([]);
     expect(readFileSync(file,"utf8")).toBe("alpha\n");
   });
+});
+
+test("only a bound review request folds, keeping raw copy and paged search intact", async ({page}) => {
+  test.setTimeout(45000);
+  await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {value:{
+    writeText:async (text:string) => { document.documentElement.dataset.copied = text; },
+  }}));
+  await withPlan(page,async (_file,_calls,store) => {
+    const editor = await openPlan(page);
+    await editor.getByRole("button",{name:"保存并送审"}).click();
+    await expect(page.getByTestId("plan-card")).toContainText("审核人建议批准方案。",{timeout:16000});
+    const original = store.listMessages().find(item => item.body.startsWith("[方案评审]"))!;
+    const opinion = page.getByTestId("plan-card").locator(".plan-review-opinion");
+    await expect(opinion.locator("summary")).toContainText("审核人建议批准方案。");
+    await expect(opinion).not.toHaveAttribute("open", "");
+    await expect(page.locator(".msg-agent-body").filter({hasText:"已核对逐文件范围"})).toBeVisible();
+    await expect(page.locator(".at-criteria")).toContainText("1. " + criteria);
+    await expect(page.locator(".at-criteria")).not.toContainText("A1");
+    const row = page.locator('[data-entry-id="msg:' + original.id + '"]');
+    await expect(row.locator("summary")).toContainText("已送独立审核");
+    await expect(row.locator(".msg-user-right")).toHaveCount(0);
+    await expect(row.locator("pre")).toBeHidden();
+    await row.locator("summary").press("Enter");
+    await expect(row.locator("pre")).toBeVisible();
+    expect(await row.locator("pre").textContent()).toBe(original.body);
+    await row.getByRole("button",{name:"复制",exact:true}).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.copied)).toBe(original.body);
+    for (let i=0; i<60; i++) store.sendMessage({author:"owner",body:"历史消息 " + i});
+    const own = store.sendMessage({author:"owner",body:"[方案评审] 这是一条普通消息"});
+    const legacy = store.sendMessage({author:"user",body:"[Plan Review Request]\nPlan ID: ordinary\n\n普通文本"});
+    await page.reload();
+    for (const message of [own,legacy]) {
+      const live = page.locator('[data-entry-id="msg:' + message.id + '"]');
+      await expect(live.locator(".msg-user-body")).toContainText(message.body.split("\n")[0]);
+      await expect(live.getByRole("button",{name:"整理为方案"})).toBeVisible();
+      await expect(live.locator(".timeline-review-request")).toHaveCount(0);
+    }
+    await expect(row).toHaveCount(0);
+    await expect(opinion).toHaveAttribute("open", "");
+    await expect(opinion).toContainText("已核对逐文件范围");
+    await page.keyboard.press("Control+f");
+    const input = page.getByRole("searchbox",{name:"消息关键词"});
+    await input.fill("input.txt (modify)");
+    await expect(row).toHaveClass(/at-found/);
+    await expect(row.locator("pre")).toBeInViewport();
+    expect(await row.locator("pre").textContent()).toBe(original.body);
+    await input.press("Escape");
+    await expect(row.locator("pre")).toBeHidden();
+    expect(store.getMessage(original.id).body).toBe(original.body);
+
+    // An identical review in chat must never hide a question or blocker in the card.
+    await page.route("**/api/state?*", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const plan = data.collaboration.plans[0];
+      plan.reviewBrief = "请确认要保留哪份原稿。\nUSER CONFIRMATION: REQUIRED\nPLAN REVIEW BLOCKED";
+      data.messages.unshift({...store.getMessage(plan.reviewResultMessageId),body:plan.reviewBrief});
+      await route.fulfill({response,json:data});
+    });
+    await page.reload();
+    await expect(opinion).toHaveAttribute("open", "");
+    await expect(opinion.getByText("请确认要保留哪份原稿。")).toBeVisible();
+  });
+});
+
+test("a failed bound review is distinguished from an active or successful submission", async ({page}) => {
+  await withPlan(page,async (file) => {
+    const editor = await openPlan(page);
+    await editor.getByRole("button",{name:"保存并送审"}).click();
+    const request = page.locator(".timeline-review-request");
+    await expect(request.locator("summary")).toContainText("独立审核失败",{timeout:16000});
+    await expect(request.locator("pre")).toBeHidden();
+    await expect(page.getByTestId("plan-card").getByRole("button",{name:"提交独立审核"})).toBeVisible();
+    expect(readFileSync(file,"utf8")).toBe("alpha\n");
+  },false,"fail-all");
 });
 
 test("a plan never defaults to the local Codex login and sends the displayed model only after selection", async ({page}) => {

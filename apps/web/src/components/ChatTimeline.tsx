@@ -81,6 +81,7 @@ export interface TimelineAttachment {
 
 export interface TimelineMessage {
   id: string;
+  conversationId?: string;
   author: string;
   audience?: string[];
   body: string;
@@ -109,9 +110,6 @@ type TimelineEntry =
   | { kind: "direct_build"; id: string; sortKey: string; order: number; data: DirectBuildItem };
 
 const HANDOFF_HEADER_RE = /^【来自「([^」]+)」的会话流转】\s*(?:\r?\n)*([\s\S]*)$/;
-const LEGACY_PLAN_REVIEW_RE = /^\[Plan Review Request\]\r?\n([\s\S]*)$/;
-const PLAN_REVIEW_PREFIX_RE = /^\[方案评审\]\s*([\s\S]*)$/;
-const LEGACY_PLAN_META_LINE_RE = /^(?:Plan ID|Version|Fingerprint|Inputs):/;
 
 function formatMessageTime(iso?: string): string {
   if (!iso) return "";
@@ -143,33 +141,9 @@ function AgentReply({ body }: { body: string }) {
   return <MessageBody body={body} outline />;
 }
 
-function parsePlanReviewMessage(body: string): { content: string } | null {
-  const legacyMatch = body.match(LEGACY_PLAN_REVIEW_RE);
-  if (legacyMatch) {
-    const rest = legacyMatch[1] ?? "";
-    const lines = rest.split(/\r?\n/);
-    const kept: string[] = [];
-    let inHeader = true;
-    for (const line of lines) {
-      if (inHeader) {
-        if (line.trim() === "") {
-          inHeader = false;
-          kept.push(line);
-          continue;
-        }
-        if (LEGACY_PLAN_META_LINE_RE.test(line)) {
-          continue;
-        }
-      }
-      kept.push(line);
-    }
-    return { content: kept.join("\n").trimStart() };
-  }
-  const newMatch = body.match(PLAN_REVIEW_PREFIX_RE);
-  if (newMatch) {
-    return { content: (newMatch[1] ?? "").trimStart() };
-  }
-  return null;
+function reviewRequestStatus(state: string) {
+  if (state === "incomplete") return "独立审核未返回意见";
+  return "独立审核" + discussionStateLabel(state);
 }
 
 function roleDotClass(kind?: string): string {
@@ -200,6 +174,7 @@ export function ChatTimeline({
   onFollowingChange,
   pendingMessages = [],
   discussions,
+  reviewRequests,
   plans,
   developmentRounds,
   directBuilds = [],
@@ -260,6 +235,7 @@ export function ChatTimeline({
   onFollowingChange: (following: boolean) => void;
   pendingMessages?: PendingTimelineMessage[];
   discussions: DiscussionSummary[];
+  reviewRequests: ReadonlyMap<string, { version: number; state: string }>;
   plans: PlanSummary[];
   developmentRounds: DevelopmentRoundSummary[];
   directBuilds?: DirectBuildItem[];
@@ -691,9 +667,30 @@ export function ChatTimeline({
             const timeLabel = formatMessageTime(message.createdAt);
 
             if (mine) {
+              const review = (message.conversationId ?? "default") === (conversationId ?? "default")
+                ? reviewRequests.get(message.id) : undefined;
+              if (review) {
+                const sent = ["running", "completed", "prepared"].includes(review.state);
+                return (
+                  <div key={entry.id} data-entry-id={entry.id} className="proof-entry proof-entry-meta">
+                    <details className="timeline-review-request">
+                      <summary>
+                        <span>{sent ? "已送独立审核" : reviewRequestStatus(review.state)}</span>
+                        <span>第 {review.version} 版</span>
+                        {timeLabel && <time dateTime={message.createdAt}>{timeLabel}</time>}
+                      </summary>
+                      <pre>{message.body}</pre>
+                      <div className="msg-action-bar left is-visible">
+                        {copyAction(message)}
+                        {binding && <button type="button" className="task-flow-shortcut"
+                          onClick={e => onOpenTaskFlow(e.currentTarget, binding)}>查看任务</button>}
+                      </div>
+                    </details>
+                  </div>
+                );
+              }
               const handoff = parseHandoffMessage(message.body);
-              const planReview = handoff ? null : parsePlanReviewMessage(message.body);
-              const displayBody = handoff ? handoff.content : planReview ? planReview.content : message.body;
+              const displayBody = handoff ? handoff.content : message.body;
               return (
                 <div key={entry.id} data-entry-id={entry.id} className="proof-entry">
                   <div className="folio-num proof-folio" aria-hidden="true">
@@ -706,12 +703,6 @@ export function ChatTimeline({
                           <span className="msg-handoff-tag">
                             <span className="msg-handoff-dot" aria-hidden="true" />
                             <span>会话流转 · 来自「{handoff.sourceTitle}」</span>
-                          </span>
-                        )}
-                        {planReview && (
-                          <span className="msg-handoff-tag">
-                            <span className="msg-handoff-dot" aria-hidden="true" />
-                            <span>方案评审</span>
                           </span>
                         )}
                         <span className="msg-user-byline">我</span>
@@ -1186,6 +1177,9 @@ export function ChatTimeline({
                 </div>
                 <PlanCard
                   plan={plan}
+                  reviewShownInChat={!!plan.reviewResultMessageId && messages.some(m =>
+                    m.id === plan.reviewResultMessageId && m.body === plan.reviewBrief &&
+                    (m.conversationId ?? "default") === (conversationId ?? "default") && !/^(user|owner)$/i.test(m.author))}
                   pairLabel={pairLabel}
                   onConfigurePair={onOpenMembersSettings}
                   superseded={plans.some(p => p.planId === plan.planId && p.version > plan.version)}

@@ -112,6 +112,34 @@
 }
 .timeline-outline ~ :is(h1,h2,h3,h4,h5,h6) { scroll-margin-top: 16px; }
 
+.timeline-review-request {
+  color: var(--ink-secondary);
+  font: 400 13px/1.65 var(--font-sans);
+  min-width: 0;
+}
+.timeline-review-request summary {
+  cursor: pointer;
+  padding-block: 5px;
+  width: fit-content;
+}
+.timeline-review-request summary:hover { color: var(--ink-primary); }
+.timeline-review-request summary:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+}
+.timeline-review-request summary > * { margin-inline-start: 8px; }
+.timeline-review-request summary > span:first-child { font-weight: 550; margin-inline-start: 2px; }
+.timeline-review-request pre {
+  border-inline-start: 2px solid var(--rule-strong);
+  color: var(--ink-primary);
+  font: inherit;
+  margin: 6px 0;
+  padding-inline: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .proof-entry .msg-action-bar:has(details[open]),
 .proof-entry .msg-action-bar:focus-within {
   opacity: 1;

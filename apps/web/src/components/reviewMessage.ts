@@ -1,16 +1,20 @@
 // Render only replies linked to a review. Keep the original message and
 // decision inputs untouched, including any markers quoted by the user.
-export function planReviewText(raw: string) {
+export function planReviewDetails(raw: string) {
   const lines = raw.trimEnd().split(/\r?\n/);
   const marker = /^\s*(?:USER CONFIRMATION:\s*(?:NONE|REQUIRED)|PLAN REVIEW (?:APPROVED|BLOCKED))\s*$/i;
-  if (!lines.some(line => marker.test(line))) return raw;
+  if (!lines.some(line => marker.test(line))) return { approved: false, content: raw, text: raw, verdict: "" };
   const content = lines.filter(line => !marker.test(line)).join("\n").trimEnd();
   const clear = !!content.trim() && !lines.slice(0, -2).some(line =>
     /USER CONFIRMATION:|PLAN REVIEW|REVIEW REJECTED/i.test(line));
   const approved = clear && lines.at(-2) === "USER CONFIRMATION: NONE" && lines.at(-1) === "PLAN REVIEW APPROVED";
   const blocked = lines.at(-2) === "USER CONFIRMATION: REQUIRED" && lines.at(-1) === "PLAN REVIEW BLOCKED";
   const verdict = approved ? "审核人建议批准方案。" : blocked ? "请先确认审核人提出的问题。" : "审核结论不明确，请核对审核意见。";
-  return content ? verdict + "\n\n" + content : verdict;
+  return { approved, content, verdict, text: content ? verdict + "\n\n" + content : verdict };
+}
+
+export function planReviewText(raw: string) {
+  return planReviewDetails(raw).text;
 }
 
 export function reviewMessageText(

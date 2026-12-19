@@ -58,9 +58,15 @@ export function ConversationSearch({ messages, total, search, reveal, close }: S
   useEffect(() => {
     if (!current || !inWindow) return;
     const el = document.querySelector<HTMLElement>('[data-entry-id="msg:' + CSS.escape(current) + '"]');
+    const request = el?.querySelector<HTMLDetailsElement>("details.timeline-review-request");
+    const expand = request && !request.open;
+    if (expand) request.open = true;
     el?.classList.add("at-found");
     el?.scrollIntoView({ block: "center" });
-    return () => el?.classList.remove("at-found");
+    return () => {
+      el?.classList.remove("at-found");
+      if (expand) request.open = false;
+    };
   }, [current, inWindow]);
 
   const advance = (n: number) => {

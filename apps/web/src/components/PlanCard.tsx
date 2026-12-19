@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { MessageBody } from "./MessageBody.tsx";
-import { planReviewText } from "./reviewMessage.ts";
+import { planReviewDetails } from "./reviewMessage.ts";
 import type { PlanReadiness } from "../features/workbench/ExecutionPreview.tsx";
 import { PlanSupervision, samePlan, type PlanSession } from "../features/delegation/PlanSupervision.tsx";
 
@@ -105,6 +105,7 @@ export function PlanCard({
   busy: workspaceBusy,
   showTechnicalDetails = false,
   hasDevelopmentRound = false,
+  reviewShownInChat = false,
   onReview,
   onDecide,
   onFreezeAndDispatch,
@@ -121,6 +122,7 @@ export function PlanCard({
   busy: boolean;
   showTechnicalDetails?: boolean;
   hasDevelopmentRound?: boolean;
+  reviewShownInChat?: boolean;
   onReview: (plan: PlanSummary) => Promise<void>;
   onDecide: (plan: PlanSummary, decision: "approve" | "reject", reason?: string) => Promise<void>;
   onFreezeAndDispatch?: (plan: PlanSummary) => Promise<void>;
@@ -139,6 +141,8 @@ export function PlanCard({
       : "";
   const attached = samePlan(session?.watch, plan) && session?.watch &&
     !["stopped","done"].includes(session.watch.status);
+  const review = plan.reviewBrief ? planReviewDetails(plan.reviewBrief) : undefined;
+  const compactReview = reviewShownInChat && review?.approved && !unsupported && !commands.length;
   const managed = attached && session?.watch?.status === "watching";
   const eligible = pairLabel && !unsupported && !commands.length && !hasDevelopmentRound &&
     (plan.state === "review_pending" || plan.state === "awaiting_user");
@@ -222,9 +226,9 @@ export function PlanCard({
       )}
       {plan.state === "awaiting_user" && (
         <>
-          {plan.reviewBrief && <details className="sub-fold" open>
-            <summary>审核意见</summary>
-            <MessageBody body={planReviewText(plan.reviewBrief)} />
+          {review && <details className="sub-fold plan-review-opinion" open={!compactReview}>
+            <summary>{compactReview ? review.verdict : "审核意见"}</summary>
+            <MessageBody body={compactReview ? review.content : review.text} />
           </details>}
           {!unsupported && !managed && <p className="meta">修改完成后由审核人验收，是否采纳由你决定。</p>}
           {!managed && <div className="button-row btn-row">
