@@ -291,6 +291,8 @@ export function App() {
   const [credentialsMessage, setCredentialsMessage] = useState("");
   const [probeResults, setProbeResults] = useState<Record<string, BackendProbeResultItem>>({});
   const [probeBusy, setProbeBusy] = useState(false);
+  const capabilityRead = useRef(0);
+  const roleSaves = useRef(new Set<string>());
   const loadSeq = useRef(0);
   const loadInFlightRef = useRef(false);
   const snapshotSeq = useRef<number | undefined>(undefined);
@@ -502,6 +504,9 @@ export function App() {
       bindingRef.current = payload.workspaceBinding ?? null;
       if (prevKey !== nextKey) {
         resetNavigation();
+        ++capabilityRead.current;
+        setCredentialsMessage("");
+        setProbeResults({});
         spaceSeq.current += 1;
         queueSeq.current += 1;
         setSpaceSnapshot(null);
@@ -909,11 +914,13 @@ export function App() {
 
   const refreshCapabilitiesAndCredentials = useCallback(async (activeToken = tokenRef.current) => {
     if (!activeToken) return;
+    const read = ++capabilityRead.current;
     const [backends, credentials, desktopRes] = await Promise.all([
       api.fetchBackendCapabilities(activeToken),
       api.fetchBackendCredentials(activeToken),
       desktopMode ? getDesktopCredentialsStatus().catch(() => null) : Promise.resolve(null),
     ]);
+    if (read !== capabilityRead.current || activeToken !== tokenRef.current) return;
     if (backends) {
       setBackendCapabilities(backends);
     }
@@ -942,23 +949,38 @@ export function App() {
     void refreshCapabilitiesAndCredentials(token);
   }, [token, settings, state?.bound, state?.workspaceBinding?.projectId, refreshCapabilitiesAndCredentials]);
 
+  const retireCredentialProbe = (backend: ModelApiBackendId) => {
+    ++capabilityRead.current;
+    setProbeResults(previous => {
+      const next = { ...previous };
+      delete next[backend];
+      if (backend === "deepseek-api") delete next["deepseek-harness"];
+      return next;
+    });
+  };
+
   const saveCredentialAction = async (input: {
     backend: ModelApiBackendId;
     apiKey?: string;
     baseUrl?: string | null;
   }): Promise<boolean> => {
-    if (!token) return false;
+    if (!token || probeBusy || credentialsBusy) return false;
+    const expected = bindingKey(bindingRef.current);
+    const current = () => expected === bindingKey(bindingRef.current) && token === tokenRef.current;
     setCredentialsBusy(true);
     setCredentialsMessage("");
     try {
       const res = await api.saveBackendCredential(input);
+      if (!current()) return false;
       if (!res.ok) {
         setCredentialsMessage(`保存失败：${res.error ?? `HTTP ${res.status}`}`);
         return false;
       }
       let desktopNotice = "";
+      retireCredentialProbe(input.backend);
       if (desktopMode) {
         const deskRes = await saveDesktopCredential(input);
+        if (!current()) return false;
         if (!deskRes.ok) {
           desktopNotice = deskRes.message
             ? `（${deskRes.message} 已仅应用到本次会话）`
@@ -969,13 +991,16 @@ export function App() {
         setBackendCapabilities(res.backends);
       }
       await refreshCapabilitiesAndCredentials(token);
+      if (!current()) return false;
       if (input.backend === "deepseek-api") await probeBackendsAction("deepseek-harness");
-      setCredentialsMessage(
-        `${input.backend === "openai-api" ? "OpenAI API" : "DeepSeek API"} 凭据已保存${desktopNotice}`,
+      if (!current()) return false;
+      setCredentialsMessage(previous =>
+        `${input.backend === "openai-api" ? "OpenAI API" : "DeepSeek API"} 凭据已保存${desktopNotice}` +
+          (previous ? " · " + previous : ""),
       );
       return true;
     } catch (err) {
-      setCredentialsMessage(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      if (current()) setCredentialsMessage(`保存失败：${err instanceof Error ? err.message : String(err)}`);
       return false;
     } finally {
       setCredentialsBusy(false);
@@ -983,35 +1008,45 @@ export function App() {
   };
 
   const clearCredentialAction = async (backend: ModelApiBackendId): Promise<void> => {
-    if (!token) return;
+    if (!token || probeBusy || credentialsBusy) return;
+    const expected = bindingKey(bindingRef.current);
+    const current = () => expected === bindingKey(bindingRef.current) && token === tokenRef.current;
     setCredentialsBusy(true);
     setCredentialsMessage("");
     try {
       if (desktopMode) {
         await clearDesktopCredential(backend).catch(() => undefined);
+        if (!current()) return;
       }
       const res = await api.clearBackendCredential(backend);
+      if (!current()) return;
       if (!res.ok) {
         setCredentialsMessage(`清除失败：${res.error ?? `HTTP ${res.status}`}`);
         return;
       }
+      retireCredentialProbe(backend);
       if (res.backends) {
         setBackendCapabilities(res.backends);
       }
       await refreshCapabilitiesAndCredentials(token);
+      if (!current()) return;
       setCredentialsMessage(`${backend === "openai-api" ? "OpenAI API" : "DeepSeek API"} 已清除`);
     } catch (err) {
-      setCredentialsMessage(`清除失败：${err instanceof Error ? err.message : String(err)}`);
+      if (current()) setCredentialsMessage(`清除失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setCredentialsBusy(false);
     }
   };
 
   const probeBackendsAction = async (backend: BackendProbeTarget = "all"): Promise<void> => {
-    if (!token) return;
+    if (!token || probeBusy || credentialsBusy) return;
+    const expected = bindingKey(bindingRef.current);
+    const current = () => expected === bindingKey(bindingRef.current) && token === tokenRef.current;
     setProbeBusy(true);
+    setCredentialsMessage("");
     try {
       const res = await api.probeBackend(backend);
+      if (!current()) return;
       if (!res.ok) {
         setCredentialsMessage(`探测失败：${res.error ?? `HTTP ${res.status}`}`);
         return;
@@ -1020,10 +1055,11 @@ export function App() {
         setProbeResults((prev) => ({ ...prev, ...res.results }));
       }
       if (res.backends) {
+        ++capabilityRead.current;
         setBackendCapabilities(res.backends);
       }
     } catch (err) {
-      setCredentialsMessage(`探测失败：${err instanceof Error ? err.message : String(err)}`);
+      if (current()) setCredentialsMessage(`探测失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setProbeBusy(false);
     }
@@ -1245,30 +1281,32 @@ export function App() {
     }
   };
 
-  const addRole = async (name: string, kind: string, agentConfig: string, model?: string, effort?: string) => {
+  const saveMember = async (path: string, payload: object) => {
+    const expected = bindingKey(state?.workspaceBinding);
+    const current = () => expected === bindingKey(bindingRef.current) &&
+      viewer === viewerRef.current && token === tokenRef.current;
+    const request = expected + path;
+    if (!current()) throw new Error("项目已切换，请重新打开成员设置。");
+    if (roleSaves.current.has(request)) throw new Error("正在保存，请稍候。");
+    roleSaves.current.add(request);
     try {
-      await post("/api/roles", {
-        name,
-        kind,
-        agentConfig,
-        ...(agentConfig !== "none" ? { backend: agentConfig } : {}),
-        ...(model ? { model } : {}),
-        ...(effort ? { effort } : {}),
-      });
-      await load();
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "添加角色失败"); }
+      await post(path, payload);
+      if (current()) await load();
+    } finally {
+      roleSaves.current.delete(request);
+    }
   };
+  const addRole = (name: string, kind: string, agentConfig: string, model?: string, effort?: string) =>
+    saveMember("/api/roles", {
+      name, kind, agentConfig,
+      ...(agentConfig !== "none" ? { backend: agentConfig } : {}),
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+    });
   const updateRoleConfig = async (
     roleId: string,
     config: { backend: string; provider?: string | null; model?: string | null; effort?: string | null },
-  ) => {
-    try {
-      await post(`/api/roles/${encodeURIComponent(roleId)}/config`, config);
-      await load();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "更新角色配置失败");
-    }
-  };
+  ) => saveMember(`/api/roles/${encodeURIComponent(roleId)}/config`, config);
   const deleteRoleAction = async (roleId: string) => {
     try {
       await api.deleteRole(roleId);
@@ -3423,6 +3461,8 @@ export function App() {
       {shortcutHelpOpen && <ShortcutHelpDialog onClose={() => setShortcutHelpOpen(false)} />}
       {settings && (
         <GroupSettings
+          key={JSON.stringify([bindingKey(state.workspaceBinding), viewer])}
+          refreshFailed={Boolean(loadError)}
           token={token}
           initialTab={settingsTab}
           hasModalAbove={(!isDesktopViewport && navOpen) || shortcutHelpOpen || Boolean(handoffDraft)}

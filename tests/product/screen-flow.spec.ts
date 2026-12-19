@@ -559,3 +559,159 @@ test("handoff retries reuse the exact request after a lost response for new and 
     expect(store.listMessages()).toHaveLength(2);
   });
 });
+
+test("member settings preserve drafts and keyboard access through folds, edits, failures and tabs", async ({ page }) => {
+  await withProject(page, async store => {
+    let requests = 0;
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/roles", async route => {
+      if (++requests !== 1) return route.continue();
+      await waiting;
+      await route.fulfill({ status: 409, json: { error: "名字重复，请换个名称" } });
+    });
+    await page.getByRole("button", { name: "应用设置", exact: true }).click();
+    const name = page.getByLabel("role-name", { exact: true });
+    const toggle = page.locator('[aria-controls="new-project-member"]');
+    const add = page.locator('#new-project-member button[type="submit"]');
+    await expect(add).toHaveAccessibleName("添加成员");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(add).toBeInViewport();
+    await name.fill("小林");
+    await name.press("Tab");
+    await expect(page.getByLabel("role-kind")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.getByLabel("role-agent")).toBeFocused();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(name).toBeHidden();
+    await toggle.press("Enter");
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue("小林");
+    await add.click();
+    try {
+      await expect(add).toBeDisabled();
+      await expect(name).toBeDisabled();
+      await page.getByRole("tab", { name: "外观" }).click();
+      await page.getByRole("tab", { name: "成员与模型" }).click();
+      await expect(add).toBeDisabled();
+      expect(requests).toBe(1);
+    } finally { release(); }
+    await expect(page.locator(".member-form").getByRole("alert")).toContainText("名字重复");
+    await expect(name).toHaveValue("小林");
+    await name.fill("小舟");
+    await add.click();
+    await expect(name).toBeHidden();
+    const role = store.listRoles()[0]!;
+    expect(role.name).toBe("小舟");
+    await expect(page.getByTestId("member-row-" + role.id)).toContainText("未连接模型");
+    await toggle.click();
+    await name.fill("小周");
+    await page.getByLabel("role-kind").selectOption("review");
+    await add.click();
+    await expect(name).toBeHidden();
+    const reviewer = store.listRoles().find(r => r.name === "小周")!;
+    const assignment = page.locator("summary", { hasText: "任务分工" });
+    await assignment.press("Enter");
+    await page.keyboard.press("Tab");
+    await expect(page.getByLabel("collab-impl-role")).toBeFocused();
+    await page.getByLabel("collab-impl-role").selectOption(role.id);
+    await page.getByLabel("collab-review-role").selectOption(reviewer.id);
+    await assignment.click();
+    await page.getByLabel("edit-role-" + role.id, { exact: true }).click();
+    await page.getByLabel("edit-role-" + reviewer.id, { exact: true }).click();
+    await page.route("**/api/roles/*/config", route =>
+      route.fulfill({ status: 409, json: { error: "模型不可用，请重新选择" } }));
+    await page.getByLabel("save-role-" + role.id).click();
+    await expect(page.getByTestId("member-row-" + role.id).getByRole("alert")).toContainText("模型不可用");
+    await expect(page.getByLabel("save-role-" + reviewer.id)).toBeVisible();
+    await assignment.click();
+    await expect(page.getByLabel("collab-impl-role")).toHaveValue(role.id);
+    await expect(page.getByLabel("collab-review-role")).toHaveValue(reviewer.id);
+    await expect(page.getByRole("button", { name: "保存并准备成员" })).toBeEnabled();
+  });
+});
+
+test("member settings keep secret drafts separate and retire stale probes without model calls", async ({ page }) => {
+  const models = [{ id: "fixture-local", verified: true, efforts: ["low", "high"], defaultEffort: "low" }];
+  let status = "unchecked";
+  const backends = () => [
+    { id: "codex-app-server", label: "Codex", available: true, statusKind: "ready", providers: [{ id: "local", models }] },
+    { id: "agy", label: "AGY", available: false, statusKind: "auth_required", providers: [] },
+    { id: "openai-api", label: "OpenAI", available: true, statusKind: status, credentialConfigured: status !== "unconfigured", providers: [{ id: "api", models }] },
+    { id: "deepseek-api", label: "DeepSeek", available: true, statusKind: "unconfigured", credentialConfigured: false, providers: [] },
+  ];
+  let probes = 0;
+  await page.route("**/api/backends/capabilities", async route => route.fulfill({ json: { backends: backends() } }));
+  await page.route("**/api/backends/credentials", async route => {
+    if (route.request().method() === "POST") {
+      status = "unchecked";
+      return route.fulfill({ json: { backends: backends() } });
+    }
+    const empty = { source: "none", configured: false, maskedKey: null, baseUrl: null };
+    await route.fulfill({ json: { credentials: {
+      "openai-api": { ...empty, configured: status !== "unconfigured" },
+      "deepseek-api": empty,
+    } } });
+  });
+  await page.route("**/api/backends/credentials/openai-api", async route => {
+    status = "unconfigured";
+    await route.fulfill({ json: { backends: backends() } });
+  });
+  await page.route("**/api/backends/probe", async route => {
+    probes++;
+    status = "ready";
+    await route.fulfill({ json: { backends: backends(), results: { "openai-api": { ok: true, status, latencyMs: 4 } } } });
+  });
+  await withProject(page, async () => {
+    await page.getByRole("button", { name: "应用设置", exact: true }).click();
+    await page.getByLabel("role-name").fill("小舟");
+    await page.getByLabel("role-agent").selectOption("codex-app-server");
+    await expect(page.getByLabel("role-model")).toHaveValue("fixture-local");
+    await page.getByLabel("role-effort").selectOption("high");
+    const key = page.getByLabel("openai-api-api-key");
+    const other = page.getByLabel("deepseek-api-api-key");
+    const statusLabel = page.getByTestId("provider-status-openai-api");
+    await expect(key).toBeHidden();
+    await page.getByRole("button", { name: "管理模型连接" }).click();
+    await expect(page.getByTestId("provider-status-agy")).toHaveText("需登录");
+    await expect(page.getByTestId("provider-status-codex-app-server")).toHaveText("可用");
+    await expect(statusLabel).toHaveText("已配置，未检测");
+    await expect(page.getByTestId("provider-status-deepseek-api")).toHaveText("未配置");
+    expect(probes).toBe(0);
+    await page.getByLabel("probe-backend-openai-api").click();
+    await expect(statusLabel).toHaveText("可用");
+    await key.fill("fixture-key");
+    await other.fill("other-draft");
+    await page.getByTestId("credential-card-deepseek-api").getByText("自定义接口").click();
+    const url = page.getByLabel("deepseek-api-base-url");
+    await url.fill("https://fixture.invalid");
+    await page.locator("summary", { hasText: "模型连接与密钥" }).click();
+    await page.getByRole("tab", { name: "外观" }).click();
+    await page.getByRole("tab", { name: "成员与模型" }).click();
+    await expect(page.getByLabel("role-effort")).toHaveValue("high");
+    await page.getByRole("button", { name: "管理模型连接" }).click();
+    await expect(key).toHaveValue("fixture-key");
+    await expect(key).toHaveAttribute("type", "password");
+    await expect(page.getByLabel("probe-backend-openai-api")).toBeDisabled();
+    await page.getByLabel("save-credential-openai-api").click();
+    await expect(key).toHaveValue("");
+    await expect(statusLabel).toHaveText("已配置，未检测");
+    await expect(other).toHaveValue("other-draft");
+    await expect(url).toHaveValue("https://fixture.invalid");
+    await page.getByLabel("probe-backend-openai-api").click();
+    await expect(statusLabel).toHaveText("可用");
+    await page.getByLabel("clear-credential-openai-api", { exact: true }).click();
+    await page.getByLabel("confirm-clear-credential-openai-api").click();
+    await expect(statusLabel).toHaveText("未配置");
+    await page.setViewportSize({ width: 320, height: 680 });
+    await url.focus();
+    await expect(url).toBeInViewport();
+    expect(await page.locator(".settings-body").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "应用设置", exact: true }).click();
+    await page.getByRole("button", { name: "管理模型连接" }).click();
+    await expect(other).toHaveValue("");
+    expect(probes).toBe(2);
+  });
+});

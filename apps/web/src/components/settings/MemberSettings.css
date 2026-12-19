@@ -1,0 +1,144 @@
+.member-settings, .member-connections, .member-assignments {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+  font-size: var(--text-base);
+}
+.member-settings[hidden], .member-settings [hidden] { display: none; }
+.member-settings .member-roster { gap: 14px; }
+.member-settings .member-note, .member-connections .member-note,
+.member-settings .member-service-hint {
+  margin: 0;
+  font-size: var(--text-base);
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+.member-form fieldset, .member-form {
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.member-settings .member-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr));
+  gap: 12px;
+}
+.member-fields .field-label { font-size: var(--text-base); gap: 6px; }
+.member-fields .ctrl, .member-connections .provider-card .ctrl {
+  min-height: 35px;
+  text-overflow: ellipsis;
+  font-size: var(--text-base);
+}
+.member-service-hint .btn {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  padding: 0;
+  min-height: 28px;
+  color: var(--ink-primary);
+}
+.member-settings .member-failure {
+  font-size: var(--text-base);
+  color: var(--err-ink);
+}
+.member-footer .btn-row { margin-inline-start: auto; }
+.member-settings .member-roster .member-card-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+.member-settings .member-card { gap: 5px; }
+.member-settings .member-card:first-child { padding-top: 0; }
+.member-settings .member-card:last-child { border-bottom: 0; padding-bottom: 0; }
+.member-settings .member-card .member-card-avatar {
+  width: 26px;
+  height: 26px;
+  font-size: var(--text-base);
+}
+.member-settings .member-card-sub {
+  font-size: var(--text-base);
+  display: grid;
+  padding-left: 33px;
+  gap: 4px;
+}
+.member-settings .member-card .member-form {
+  margin-block: 8px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-subtle);
+}
+.member-settings .member-card .btn-xs, .member-connections .btn-xs {
+  font-size: 13px;
+  min-height: 30px;
+}
+.member-settings .role-kind-pill, .member-settings .tag, .member-connections .tag {
+  font-size: 13px;
+  line-height: 1.4;
+}
+.member-settings .member-assignments { border-bottom: 1px solid var(--rule-hair); }
+.member-disclosure > summary {
+  display: grid;
+  grid-template-columns: max-content 1fr max-content;
+  align-items: center;
+  gap: 8px 18px;
+  padding-block: 15px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--ink-primary);
+}
+.member-disclosure > summary::-webkit-details-marker { display: none; }
+.member-disclosure > summary strong {
+  font-weight: 600;
+  font-size: var(--text-md);
+}
+.member-disclosure > summary span:not(.status-warn) { color: var(--ink-secondary); }
+.member-disclosure > summary span { min-width: 0; }
+.member-disclosure > summary svg { color: var(--ink-secondary); }
+.member-fold-up, .member-disclosure[open] > summary svg { transform: rotate(180deg); }
+.member-disclosure-body {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+  padding-bottom: 18px;
+}
+.member-connections .status-box, .member-assignments .status-box {
+  margin-bottom: 14px;
+  font-size: var(--text-base);
+}
+.member-connections h4 { font-weight: 500; margin: 0; font-size: var(--text-base); color: var(--ink-secondary); }
+.member-connections .provider-grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+.member-connections .provider-card {
+  padding: 10px 0;
+  grid-column: 1;
+  border: none;
+  border-radius: 0;
+  border-top: 1px solid var(--rule-hair);
+  background-color: transparent;
+}
+.member-connections .provider-head-actions,
+.member-connections .provider-api-row { flex-wrap: wrap; }
+.member-connections .provider-api-row .ctrl {
+  flex-basis: min(240px, 100%);
+}
+.member-connections .provider-error-line { font-size: var(--text-base); }
+.member-connections .provider-meta { white-space: normal; }
+
+@container (max-width: 455px) {
+  .member-disclosure > summary {
+    grid-template-columns: 1fr auto;
+    gap: 4px 10px;
+    padding-block: 13px;
+  }
+  .member-disclosure > summary span { grid-area: 2 / 1 / 3 / 3; }
+  .member-disclosure > summary svg { grid-area: 1 / 2; }
+  .member-settings .member-card-sub { padding: 0; }
+  .member-settings .member-card .member-form { padding-inline: 8px; }
+  .member-settings .member-service-hint, .member-footer .btn-row { width: 100%; }
+  .member-footer .btn-row .btn-primary { flex: 1; }
+  .member-connections .provider-api-row .ctrl { flex-basis: 100%; }
+}

@@ -3,11 +3,14 @@ import type { ContextDeliveryProjectionItem } from "../App.tsx";
 import { setDensity, useAppearanceWarning, useDensity, type ThemePreference } from "../theme.ts";
 import type { PlanSummary } from "./PlanCard.tsx";
 import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
-import { BuildIcon, CloseIcon, FolderIcon, PlusIcon, RadioIcon, SettingsIcon, SunIcon, TasksIcon, UsersIcon } from "./Icons.tsx";
+import { BuildIcon, ChevronDownIcon, CloseIcon, FolderIcon, PlusIcon, RadioIcon, SettingsIcon, SunIcon, TasksIcon, UsersIcon } from "./Icons.tsx";
 import { avatarInitial, roleToneIndex } from "../role-tone.ts";
 import { formatDiscussionError } from "../discussion-status.ts";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { TaskFlow, type LoadedRoundSummary, type TaskFlowGraph } from "./TaskFlow.tsx";
+import { MemberForm } from "./settings/MemberForm.tsx";
+import { providerName } from "./settings/providerStatus.ts";
+import "./settings/MemberSettings.css";
 import { CredentialsProbePanel } from "./settings/CredentialsProbePanel.tsx";
 import { TaskDraftTools } from "../features/tasks/TaskDraftTools.tsx";
 import { ExecutionPanel } from "./settings/ExecutionPanel.tsx";
@@ -102,7 +105,7 @@ export interface BackendProbeResultItem {
   reason?: string;
 }
 
-interface Role {
+export interface Role {
   id: string;
   name: string;
   kind: string;
@@ -569,6 +572,7 @@ export function GroupSettings({
   state,
   token = "",
   initialTab = "members",
+  refreshFailed,
   hasModalAbove = false,
   showTechnicalDetails = false,
   onShowTechnicalDetails,
@@ -677,6 +681,7 @@ export function GroupSettings({
   state: State;
   token?: string;
   initialTab?: SettingsTabId;
+  refreshFailed?: boolean;
   hasModalAbove?: boolean;
   showTechnicalDetails?: boolean;
   onShowTechnicalDetails?: (value: boolean) => void;
@@ -823,23 +828,37 @@ export function GroupSettings({
   const [devMode, setDevMode] = useState<boolean>(loadDevMode);
   const density = useDensity();
   const appearanceWarning = useAppearanceWarning();
-  const [roleName, setRoleName] = useState("");
-  const [roleKind, setRoleKind] = useState("implementation");
-  const [roleAgent, setRoleAgent] = useState("none");
-  const [roleModel, setRoleModel] = useState("");
-  const [roleEffort, setRoleEffort] = useState("medium");
-  const [addMemberOpen, setAddMemberOpen] = useState<boolean>(() => (state.roles?.length ?? 0) === 0);
-  const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
+  const roles = state.roles ?? [];
+  const roleCount = roles.length;
+  const [addMemberOpen, setAddMemberOpen] = useState(() => !roleCount);
+  const [savedMember, setSavedMember] = useState(false);
+  const newMemberRef = useRef<HTMLDivElement | null>(null);
+  const connectionRef = useRef<HTMLDetailsElement | null>(null);
+  const openConnections = () => {
+    if (!connectionRef.current) return;
+    connectionRef.current.open = true;
+    connectionRef.current.querySelector("summary")?.focus({ preventScroll: true });
+    connectionRef.current.scrollIntoView({ block: "start" });
+  };
+  const [editingRoles, setEditingRoles] = useState<string[]>([]);
+  const finishEditing = (id: string) => setEditingRoles(ids => ids.filter(other => other !== id));
   const [confirmDeleteRoleId, setConfirmDeleteRoleId] = useState<string | null>(null);
   const [deletingRoleId, setDeletingRoleId] = useState<string | null>(null);
-  const [editAgent, setEditAgent] = useState("none");
-  const [editModel, setEditModel] = useState("");
-  const [editEffort, setEditEffort] = useState("low");
 
   const [cfgImplRole, setCfgImplRole] = useState(state.collaboration?.config.implementationRoleId ?? "");
   const [cfgReviewRole, setCfgReviewRole] = useState(state.collaboration?.config.reviewRoleId ?? "");
   const [cfgDiscRole, setCfgDiscRole] = useState(state.collaboration?.config.discussionRoleId ?? "");
   const savedPair = state.collaboration?.config;
+  const hasImplementation = roles.some(role => role.kind === "implementation");
+  const hasReviewer = roles.some(role => role.kind === "review");
+  const canSaveAssignment = roles.some(r => r.kind === "implementation" && r.id === cfgImplRole)
+    && roles.some(r => r.kind === "review" && r.id === cfgReviewRole)
+    && (!cfgDiscRole || roles.some(r => r.kind === "discussion" && r.id === cfgDiscRole));
+  const assignmentSummary = [
+    savedPair?.implementationRoleId && "实施 · " + resolveRoleName(roles, savedPair.implementationRoleId),
+    savedPair?.reviewRoleId && "审核 · " + resolveRoleName(roles, savedPair.reviewRoleId),
+    savedPair?.discussionRoleId && "讨论 · " + resolveRoleName(roles, savedPair.discussionRoleId),
+  ].filter(Boolean).join("　");
   useEffect(() => {
     setCfgImplRole(savedPair?.implementationRoleId ?? "");
     setCfgReviewRole(savedPair?.reviewRoleId ?? "");
@@ -880,62 +899,7 @@ export function GroupSettings({
     });
   };
 
-  const effectiveCapabilities: BackendCapabilityItem[] =
-    backendCapabilities && backendCapabilities.length > 0
-      ? backendCapabilities
-      : [
-          {
-            id: "codex-app-server",
-            label: "Codex App Server",
-            available: true,
-            entryVersion: null,
-            providers: [
-              {
-                id: "openai",
-                models: [{ id: "gpt-5.3-codex", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium", verified: true }],
-              },
-            ],
-          },
-          {
-            id: "deepseek-harness",
-            label: "DeepSeek Harness（副本写入）",
-            available: false,
-            statusKind: "unchecked",
-            entryVersion: null,
-            providers: [
-              {
-                id: "deepseek-official",
-                models: [],
-              },
-            ],
-          },
-          {
-            id: "agy",
-            label: "Antigravity (AGY)",
-            available: false,
-            entryVersion: null,
-            reason: "没有找到 agy.exe，请在应用设置中手动指定它的绝对路径",
-            providers: [],
-          },
-        ];
-
-  const selectableCapabilities = effectiveCapabilities;
-
-  const resolveBackendOptions = (backendId: string, modelId?: string) => {
-    const cap = effectiveCapabilities.find((b) => b.id === backendId);
-    const provider = cap?.providers[0];
-    const verifiedModels = (provider?.models ?? []).filter((m) => m.verified);
-    const selectedModel = verifiedModels.find((m) => m.id === modelId) ?? verifiedModels[0];
-    return {
-      cap,
-      providerId: provider?.id ?? null,
-      models: verifiedModels,
-      selectedModel,
-      efforts: selectedModel?.efforts ?? [],
-      defaultEffort: selectedModel?.defaultEffort ?? selectedModel?.efforts[0] ?? "",
-    };
-  };
-
+  const effectiveCapabilities = backendCapabilities ?? [];
   const isBound = state.bound !== false;
   const isRestoredReadOnly = isBound && state.workspaceMode === "restored-read-only";
   const tasks = state.tasks ?? [];
@@ -1098,8 +1062,8 @@ export function GroupSettings({
 
         <div className="settings-body">
           {activeTab === "appearance" && renderAppearanceCard()}
-          {!isBound && activeTab !== "remote" && activeTab !== "appearance" && (
-            <>
+          {!isBound && (
+            <div hidden={activeTab === "remote" || activeTab === "appearance"}>
               <CredentialsProbePanel
                 devMode={devMode}
                 effectiveCapabilities={effectiveCapabilities}
@@ -1112,7 +1076,7 @@ export function GroupSettings({
                 onClearCredential={onClearCredential}
                 onProbeBackends={onProbeBackends}
               />
-            </>
+            </div>
           )}
 
           {activeTab === "remote" && <RemoteSupervisorPanel token={token} />}
@@ -1135,63 +1099,70 @@ export function GroupSettings({
             />
           )}
 
-          {isBound && activeTab === "members" && (
-            <>
-              <CredentialsProbePanel
-                devMode={devMode}
-                effectiveCapabilities={effectiveCapabilities}
-                modelCredentials={modelCredentials}
-                credentialsBusy={credentialsBusy}
-                credentialsMessage={credentialsMessage}
-                probeResults={probeResults}
-                probeBusy={probeBusy}
-                onSaveCredential={onSaveCredential}
-                onClearCredential={onClearCredential}
-                onProbeBackends={onProbeBackends}
-              />
-
-              <section className="soft-card">
+          {isBound && (
+            <div className="member-settings" hidden={activeTab !== "members"}>
+              <section className="soft-card member-roster">
                 <div className="row-between">
-                  <h3>成员与角色</h3>
-                  <div className="btn-row">
-                    {!isRestoredReadOnly && (
+                  <h3>{roleCount ? "项目成员 · " + roleCount : addMemberOpen && !isRestoredReadOnly ? "添加首位成员" : "项目成员"}</h3>
+                  {!isRestoredReadOnly && (
+                    <div className="btn-row">
+                      {roleCount > 0 && onPrepareMembers && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          aria-label="prepare-project-members"
+                          disabled={collabBusy}
+                          onClick={() => void onPrepareMembers()}
+                        >
+                          检查成员
+                        </button>
+                      )}
                       <button
                         type="button"
-                        className="btn btn-soft btn-xs"
-                        aria-expanded={addMemberOpen || (state.roles?.length ?? 0) === 0}
-                        onClick={() => setAddMemberOpen((prev) => !prev)}
+                        className={addMemberOpen ? "btn btn-ghost" : "btn btn-soft"}
+                        aria-expanded={addMemberOpen}
+                        aria-controls="new-project-member"
+                        onClick={() => {
+                          setAddMemberOpen(!addMemberOpen);
+                          if (!addMemberOpen) requestAnimationFrame(() => newMemberRef.current?.querySelector("input")?.focus());
+                        }}
                       >
-                        <PlusIcon size={12} />
-                        <span>{addMemberOpen ? "收起表单" : "新增成员"}</span>
+                        {addMemberOpen ? <ChevronDownIcon size={14} className="member-fold-up" /> : <PlusIcon size={14} />}
+                        {addMemberOpen ? "收起表单" : "新增成员"}
                       </button>
-                    )}
-                    {onPrepareMembers && !isRestoredReadOnly && (
-                      <button
-                        type="button"
-                        className="btn btn-soft btn-xs"
-                        aria-label="prepare-project-members"
-                        disabled={collabBusy}
-                        onClick={() => void onPrepareMembers()}
-                      >
-                        准备 / 重新检查成员
-                      </button>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
+                {roleCount === 0 && (
+                  <p className="member-note">{isRestoredReadOnly || !addMemberOpen
+                    ? "项目中还没有成员。"
+                    : "一位实施成员就能开始讨论和修改。需要独立审核时，再添加审核成员。"}</p>
+                )}
+                {savedMember && refreshFailed && (
+                  <p className="member-note" role="status">成员已保存，列表刷新失败。请重新加载项目，无需重复添加。</p>
+                )}
+                {!isRestoredReadOnly && (
+                  <div id="new-project-member" ref={newMemberRef} hidden={!addMemberOpen}>
+                    <MemberForm
+                      capabilities={effectiveCapabilities}
+                      onConnections={openConnections}
+                      onSave={({ name, kind, backend, model, effort }) => onAddRole(name, kind, backend, model ?? undefined, effort ?? undefined)}
+                      onSaved={() => { setSavedMember(true); setAddMemberOpen(false); }}
+                      onFailure={() => setAddMemberOpen(true)}
+                    />
+                  </div>
+                )}
                 {(state.roles?.length ?? 0) > 0 && (
                 <ul className="member-card-list">
                   {state.roles?.map((role) => {
-                    const isEditing = editingRoleId === role.id;
+                    const isEditing = editingRoles.includes(role.id);
                     const toneIndex = roleToneIndex(role.id || role.name);
-                    const editOpts = resolveBackendOptions(editAgent, editModel);
                     const backendId = role.backend ?? role.agentConfig;
-                    const backendLabel =
-                      backendId === "none"
-                        ? "未连接 Agent"
-                        : (effectiveCapabilities.find((cap) => cap.id === backendId)?.label ?? backendId);
+                    const capability = effectiveCapabilities.find(cap => cap.id === backendId);
+                    const backendLabel = backendId === "none" ? "未连接模型" : capability ? providerName(capability) : backendId;
                     const rt = memberRuntime?.members.find((m) => m.roleId === role.id) ?? null;
                     const hasConfigError = role.configValid === false;
-                    const rtLabel = hasConfigError ? "配置失效" : memberRuntimeStatusLabel(rt);
+                    const rtLabel = hasConfigError ? "配置失效" : backendId === "none" ? "未连接模型" : memberRuntimeStatusLabel(rt);
                     const statusTone = hasConfigError
                       ? "warn"
                       : rt?.status === "connected" || rt?.status === "ready_without_session"
@@ -1236,38 +1207,20 @@ export function GroupSettings({
                                 重建会话
                               </button>
                             )}
-                            {!isRestoredReadOnly && rt?.availableActions.includes("prepare") && onPrepareMembers && (
-                              <button
-                                type="button"
-                                className="btn btn-soft btn-xs"
-                                aria-label={`prepare-member-${role.id}`}
-                                disabled={collabBusy || rt.inFlight || rt.hasUnknown}
-                                onClick={() => void onPrepareMembers()}
-                              >
-                                重新检查
-                              </button>
-                            )}
                             {onUpdateRoleConfig && !isRestoredReadOnly && !isEditing && (
                               <button
                                 type="button"
                                 className="btn btn-soft btn-xs"
                                 aria-label={`edit-role-${role.id}`}
                                 onClick={() => {
-                                  const curBackend = role.backend ?? role.agentConfig ?? "none";
-                                  const opts = resolveBackendOptions(curBackend, role.model ?? undefined);
                                   setConfirmDeleteRoleId(null);
-                                  setEditingRoleId(role.id);
-                                  setEditAgent(curBackend);
-                                  setEditModel(opts.selectedModel?.id ?? "");
-                                  setEditEffort(
-                                    role.effort && opts.efforts.includes(role.effort) ? role.effort : opts.defaultEffort,
-                                  );
+                                  setEditingRoles(ids => [...ids, role.id]);
                                 }}
                               >
                                 编辑配置
                               </button>
                             )}
-                            {onDeleteRole && !isEditing && (
+                            {onDeleteRole && !isRestoredReadOnly && !isEditing && (
                               confirmDeleteRoleId === role.id ? (
                                 <>
                                   <button
@@ -1310,18 +1263,18 @@ export function GroupSettings({
                           </div>
                         </div>
 
-                        <div className="member-card-sub">
+                        {(backendId !== "none" || hasConfigError) && <div className="member-card-sub">
                           <span>
                             {backendLabel}
                             {role.model ? ` · ${role.model}${role.effort ? ` / ${role.effort}` : ""}` : ""}
                           </span>
-                          {role.configValid === false && (
-                            <span className="status-warn"> · 配置失效，待修正{role.configReason ? `（${formatDiscussionError(role.configReason)}）` : ""}</span>
+                          {hasConfigError && (
+                            <span className="status-warn">{role.configReason ? formatDiscussionError(role.configReason) : "请重新选择模型服务。"}</span>
                           )}
-                          {rt?.reason && rt.status !== "connected" && rt.status !== "ready_without_session" && (
-                            <span className="status-warn"> · 原因：{memberRuntimeReasonLabel(rt.reason)}</span>
+                          {!hasConfigError && backendId !== "none" && rt?.reason && rt.status !== "connected" && rt.status !== "ready_without_session" && (
+                            <span className="status-warn">{memberRuntimeReasonLabel(rt.reason)}</span>
                           )}
-                        </div>
+                        </div>}
 
                         {devMode && (
                           <details className="sub-fold">
@@ -1334,270 +1287,102 @@ export function GroupSettings({
                             </div>
                           </details>
                         )}
-                        {isEditing && onUpdateRoleConfig && (
-                          <div className="role-edit-row">
-                            <select
-                              className="ctrl"
-                              aria-label={`edit-role-agent-${role.id}`}
-                              value={editAgent}
-                              onChange={(event) => {
-                                const next = event.target.value;
-                                const opts = resolveBackendOptions(next);
-                                setEditAgent(next);
-                                setEditModel(opts.selectedModel?.id ?? "");
-                                setEditEffort(opts.defaultEffort);
-                              }}
-                            >
-                              <option value="none">未连接 Agent</option>
-                              {selectableCapabilities.map((cap) => (
-                                <option key={cap.id} value={cap.id} disabled={!cap.available}>
-                                  {cap.available
-                                    ? cap.credentialConfigured === false
-                                      ? `${cap.label}（未配置 API Key）`
-                                      : cap.label
-                                    : `${cap.label}（不可用）`}
-                                </option>
-                              ))}
-                            </select>
-                            {editAgent !== "none" && editOpts.models.length > 0 && (
-                              <>
-                                <select
-                                  className="ctrl"
-                                  aria-label={`edit-role-model-${role.id}`}
-                                  value={editModel}
-                                  onChange={(event) => {
-                                    const nextModel = event.target.value;
-                                    const opts = resolveBackendOptions(editAgent, nextModel);
-                                    setEditModel(nextModel);
-                                    setEditEffort(opts.defaultEffort);
-                                  }}
-                                >
-                                  {editOpts.models.map((m) => (
-                                    <option key={m.id} value={m.id}>{m.id}</option>
-                                  ))}
-                                </select>
-                                <select
-                                  className="ctrl"
-                                  aria-label={`edit-role-effort-${role.id}`}
-                                  value={editEffort}
-                                  onChange={(event) => setEditEffort(event.target.value)}
-                                >
-                                  {editOpts.efforts.length === 0 ? (
-                                    <option value="">默认（未指定）</option>
-                                  ) : (
-                                    editOpts.efforts.map((eff) => (
-                                      <option key={eff} value={eff}>{eff}</option>
-                                    ))
-                                  )}
-                                </select>
-                              </>
-                            )}
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-xs"
-                              aria-label={`save-role-${role.id}`}
-                              onClick={() =>
-                                void onUpdateRoleConfig(role.id, {
-                                  backend: editAgent,
-                                  provider: editAgent === "none" ? null : editOpts.providerId,
-                                  model: editAgent === "none" ? null : (editModel || editOpts.selectedModel?.id || null),
-                                  effort: editAgent === "none" ? null : (editEffort || editOpts.defaultEffort || null),
-                                }).then(() => setEditingRoleId(null))
-                              }
-                            >
-                              保存配置
-                            </button>
-                            <button type="button" className="btn btn-soft btn-xs" onClick={() => setEditingRoleId(null)}>取消</button>
-                          </div>
+                        {isEditing && onUpdateRoleConfig && !isRestoredReadOnly && (
+                          <MemberForm
+                            role={role}
+                            capabilities={effectiveCapabilities}
+                            onConnections={openConnections}
+                            onSave={({ backend, provider, model, effort }) => onUpdateRoleConfig(role.id, { backend, provider, model, effort })}
+                            onCancel={() => finishEditing(role.id)}
+                            onSaved={() => { setSavedMember(true); finishEditing(role.id); }}
+                          />
                         )}
                       </li>
                     );
                   })}
                 </ul>
                 )}
+              </section>
 
-                {(addMemberOpen || (state.roles?.length ?? 0) === 0) && (
-                <div className="member-add-section">
-                  <h4 className="member-add-heading">新增成员</h4>
-                  <div className="field-grid">
-                    <label className="field-label">
-                      <span>名称</span>
-                      <input className="ctrl" aria-label="role-name" disabled={isRestoredReadOnly} value={roleName} onChange={(event) => setRoleName(event.target.value)} placeholder="角色名称" />
-                    </label>
-                    <label className="field-label">
-                      <span>职责</span>
-                      <select className="ctrl" aria-label="role-kind" disabled={isRestoredReadOnly} value={roleKind} onChange={(event) => setRoleKind(event.target.value)}>
-                        <option value="implementation">实施</option>
-                        <option value="review">审核</option>
-                        <option value="discussion">讨论</option>
-                      </select>
-                    </label>
-                    <label className="field-label">
-                      <span>后端</span>
-                      <select
-                        className="ctrl"
-                        aria-label="role-agent"
-                        disabled={isRestoredReadOnly}
-                        value={roleAgent}
-                        onChange={(event) => {
-                          const next = event.target.value;
-                          const opts = resolveBackendOptions(next);
-                          setRoleAgent(next);
-                          setRoleModel(opts.selectedModel?.id ?? "");
-                          setRoleEffort(opts.defaultEffort || "");
-                        }}
-                      >
-                        <option value="none">未连接 Agent</option>
-                        {selectableCapabilities.map((cap) => (
-                          <option key={cap.id} value={cap.id} disabled={!cap.available}>
-                            {cap.available
-                              ? cap.credentialConfigured === false
-                                ? `${cap.label}（未配置 API Key）`
-                                : cap.label
-                              : `${cap.label}（不可用）`}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-
-                  {(() => {
-                    const addOpts = resolveBackendOptions(roleAgent, roleModel);
-                    if (roleAgent === "none" || addOpts.models.length === 0) return null;
-                    const activeEffort = addOpts.efforts.includes(roleEffort) ? roleEffort : addOpts.defaultEffort;
-                    return (
-                      <div className="field-grid">
+              {viewer === "owner" && (
+                <section aria-label="collaboration-settings" className="member-assignments">
+                  <details className="member-disclosure">
+                    <summary>
+                      <strong>任务分工</strong>
+                      <span>{assignmentSummary || "独立审核与讨论"}</span>
+                      <ChevronDownIcon />
+                    </summary>
+                    <div className="member-disclosure-body">
+                      <p className="member-note">{!hasImplementation || !hasReviewer
+                        ? "需要独立审核时，先分别添加实施和审核成员。"
+                        : "由实施人修改副本，审核人独立验收。最后由你决定是否采纳。"}</p>
+                      <div className="member-fields">
                         <label className="field-label">
-                          <span>模型</span>
-                          <select
-                            className="ctrl"
-                            aria-label="role-model"
-                            disabled={isRestoredReadOnly}
-                            value={roleModel || addOpts.selectedModel?.id || ""}
-                            onChange={(event) => {
-                              const nextModel = event.target.value;
-                              const nextOpts = resolveBackendOptions(roleAgent, nextModel);
-                              setRoleModel(nextModel);
-                              setRoleEffort(nextOpts.defaultEffort);
-                            }}
-                          >
-                            {addOpts.models.map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.id}
-                              </option>
-                            ))}
+                          <span>实施</span>
+                          <select className="ctrl" aria-label="collab-impl-role" disabled={isRestoredReadOnly || collabBusy || !hasImplementation} value={cfgImplRole} onChange={(e) => setCfgImplRole(e.target.value)}>
+                            <option value="">选择实施人</option>
+                            {roles.filter(r => r.kind === "implementation").map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
                           </select>
                         </label>
                         <label className="field-label">
-                          <span>推理强度</span>
-                          <select
-                            className="ctrl"
-                            aria-label="role-effort"
-                            disabled={isRestoredReadOnly}
-                            value={activeEffort}
-                            onChange={(event) => setRoleEffort(event.target.value)}
-                          >
-                            {addOpts.efforts.length === 0 ? (
-                              <option value="">默认（未指定）</option>
-                            ) : (
-                              addOpts.efforts.map((eff) => (
-                                <option key={eff} value={eff}>{eff}</option>
-                              ))
-                            )}
+                          <span>独立审核</span>
+                          <select className="ctrl" aria-label="collab-review-role" disabled={isRestoredReadOnly || collabBusy || !hasReviewer} value={cfgReviewRole} onChange={(e) => setCfgReviewRole(e.target.value)}>
+                            <option value="">选择审核人</option>
+                            {roles.filter(r => r.kind === "review").map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+                          </select>
+                        </label>
+                        <label className="field-label">
+                          <span>讨论（可选）</span>
+                          <select className="ctrl" aria-label="collab-discussion-role" disabled={isRestoredReadOnly || collabBusy} value={cfgDiscRole} onChange={(e) => setCfgDiscRole(e.target.value)}>
+                            <option value="">不指定</option>
+                            {roles.filter(r => r.kind === "discussion").map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
                           </select>
                         </label>
                       </div>
-                    );
-                  })()}
-
-                  <div className="btn-row">
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={isRestoredReadOnly || !roleName.trim()}
-                      onClick={() => {
-                        const addOpts = resolveBackendOptions(roleAgent, roleModel);
-                        const activeEffort = addOpts.efforts.includes(roleEffort) ? roleEffort : addOpts.defaultEffort;
-                        void onAddRole(
-                          roleName,
-                          roleKind,
-                          roleAgent,
-                          roleAgent === "none" ? undefined : (roleModel || addOpts.selectedModel?.id || undefined),
-                          roleAgent === "none" ? undefined : (activeEffort || undefined),
-                        ).then(() => {
-                          setRoleName("");
-                          setAddMemberOpen(false);
-                        });
-                      }}
-                    >
-                      添加角色
-                    </button>
-                  </div>
-                </div>
-                )}
-              </section>
-
-              {isBound && viewer === "owner" && (
-                <section className="soft-card" aria-label="collaboration-settings">
-                  <h3>双代理协作</h3>
-                  <p className="meta">你批准范围后，实施人修改副本，审核人独立验收。最后由你决定是否采纳。</p>
-                  <div className="meta">
-                    实施：{resolveRoleName(state.roles, state.collaboration?.config.implementationRoleId)} · 审核：
-                    {resolveRoleName(state.roles, state.collaboration?.config.reviewRoleId)} · 讨论：
-                    {resolveRoleName(state.roles, state.collaboration?.config.discussionRoleId, "未安排（可缺席）")}
-                  </div>
-                  <details className="sub-fold">
-                    <summary>技术详情</summary>
-                    <div className="meta mono" style={{ marginTop: "4px" }}>
-                      配置版本 rev {state.collaboration?.config.revision ?? 0} · 实施 ID：
-                      {state.collaboration?.config.implementationRoleId ?? "无"} · 审核 ID：
-                      {state.collaboration?.config.reviewRoleId ?? "无"}
-                      {state.collaboration?.config.discussionRoleId
-                        ? ` · 讨论 ID：${state.collaboration.config.discussionRoleId}`
-                        : ""}
+                      <div className="btn-row">
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={isRestoredReadOnly || collabBusy || !canSaveAssignment}
+                          onClick={() => void onSaveCollabConfig({
+                            implementationRoleId: cfgImplRole,
+                            reviewRoleId: cfgReviewRole,
+                            discussionRoleId: cfgDiscRole || null,
+                          })}
+                        >
+                          保存并准备成员
+                        </button>
+                        {devMode && <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || codexBusy} onClick={() => void onCheckCodex()}>
+                          检查 Codex 连接
+                        </button>}
+                      </div>
+                      {devMode && (
+                        <details className="sub-fold">
+                          <summary>技术详情</summary>
+                          <div className="meta mono">
+                            配置版本 rev {savedPair?.revision ?? 0} · 实施 ID：{savedPair?.implementationRoleId ?? "无"} · 审核 ID：{savedPair?.reviewRoleId ?? "无"} · 讨论 ID：{savedPair?.discussionRoleId ?? "无"}
+                          </div>
+                        </details>
+                      )}
                     </div>
                   </details>
                   {collabStatusMessage && <div className="status-box" role="status">{collabStatusMessage}</div>}
-                  <div className="field-grid">
-                    <select className="ctrl" aria-label="collab-impl-role" disabled={isRestoredReadOnly || collabBusy} value={cfgImplRole} onChange={(e) => setCfgImplRole(e.target.value)}>
-                      <option value="">选择实施人</option>
-                      {(state.roles ?? []).filter((r) => r.kind === "implementation").map((r) => (
-                        <option key={r.id} value={r.id}>{r.name}</option>
-                      ))}
-                    </select>
-                    <select className="ctrl" aria-label="collab-review-role" disabled={isRestoredReadOnly || collabBusy} value={cfgReviewRole} onChange={(e) => setCfgReviewRole(e.target.value)}>
-                      <option value="">选择独立审核人</option>
-                      {(state.roles ?? []).filter((r) => r.kind === "review").map((r) => (
-                        <option key={r.id} value={r.id}>{r.name}</option>
-                      ))}
-                    </select>
-                    <select className="ctrl" aria-label="collab-discussion-role" disabled={isRestoredReadOnly || collabBusy} value={cfgDiscRole} onChange={(e) => setCfgDiscRole(e.target.value)}>
-                      <option value="">（可选）讨论角色</option>
-                      {(state.roles ?? []).filter((r) => r.kind === "discussion").map((r) => (
-                        <option key={r.id} value={r.id}>{r.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="btn-row">
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={isRestoredReadOnly || collabBusy || !cfgImplRole || !cfgReviewRole}
-                      onClick={() => void onSaveCollabConfig({
-                        implementationRoleId: cfgImplRole,
-                        reviewRoleId: cfgReviewRole,
-                        discussionRoleId: cfgDiscRole || null,
-                      })}
-                    >
-                      保存并准备成员
-                    </button>
-                    {devMode && <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || codexBusy} onClick={() => void onCheckCodex()}>
-                      检查 Codex 连接
-                    </button>}
-                  </div>
                 </section>
               )}
 
+              <CredentialsProbePanel
+                disclosureRef={connectionRef}
+                devMode={devMode}
+                effectiveCapabilities={effectiveCapabilities}
+                modelCredentials={modelCredentials}
+                credentialsBusy={credentialsBusy}
+                credentialsMessage={credentialsMessage}
+                probeResults={probeResults}
+                probeBusy={probeBusy}
+                onSaveCredential={onSaveCredential}
+                onClearCredential={onClearCredential}
+                onProbeBackends={onProbeBackends}
+              />
 
               {devMode && (
               <details className="soft-card soft-fold">
@@ -1660,7 +1445,7 @@ export function GroupSettings({
                 </div>
               </details>
               )}
-            </>
+            </div>
           )}
 
           {isBound && activeTab === "tasks" && (

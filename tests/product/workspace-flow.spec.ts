@@ -52,6 +52,7 @@ test("Atelier handoff shares one task across two conversations, appends a round 
     const card = page.getByTestId("plan-card");
     await expect(card).toContainText("调整按钮颜色");
     await click("设置实施人与审核人");
+    await page.locator("summary", { hasText: "任务分工" }).click();
     await expect(page.getByLabel("collab-impl-role")).toBeVisible();
     await expect(page.getByLabel("collab-review-role")).toBeVisible();
     await page.keyboard.press("Escape");
@@ -163,10 +164,10 @@ test("first run rejects a wrong token, then binds and persists a project", async
     await page.getByLabel("role-name").fill("Review");
     await page.getByLabel("role-kind").selectOption("review");
     await page.getByLabel("role-agent").selectOption("none");
-    await page.getByRole("button", { name: "添加角色" }).click();
+    await page.getByLabel("group-settings").getByRole("button", { name: "添加成员", exact: true }).click();
     const reviewRow = page.locator('[data-testid^="member-row-"]').filter({ hasText: "Review" });
     await expect(reviewRow).toContainText("审核");
-    await expect(reviewRow).toContainText("未连接 Agent");
+    await expect(reviewRow).toContainText("未连接模型");
     await page.getByRole("tab", { name: "任务图", exact: true }).click();
     await page.getByRole("button", { name: "整个项目", exact: true }).click();
     if (!await page.locator(".task-draft-tools[open]").count()) await page.getByText("手动规划任务与依赖").click();
