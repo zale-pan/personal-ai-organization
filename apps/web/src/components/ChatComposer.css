@@ -27,6 +27,51 @@
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
+.composer-quote {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  padding: 3px 4px 3px 10px;
+  margin-inline: 3px;
+  border-left: 2px solid var(--seal-line);
+  background: var(--paper-ground);
+  border-radius: 0 var(--radius-ctrl) var(--radius-ctrl) 0;
+}
+.composer-quote textarea {
+  flex: 1;
+  field-sizing: content;
+  min-width: 0;
+  min-height: 28px;
+  max-height: min(72px, 10dvh);
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  font: 400 14px/22px var(--font-sans);
+  overflow-wrap: anywhere;
+  resize: none;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.composer-quote textarea:focus {
+  max-height: min(138px, 16dvh);
+  color: var(--ink-primary);
+}
+.composer-quote button {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-ctrl);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+}
+.composer-quote button:hover {
+  color: var(--ink-primary);
+  background: var(--paper-surface);
+}
 .composer-editor .composer-toolbar {
   border-top: 0;
   padding: 0;

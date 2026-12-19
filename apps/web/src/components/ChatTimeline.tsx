@@ -3,6 +3,7 @@ import { useReadingPosition } from "./useReadingPosition.ts";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import type { RollbackHandler } from "./RollbackAction.tsx";
 import { copyText, MessageBody } from "./MessageBody.tsx";
+import { QuoteAction, QuoteSelection } from "./MessageQuote.tsx";
 import { reviewMessageText } from "./reviewMessage.ts";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
@@ -129,15 +130,18 @@ function parseHandoffMessage(body: string): { sourceTitle: string; content: stri
   };
 }
 
-function AgentReply({ body }: { body: string }) {
+function isFileSubmission(body: string) {
   if (body.trimStart().startsWith("{")) {
     try {
       const files: unknown = JSON.parse(body)?.files;
-      if (Array.isArray(files) && files.length && files.every(f => typeof f?.path === "string" && typeof f.content === "string")) {
-        return <details><summary>查看提交内容</summary><pre>{body}</pre></details>;
-      }
+      return Array.isArray(files) && files.length > 0 && files.every(f => typeof f?.path === "string" && typeof f.content === "string");
     } catch { /* Ordinary chat text. */ }
   }
+  return false;
+}
+
+function AgentReply({ body, submission = isFileSubmission(body) }: { body: string; submission?: boolean }) {
+  if (submission) return <details><summary>查看提交内容</summary><pre>{body}</pre></details>;
   return <MessageBody body={body} outline />;
 }
 
@@ -212,6 +216,7 @@ export function ChatTimeline({
   activityLabel = "",
   showTechnicalDetails = false,
   onPickStarterPrompt,
+  onQuote,
   onMentionRole,
   onOpenMembersSettings,
   onDraftPlan,
@@ -273,6 +278,7 @@ export function ChatTimeline({
   activityLabel?: string;
   showTechnicalDetails?: boolean;
   onPickStarterPrompt?: (text: string) => void;
+  onQuote?: (text: string) => boolean;
   onMentionRole?: (role: TimelineRole) => void;
   onOpenMembersSettings?: (opener: HTMLElement | null) => void;
   onDraftPlan?: (message: TimelineMessage) => void;
@@ -428,6 +434,7 @@ export function ChatTimeline({
   }, [messages]);
 
   const mastheadTitle = conversationTitle?.trim() || workspaceName;
+  const quote = visible && viewer === "owner" && !readOnly && !conversationSwitching ? onQuote : undefined;
   const implementation = roles.find(r => r.id === pair?.implementationRoleId);
   const reviewer = roles.find(r => r.id === pair?.reviewRoleId);
   const pairLabel = implementation && reviewer && implementation.id !== reviewer.id
@@ -686,6 +693,8 @@ export function ChatTimeline({
             const role = message.roleId ? roles.find((item) => item.id === message.roleId) : undefined;
             const binding = messageBindings?.[message.id];
             const timeLabel = formatMessageTime(message.createdAt);
+            const allowQuote = quote && !message.audience?.length && authorLower !== "system" &&
+              (message.conversationId ?? "default") === (conversationId ?? "default") && !reviewRequests.has(message.id);
 
             if (mine) {
               // App binds plan -> discussion -> trigger ID, including historical
@@ -715,6 +724,7 @@ export function ChatTimeline({
               }
               const handoff = parseHandoffMessage(message.body);
               const displayBody = handoff ? handoff.content : message.body;
+              const canQuote = allowQuote && !!displayBody.trim();
               return (
                 <div key={entry.id} data-entry-id={entry.id} className="proof-entry">
                   <div className="folio-num proof-folio" aria-hidden="true">
@@ -737,7 +747,7 @@ export function ChatTimeline({
                         )}
                         <span className="msg-user-mark" aria-hidden="true">我</span>
                       </div>
-                      <div className="msg-user-body">
+                      <div className="msg-user-body" data-can-quote={canQuote || undefined}>
                         <MessageBody body={displayBody} />
                       </div>
                       {message.attachments.length > 0 && (
@@ -757,6 +767,7 @@ export function ChatTimeline({
                       )}
                       <div className={`msg-action-bar right${copyResult?.id === message.id ? " is-visible" : ""}`}>
                         {copyAction(message)}
+                        {canQuote && <QuoteAction text={displayBody} onQuote={quote} />}
                         {viewer === "owner" && !readOnly && onDraftPlan && (
                           <button
                             type="button"
@@ -870,6 +881,8 @@ export function ChatTimeline({
             }
 
             const toneIndex = roleToneIndex(role?.id || role?.name || message.roleId || displayAuthor);
+            const submission = isFileSubmission(message.body);
+            const canQuote = allowQuote && !submission && !!message.body.trim();
 
             let isGroupedContinuation = false;
             if (entryIndex > 0) {
@@ -937,8 +950,8 @@ export function ChatTimeline({
                       )}
                     </div>
                   )}
-                  <div className="bubble msg-agent-card msg-agent-body">
-                    <AgentReply body={message.body} />
+                  <div className="bubble msg-agent-card msg-agent-body" data-can-quote={canQuote || undefined}>
+                    <AgentReply body={message.body} submission={submission} />
                     {message.attachments.length > 0 && (
                       <div className="attach-row">
                         {message.attachments.map((attachment) => (
@@ -957,6 +970,7 @@ export function ChatTimeline({
                   </div>
                   <div className={`msg-action-bar left${copyResult?.id === message.id ? " is-visible" : ""}`}>
                     {copyAction(message)}
+                    {canQuote && <QuoteAction text={message.body} onQuote={quote} />}
                     {viewer === "owner" && !readOnly && onDraftPlan && (
                       <button
                         type="button"
@@ -1293,6 +1307,7 @@ export function ChatTimeline({
         </div>}
         </div>
       </div>
+      {quote && <QuoteSelection key={JSON.stringify([workspaceKey, conversationId])} stream={scrollRef} onQuote={quote} />}
       {visible && !conversationSwitching && (jump || paging?.after) && (
         <button type="button" className="new-msg-pill" aria-live="polite"
           title="跳转到最新消息" onClick={paging?.after ? paging.latestPage : scrollToBottom}>

@@ -1,8 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { AtIcon, BuildIcon, CloseIcon, PaperclipIcon, PencilIcon, PlanIcon, SendIcon, TasksIcon } from "./Icons.tsx";
 import { formatShortcut } from "../platform.ts";
 import { discussionGroupIssue } from "../../../../packages/contracts/review.ts";
-import { emptyContent, type DraftContent } from "./composer-draft.ts";
+import { draftText, emptyContent, type DraftContent } from "./composer-draft.ts";
 import { useComposerDraft } from "./useComposerDraft.ts";
 import type { WorkspaceBinding } from "../types.ts";
 import { DirectExecutionLine, useDirectExecution, type PreviewPost } from "../features/workbench/ExecutionPreview.tsx";
@@ -95,6 +95,7 @@ export function ChatComposer({
   workMode = "plan",
   onWorkModeChange,
   onCreatePlan,
+  quoteRef,
   starterPrompt = null,
   mentionInsert = null,
   onSend,
@@ -119,14 +120,16 @@ export function ChatComposer({
   workMode?: "plan" | "build";
   onWorkModeChange?: (mode: "plan" | "build") => void;
   onCreatePlan?: (text: string, taskId?: string) => void;
+  quoteRef?: Ref<(text: string) => boolean>;
   starterPrompt?: { text: string; seq: number } | null;
   mentionInsert?: { roleId: string; roleName: string; seq: number } | null;
   onSend: (message: ComposerMessage, requestId: string) => Promise<boolean | { saved: boolean; notice: string }>;
 }) {
   const { draft, content, warning, loading } =
     useComposerDraft(workspaceRoot, projectId, viewer, conversationId ?? "default", readOnly);
-  const { body, files, missing } = content;
-  const hasDraft = Boolean(body || files.length || missing || content.selected.length);
+  const { body, quote, files, missing } = content;
+  const messageText = useMemo(() => draftText(content), [body, quote]);
+  const hasDraft = Boolean(messageText || files.length || missing || content.selected.length);
   useEffect(() => {
     if (viewer === "owner" && conversationId && !loading && !readOnly && !switching) {
       onDraftPresence?.(conversationId, hasDraft);
@@ -156,6 +159,7 @@ export function ChatComposer({
   const [preparing, setPreparing] = useState(false);
   const composing = useRef(false);
   const area = useRef<HTMLTextAreaElement>(null);
+  const quoteArea = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const listId = useId();
   const nextCaret = useRef<number | null>(null);
@@ -238,6 +242,24 @@ export function ChatComposer({
     setNotice("");
   };
 
+  // Insert synchronously into the active draft only. Do not queue a request
+  // across a conversation change, an attachment read or an IME session.
+  useImperativeHandle(quoteRef, () => (text: string) => {
+    if (disabled || overlayOpen || preparing || composing.current || viewer !== "owner" ||
+        draft.getSnapshot().content !== content || !text.trim()) return false;
+    const excerpt = text.replace(/\r\n?/g, "\n");
+    setMenu(null);
+    edit({ quote: quote?.trim() ? quote + "\n\n" + excerpt : excerpt });
+    area.current?.focus({ preventScroll: true });
+    area.current?.setSelectionRange(body.length, body.length);
+    // Keep a second excerpt visible even after a multi-page quotation.
+    if (quote) requestAnimationFrame(() => {
+      const el = quoteArea.current;
+      if (el && sendScopeRef.current === sendScope && document.activeElement !== el) el.scrollTop = el.scrollHeight;
+    });
+    return true;
+  });
+
   const change = (value: string, cursor: number) => {
     edit({ body: value, selected: validMentions(value) });
     setMenu(mentionAt(value, cursor));
@@ -303,11 +325,11 @@ export function ChatComposer({
     const encodedBytes = files.reduce((size, f) => size + 4 * Math.ceil(f.size / 3), 0);
     if (encodedBytes >= 4_000_000) return true;
     const envelope = messageRequest({
-      roleId: null, body, workTaskId, mentions: selected, directExecution,
+      roleId: null, body: messageText, workTaskId, mentions: selected, directExecution,
       attachments: files.map(f => ({ name: f.name, mime: f.type || "application/octet-stream", data: "" })),
     }, "0".repeat(36), workMode, conversationId ?? "default", workspaceBinding);
     return encodedBytes + new TextEncoder().encode(JSON.stringify(envelope)).length > 4_000_000;
-  }, [body, files, content.selected, workTaskId, workMode, conversationId, workspaceBinding, pin, members]);
+  }, [messageText, files, content.selected, workTaskId, workMode, conversationId, workspaceBinding, pin, members]);
 
   const submit = async () => {
     if (disabled || blocked || preparing || composing.current || tooLarge || (!body.trim() && !files.length)) return;
@@ -342,7 +364,7 @@ export function ChatComposer({
       // Keep new attachments but never silently re-send one from the snapshot.
       draft.update({ ...latest, files: latest.files.filter(file => !files.includes(file)) });
     }
-    const result = await onSend({ workTaskId, body, roleId: null, mentions: selected, attachments, directExecution }, crypto.randomUUID());
+    const result = await onSend({ workTaskId, body: messageText, roleId: null, mentions: selected, attachments, directExecution }, crypto.randomUUID());
     // Transport errors and idempotent retries belong to the pending bubble.
     if (sendScopeRef.current === sendScope && !draft.getSnapshot().content.body &&
         typeof result === "object" && result.saved && result.notice) {
@@ -358,7 +380,7 @@ export function ChatComposer({
         "发送，再点击消息下方的「整理为方案」。");
       return;
     }
-    onCreatePlan?.(body, workTaskId);
+    onCreatePlan?.(messageText, workTaskId);
   };
 
   const placeholder = readOnly ? "只读恢复副本" : loading ? "正在读取草稿…"
@@ -453,6 +475,31 @@ export function ChatComposer({
             </div>
           )}
 
+          {quote !== undefined && (
+            <div className="composer-quote">
+              <textarea ref={quoteArea} aria-label="引用内容" title="编辑引用" rows={1} value={quote} disabled={disabled}
+                onChange={event => edit({ quote: event.target.value })}
+                onCompositionStart={() => { composing.current = true; }}
+                onCompositionEnd={() => { composing.current = false; }}
+                onBlur={event => {
+                  event.currentTarget.scrollTop = 0;
+                  if (!quote.trim()) edit({ quote: undefined });
+                  void draft.flush();
+                }}
+                onKeyDown={event => {
+                  if (event.key === "Escape" && !composing.current && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    area.current?.focus();
+                  }
+                }} />
+              <button type="button" aria-label="移除引用" title="移除引用" disabled={disabled}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => { edit({ quote: undefined }); area.current?.focus(); }}>
+                <CloseIcon size={15} />
+              </button>
+            </div>
+          )}
           <div className="composer-input-row">
             <textarea
               ref={area} className="composer-input" rows={1}

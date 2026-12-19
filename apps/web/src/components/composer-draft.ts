@@ -12,11 +12,32 @@ interface Scope {
 
 export interface DraftContent {
   body: string;
+  quote?: string;
   selected: string[];
   files: File[];
   // File bytes never go into persistent storage. An empty array represents
   // an older draft with an attachment flag but no filenames.
   missing: DesktopAttachmentDesc[] | null;
+}
+
+// Keep quoted @names out of the recipient picker. Store and transport ordinary
+// Markdown, so saved drafts are readable even on clients without a quote editor.
+export function draftText({ body, quote }: DraftContent) {
+  return quote?.trim() ? quote.split("\n").map(line => "> " + line).join("\n") + "\n\n" + body : body;
+}
+
+// Split only prefixes the composer inserted. Plain Markdown (including old
+// clients' edits) belongs in the main text area even if it looks identical.
+function readDraftText(text: string, quotePrefixLength?: number) {
+  if (quotePrefixLength && Number.isSafeInteger(quotePrefixLength) && quotePrefixLength > 2 &&
+      quotePrefixLength <= text.length && text.slice(quotePrefixLength - 2, quotePrefixLength) === "\n\n") {
+    const lines = text.slice(0, quotePrefixLength - 2).split("\n");
+    if (lines.every(line => line.startsWith("> "))) {
+      const quote = lines.map(line => line.slice(2)).join("\n");
+      if (quote.trim()) return { quote, body: text.slice(quotePrefixLength) };
+    }
+  }
+  return { body: text };
 }
 
 export function emptyContent(): DraftContent {
@@ -72,7 +93,7 @@ export class ComposerDraft {
         loading: false,
         warning: result.legacyRecoveryNotice || "",
         content: {
-          body: data?.body ?? "",
+          ...readDraftText(data?.body ?? "", data?.quotePrefixLength),
           selected: data?.selectedRoleIds ?? [],
           files: [],
           missing: data?.hadAttachments
@@ -92,7 +113,7 @@ export class ComposerDraft {
     this.publish({ content });
     if (!this.scope.projectId) return;
     if (this.revision < 0) {
-      this.dirty = Boolean(content.body || content.files.length);
+      this.dirty = Boolean(content.body || content.quote || content.files.length);
       return;
     }
     this.dirty = true;
@@ -111,12 +132,15 @@ export class ComposerDraft {
     if (!this.dirty) return { ok: true };
     if (this.revision < 0) return { ok: false, message: this.snapshot.warning };
     this.dirty = false;
-    const { body, selected, files, missing } = this.snapshot.content;
+    const { selected, files, missing } = this.snapshot.content;
+    const body = draftText(this.snapshot.content);
+    const quotePrefixLength = body.length - this.snapshot.content.body.length;
     const attachmentDescriptions = files.map(f => ({
       name: f.name, size: f.size, mime: f.type || "application/octet-stream",
     }));
     const write = writePlatformDraft({
       ...this.scope, expectedRevision: this.revision, body, selectedRoleIds: selected,
+      quotePrefixLength: quotePrefixLength || undefined,
       hadAttachments: files.length > 0 || missing !== null,
       attachmentDescriptions: [...attachmentDescriptions, ...(missing ?? [])],
     }).catch((): DraftWriteResult => ({ ok: false }));

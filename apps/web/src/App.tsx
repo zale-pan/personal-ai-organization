@@ -381,6 +381,7 @@ export function App() {
     single?: boolean;
   } | null>(null);
   const [starterPrompt, setStarterPrompt] = useState<{ text: string; seq: number } | null>(null);
+  const quoteInComposer = useRef<((text: string) => boolean) | null>(null);
   const [mentionInsert, setMentionInsert] = useState<{ roleId: string; roleName: string; seq: number } | null>(null);
   const handleMentionRole = useCallback((role: { id: string; name: string }) => {
     setMentionInsert((prev) => ({
@@ -3224,6 +3225,7 @@ export function App() {
               activityLabel={showTimelineActivity ? activityStatusText : ""}
               showTechnicalDetails={showTechnicalDetails}
               onPickStarterPrompt={(text) => setStarterPrompt((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }))}
+              onQuote={text => quoteInComposer.current?.(text) ?? false}
               onMentionRole={handleMentionRole}
               onOpenMembersSettings={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
               onDraftPlan={message => startPlan(message)}
@@ -3278,6 +3280,7 @@ export function App() {
         )}
 
         {isBound && <ChatComposer
+          quoteRef={quoteInComposer}
           onDraftPresence={flagDraft}
           workspaceBinding={state.workspaceBinding}
           previewPost={api.postJson}

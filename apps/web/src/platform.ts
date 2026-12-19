@@ -53,6 +53,7 @@ export interface PersistedDraftRecord {
   viewer: string;
   revision: number;
   body: string;
+  quotePrefixLength?: number;
   selectedRoleIds: string[];
   hadAttachments: boolean;
   attachmentDescriptions: DesktopAttachmentDesc[];
@@ -132,6 +133,7 @@ export interface DesktopBridge {
       conversationId?: string;
       expectedRevision: number;
       body: string;
+      quotePrefixLength?: number;
       selectedRoleIds: string[];
       hadAttachments: boolean;
       attachmentDescriptions?: DesktopAttachmentDesc[];
@@ -371,6 +373,7 @@ export async function readPlatformDraft(
     }
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const body = typeof parsed.body === "string" ? parsed.body : "";
+    const quotePrefixLength = typeof parsed.quotePrefixLength === "number" ? parsed.quotePrefixLength : undefined;
     const selectedRoleIds = Array.isArray(parsed.selected)
       ? [...new Set(parsed.selected.filter((x): x is string => typeof x === "string" && x.trim().length > 0))].slice(0, 2)
       : [];
@@ -380,7 +383,8 @@ export async function readPlatformDraft(
       : [];
     return {
       ok: true,
-      data: { workspaceRoot: root, projectId: pid, viewer: v, revision: Number(parsed.revision) || 1, body, selectedRoleIds, hadAttachments, attachmentDescriptions },
+      data: { workspaceRoot: root, projectId: pid, viewer: v, revision: Number(parsed.revision) || 1, body,
+        quotePrefixLength, selectedRoleIds, hadAttachments, attachmentDescriptions },
     };
   } catch {
     return {
@@ -397,6 +401,7 @@ export async function writePlatformDraft(params: {
   conversationId?: string;
   expectedRevision: number;
   body: string;
+  quotePrefixLength?: number;
   selectedRoleIds: string[];
   hadAttachments: boolean;
   attachmentDescriptions?: DesktopAttachmentDesc[];
@@ -416,6 +421,7 @@ export async function writePlatformDraft(params: {
       conversationId: params.conversationId,
       expectedRevision: params.expectedRevision,
       body: params.body,
+      quotePrefixLength: params.quotePrefixLength,
       selectedRoleIds: params.selectedRoleIds.slice(0, 2),
       hadAttachments: params.hadAttachments,
       attachmentDescriptions: params.attachmentDescriptions ?? [],
@@ -439,6 +445,7 @@ export async function writePlatformDraft(params: {
         workspaceRoot: root,
         revision: nextRev,
         body: params.body,
+        quotePrefixLength: params.quotePrefixLength,
         selected: params.selectedRoleIds.slice(0, 2),
         hadAttachments: params.hadAttachments,
         attachmentDescriptions: params.attachmentDescriptions ?? [],
@@ -452,6 +459,7 @@ export async function writePlatformDraft(params: {
         viewer: v,
         revision: nextRev,
         body: params.body,
+        quotePrefixLength: params.quotePrefixLength,
         selectedRoleIds: params.selectedRoleIds.slice(0, 2),
         hadAttachments: params.hadAttachments,
         attachmentDescriptions: params.attachmentDescriptions ?? [],

@@ -456,6 +456,7 @@ class DesktopStateStore {
         viewer: entry.viewer,
         revision: Number(entry.revision) || 0,
         body: typeof entry.body === "string" ? entry.body : "",
+        ...(Number.isSafeInteger(entry.quotePrefixLength) && { quotePrefixLength: entry.quotePrefixLength }),
         selectedRoleIds: Array.isArray(entry.selectedRoleIds) ? entry.selectedRoleIds.slice(0, 2) : [],
         hadAttachments: Boolean(entry.hadAttachments),
         attachmentDescriptions: Array.isArray(entry.attachmentDescriptions) ? entry.attachmentDescriptions : [],
@@ -538,6 +539,8 @@ class DesktopStateStore {
       viewer: v,
       revision: nextRev,
       body,
+      ...(Number.isSafeInteger(input.quotePrefixLength) && input.quotePrefixLength > 0 &&
+        input.quotePrefixLength <= body.length && { quotePrefixLength: input.quotePrefixLength }),
       selectedRoleIds,
       hadAttachments,
       attachmentDescriptions,

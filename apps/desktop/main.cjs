@@ -577,6 +577,7 @@ function startDesktopApp() {
         conversationId: valid.conversationId,
         expectedRevision: valid.expectedRevision,
         body: typeof payload.body === "string" ? payload.body : "",
+        quotePrefixLength: payload.quotePrefixLength,
         selectedRoleIds: Array.isArray(payload.selectedRoleIds) ? payload.selectedRoleIds : [],
         hadAttachments: Boolean(payload.hadAttachments),
         attachmentDescriptions: Array.isArray(payload.attachmentDescriptions) ? payload.attachmentDescriptions : [],

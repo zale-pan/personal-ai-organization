@@ -36,6 +36,44 @@ test("desktop drafts keep the v2 default key, independent revisions and scope gu
   }
 });
 
+test("desktop quotes stay editable, preserve a legacy Markdown body, and clear per conversation and viewer", async () => {
+  const root = createTempTestDir("composer-quote-");
+  const store = new DesktopStateStore(root);
+  const scope = { workspaceRoot: root, projectId: "p", viewer: "owner", conversationId: "A" };
+  const bridge: DesktopBridge["draft"] = {
+    read: async request => store.readDraft(request),
+    write: async request => store.writeDraft(request),
+  };
+  Object.defineProperty(globalThis, "window", {
+    value: { desktopAPI: { bootstrap: () => {}, draft: bridge } }, configurable: true,
+  });
+  try {
+    const original = new ComposerDraft(scope, false);
+    await original.load();
+    const body = "> 手写引文\n\n正文";
+    const quote = "怎么说 📚\n\n@读者";
+    original.update({ ...emptyContent(), body, quote });
+    assert((await original.flush()).ok);
+    const raw = new DesktopStateStore(root).readDraft(scope).data;
+    assert.equal(raw.body, "> 怎么说 📚\n> \n> @读者\n\n" + body);
+    assert.equal(raw.body.slice(raw.quotePrefixLength), body);
+    assert.equal(store.readDraft({ ...scope, viewer: "editor" }).data.body, "");
+    assert.equal(store.readDraft({ ...scope, conversationId: "B" }).data.body, "");
+    const loaded = new ComposerDraft(scope, false);
+    await loaded.load();
+    assert.deepEqual(loaded.getSnapshot().content, { ...emptyContent(), body, quote });
+    loaded.update({ ...emptyContent(), body });
+    assert((await loaded.flush()).ok);
+    assert.equal(store.readDraft(scope).data.quotePrefixLength, undefined);
+    const again = new ComposerDraft(scope, false);
+    await again.load();
+    assert.deepEqual(again.getSnapshot().content, { ...emptyContent(), body });
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("concurrent desktop saves stay bound to each conversation, coalesce, and never persist file bytes", async () => {
   const root = createTempTestDir("composer-queue-");
   const store = new DesktopStateStore(root);
