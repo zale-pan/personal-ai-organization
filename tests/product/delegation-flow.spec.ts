@@ -63,11 +63,17 @@ async function withProject(page: Page, run: (f: Fixture) => Promise<void>, bound
     await expect(page.getByRole("button", {name:"助手",exact:true})).toBeVisible();
     await run({root,calls,responses,host,newProject});
   } finally {
-    await server.close();
-    await host.orchestrator?.close();
-    await host.queue?.close();
-    host.store?.close();
-    for (const path of scratch) rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    try {
+      // A watch refresh may still be reading route.fetch() after the last UI
+      // assertion. Drain handlers while the server and response bodies exist.
+      await page.unrouteAll({behavior:"wait"});
+    } finally {
+      await server.close();
+      await host.orchestrator?.close();
+      await host.queue?.close();
+      host.store?.close();
+      for (const path of scratch) rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    }
   }
 }
 
@@ -1058,7 +1064,7 @@ test("missing API settings keep the draft; active work can pause before the next
     await expect(dialog.getByRole("button",{name:"配置 API Key"})).toBeVisible();
     await dialog.getByLabel("告诉助手").press("Enter");
     await expect(page.getByLabel("deepseek-api-api-key")).toBeVisible();
-    await page.unroute("**/api/delegations?*");
+    await page.unrouteAll({behavior:"wait"});
     await page.keyboard.press("Escape");
     await expect(dialog.getByLabel("告诉助手")).toHaveValue(goal);
     expect(calls).toHaveLength(0);
