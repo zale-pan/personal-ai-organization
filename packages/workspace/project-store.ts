@@ -183,6 +183,13 @@ export interface MessagePage {
 
 const VISIBLE_MESSAGE = "(audience = '' OR instr(','||audience||',', ','||?||',') > 0)";
 
+// Old imports can contain a client-side path. Use the same basename for
+// timeline display and search, including a Windows path on another OS.
+function attachmentName(value: string): string {
+  const name = value.slice(1 + Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\")));
+  return name.replace(/^[A-Za-z]:/, "").replace(/[\u0000-\u001f\u007f]/g, "");
+}
+
 function automaticTitle(body: string): string | null {
   const first = body.split(/\r?\n/).map(line => line.trim()).find(Boolean);
   return first?.slice(0, 28) ?? null;
@@ -335,6 +342,8 @@ export class WorkspaceStore {
     // the renderer, including on restored databases. No schema changes.
     this.db.function("pa_fold", { deterministic: true, directOnly: true }, value =>
       String(value).toLocaleLowerCase());
+    this.db.function("pa_filename", { deterministic: true, directOnly: true }, value =>
+      attachmentName(String(value)));
     if (this.workspaceMode !== "restored-read-only") {
       this.ensureDefaultConversation();
     }
@@ -1527,7 +1536,7 @@ export class WorkspaceStore {
     for (const item of attachments) {
       const id = String(item.message_id);
       const list = byMessage.get(id) ?? [];
-      list.push({ name: String(item.name), mime: String(item.mime), sha256: String(item.object_sha) });
+      list.push({ name: attachmentName(String(item.name)), mime: String(item.mime), sha256: String(item.object_sha) });
       byMessage.set(id, list);
     }
     return rows.map(row => this.mapMessage(row, byMessage.get(String(row.id)) ?? []));
@@ -1620,19 +1629,35 @@ export class WorkspaceStore {
     return roleId ? this.protectHandoffHeaders(messages, [roleId]) : messages;
   }
 
+  // Group only matching metadata before the join. Even an old read-only
+  // database without the attachment index scans the file list just once.
+  // SQLite's single MIN aggregate picks the name on the first matching row.
+  private searchFiles(needle: string) {
+    if (!this.hasTable("attachments")) return { join: "", filename: "NULL", args: [] };
+    return {
+      join: " LEFT JOIN (SELECT message_id, pa_filename(name) AS filename, MIN(rowid) AS first_file" +
+        " FROM attachments WHERE instr(pa_fold(pa_filename(name)), ?) > 0 GROUP BY message_id) AS files" +
+        " ON files.message_id = messages.id",
+      filename: "files.filename",
+      args: [needle],
+    };
+  }
+
   searchMessageIds(conversationId: string, query: string, roleId?: string): string[] {
+    if (!this.getConversation(conversationId)) return [];
     const { clauses, params } = this.messageScope(roleId, conversationId);
     const needle = query.toLocaleLowerCase();
+    const files = this.searchFiles(needle);
     // A search hit is also information. Match handoff headers against their
     // viewer-safe text, never against a hidden source title.
     const header = roleId ? "instr(body, '【来自「') > 0" : "0";
-    clauses.push("(instr(pa_fold(body), ?) > 0 OR " + header + ")");
+    clauses.push("(instr(pa_fold(body), ?) > 0 OR " + header + " OR " + files.filename + " IS NOT NULL)");
     const rows = this.db.prepare(
-      "SELECT id, CASE WHEN " + header + " THEN body END AS handoff " +
-      "FROM messages WHERE " + clauses.join(" AND ") + " ORDER BY created_at, id",
-    ).all(...params, needle);
+      "SELECT id, CASE WHEN " + header + " THEN body END AS handoff, " + files.filename + " AS attachment " +
+      "FROM messages" + files.join + " WHERE " + clauses.join(" AND ") + " ORDER BY created_at, id",
+    ).all(...files.args, ...params, needle);
     const visibility = roleId && rows.some(row => row.handoff) ? this.handoffVisibility(roleId) : undefined;
-    return rows.filter(row => !row.handoff || !visibility ||
+    return rows.filter(row => row.attachment || !row.handoff || !visibility ||
       visibility.body(String(row.id), String(row.handoff)).toLocaleLowerCase().includes(needle))
       .map(row => String(row.id));
   }
@@ -1668,7 +1693,7 @@ export class WorkspaceStore {
   }
 
   // Scan newest insertions first. A rowid cursor lets SQLite stop as soon
-  // as the page is full without sorting bodies or loading attachments.
+  // as the page is full without sorting bodies or reading file contents.
   searchProjectMessages(query: string, roleId?: string, before?: string) {
     const { clauses, params } = this.messageScope(roleId);
     const key = this.hasMessageConversationIdColumn() ? "COALESCE(conversation_id, 'default')" : "'default'";
@@ -1683,15 +1708,18 @@ export class WorkspaceStore {
     const scope = clauses.join(" AND ");
     if (before) {
       // A deleted, foreign or invisible cursor must not reveal a position.
-      clauses.push("rowid < (SELECT rowid FROM messages WHERE id = ? AND " + scope + ")");
+      clauses.push("messages.rowid < (SELECT rowid FROM messages WHERE id = ? AND " + scope + ")");
       params.push(before, ...params);
     }
     const needle = query.toLocaleLowerCase();
     const body = needle === query.toLocaleUpperCase() ? "body" : "pa_fold(body)";
-    clauses.push("(instr(" + body + ", ?) > 0" + (roleId ? " OR instr(body, '【来自「') > 0" : "") + ")");
+    const files = this.searchFiles(needle);
+    clauses.push("(instr(" + body + ", ?) > 0 OR " + files.filename + " IS NOT NULL" +
+      (roleId ? " OR instr(body, '【来自「') > 0" : "") + ")");
     const rows = this.db.prepare(
-      "SELECT id, " + key + " AS conversation, body FROM messages WHERE " + clauses.join(" AND ") + " ORDER BY rowid DESC",
-    ).iterate(...params, needle);
+      "SELECT id, " + key + " AS conversation, body, " + files.filename + " AS attachment FROM messages" +
+      files.join + " WHERE " + clauses.join(" AND ") + " ORDER BY messages.rowid DESC",
+    ).iterate(...files.args, ...params, needle);
     const hits: { id: string; conversationId: string; snippet: string }[] = [];
     let visibility: HandoffVisibility | undefined;
     for (const row of rows) {
@@ -1701,8 +1729,14 @@ export class WorkspaceStore {
         visibility ??= this.handoffVisibility(roleId);
         text = visibility.body(id, text);
       }
-      const folded = text.toLocaleLowerCase();
-      const index = folded.indexOf(needle);
+      let folded = text.toLocaleLowerCase();
+      let index = folded.indexOf(needle);
+      const byFile = index < 0 && row.attachment != null;
+      if (byFile) {
+        text = String(row.attachment);
+        folded = text.toLocaleLowerCase();
+        index = folded.indexOf(needle);
+      }
       if (index < 0) continue;
       if (hits.length === 8) return { hits, more: true };
       // Some characters expand on case conversion. Convert the hit offset
@@ -1721,7 +1755,7 @@ export class WorkspaceStore {
         Array.from(text.slice(Math.max(0, offset - 10), offset)).slice(-5).join("");
       const right = Array.from(text.slice(offset, offset + 120)).slice(0, 60).join("");
       const snippet = (offset > left.length ? "…" : "") + left + right + (offset + right.length < text.length ? "…" : "");
-      hits.push({ id, conversationId: String(row.conversation), snippet });
+      hits.push({ id, conversationId: String(row.conversation), snippet: byFile ? "附件 · " + snippet : snippet });
     }
     return { hits, more: false };
   }

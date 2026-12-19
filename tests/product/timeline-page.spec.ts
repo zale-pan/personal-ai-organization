@@ -426,6 +426,88 @@ test("conversation outline reaches questions behind full pages of replies withou
   });
 });
 
+test("project and local find reveal literal attachment names without previewing or downloading", async ({ page }) => {
+  await withTimeline(page, async (store, conversationId) => {
+    const reads: string[] = [];
+    page.on("request", request => {
+      if (request.url().includes("/api/objects/")) reads.push(request.url());
+    });
+    const file = (name: string) => ({ name, mime: "text/plain", bytes: Buffer.from("手记原件") });
+    const item = store.sendMessage({ author: "owner", body: "", attachments: [
+      file("另一张照片.png"), file("湖边两日(1).PNG"), file("湖边两日(1).png 备份"),
+    ] });
+    store.db.prepare("UPDATE messages SET created_at = ? WHERE id = ?")
+      .run(new Date(1_760_000_000_004).toISOString(), item.id);
+    store.sendMessage({ conversationId, author: "owner", body: "短对话里的图片", attachments: [
+      file("海边".repeat(30) + "第三张(2).txt"),
+    ] });
+    store.sendMessage({ conversationId, author: "editor", roleId: "editor",
+      body: "~~~js\nconst completed = record.save();\n~~~", attachments: [file("record.save().txt")] });
+    await page.reload();
+    const nav = page.getByLabel("对话列表", { exact: true });
+    await nav.getByText("正文", { exact: true }).click();
+    await expect(page.locator('[data-entry-id="msg:item-350"]')).toBeVisible();
+    const selected = () => page.evaluate(() => CSS.highlights.get("atelier-message")?.values().next().value?.toString());
+    const field = page.getByLabel("消息关键词");
+    const tag = page.locator(".stream-scroll .attachment-name.at-file-match");
+    await page.keyboard.press("Control+k");
+    await page.getByLabel("搜索对话或项目").fill("湖边两日(1).png");
+    const result = page.getByRole("region", { name: "匹配消息" }).getByRole("button");
+    await expect(result).toHaveCount(1);
+    await expect(result).toContainText("附件 · 湖边两日(1).PNG");
+    await result.click();
+    await expect(field).toBeFocused();
+    await expect(tag).toHaveText("湖边两日(1).PNG");
+    await expect(tag).toBeInViewport();
+    await expect.poll(selected).toBe("湖边两日(1).PNG");
+    await field.press("Escape");
+    await expect(tag).toHaveCount(0);
+    await page.keyboard.press("Control+f");
+    await field.fill("另一张照片");
+    await expect(tag).toHaveText("另一张照片.png");
+    await expect.poll(selected).toBe("另一张照片");
+    await field.press("Escape");
+    await nav.getByText("附录", { exact: true }).click();
+    await expect(page.locator(".message-code")).toBeVisible();
+    await page.keyboard.press("Control+f");
+    await field.fill("record.save()");
+    await expect.poll(selected).toBe("record.save()");
+    await expect(tag).toHaveCount(0);
+    await page.setViewportSize({ width: 390, height: 780 });
+    await field.fill("第三张(2).txt");
+    await expect.poll(selected).toBe("第三张(2).txt");
+    await expect(tag).toBeInViewport();
+    expect(await tag.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await expect(page.getByRole("dialog", { name: "附件预览" })).toHaveCount(0);
+    expect(reads).toEqual([]);
+    await tag.click();
+    await expect(page.getByRole("dialog", { name: "附件预览" })).toContainText("手记原件");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "附件预览" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /预览 .*第三张/ })).toBeFocused();
+    await expect(tag).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(field).toHaveCount(0);
+    await expect(tag).toHaveCount(0);
+    const draft = page.getByTestId("message-body");
+    await expect(draft).toBeFocused();
+    await draft.fill("保留我的草稿");
+    await page.keyboard.press("Control+f");
+    await field.fill("第三张");
+    await expect(tag).toBeVisible();
+    await draft.press("Escape");
+    await expect(field).toHaveValue("第三张");
+    await expect(draft).toHaveValue("保留我的草稿");
+    await page.keyboard.press("Control+k");
+    await expect(page.getByLabel("搜索对话或项目")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(field).toHaveValue("第三张");
+    await field.press("Escape");
+    await expect(field).toHaveCount(0);
+    await expect(draft).toHaveValue("保留我的草稿");
+  });
+});
+
 test("project and local find reveal exact text in folded code and long replies and preserve reader choices", async ({ page }) => {
   await withTimeline(page, async (store, conversationId) => {
     const code = Array.from({ length: 90 }, (_, i) => i === 78 ? "const step = 'INDEX-79';" : "step" + i).join("\n");

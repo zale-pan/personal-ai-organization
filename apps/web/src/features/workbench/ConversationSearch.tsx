@@ -19,18 +19,38 @@ export function ConversationSearch({ initial, messages, total, search, reveal, c
   const [index, setIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const [results, setResults] = useState<{ query: string; ids: string[]; failed?: boolean }>();
-  const actions = useRef({ search, reveal });
-  actions.current = { search, reveal };
+  const actions = useRef({ search, reveal, close });
+  actions.current = { search, reveal, close };
   const query = term.trim();
+  const needle = query.toLocaleLowerCase();
   const remote = !!search;
   const pending = remote && !!query && results?.query !== query;
   const ids = !query || pending ? [] : remote ? results?.ids ?? [] :
-    messages.filter(m => m.body.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(m => m.id);
+    messages.filter(m => m.body.toLocaleLowerCase().includes(needle) ||
+      m.attachments?.some(file => file.name.toLocaleLowerCase().includes(needle))).map(m => m.id);
   const selected = target ? ids.indexOf(target) : index < ids.length ? index : 0;
   const current = ids[selected];
   const inWindow = messages.some(m => m.id === current);
 
   useEffect(() => { input.current?.focus(); input.current?.select(); }, []);
+  useEffect(() => {
+    // A preview returns focus to its attachment button. Let the next Escape
+    // exit find without intercepting the preview, project search or drafts.
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat ||
+          !input.current?.getClientRects().length ||
+          document.querySelector('dialog[open], [aria-modal="true"], .msg-selection-quote')) return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      if (target !== input.current && (target.isContentEditable ||
+          target.closest('input, textarea, select, form, [role="textbox"], [role="menu"]'))) return;
+      if (target !== document.body && !target.closest(".at-search, .stream-scroll")) return;
+      event.preventDefault();
+      actions.current.close();
+    };
+    document.addEventListener("keydown", dismiss);
+    return () => document.removeEventListener("keydown", dismiss);
+  }, []);
   useEffect(() => {
     if (!query || !remote) {
       setResults(undefined);
@@ -76,7 +96,6 @@ export function ConversationSearch({ initial, messages, total, search, reveal, c
       onChange={e => { setTarget(undefined); setIndex(0); setTerm(e.target.value); }} onKeyDown={e => {
         if (e.nativeEvent.isComposing) return;
         if (e.key === "Enter") { e.preventDefault(); advance(e.shiftKey ? -1 : 1); }
-        if (e.key === "Escape") { e.preventDefault(); close(); }
       }}/>
     <span aria-live="polite">{pending ? "查找中" : results?.failed ? "查找失败" :
       selected < 0 ? "消息不可用" : (ids.length ? selected + 1 : 0) + "/" + ids.length}</span>

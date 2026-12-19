@@ -174,7 +174,7 @@ export function Attachments(props: Props) {
         <button type="button" className="attachment" disabled={disabled} title={"预览 " + file.name}
           aria-label={"预览 " + file.name} onClick={() => setOpened(index)}>
           <PaperclipIcon size={14} />
-          <span>{file instanceof File ? "附件：" : ""}{file.name}</span>
+          <span className="attachment-name">{file instanceof File ? "附件：" : ""}{file.name}</span>
           {file instanceof File && <small>{fileSize(file.size)}</small>}
         </button>
         {"read" in props ?

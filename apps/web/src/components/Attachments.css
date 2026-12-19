@@ -40,6 +40,14 @@
   text-overflow: ellipsis;
   overflow: hidden;
 }
+.attachment-item .attachment > .attachment-name.at-file-match {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  line-height: 1.5;
+  text-align: start;
+  color: var(--ink-primary);
+}
 .attachment-item > button:hover:not(:disabled), .preview-dialog button:hover:not(:disabled) {
   background: var(--paper-code);
   color: var(--ink-primary);

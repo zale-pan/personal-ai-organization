@@ -25,9 +25,8 @@ function collectMatches(nodes: Text[], pattern: RegExp, ranges: Range[]) {
 
 // Work only with rendered message text. Toolbars, generated outlines, source
 // markup, hidden URLs and copy controls are not visible matches.
-function rangesIn(message: HTMLElement, query: string) {
+function rangesIn(message: HTMLElement, pattern: RegExp) {
   const ranges: Range[] = [];
-  const pattern = new RegExp(query.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"), "giu");
   const nodes = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
   let block: Element | null = null;
   let parts: Text[] = [];
@@ -86,8 +85,27 @@ export function highlightMessage(message: HTMLElement, query: string) {
   const expand = request && !request.open;
   if (expand) request.open = true;
   const restoreCode = revealMatchingCode(message, query);
+  const pattern = new RegExp(query.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"), "giu");
+  let filename: HTMLElement | undefined;
   const paint = () => {
-    const ranges = rangesIn(message, query);
+    const ranges = rangesIn(message, pattern);
+    filename?.classList.remove("at-file-match");
+    // Leave keyboard focus in the search field. Only reveal the matching
+    // label, without opening a preview or requesting attachment bytes.
+    if (!ranges.length) {
+      const needle = query.toLocaleLowerCase();
+      filename = [...message.querySelectorAll<HTMLElement>(".attach-row .attachment-name")]
+        .find(el => el.textContent?.toLocaleLowerCase().includes(needle));
+      if (filename?.firstChild instanceof Text) {
+        filename.classList.add("at-file-match");
+        collectMatches([filename.firstChild], pattern, ranges);
+        if (!ranges.length) {
+          const range = document.createRange();
+          range.selectNodeContents(filename);
+          ranges.push(range);
+        }
+      }
+    }
     if (!ranges.length) {
       message.scrollIntoView({ block: "center" });
       return;
@@ -115,6 +133,7 @@ export function highlightMessage(message: HTMLElement, query: string) {
     cancelAnimationFrame(frame);
     observer.disconnect();
     CSS.highlights?.delete(name);
+    filename?.classList.remove("at-file-match");
     message.classList.remove("at-found", "at-highlighted");
     restoreCode();
     if (expand) request.open = false;

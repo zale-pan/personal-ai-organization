@@ -232,6 +232,49 @@ test("private automatic titles stay private across public transfers, nested dige
   } finally { restored.close(); }
 });
 
+test("filename search is message-scoped, deduplicated, and private even in restored projects without the attachment index", async t => {
+  const { store, get } = await fixture(t);
+  const attachment = (name: string) => ({ name, mime: "test/x-hidden-mime", bytes: Buffer.from("do not read file contents") });
+  const first = store.sendMessage({ author: "owner", body: "", attachments: [
+    attachment("D:\\PRIVATE_FOLDER\\湖边两日.PNG"), attachment("湖边两日.备份.png"),
+  ] });
+  const body = store.sendMessage({ author: "owner", body: "正文 湖边两日.png", attachments: [attachment("湖边两日.png")] });
+  const hidden = store.sendMessage({ author: "owner", body: "私有", audience: ["one"], attachments: [attachment("湖边两日.png")] });
+  const thread = store.createConversation({ title: "已删除" });
+  store.sendMessage({ author: "owner", conversationId: thread.id, body: "", attachments: [attachment("湖边两日.png")] });
+  store.deleteConversation(thread.id);
+  const search = "/api/conversations/messages/search?roleId=two&q=";
+  const query = encodeURIComponent("湖边两日");
+  const project = await get(search + query);
+  assert.deepEqual(project.hits, [
+    { id: body.id, conversationId: "default", snippet: "正文 湖边两日.png" },
+    { id: first.id, conversationId: "default", snippet: "附件 · 湖边两日.PNG" },
+  ]);
+  assert.deepEqual((await get(search + query + "&before=" + body.id)).hits, project.hits.slice(1));
+  assert.deepEqual((await get(search + query + "&before=" + hidden.id)).hits, []);
+  assert.equal(store.searchProjectMessages("湖边两日.png", "one").hits.length, 3);
+  const base = "/api/conversations/default/messages?roleId=two&q=";
+  const expected = store.listMessages("two", "default").map(m => m.id);
+  assert.deepEqual((await get(base + query + ".png")).messageIds, expected);
+  assert.deepEqual(store.searchMessageIds(thread.id, "湖边两日"), []);
+  assert.equal(store.getMessage(first.id).attachments[0].name, "湖边两日.PNG");
+  for (const privateField of ["PRIVATE_FOLDER", "do not read", first.attachments[0].sha256, "x-hidden-mime"]) {
+    assert.deepEqual((await get(search + encodeURIComponent(privateField))).hits, []);
+    assert.deepEqual((await get(base + encodeURIComponent(privateField))).messageIds, []);
+  }
+  store.db.exec("DROP INDEX IF EXISTS attachments_by_message_time");
+  const restored = WorkspaceStore.open(store.root, { readOnly: true });
+  try {
+    const prepared = t.mock.method(restored.db, "prepare");
+    assert.deepEqual(restored.searchProjectMessages("湖边两日", "two").hits, project.hits);
+    assert.deepEqual(restored.searchMessageIds("default", "湖边两日.png", "two"), expected);
+    const selects = prepared.mock.calls.map(call => call.arguments[0]).filter(sql => /FROM attachments/.test(sql));
+    prepared.mock.restore();
+    assert.equal(selects.length, 2);
+    assert.ok(selects.every(sql => !/object_sha|mime/.test(sql)));
+  } finally { restored.close(); }
+});
+
 test("project search keeps snippets short, orders by insertion and never returns archived threads", async t => {
   const { store, get } = await fixture(t);
   const search = "/api/conversations/messages/search?q=clip";
