@@ -3395,18 +3395,23 @@ export class DevelopmentLoopController {
   // discussions, investigative pins and any unfinished attempts alone.
   private closeSupersededSessions(round: DevelopmentRoundRecord, hasReplacement: boolean): void {
     if (round.state !== "applied" && !(round.state === "verified" && hasReplacement)) return;
-    const reviews = this.store.db.prepare(
+    // Older manifests can omit review provenance. Keep their leases untouched
+    // without skipping the independent parent implementation cleanup below.
+    const { reviewRequestId, reviewResultMessageId, reviewRoleId } = round.manifest;
+    const hasReview = [reviewRequestId, reviewResultMessageId, reviewRoleId]
+      .every(value => typeof value === "string" && value.trim().length > 0);
+    const reviews = hasReview ? this.store.db.prepare(
       "SELECT s.session_id, s.job_id FROM collaboration_plans p " +
       "JOIN collaboration_discussions d ON d.id = p.review_discussion_id AND d.project_id = p.project_id " +
       "JOIN collaboration_steps s ON s.discussion_id = d.id AND s.project_id = p.project_id " +
       "WHERE p.project_id = ? AND p.plan_id = ? AND p.version = ? AND p.fingerprint = ? AND p.state = 'approved' " +
       "AND p.review_request_id = ? AND p.review_result_message_id = ? AND d.state = 'completed' AND d.max_turns = 1 " +
       "AND s.role_id = ? AND s.state = 'succeeded' AND s.result_message_id = p.review_result_message_id",
-    ).all(this.store.projectId, round.planId, round.planVersion, round.planFingerprint, round.manifest.reviewRequestId,
-      round.manifest.reviewResultMessageId, round.manifest.reviewRoleId);
+    ).all(this.store.projectId, round.planId, round.planVersion, round.planFingerprint, reviewRequestId,
+      reviewResultMessageId, reviewRoleId) : [];
     const [review] = reviews;
     if (reviews.length === 1 && typeof review.session_id === "string" && typeof review.job_id === "string") {
-      this.closeDedicatedCodexReview(round, review.session_id, review.job_id, round.manifest.reviewResultMessageId);
+      this.closeDedicatedCodexReview(round, review.session_id, review.job_id, reviewResultMessageId);
     }
     // Saving a replacement never grants permission to retire parent executions.
     if (round.state !== "applied") return;
@@ -3418,7 +3423,9 @@ export class DevelopmentLoopController {
       if (parent.state !== "failed" || parent.writePermission || parent.candidateId !== round.candidateId ||
           parent.taskId !== round.taskId || parent.planId !== round.planId || parent.roundId !== round.roundId) break;
       id = parent.parentRoundId;
-      if (parent.planVersion === round.planVersion && parent.planFingerprint === round.planFingerprint &&
+      if (hasReview && parent.planVersion === round.planVersion && parent.planFingerprint === round.planFingerprint &&
+          parent.manifest.reviewRequestId === reviewRequestId && parent.manifest.reviewResultMessageId === reviewResultMessageId &&
+          parent.manifest.reviewRoleId === reviewRoleId &&
           parent.reviewSessionId && parent.reviewJobId) {
         this.closeDedicatedCodexReview(round, parent.reviewSessionId, parent.reviewJobId);
       }
