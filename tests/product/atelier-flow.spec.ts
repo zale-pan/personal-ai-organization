@@ -26,6 +26,9 @@ test("Atelier conversation marks follow visible counts across navigation, scope 
   store.sendMessage({ conversationId: appendix, author: "owner", body: "旧资料" });
   for (let i = 0; i < 100; i++) store.createConversation({ title: "校对稿 " + i });
   store.renameConversation("default", "正文");
+  // The initial view opens the most recently updated conversation. Windows can tie timestamps.
+  const latest = Date.parse(store.listConversations()[0].updatedAt);
+  store.db.prepare("UPDATE conversations SET updated_at = ? WHERE id = 'default'").run(new Date(latest + 1).toISOString());
   const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
   const token = "synthetic-marks";
   const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });

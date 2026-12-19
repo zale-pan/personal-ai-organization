@@ -23,6 +23,9 @@ async function withTimeline(page: Page, run: (store: WorkspaceStore, otherId: st
   const other = store.createConversation({ title: "附录" });
   store.sendMessage({ conversationId: other.id, author: "owner", body: "参考书目" });
   store.renameConversation("default", "正文");
+  // The initial view opens the most recently updated conversation. Windows can tie timestamps.
+  const latest = Date.parse(store.listConversations()[0].updatedAt);
+  store.db.prepare("UPDATE conversations SET updated_at = ? WHERE id = 'default'").run(new Date(latest + 1).toISOString());
   const insert = store.db.prepare(
     "INSERT INTO messages(id,conversation_id,author,body,audience,created_at) VALUES(?, 'default','owner',?,?,?)",
   );
