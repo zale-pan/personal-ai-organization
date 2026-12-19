@@ -407,6 +407,20 @@ function handleIncoming(msg: Record<string, unknown>): void {
   }
 
   if (method === "model/list") {
+    if (scenario === "missing-catalog") {
+      sendError(id!, -32601, "unsupported model/list");
+      return;
+    }
+    if (scenario === "current-catalog") {
+      const first = !params.cursor;
+      const model = {
+        id: first ? "codex-current" : "codex-other",
+        supportedReasoningEfforts: [{ reasoningEffort: "medium" }],
+        defaultReasoningEffort: "medium",
+      };
+      setTimeout(() => sendResult(id!, { data: [model], nextCursor: first ? "page2" : null }), 100);
+      return;
+    }
     const customModelsRaw = process.env.PA_CODEX_FIXTURE_MODELS;
     let models: Array<{ id: string; efforts: string[]; defaultEffort: string | null }> = [
       { id: "gpt-5.3-codex", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium" },

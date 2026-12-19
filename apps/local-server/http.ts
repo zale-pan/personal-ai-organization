@@ -21,7 +21,7 @@ import {
 import { CollaborationStore, validateAllowedJsonBody } from "../../packages/collaboration/collaboration-store.ts";
 import { CollaborationError } from "../../packages/collaboration/contracts.ts";
 import { checkFeedbackSource } from "../../packages/collaboration/review-workflow.ts";
-import { unsupportedReason } from "../../packages/execution/execution-preview.ts";
+import { codexSelectionIssue, unsupportedReason } from "../../packages/execution/execution-preview.ts";
 import { discussionGroupIssue } from "../../packages/contracts/review.ts";
 import { requireReviewOwner, reviewGet, reviewPost } from "./routes/reviews.ts";
 import { messageLimit, readTimeline } from "./routes/timeline.ts";
@@ -837,6 +837,14 @@ async function handleCollaborationPost(
       ["workspaceBinding", "requestId", "version", "fingerprint", "maxTurns", "timeoutMs", "totalTimeMs"],
       "review plan",
     );
+    const reviewerId = collabStore.getConfig().reviewRoleId;
+    if (reviewerId && host.store.getRole(reviewerId)?.backend === CODEX_BACKEND_ID) {
+      await ensureCodexCapabilitiesDiscovered(host);
+      if (!bindingsEqual(getWorkspaceBinding(host), data.workspaceBinding)) {
+        json(response, 409, { error: "项目已切换，请刷新后重试", code: "WORKSPACE_CHANGED" });
+        return true;
+      }
+    }
     const orchestrator = ensureOrchestrator(host);
     const updated = await orchestrator.reviewPlan(planId, {
       requestId: body.requestId as string,
@@ -1235,7 +1243,8 @@ function deriveRolesWithProviderStatus(host: WorkspaceHost) {
   }
   const capabilities = hostCapabilities(host);
   return roles.map((role) => {
-    const configCheck = isRoleBackendConfigValid(role, capabilities);
+    const mismatch = codexStatus.status === "ready" && codexSelectionIssue(role, codexStatus.discoveredModels);
+    const configCheck = mismatch ? { valid: false, reason: mismatch } : isRoleBackendConfigValid(role, capabilities);
     const configFields = {
       configValid: configCheck.valid,
       configReason: configCheck.reason ?? null,
@@ -2612,6 +2621,12 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         }
         host.store = nextStore;
         configureHostBackends(host);
+        if (nextStore !== prevStore && nextStore.workspaceMode !== "restored-read-only" &&
+            nextStore.listRoles().some(role => role.backend === CODEX_BACKEND_ID)) {
+          void ensureCodexCapabilitiesDiscovered(host).then(() => {
+            if (host.store === nextStore && nextStore.db.isOpen) sseHub.emitStateChanged("backend-auto-discovery");
+          }).catch(() => undefined);
+        }
         json(response, 201, {
           bound: true,
           workspace: host.store.info(),

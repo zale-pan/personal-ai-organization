@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -40,6 +41,92 @@ async function waitFor<T>(fn: () => Promise<T>, predicate: (v: T) => boolean, ti
     await new Promise((r) => setTimeout(r, 25));
   }
 }
+
+test("existing Codex roles use one live model probe on bind and preflight, stale reviewers cannot be dispatched", async () => {
+  const root = mkdtempSync(join(testBase(), "pa-codex-existing-"));
+  const path = join(root, "project");
+  mkdirSync(path);
+  writeFileSync(join(path, "app.txt"), "seed");
+  const previous = WorkspaceStore.initialize(path, "existing", [
+    { id: "impl", name: "Coder", kind: "implementation", agentConfig: CODEX_BACKEND_ID, model: "codex-other" },
+    { id: "review", name: "Reviewer", kind: "review", agentConfig: CODEX_BACKEND_ID },
+  ]);
+  const oldModel = previous.getRole("review")!.model;
+  previous.close();
+  const trace = join(root, "catalog.jsonl");
+  const config = codexCfg("current-catalog");
+  config.appServerArgs.push(trace);
+  const host: WorkspaceHost = { store: null, codexConfig: config, autoDiscoverEnabled: false };
+  const token = "old-role";
+  const server = await startServer(host, { token });
+  const call = async (url: string, body?: object, status?: number) => {
+    const result = await fetch(server.url + url, {
+      method: body ? "POST" : "GET", headers: { origin: server.url, "x-pa-token": token, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const json = await result.json();
+    assert.ok(status ? result.status === status : result.ok, JSON.stringify(json));
+    return json;
+  };
+  try {
+    let { workspaceBinding } = await call("/api/workspace", { path });
+    const store = host.store!;
+    const preview = (roleId = "review") => call("/api/execution/preview", {
+      workspaceBinding, viewerRoleId: "owner", roleId, phase: roleId === "review" ? "plan_review" : "implementation",
+    });
+    const [stale, valid, caps] = await Promise.all([preview(), preview("impl"), call("/api/backends/capabilities")]);
+    assert.equal(stale.available, false);
+    assert.equal(stale.modelMismatch, true);
+    assert.match(stale.reason, /当前.*账号.*重新选择/);
+    assert.equal(valid.available, true, valid.reason);
+    assert.equal(valid.modelMismatch, undefined);
+    assert.equal(valid.model, "codex-other");
+    assert.equal(JSON.stringify(caps).includes(String(oldModel)), false);
+    assert.equal(store.getRole("review")!.model, oldModel);
+    const task = draftTask(store, "Test", "task");
+    const round = draftRound(store, task.id, "One", "round");
+    const candidate = await createCandidate(store, {
+      projectId: store.projectId, taskId: task.id, roundId: round.id,
+      inputs: ["app.txt"], exclusions: [], operationId: "candidate",
+    });
+    await call("/api/collaboration/config", {
+      workspaceBinding, expectedRevision: 0, requestId: "config",
+      implementationRoleId: "impl", reviewRoleId: "review", discussionRoleId: null,
+    });
+    const plan = await call("/api/collaboration/plans", {
+      workspaceBinding, requestId: "plan", title: "Document", body: "Adjust text",
+      taskId: task.id, roundId: round.id, candidateId: candidate.candidateId,
+      inputs: [{ path: "app.txt", hash: createHash("sha256").update("seed").digest("hex") }],
+      paths: [{ path: "app.txt", operation: "modify" }], acceptance: [{ id: "A1", assertion: "Check text" }],
+    });
+    const blocked = await call("/api/collaboration/plans/" + plan.planId + "/review", {
+      workspaceBinding, requestId: "review", version: plan.version, fingerprint: plan.fingerprint,
+    }, 409);
+    assert.match(blocked.error, /重新选择/);
+    assert.equal(store.listMessages().length, 0);
+    assert.equal(host.queue!.list().length, 0);
+    const methods = readFileSync(trace, "utf8").trim().split(/\r?\n/).map(line => JSON.parse(line).method);
+    assert.deepEqual(methods, ["initialize", "initialized", "account/read", "model/list", "model/list"]);
+    // A missing /model/list is not a confirmed mismatch. A later explicit
+    // probe should update capabilities without overwriting the saved choice.
+    config.appServerArgs[1] = "missing-catalog";
+    await call("/api/workspace", { path: join(root, "other") });
+    ({ workspaceBinding } = await call("/api/workspace", { path }));
+    const unknown = await preview();
+    assert.equal(unknown.available, false);
+    assert.equal(unknown.modelMismatch, undefined);
+    assert.match(unknown.reason, /暂未取得.*重新探测/);
+    host.codex!.options.appServerArgs[1] = "ready";
+    await call("/api/providers/codex/check", { workspaceBinding });
+    const ready = await preview();
+    assert.equal(ready.available, true, ready.reason);
+    assert.equal(ready.model, oldModel);
+  } finally {
+    await server.close();
+    host.store?.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
 
 test("new Codex HTTP endpoints enforce 403/401/403 origin/token auth and support full check, request, queue, approval, and session closure", async () => {
   const root = mkdtempSync(join(testBase(), "pa-codex-http-"));

@@ -59,6 +59,7 @@ import {
   type AgentSessionRecord,
 } from "./provider-store.ts";
 import { DEFAULT_CODEX_MODEL } from "./role-backends.ts";
+import { codexSelectionIssue } from "./execution-preview.ts";
 
 const execFileAsync = promisify(execFile);
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -507,7 +508,7 @@ export function createCodexBackend(
     backend: CODEX_BACKEND_ID,
     backendVersion: CODEX_BACKEND_VERSION,
     cliVersion: null,
-    model: options.model,
+    model: null,
     executableConfigured: true,
     status: "error",
     checkedAt: null,
@@ -566,8 +567,24 @@ export function createCodexBackend(
 
         let discoveredModels: CodexDiscoveredModel[] = [];
         if (account.authenticated) {
-          const modelListRaw = await client.request("model/list", {}, options.requestTimeoutMs);
-          discoveredModels = validateModelListResponse(modelListRaw);
+          // A partial list must never be used to reject a saved model.
+          const deadline = performance.now() + options.requestTimeoutMs;
+          const cursors = new Set<string>();
+          let cursor: string | undefined;
+          do {
+            const left = Math.ceil(deadline - performance.now());
+            if (left <= 0) throw new Error("读取 Codex 模型列表超时。");
+            const page = await client.request("model/list", cursor ? { cursor } : {}, left);
+            discoveredModels.push(...validateModelListResponse(page));
+            const next = isPlainObject(page) ? page.nextCursor : null;
+            if (next == null || next === "") break;
+            if (typeof next !== "string" || cursors.has(next) || cursors.size >= 15) {
+              throw new Error("未能取得完整的 Codex 模型列表。");
+            }
+            cursors.add(next);
+            cursor = next;
+          } while (cursor);
+          if (!discoveredModels.length) throw new Error("Codex 账号没有返回可用的模型，请重新探测。");
         }
 
         await client.terminateAndConfirm(100);
@@ -575,7 +592,7 @@ export function createCodexBackend(
           backend: CODEX_BACKEND_ID,
           backendVersion: CODEX_BACKEND_VERSION,
           cliVersion,
-          model: discoveredModels[0]?.id ?? options.model,
+          model: discoveredModels[0]?.id ?? null,
           executableConfigured: true,
           status: account.authenticated ? "ready" : "auth_required",
           checkedAt,
@@ -592,7 +609,7 @@ export function createCodexBackend(
           backend: CODEX_BACKEND_ID,
           backendVersion: CODEX_BACKEND_VERSION,
           cliVersion: null,
-          model: options.model,
+          model: null,
           executableConfigured: true,
           status: "error",
           checkedAt,
@@ -675,6 +692,17 @@ export function createCodexBackend(
       }
 
       const { request, roleKind, candidateSourcePath, session: existingSession } = verified;
+      const mismatch = lastStatus.status === "ready" && codexSelectionIssue({
+        backend: CODEX_BACKEND_ID, model: request.model, effort: request.effort,
+      }, lastStatus.discoveredModels);
+      if (mismatch) {
+        return {
+          sessionId: existingSession?.id ?? "model-mismatch",
+          finished: Promise.resolve({ state: "failed", exitCode: 1, endReason: mismatch }),
+          cancel: async () => ({ confirmed: true }),
+          probe: async () => ({ running: false, identityConfirmed: true }),
+        };
+      }
       const role = workspace.getRole(request.roleId);
       const roleAuthor = role ? role.name : request.roleId;
 

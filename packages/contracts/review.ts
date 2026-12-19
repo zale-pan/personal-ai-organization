@@ -127,4 +127,6 @@ export interface ExecutionPreview {
   reason: string | null;
   access: "read" | "candidate" | "patch" | "none";
   model: string | null;
+  /** A successful account probe found a conflicting model or effort. */
+  modelMismatch?: boolean;
 }

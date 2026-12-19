@@ -56,6 +56,17 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+// Opening an existing project can trigger discovery, a model picker and more
+// than one preflight concurrently. Share only the current backend's live probe.
+const checkingCodex = new WeakMap<CodexBackend, Promise<CodexStatus>>();
+function checkCodex(codex: CodexBackend): Promise<CodexStatus> {
+  const pending = checkingCodex.get(codex);
+  if (pending) return pending;
+  const checking = codex.check().finally(() => checkingCodex.delete(codex));
+  checkingCodex.set(codex, checking);
+  return checking;
+}
+
 export interface ModelApiCredentialSummary {
   configured: boolean;
   source: "runtime" | "env" | "none";
@@ -320,7 +331,7 @@ export async function autoDiscoverAndProbeHostBackends(
         const codex = ensureCodex(host);
         if (codex) {
           syncHostBackendsToRuntime(host);
-          await codex.check().catch(() => undefined);
+          await checkCodex(codex).catch(() => undefined);
         }
       } else {
         await probeExecutableVersion(host.codexConfig.executable);
@@ -432,7 +443,7 @@ export async function probeSingleBackend(
         reason: "Codex 后端未配置",
       };
     }
-    const st = await codex.check();
+    const st = await checkCodex(codex);
     const latencyMs = Math.max(0, Date.now() - startedAt);
     const modelIds = (st.discoveredModels ?? []).map((m) => m.id);
     return {
@@ -495,17 +506,24 @@ export function hostCapabilities(host: WorkspaceHost) {
     null;
   let codexStatusKind: BackendCapabilityStatusKind;
   let codexActionHint: string | null = null;
-  if (codexStatus.executableConfigured && codexStatus.status === "ready") {
+  let codexReason: string | null = null;
+  if (codexStatus.executableConfigured && codexStatus.status === "ready" && discoveredCodexModels.length) {
     codexStatusKind = "ready";
+  } else if (codexStatus.executableConfigured && !codexStatus.checkedAt) {
+    codexStatusKind = "unchecked";
+    codexReason = "请在成员设置中探测 Codex 账号和模型。";
   } else if (codexStatus.status === "auth_required") {
     codexStatusKind = "auth_required";
+    codexReason = "请先登录 Codex，再到成员设置中重新探测。";
     codexActionHint = "codex login";
   } else if (!codexStatus.executableConfigured) {
     codexStatusKind = codexDetectedPath ? "unconfigured" : "not_installed";
+    codexReason = "请在成员设置中检查 Codex 是否已安装并连接。";
     codexActionHint = codexDetectedPath ? null : "npm i -g @openai/codex";
   } else {
     codexStatusKind = "error";
-    codexActionHint = codexDetectedPath ? "codex login" : "npm i -g @openai/codex";
+    codexReason = "暂未取得 Codex 模型列表，请在成员设置中重新探测。";
+    codexActionHint = "重新探测 Codex";
   }
 
   const dshStatusKind: BackendCapabilityStatusKind = dshStatus.available ? "ready"
@@ -534,8 +552,8 @@ export function hostCapabilities(host: WorkspaceHost) {
 
   return getBackendCapabilities({
     codexVersion: codexStatus.cliVersion ?? codexStatus.backendVersion,
-    codexAvailable: codexStatus.executableConfigured && codexStatus.status === "ready",
-    codexReason: codexStatus.status === "ready" ? null : codexStatus.reason,
+    codexAvailable: codexStatusKind === "ready",
+    codexReason,
     codexStatusKind,
     codexDetectedPath,
     codexActionHint,
@@ -592,7 +610,7 @@ export async function ensureBackendsReadyForIds(
     if (codex) {
       syncHostBackendsToRuntime(host);
       if (codex.getStatus().checkedAt === null) {
-        await codex.check().catch(() => undefined);
+        await checkCodex(codex).catch(() => undefined);
       }
     }
   }
@@ -618,12 +636,7 @@ export async function ensureBackendsReadyForIds(
 }
 
 export async function ensureCodexCapabilitiesDiscovered(host: WorkspaceHost): Promise<void> {
-  if (!host.store || host.store.workspaceMode === "restored-read-only") return;
-  const codex = ensureCodex(host);
-  if (!codex) return;
-  if (codex.getStatus().checkedAt === null) {
-    await codex.check().catch(() => undefined);
-  }
+  await ensureBackendsReadyForIds(host, [CODEX_BACKEND_ID]);
 }
 
 export async function ensureAgyCapabilitiesDiscovered(host: WorkspaceHost): Promise<void> {
@@ -902,7 +915,7 @@ export async function handleCodexPost(
   if (pathname === "/api/providers/codex/check") {
     assertExactRequestFields(data, [], "codex check request");
     const codex = ensureCodex(host);
-    const status = codex ? await codex.check() : unconfiguredCodexStatus();
+    const status = codex ? await checkCodex(codex) : unconfiguredCodexStatus();
     json(response, 200, status);
     return true;
   }

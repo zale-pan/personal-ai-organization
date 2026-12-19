@@ -12,7 +12,7 @@ import { conversationTaskLinks } from "../../../packages/graph/conversation-link
 import { previewExecution } from "../../../packages/execution/execution-preview.ts";
 import { discussionGroupIssue } from "../../../packages/contracts/review.ts";
 import { bindingsEqual, decodePathParam, json, type WorkspaceBinding, type WorkspaceHost } from "../http-utils.ts";
-import { hostCapabilities } from "./backends.ts";
+import { ensureCodexCapabilitiesDiscovered, hostCapabilities } from "./backends.ts";
 
 export function requireReviewOwner(url: URL, viewer: unknown) {
   if (viewer !== "owner" || url.searchParams.has("roleId") ||
@@ -78,9 +78,20 @@ export async function reviewPost(host: WorkspaceHost, loop: DevelopmentLoopContr
       ["workspaceBinding", "viewerRoleId", "roleId", "phase", "configVersion",
         ...(direct ? ["workTaskId", "conversationId"] : data.phase === "discussion" ? ["mentions"] : [])], "执行预检");
     const roleId = direct && body.roleId === undefined ? null : requireNonEmptyString(body.roleId, "成员标识");
-    const role = direct
+    const selectedRole = () => direct
       ? selectDirectBuildRole(loop.store.listRoles(), roleId ? [roleId] : [])
       : loop.store.getRole(roleId!);
+    const initial = selectedRole();
+    if (initial?.backend === "codex-app-server") {
+      await ensureCodexCapabilitiesDiscovered(host);
+      if (host.store !== loop.store || !bindingsEqual(getBinding(), body.workspaceBinding)) {
+        return json(response, 409, { error: "项目已切换，请刷新后重试", code: "WORKSPACE_CHANGED" });
+      }
+    }
+    const role = selectedRole();
+    if (role?.id !== initial?.id || role?.configVersion !== initial?.configVersion) {
+      throw new CollaborationError("stale_version", "成员配置已变化，请重新检查");
+    }
     if (!role) throw new CollaborationError("not_found", roleId ? "未找到指定成员，请重新选择" : "请先添加一位实施成员");
     const preview = previewExecution(role, body.phase, body.configVersion, hostCapabilities(host));
     if (body.phase === "discussion" && body.mentions !== undefined) {

@@ -11,7 +11,7 @@ import { type CodexBackend } from "../execution/codex-backend.ts";
 import { CODEX_BACKEND_ID, CODEX_BACKEND_VERSION } from "../execution/codex-protocol.ts";
 import { DSH_BACKEND_ID, DSH_BACKEND_VERSION, type DshBackend } from "../execution/dsh-backend.ts";
 import { AGY_DEFAULT_PROVIDER, computeMemberConfigFingerprint } from "../execution/role-backends.ts";
-import { requirePhase } from "../execution/execution-preview.ts";
+import { codexSelectionIssue, requirePhase } from "../execution/execution-preview.ts";
 import { QueueError } from "../execution/backend.ts";
 import {
   MAX_AGENT_PROMPT_UTF8_BYTES,
@@ -466,6 +466,11 @@ export class CollaborationOrchestrator {
       throw new CollaborationError("conflict", "configured review role no longer exists");
     }
     requirePhase(reviewRole, "plan_review");
+    if (reviewRole.backend === CODEX_BACKEND_ID) {
+      const status = this.codexBackend?.getStatus();
+      const issue = status?.status === "ready" && codexSelectionIssue(reviewRole, status.discoveredModels);
+      if (issue) throw new CollaborationError("conflict", issue);
+    }
 
     const pathsSummary = plan.paths.map((p) => `${p.path} (${p.operation})`).join(", ");
     const acceptanceSummary = plan.acceptance.map((a) => `${a.id}: ${a.assertion.replace(/^\[独立审查\] /, "")}`).join("\n- ");
