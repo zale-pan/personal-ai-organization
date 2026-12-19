@@ -29,10 +29,180 @@ async function withProject(page: Page, run: (store: WorkspaceStore) => Promise<v
     await server.close();
     await host.orchestrator?.close();
     await host.queue?.close();
-    store.close();
+    host.store?.close();
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   }
 }
+
+// The server already created the chat. Hold its response so refreshes,
+// shortcuts and later navigation can race it without sleeps.
+async function withDelayedCreation(page: Page, run: (release: () => void, requests: unknown[]) => Promise<void>) {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const requests: unknown[] = [];
+  await page.route("**/api/conversations", async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    requests.push(route.request().postDataJSON());
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({response});
+  });
+  try {
+    await run(release, requests);
+  } finally {
+    release();
+    await page.unrouteAll({behavior:"wait"});
+  }
+}
+
+test("creating a chat locks the original draft through refresh, ignores extra shortcuts and focuses the new chat", async ({page}) => {
+  await withProject(page, async store => {
+    const input = page.getByTestId("message-body");
+    const send = page.getByRole("button",{name:"发送",exact:true});
+    const create = page.getByRole("button",{name:"新建",exact:true});
+    await input.fill("留在原对话的草稿");
+    await withDelayedCreation(page, async (release, requests) => {
+      await create.click();
+      await expect(input).toBeDisabled();
+      await expect(send).toBeDisabled();
+      await expect(create).toBeDisabled();
+      await expect.poll(() => store.listConversations().length).toBe(2);
+      const refresh = page.waitForResponse(r => r.url().includes("/api/state?"));
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await refresh;
+      await expect(page.getByLabel("对话列表",{exact:true}).getByText("新对话",{exact:true})).toBeVisible();
+      await expect(input).toBeDisabled();
+      await page.keyboard.press("Control+n");
+      await page.keyboard.press("Control+n");
+      await page.keyboard.type("wrong draft");
+      await page.keyboard.press("Enter");
+      await expect(input).toHaveValue("留在原对话的草稿");
+      expect(store.listMessages()).toHaveLength(0);
+      release();
+      await expect(page.getByRole("heading",{name:"新对话",exact:true})).toBeVisible();
+      await expect(input).toBeFocused();
+      await expect(input).toHaveValue("");
+      expect(requests).toEqual([expect.objectContaining({workspaceBinding:expect.objectContaining({projectId:store.projectId})})]);
+      await input.fill("只发送到新对话");
+      await send.click();
+      await expect.poll(() => store.listMessages().length).toBe(1);
+      const created = store.listConversations().find(c => c.id !== "default")!;
+      expect(store.listMessages()[0]).toMatchObject({conversationId:created.id,body:"只发送到新对话"});
+      await page.getByLabel("对话列表",{exact:true}).getByText("默认对话").click();
+      await expect(input).toHaveValue("留在原对话的草稿");
+      await expect(input).toBeEnabled();
+    });
+  });
+});
+
+test("a delayed new chat cannot override a later conversation choice or erase its input", async ({page}) => {
+  await withProject(page, async store => {
+    store.createConversation({title:"第二份笔记"});
+    await page.reload();
+    const nav = page.getByLabel("对话列表",{exact:true});
+    await nav.getByText("默认对话").click();
+    const input = page.getByTestId("message-body");
+    await input.fill("旧稿");
+    await withDelayedCreation(page, async (release, requests) => {
+      const create = page.getByRole("button",{name:"新建",exact:true});
+      await create.click();
+      await expect.poll(() => requests.length).toBe(1);
+      await nav.getByText("第二份笔记").click();
+      await input.fill("后来选择的对话");
+      release();
+      await expect(create).toBeEnabled();
+      await expect(page.getByRole("heading",{name:"第二份笔记",exact:true})).toBeVisible();
+      await expect(input).toHaveValue("后来选择的对话");
+      await expect(input).toBeEnabled();
+      expect(store.listMessages()).toHaveLength(0);
+    });
+  });
+});
+
+test("a failed new chat preserves the current draft and can be retried with the shortcut", async ({page}) => {
+  await withProject(page, async store => {
+    const input = page.getByTestId("message-body");
+    await input.fill("发起失败也保留");
+    await page.route("**/api/conversations", route => route.fulfill({status:409,json:{error:"暂时无法新建"}}),{times:1});
+    const create = page.getByRole("button",{name:"新建",exact:true});
+    await create.click();
+    await expect(page.getByRole("alert")).toContainText("暂时无法新建");
+    await expect(input).toHaveValue("发起失败也保留");
+    await expect(input).toBeEnabled();
+    await expect(create).toBeEnabled();
+    await page.keyboard.press("Control+n");
+    await expect(page.getByRole("heading",{name:"新对话",exact:true})).toBeVisible();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("");
+    await expect(page.getByText("暂时无法新建")).toHaveCount(0);
+    expect(store.listConversations()).toHaveLength(2);
+  });
+});
+
+test("a failed snapshot after creating a chat keeps input locked until reload and never duplicates the chat", async ({page}) => {
+  await withProject(page, async store => {
+    const input = page.getByTestId("message-body");
+    await input.fill("保留旧稿");
+    // A pending workspace update can trigger another GET between the error
+    // and the click. Keep failing those reads until the user actually retries.
+    await page.route("**/api/state?**", async route => {
+      const target = new URL(route.request().url()).searchParams.get("conversationId");
+      if (target && target !== "default" && !await page.locator("html").getAttribute("data-retry-requested")) {
+        return route.fulfill({status:503,json:{error:"对话暂未加载"}});
+      }
+      await route.continue();
+    });
+    await page.getByRole("button",{name:"新建",exact:true}).click();
+    await expect(page.getByText("对话暂未加载")).toBeVisible();
+    await expect(input).toBeDisabled();
+    await expect(page.getByRole("button",{name:"发送",exact:true})).toBeDisabled();
+    await page.keyboard.press("Control+n");
+    const retry = page.getByRole("button",{name:"重新加载",exact:true});
+    await retry.evaluate(button => button.addEventListener("click", () => {
+      document.documentElement.dataset.retryRequested = "true";
+    }, {capture:true,once:true}));
+    await retry.click();
+    await expect(page.getByRole("heading",{name:"新对话",exact:true})).toBeVisible();
+    await expect(input).toBeEnabled();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("");
+    await page.getByLabel("对话列表",{exact:true}).getByText("默认对话").click();
+    await expect(input).toHaveValue("保留旧稿");
+    expect(store.listConversations()).toHaveLength(2);
+    await page.unrouteAll({behavior:"wait"});
+  });
+});
+
+test("a delayed new chat response from another project cannot replace the current draft", async ({page}) => {
+  if (!process.env.PA_TEST_ROOT) throw new Error("Requires isolated test root");
+  const other = mkdtempSync(join(resolve(process.env.PA_TEST_ROOT), "creation-switch-"));
+  try {
+    await withProject(page, async store => {
+      const input = page.getByTestId("message-body");
+      const create = page.getByRole("button",{name:"新建",exact:true});
+      await input.fill("原项目的草稿");
+      await withDelayedCreation(page, async release => {
+        await create.click();
+        await expect.poll(() => store.listConversations().length).toBe(2);
+        await page.locator(".toc-switcher-summary").click();
+        await page.getByRole("button",{name:"输入路径",exact:true}).click();
+        await page.getByLabel("switch-project-path").fill(other);
+        await page.getByRole("button",{name:"打开目录",exact:true}).click();
+        await expect(page.locator(".toc-switcher-summary")).toHaveAttribute("title", other);
+        await expect(input).toHaveValue("");
+        await input.fill("新项目的草稿");
+        const settled = page.waitForResponse(r => r.url().endsWith("/api/conversations") && r.request().method() === "POST");
+        release();
+        await settled;
+        await expect(create).toBeEnabled();
+        await expect(input).toHaveValue("新项目的草稿");
+        await expect(page.getByLabel("对话列表",{exact:true}).locator(".nav-conv-main")).toHaveCount(1);
+      });
+    });
+  } finally {
+    rmSync(other, {recursive:true, force:true, maxRetries:5, retryDelay:150});
+  }
+});
 
 async function expectCentered(page: Page, empty = true) {
   await expect.poll(() => page.evaluate(checkEmpty => {
