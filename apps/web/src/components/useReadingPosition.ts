@@ -59,11 +59,18 @@ export function useReadingPosition(
   const latestRequest = paging?.goLatest ?? 0;
   const lastRequest = useRef(latestRequest);
   const restoring = useRef<string | null>(null);
+  // Chromium may clamp scrollTop when the composer shrinks, then notify the
+  // scroll listener during the next window resize, before ResizeObserver runs.
+  const size = useRef({ width: 0, height: 0 });
+  function resized(viewport: HTMLElement) {
+    return size.current.width !== viewport.clientWidth || size.current.height !== viewport.clientHeight;
+  }
 
   function remember(next: Jump) {
     const viewport = scrollRef.current;
     if (!viewport || !viewport.clientHeight || current.current !== scope) return;
     const top = viewport.scrollTop;
+    size.current = { width: viewport.clientWidth, height: viewport.clientHeight };
     const gap = viewport.scrollHeight - viewport.clientHeight - top;
     const following = (!paging?.after && gap <= 12) || !entries;
     const label = following ? null : next ?? "回到最新";
@@ -76,7 +83,13 @@ export function useReadingPosition(
   }
 
   function handleScroll() {
-    if (active) remember(bookmarks.current.get(scope)?.jump ?? null);
+    const saved = bookmarks.current.get(scope);
+    // A scroll queued by the previous resize may arrive after another reflow.
+    // The reader hasn't left the end if the position we set is unchanged.
+    const viewport = scrollRef.current;
+    if (!active || !viewport || (watchSize && saved?.following &&
+      (Math.abs(saved.top - viewport.scrollTop) <= 1 || resized(viewport)))) return;
+    remember(saved?.jump ?? null);
   }
 
   function scrollToBottom() {
@@ -140,6 +153,33 @@ export function useReadingPosition(
     else if (!paged && entries > saved.entries && next !== "有新消息") next = "有新动态";
     remember(next);
   }, [scope, active, entries, messages, latest, first, density, pageRevision, latestRequest, paging?.error, onFollowingChange, unreadEntry, pendingLayout]);
+
+  // The viewport and its content can resize independently of message count
+  // (composer growth, sidebar toggles, wrapping or a member status update).
+  // Only continue an existing bottom follow. A scroll may already have moved
+  // the reader even if its event has not reached React yet.
+  const watchSize = active && entries > 0 && !paging?.after && !paging?.seeking;
+  useLayoutEffect(() => {
+    const viewport = scrollRef.current;
+    const content = viewport?.firstElementChild;
+    if (!watchSize || !viewport || !content) return;
+    const observer = new ResizeObserver(() => {
+      const saved = bookmarks.current.get(scope);
+      if (!saved?.following || current.current !== scope || !viewport.clientHeight) return;
+      const end = viewport.scrollHeight - viewport.clientHeight;
+      const layoutChanged = resized(viewport);
+      size.current = { width: viewport.clientWidth, height: viewport.clientHeight };
+      if (!layoutChanged && Math.abs(viewport.scrollTop - Math.min(saved.top, end)) > 1) return;
+      // An expanded preview positions its own toggle and first changed line.
+      const focused = document.activeElement;
+      if (focused && viewport.contains(focused) && focused.matches("[aria-expanded=true]")) return;
+      if (end - viewport.scrollTop > 1) viewport.scrollTop = end;
+      saved.top = viewport.scrollTop;
+    });
+    observer.observe(viewport);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [scope, watchSize]);
 
   return { scrollRef, handleScroll, scrollToBottom, jump };
 }

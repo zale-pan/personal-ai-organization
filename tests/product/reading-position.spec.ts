@@ -103,6 +103,61 @@ test("Atelier restores independent reading anchors after chat switches and backg
   });
 });
 
+test("the latest message stays visible through continuous resizing without moving a reader or clearing unread", async ({ page }) => {
+  const resize = (width: number, height: number) => page.setViewportSize({ width, height });
+  await resize(1330, 810);
+  await withWorkspace(page, store => {
+    for (let i = 0; i < 18; i++) {
+      store.sendMessage({ author: "owner", body: "段落" + i + " · " + "午后的小径穿过山谷。".repeat(11) });
+    }
+    store.sendMessage({ author: "owner", body: "最新一条" });
+  }, async store => {
+    const stream = page.locator(".messages.stream-scroll");
+    const gap = () => stream.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+    const pinned = async () => {
+      await expect.poll(gap).toBeLessThan(2);
+      await expect(stream.getByText("最新一条", { exact: true })).toBeInViewport({ ratio: 1 });
+      await expect(page.locator(".new-msg-pill")).toBeHidden();
+    };
+    await pinned();
+    await resize(920, 635);
+    await pinned();
+    await resize(760, 620);
+    await resize(650, 600);
+    await resize(540, 590);
+    await pinned();
+    const field = page.getByTestId("message-body");
+    await field.fill("第一行\n第二行\n第三行\n第四行\n第五行");
+    await pinned();
+    await resize(1330, 810);
+    const inspector = page.getByRole("button", { name: /显示右侧栏|隐藏右侧栏/ });
+    await inspector.click();
+    await pinned();
+    await inspector.click();
+    await pinned();
+    await resize(920, 635);
+    await resize(710, 570);
+    await resize(1320, 810);
+    await resize(540, 590);
+    await pinned();
+
+    await stream.evaluate(el => { el.scrollTop = 0; });
+    await expect(page.getByRole("button", { name: /回到最新/ })).toBeVisible();
+    store.sendMessage({ author: "owner", body: "缩放前的新消息" });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const unread = page.getByRole("button", { name: /有新消息/ });
+    await expect(unread).toBeVisible();
+    await resize(920, 635);
+    await resize(710, 570);
+    await field.fill("草稿");
+    await expect(stream.getByText(/^段落0 ·/)).toBeInViewport();
+    await expect(unread).toBeVisible();
+    await unread.click();
+    await expect.poll(gap).toBeLessThan(2);
+    await expect(stream.getByText("缩放前的新消息")).toBeInViewport({ ratio: 1 });
+  });
+});
+
 test("settings loads on demand, protects the editor during a slow load and never reopens after dismissal", async ({ page }) => {
   let release!: () => void;
   const wait = new Promise<void>(resolve => { release = resolve; });
