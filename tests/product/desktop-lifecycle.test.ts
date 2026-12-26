@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import type { ChildProcess } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import { connect } from "node:net";
@@ -89,6 +91,53 @@ test("DesktopServiceHost starts over loopback IPC, serves authenticated state, a
   } finally {
     await host.stop({ force: true, timeoutMs: 2_000 });
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("desktop drains the matching shutdown result after exit and ignores late service announcements", async () => {
+  const tmp = makeTempDir("pa-desktop-drain-");
+  const main = pathToFileURL(path.resolve("apps/local-server/main.ts")).href;
+  // Make the real server's last write asynchronous and slower than its old
+  // 20ms exit timer. Delivery and its completion callback stay coupled.
+  const entry = writeFakeServerScript(tmp, "deferred-ipc.cjs", `
+    const send = process.send.bind(process);
+    process.send = (message, ...args) => {
+      if (message.type !== "shutdown-result") return send(message, ...args);
+      setTimeout(() => send(message, ...args), 60);
+      return false;
+    };
+    void import(${JSON.stringify(main)});
+  `);
+  const host = new DesktopServiceHost({
+    nodeExecutable: process.execPath, serverRoot: tmp, serverEntry: entry, webDistDir: tmp,
+    extraEnv: { PA_DESKTOP_DATA_ROOT: tmp, PA_AUTO_DISCOVER_BACKENDS: "0", PA_AUTO_ENABLE_TAILSCALE: "0" },
+  });
+  try {
+    const ready = await host.start();
+    assert.equal(ready.ok, true);
+    const child: ChildProcess = host.child;
+    // Force the Windows order (exit → buffered message → close) on every
+    // platform without relying on a slow or blocked Electron event loop.
+    const listeners = child.listeners("message");
+    child.removeAllListeners("message");
+    child.on("message", (message, handle) => {
+      const deliver = () => {
+        for (const listener of listeners) listener.call(child, message, handle);
+      };
+      if (child.exitCode === null && child.signalCode === null) child.once("exit", deliver);
+      else deliver();
+    });
+    const stopped = await host.stop({ timeoutMs: 5_000 });
+    assert.equal(stopped.ok, true, stopped.message);
+    assert.equal(stopped.shutdownResult.phase, "stopped");
+    assert.equal(stopped.exitCode, 0);
+    child.emit("message", { type: "ready", protocolVersion: 1, pid: child.pid, url: "http://127.0.0.1:1" });
+    assert.equal(host.localUrl, ready.localUrl);
+    assert.equal(host.status, "stopped");
+    assert.equal(host.pendingRequests.size, 0);
+  } finally {
+    await host.stop({ force: true, timeoutMs: 2_000 });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
