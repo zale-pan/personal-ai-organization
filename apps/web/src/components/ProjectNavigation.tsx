@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
 import { workProgressText } from "./reviewMessage.ts";
 import { boardTaskTitles, boardTitle, type BoardTitleData } from "../features/tasks/boardRows.ts";
@@ -42,7 +42,7 @@ function highlight(snippet: string, query: string) {
 }
 
 export function ProjectNavigation({
-  binding, canRead, api, onMessage,
+  binding, canRead, api, onMessage, readingScope, onReadBoundary,
   open,
   pinned = false,
   searchFocusSeq = 0,
@@ -72,6 +72,8 @@ export function ProjectNavigation({
   api: ReturnType<typeof createApiClient>;
   onMessage: (hit: MessageHit, query: string) => void;
   canRead: boolean;
+  readingScope?: string;
+  onReadBoundary: (value: { scope: string; seen: number } | null) => void;
   page: "chat" | "review" | "tasks" | "inbox";
   work: WorkSummary[];
   taskData?: BoardTitleData;
@@ -133,6 +135,20 @@ export function ProjectNavigation({
   const readOnly = currentMode === "restored-read-only";
   const marks = useConversationMarks(readOnly ? null : binding, viewer, conversations,
     page === "chat" && canRead ? activeConversationId : null);
+  const opening = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!readingScope) {
+      opening.current = undefined;
+      onReadBoundary(null);
+      return;
+    }
+    if (!marks.ready || !activeConversationId || opening.current === readingScope) return;
+    const item = conversations.find(c => c.id === activeConversationId);
+    if (!item) return;
+    opening.current = readingScope;
+    const seen = marks.previousCount(activeConversationId);
+    onReadBoundary(seen !== undefined && seen < item.messageCount ? { scope: readingScope, seen } : null);
+  }, [activeConversationId, conversations, marks, onReadBoundary, readingScope]);
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   useEffect(() => { if (!marks.unread.size) setOnlyUnread(false); }, [marks.unread.size]);

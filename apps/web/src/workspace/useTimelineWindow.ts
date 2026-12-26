@@ -132,6 +132,14 @@ export function useTimelineWindow({ api, viewer, conversationId, binding, messag
     const data = await read<{ workspaceBinding: WorkspaceBinding; messageIds: string[] }>({ q }, signal);
     return data.messageIds;
   };
+  const firstUnread = useCallback(async (seen: number, signal: AbortSignal) => {
+    const result = await read<{
+      workspaceBinding: WorkspaceBinding; conversationId: string; viewerRoleId: string; messageId: string | null;
+    }>({ seen: String(seen) }, signal);
+    if (result.conversationId !== conversationId || result.viewerRoleId !== viewer ||
+        result.workspaceBinding.root !== binding?.root || !result.messageId) throw new Error("未读消息已不可用。");
+    return result.messageId;
+  }, [binding?.root, conversationId, read, viewer]);
   const earlierQuestions = useCallback(async (before: string, signal: AbortSignal) => {
     const result = await read<{
       workspaceBinding: WorkspaceBinding; conversationId: string; viewerRoleId: string;
@@ -147,7 +155,7 @@ export function useTimelineWindow({ api, viewer, conversationId, binding, messag
     messages: current.messages,
     search: latest.hasMore ? search : undefined,
     paging: {
-      busy, error, pageRevision, goLatest, seeking,
+      busy, error, pageRevision, goLatest, seeking, firstUnread,
       before: current.hasMore ? () => load("before", current.messages[0].id) : undefined,
       after: current.hasNewer ? () => load("after", current.messages.at(-1)!.id) : undefined,
       reveal: (id: string, signal?: AbortSignal) => load("around", id, signal),

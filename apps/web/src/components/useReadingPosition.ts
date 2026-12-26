@@ -46,6 +46,7 @@ export function useReadingPosition(
   first: string | undefined,
   paging: TimelinePaging | undefined,
   onFollowingChange: (following: boolean) => void,
+  unreadEntry?: string,
 ) {
   // No message bodies or scroll state on disk. Closing the timeline drops the cache.
   const density = useDensity();
@@ -117,12 +118,15 @@ export function useReadingPosition(
       );
       // The anchor may also fall just outside the newest page on refresh.
       // Restore it unless the user explicitly navigated to a different page.
-      if (!anchor && !paged && saved.anchor?.startsWith("msg:") && paging?.before &&
-          !paging.error && restoring.current !== scope) {
-        restoring.current = scope;
+      if (!anchor && !paged && saved.anchor?.startsWith("msg:") && paging?.before && !paging.error) {
+        // An unread marker or density update can reflow the latest page while
+        // an older bookmark is loading. Never persist this temporary viewport.
+        if (restoring.current !== scope) {
+          restoring.current = scope;
+          void paging.reveal(saved.anchor.slice(4));
+        }
         current.current = null;
         onFollowingChange(false);
-        void paging.reveal(saved.anchor.slice(4));
         return;
       }
       restoring.current = null;
@@ -134,7 +138,7 @@ export function useReadingPosition(
     if (!paged && latest && latest !== saved.latest && messages >= saved.messages) next = "有新消息";
     else if (!paged && entries > saved.entries && next !== "有新消息") next = "有新动态";
     remember(next);
-  }, [scope, active, entries, messages, latest, first, density, pageRevision, latestRequest, paging?.error, onFollowingChange]);
+  }, [scope, active, entries, messages, latest, first, density, pageRevision, latestRequest, paging?.error, onFollowingChange, unreadEntry]);
 
   return { scrollRef, handleScroll, scrollToBottom, jump };
 }

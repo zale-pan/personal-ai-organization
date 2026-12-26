@@ -1,6 +1,8 @@
 import "./ChatTimeline.css";
 import { Attachments, type ReadAttachment } from "./Attachments.tsx";
 import { useReadingPosition } from "./useReadingPosition.ts";
+import { useUnreadBoundary } from "./UnreadBoundary.tsx";
+import { useHandoffNavigation, type HandoffLinks } from "./HandoffNavigation.tsx";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import type { RollbackHandler } from "./RollbackAction.tsx";
 import { copyText, MessageBody } from "./MessageBody.tsx";
@@ -124,8 +126,6 @@ type TimelineEntry =
   | { kind: "round"; id: string; sortKey: string; order: number; data: DevelopmentRoundSummary }
   | { kind: "direct_build"; id: string; sortKey: string; order: number; data: DirectBuildItem };
 
-const HANDOFF_HEADER_RE = /^【来自「([^」]+)」的会话流转】\s*(?:\r?\n)*([\s\S]*)$/;
-
 function formatMessageTime(iso?: string): string {
   if (!iso) return "";
   const date = new Date(iso);
@@ -133,15 +133,6 @@ function formatMessageTime(iso?: string): string {
   const hh = String(date.getHours()).padStart(2, "0");
   const mm = String(date.getMinutes()).padStart(2, "0");
   return `${hh}:${mm}`;
-}
-
-function parseHandoffMessage(body: string): { sourceTitle: string; content: string } | null {
-  const match = body.match(HANDOFF_HEADER_RE);
-  if (!match) return null;
-  return {
-    sourceTitle: match[1],
-    content: match[2] ?? "",
-  };
 }
 
 function AgentReply({ body, submission = isFileSubmission(body) }: { body: string; submission?: boolean }) {
@@ -195,11 +186,13 @@ export function ChatTimeline({
   conversationId = null,
   conversationTitle,
   conversationHistory,
+  handoffLinks,
   folioNumber = "P.01",
   workMode = "plan",
   conversationSwitching = false,
   messages,
   messageTotal,
+  unreadFrom,
   paging,
   onFollowingChange,
   pendingMessages = [],
@@ -258,11 +251,13 @@ export function ChatTimeline({
   conversationId?: string | null;
   conversationTitle?: string;
   conversationHistory?: ReactNode;
+  handoffLinks?: HandoffLinks;
   folioNumber?: string;
   workMode?: "plan" | "build";
   conversationSwitching?: boolean;
   messages: TimelineMessage[];
   messageTotal?: number;
+  unreadFrom?: number;
   paging?: TimelinePaging;
   onFollowingChange: (following: boolean) => void;
   pendingMessages?: PendingTimelineMessage[];
@@ -422,15 +417,22 @@ export function ChatTimeline({
     return list;
   }, [messages, pendingMessages, discussions, plans, developmentRounds, directBuilds]);
 
+  const navigation = useHandoffNavigation(handoffLinks, JSON.stringify([workspaceKey, viewer]),
+    conversationId, conversationSwitching, visible, paging);
+  const readerScope = JSON.stringify([workspaceKey, viewer, conversationId]);
+  const unread = useUnreadBoundary(readerScope,
+    visible && !conversationSwitching && !navigation.seeking && !paging?.seeking ? unreadFrom : undefined,
+    messageTotal ?? messages.length, messages, paging);
   const { scrollRef, handleScroll, scrollToBottom, jump } = useReadingPosition(
-    JSON.stringify([workspaceKey, viewer, conversationId]),
+    readerScope,
     visible && !conversationSwitching,
     entries.length,
     messages.length,
     messages.at(-1)?.id,
     messages[0]?.id,
-    paging,
+    paging && navigation.seeking ? { ...paging, seeking: true } : paging,
     onFollowingChange,
+    unread.entry,
   );
 
   const latestMessageTime = useMemo(() => {
@@ -513,6 +515,7 @@ export function ChatTimeline({
               </p>
             </div>
             <div className="masthead-right-col">
+              {unread.jump}
               {focus && focusLabel ? (
                 <button type="button" className="proofing-toggle-chip stamp stamp-plan"
                   title="定位到当前任务" onClick={() => {
@@ -529,6 +532,7 @@ export function ChatTimeline({
               </button>}
             </div>
           </header>
+          {navigation.trail}
         </div>
       </div>
 
@@ -754,7 +758,7 @@ export function ChatTimeline({
                   </div>
                 );
               }
-              const handoff = parseHandoffMessage(message.body);
+              const handoff = navigation.incoming.get(message.id);
               const displayBody = handoff ? handoff.content : message.body;
               const canQuote = allowQuote && !!displayBody.trim();
               return (
@@ -765,12 +769,7 @@ export function ChatTimeline({
                   <article className="message right msg-user-right">
                     <div className="msg-user-block">
                       <div className="msg-user-meta">
-                        {handoff && (
-                          <span className="msg-handoff-tag">
-                            <span className="msg-handoff-dot" aria-hidden="true" />
-                            <span>会话流转 · 来自「{handoff.sourceTitle}」</span>
-                          </span>
-                        )}
+                        {handoff && navigation.origin(handoff)}
                         <span className="msg-user-byline">我</span>
                         {timeLabel && (
                           <time className="msg-time" dateTime={message.createdAt}>
@@ -789,7 +788,7 @@ export function ChatTimeline({
                         </div>
                       )}
                       <div className={`msg-action-bar right${copyResult?.id === message.id ? " is-visible" : ""}`}>
-                        {messageActions(message, canQuote ? displayBody : undefined, true)}
+                        {messageActions(handoff ? { ...message, body: displayBody } : message, canQuote ? displayBody : undefined, true)}
                         {binding && (
                           <button
                             type="button"
@@ -1238,7 +1237,7 @@ export function ChatTimeline({
               />
             </div>
           );
-        })}
+        }).flatMap((node, i) => entries[i].id === unread.entry ? [unread.marker, node] : node)}
         {showTechnicalDetails && finishedDiscussions > 0 && (
           <div className="proof-entry proof-entry-meta">
             <div className="folio-num proof-folio" aria-hidden="true" />

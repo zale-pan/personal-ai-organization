@@ -357,6 +357,7 @@ export function App() {
   // Returning to a conversation may briefly mount the latest page before
   // restoring an older anchor. Only the reader can confirm it followed the end.
   const [followingScope, setFollowingScope] = useState<string | null>(null);
+  const [readBoundary, setReadBoundary] = useState<{ scope: string; seen: number } | null>(null);
   const onFollowingChange = useCallback((following: boolean) => {
     setFollowingScope(following ? timeline.scope : null);
   }, [timeline.scope]);
@@ -3147,6 +3148,8 @@ export function App() {
             selectConversationAction(hit.conversationId);
             setFindOpen({ id: hit.id, conversationId: hit.conversationId, query, request: crypto.randomUUID() });
           }}
+          readingScope={chatVisible && loadedViewer === viewer && !waitingForConversation ? timeline.scope : undefined}
+          onReadBoundary={setReadBoundary}
           canRead={chatVisible && !findTarget && !waitingForConversation && !settings && !assistant && !showDrawerInspector &&
             !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft &&
             followingScope === timeline.scope && !timeline.paging.busy && !timeline.paging.after}
@@ -3288,6 +3291,10 @@ export function App() {
               workspaceName={state.workspace?.name ?? "当前工作区"}
               conversationId={currentConversationId}
               conversationTitle={currentConversation?.title}
+              handoffLinks={state.workspaceBinding ? {
+                projectId: state.workspaceBinding.projectId, conversations, handoffs: state.handoffs,
+                select: selectConversationAction, failed: !!loadError,
+              } : undefined}
               conversationHistory={<ConversationHistory
                 key={JSON.stringify([bindingKey(state.workspaceBinding), viewer])}
                 conversations={conversations} current={currentConversationId}
@@ -3301,6 +3308,7 @@ export function App() {
               conversationSwitching={waitingForConversation}
               messages={waitingForConversation ? [] : timeline.messages}
               messageTotal={activeMessageCount}
+              unreadFrom={readBoundary?.scope === timeline.scope && !findOpen && !waitingForConversation ? readBoundary.seen : undefined}
               paging={waitingForConversation ? undefined : timeline.paging}
               onFollowingChange={onFollowingChange}
               pendingMessages={pendingMessages.filter(

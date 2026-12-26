@@ -1623,6 +1623,17 @@ export class WorkspaceStore {
     return { clauses, params };
   }
 
+  // Match the ordering and audience of the reader's saved visible-message count.
+  firstUnreadMessageId(conversationId: string, seen: number, roleId?: string): string | null {
+    if (!Number.isSafeInteger(seen) || seen < 0 || seen > 2147483647) {
+      throw new CollaborationError("invalid_input", "invalid seen count");
+    }
+    const { clauses, params } = this.messageScope(roleId, conversationId);
+    const row = this.db.prepare("SELECT id FROM messages WHERE " + (clauses.join(" AND ") || "1") +
+      " ORDER BY created_at, id LIMIT 1 OFFSET ?").get(...params, seen);
+    return row ? String(row.id) : null;
+  }
+
   listMessages(roleId?: string, conversationId?: string): Message[] {
     const { clauses, params } = this.messageScope(roleId, conversationId);
     const messages = this.readMessages(clauses.length ? " WHERE " + clauses.join(" AND ") : "", params);

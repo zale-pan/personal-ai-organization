@@ -1,0 +1,57 @@
+.proof-entry .msg-handoff-tag {
+  min-width: 0;
+  max-width: 100%;
+  margin-bottom: 0;
+  border-radius: 5px;
+  font: inherit;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+}
+
+.proof-entry .handoff-origin {
+  cursor: pointer;
+  background: transparent;
+  border-color: transparent;
+  padding: 2px 5px;
+}
+
+.handoff-origin > span:nth-child(2) {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.handoff-origin > span { flex-shrink: 0; }
+
+.handoff-rail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-block: 4px;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.handoff-rail button {
+  min-height: 28px;
+  min-width: 28px;
+  padding: 3px 6px;
+  color: var(--ink-primary);
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.handoff-rail [role=status] { margin: 0 4px; }
+.handoff-rail button:last-child { margin-inline-start: auto; }
+.handoff-rail button:disabled { opacity: .45; cursor: default; }
+.proof-entry .handoff-origin:hover,
+.handoff-rail button:enabled:hover { background: var(--bg-pane-active); color: var(--ink-primary); }
+.proof-entry .handoff-origin:focus-visible,
+.handoff-rail button:focus-visible { outline: 2px solid var(--seal-line); outline-offset: 1px; }

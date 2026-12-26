@@ -116,5 +116,8 @@ export function useConversationMarks(binding: WorkspaceBinding | null | undefine
     const next = pins.includes(id) ? pins.filter(key => key !== id) : [id, ...pins];
     setRecord({ scope, marks: { ...marks, pins: next } });
   };
-  return { pins, unread, togglePin, ready: !!marks, temporary };
+  // Keep the pre-read count available for this commit even when the navigation
+  // badge clears as soon as the reader follows the end of the conversation.
+  const previousCount = (id: string) => current?.seen.find(([key]) => key === id)?.[1];
+  return { pins, unread, togglePin, ready: !!marks, temporary, previousCount };
 }

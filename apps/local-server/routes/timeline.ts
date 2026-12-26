@@ -56,7 +56,8 @@ export function readTimeline(
   const around = parameter(url, "around");
   const query = parameter(url, "q");
   const taskId = parameter(url, "taskId");
-  if ([before, after, around, query].filter(Boolean).length > 1 || (taskId && query)) {
+  const seen = parameter(url, "seen");
+  if ([before, after, around, query, seen].filter(Boolean).length > 1 || (taskId && (query || seen))) {
     throw new CollaborationError("invalid_input", "incompatible timeline filters");
   }
   if (!store.getConversation(conversationId)) {
@@ -69,6 +70,12 @@ export function readTimeline(
     const result = store.earlierQuestions(conversationId, before, roleId);
     if (!result) json(response, 404, { error: "message not found" });
     else json(response, 200, { workspaceBinding, conversationId, viewerRoleId: roleId ?? "owner", ...result });
+    return;
+  }
+  if (seen !== undefined) {
+    if (!/^(0|[1-9]\d{0,9})$/.test(seen)) throw new CollaborationError("invalid_input", "invalid seen count");
+    const messageId = store.firstUnreadMessageId(conversationId, Number(seen), roleId);
+    json(response, 200, { workspaceBinding, conversationId, viewerRoleId: roleId ?? "owner", messageId });
     return;
   }
   if (query) {
