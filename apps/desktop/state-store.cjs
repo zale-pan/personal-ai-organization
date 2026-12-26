@@ -532,6 +532,7 @@ class DesktopStateStore {
         viewer: entry.viewer,
         revision: Number(entry.revision) || 0,
         body: typeof entry.body === "string" ? entry.body : "",
+        ...(typeof entry.workTaskId === "string" && { workTaskId: entry.workTaskId }),
         ...(Number.isSafeInteger(entry.quotePrefixLength) && { quotePrefixLength: entry.quotePrefixLength }),
         selectedRoleIds: Array.isArray(entry.selectedRoleIds) ? entry.selectedRoleIds.slice(0, 2) : [],
         hadAttachments: Boolean(entry.hadAttachments),
@@ -568,6 +569,10 @@ class DesktopStateStore {
       };
     }
     const body = typeof input.body === "string" ? input.body : "";
+    if (input.workTaskId !== undefined &&
+        (typeof input.workTaskId !== "string" || input.workTaskId.length > 256)) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "invalid draft task" };
+    }
     if (Buffer.byteLength(body, "utf8") > MAX_DRAFT_BODY_BYTES) {
       return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "draft body exceeds size limit" };
     }
@@ -615,6 +620,7 @@ class DesktopStateStore {
       viewer: v,
       revision: nextRev,
       body,
+      ...(typeof input.workTaskId === "string" && { workTaskId: input.workTaskId }),
       ...(Number.isSafeInteger(input.quotePrefixLength) && input.quotePrefixLength > 0 &&
         input.quotePrefixLength <= body.length && { quotePrefixLength: input.quotePrefixLength }),
       selectedRoleIds,

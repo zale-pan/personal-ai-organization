@@ -49,6 +49,7 @@ export interface DesktopAttachmentDesc {
 }
 
 export interface PersistedDraftRecord {
+  workTaskId?: string;
   workspaceRoot?: string;
   canonicalWorkspaceRoot?: string;
   projectId: string;
@@ -144,6 +145,7 @@ export interface DesktopBridge {
   draft: {
     read: (params: { workspaceRoot: string; projectId: string; viewer: string; conversationId?: string }) => Promise<DraftReadResult>;
     write: (params: {
+      workTaskId?: string;
       workspaceRoot: string;
       projectId: string;
       viewer: string;
@@ -403,6 +405,7 @@ export async function readPlatformDraft(
     return {
       ok: true,
       data: { workspaceRoot: root, projectId: pid, viewer: v, revision: Number(parsed.revision) || 1, body,
+        ...(typeof parsed.workTaskId === "string" && { workTaskId: parsed.workTaskId }),
         quotePrefixLength, selectedRoleIds, hadAttachments, attachmentDescriptions },
     };
   } catch {
@@ -414,6 +417,7 @@ export async function readPlatformDraft(
 }
 
 export async function writePlatformDraft(params: {
+  workTaskId?: string;
   workspaceRoot: string;
   projectId: string;
   viewer: string;
@@ -434,6 +438,7 @@ export async function writePlatformDraft(params: {
       return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "缺少工作区目录，无法写入桌面草稿。" };
     }
     return await window.desktopAPI.draft.write({
+      workTaskId: params.workTaskId,
       workspaceRoot: root,
       projectId: pid,
       viewer: v,
@@ -463,6 +468,7 @@ export async function writePlatformDraft(params: {
         version: 2,
         workspaceRoot: root,
         revision: nextRev,
+        workTaskId: params.workTaskId,
         body: params.body,
         quotePrefixLength: params.quotePrefixLength,
         selected: params.selectedRoleIds.slice(0, 2),
@@ -478,6 +484,7 @@ export async function writePlatformDraft(params: {
         viewer: v,
         revision: nextRev,
         body: params.body,
+        workTaskId: params.workTaskId,
         quotePrefixLength: params.quotePrefixLength,
         selectedRoleIds: params.selectedRoleIds.slice(0, 2),
         hadAttachments: params.hadAttachments,

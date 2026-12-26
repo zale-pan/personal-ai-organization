@@ -277,6 +277,8 @@ test("Atelier navigates a long reply outline and reports clipboard rejection", a
     const heading = page.getByRole("heading", { name: "中段" });
     await expect(heading).toBeFocused();
     await expect(heading).toBeInViewport();
+    await page.getByRole("button", { name: "返回原处" }).click();
+    await expect(page.getByText("回复目录 · 3 节")).toBeInViewport();
     await page.evaluate(() => {
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
       document.execCommand = () => false;

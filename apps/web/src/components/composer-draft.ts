@@ -13,6 +13,8 @@ interface Scope {
 export interface DraftContent {
   body: string;
   quote?: string;
+  // The empty string explicitly targets the conversation, not its sole task.
+  workTaskId?: string;
   selected: string[];
   files: File[];
   // File bytes never go into persistent storage. An empty array represents
@@ -46,6 +48,7 @@ export function emptyContent(): DraftContent {
 
 interface DraftSnapshot {
   content: DraftContent;
+  restored?: boolean;
   loading: boolean;
   warning: string;
 }
@@ -91,9 +94,11 @@ export class ComposerDraft {
       this.revision = data?.revision ?? 0;
       this.publish({
         loading: false,
+        restored: true,
         warning: result.legacyRecoveryNotice || "",
         content: {
           ...readDraftText(data?.body ?? "", data?.quotePrefixLength),
+          ...(typeof data?.workTaskId === "string" && { workTaskId: data.workTaskId }),
           selected: data?.selectedRoleIds ?? [],
           files: [],
           missing: data?.hadAttachments
@@ -110,7 +115,7 @@ export class ComposerDraft {
 
   update(content: DraftContent) {
     if (this.readOnly || this.snapshot.loading) return;
-    this.publish({ content });
+    this.publish({ content, restored: false });
     if (!this.scope.projectId) return;
     if (this.revision < 0) {
       this.dirty = Boolean(content.body || content.quote || content.files.length);
@@ -140,6 +145,7 @@ export class ComposerDraft {
     }));
     const write = writePlatformDraft({
       ...this.scope, expectedRevision: this.revision, body, selectedRoleIds: selected,
+      workTaskId: body || selected.length || files.length || missing !== null ? this.snapshot.content.workTaskId : undefined,
       quotePrefixLength: quotePrefixLength || undefined,
       hadAttachments: files.length > 0 || missing !== null,
       // Until the user acknowledges a legacy draft with unknown attachments,

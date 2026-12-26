@@ -9,6 +9,7 @@ import { ExecutionPreview, planAccessIssue, usePlanReadiness } from "./features/
 import { ConversationSearch } from "./features/workbench/ConversationSearch.tsx";
 import "./features/workbench/workbench.css";
 import { taskProgressGraph } from "./components/TaskFlow.tsx";
+import { conversationTaskChoices } from "./components/TaskChoice.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, messageRequest, type ComposerMessage } from "./components/ChatComposer.tsx";
 import { AtelierLogo, MenuIcon, SearchIcon, MoonIcon, PanelRightIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
@@ -391,6 +392,7 @@ export function App() {
     bookmark: BoardBookmark; conversationId: string; scope: string;
   } | null>(null);
   const conversationScope = JSON.stringify([bindingKey(state?.workspaceBinding), viewer]);
+  const [composerTarget, setComposerTarget] = useState<{ scope: string; id?: string }>();
   const returnTarget = boardReturn?.scope === conversationScope &&
     boardReturn.conversationId === activeConversationId ? boardReturn : null;
   useLayoutEffect(() => {
@@ -417,7 +419,7 @@ export function App() {
     setFollowingScope(following ? timeline.scope : null);
   }, [timeline.scope]);
   const lastHandoffHit = useRef<HandoffHit | undefined>(undefined);
-  useLayoutEffect(() => { lastHandoffHit.current = undefined; }, [timeline.scope, timeline.paging.goLatest]);
+  useLayoutEffect(() => { lastHandoffHit.current = undefined; }, [timeline.scope, timeline.paging.goLatest, timeline.returned]);
   useLayoutEffect(() => { if (findOpen) lastHandoffHit.current = undefined; }, [findOpen]);
   const [handoffDraft, setHandoffDraft] = useState<{
     content: string;
@@ -2984,8 +2986,11 @@ export function App() {
   );
   for (const plan of conversationPlans) activeTaskIds.add(plan.taskId);
   const progressGraph = taskProgressGraph(state.graph, latestPlans, developmentRounds);
-  const taskOptions = (progressGraph?.nodes ?? []).filter(n => n.kind === "task" &&
-    links[n.id]?.includes(currentConversationId ?? "default"));
+  const taskOptions = conversationTaskChoices((state.graph?.nodes ?? []).filter(n => n.kind === "task" &&
+    links[n.id]?.includes(currentConversationId ?? "default")), linkedWork);
+  const targetScope = JSON.stringify([conversationScope, currentConversationId]);
+  const focusTaskId = !waitingForConversation && composerTarget?.scope === targetScope &&
+    taskOptions.some(t => t.id === composerTarget.id) ? composerTarget.id : undefined;
   const conversationDevRounds = developmentRounds.filter(dr => activeTaskIds.has(dr.taskId));
   // Include older versions and triggers reached by paging or search. The latest
   // visible page alone may contain neither the request nor its source message.
@@ -3091,7 +3096,8 @@ export function App() {
   };
 
   const work = loadedViewer === viewer ? state.workSummary ?? [] : [];
-  const conversationWork = work.filter(w => w.conversations.includes(currentConversationId ?? "default"));
+  const conversationWork = work.filter(w => w.conversations.includes(currentConversationId ?? "default") &&
+    (!focusTaskId || w.taskId === focusTaskId));
   const openBoard = (page: Board, restore?: BoardBookmark) => {
     leaveCreation();
     setBoardReturn(null);
@@ -3114,7 +3120,13 @@ export function App() {
     const target = item.conversations.find(id=>id===currentConversationId)
       ?? item.conversations.find(id => conversations.some(c => c.id === id));
     if (!target || item.kind==="task" || item.kind==="job") { openGraph(item); return; }
-    selectConversationAction(target, false, origin);
+    if (target === currentConversationId && chatVisible && !waitingForConversation) {
+      // This is a jump within the open timeline, including its narrow drawer.
+      // Don't discard a task board's return bookmark by reselecting the chat.
+      timeline.paging.markOrigin();
+      setMobileInspectorOpen(false);
+      setFindOpen(false);
+    } else selectConversationAction(target, false, origin);
     setAnchor({kind:item.kind==="direct"?"direct-build":item.kind==="discussion"?"disc":item.kind,id:item.id});
   };
   const startPlan = (message:TimelineMessage,taskId?:string,rev?:ReviewDraft) => {
@@ -3133,9 +3145,10 @@ export function App() {
   const showDrawerInspector = chatVisible && isBound && !isWideViewport && mobileInspectorOpen;
   const showInspector = showAttachedInspector || showDrawerInspector;
   const outline = !waitingForConversation && timeline.messages.length ? {
-    scope: timeline.scope, messages: timeline.messages, earlier: timeline.earlierQuestions,
+    scope: timeline.scope + ":" + timeline.returned, messages: timeline.messages, earlier: timeline.earlierQuestions,
     history: !!timeline.paging.before, newer: !!timeline.paging.after, busy: !!timeline.paging.busy,
     jump: (id?: string) => {
+      if (id) timeline.paging.markOrigin();
       setMobileInspectorOpen(false);
       setFindOpen(false);
       setAnchor(id ? { kind: "msg", id } : null);
@@ -3404,6 +3417,7 @@ export function App() {
             {findOpen && !waitingForConversation && <ConversationSearch key={timeline.scope + (findTarget?.request ?? "")}
               initial={findTarget}
               messages={timeline.messages} search={timeline.search} reveal={timeline.paging.reveal}
+              markOrigin={timeline.paging.markOrigin}
               total={activeMessageCount}
               close={() => {
                 lastHandoffHit.current = captureHandoffHit(timeline.scope);
@@ -3411,6 +3425,7 @@ export function App() {
                 requestAnimationFrame(focusComposer);
               }}/>}
             <ChatTimeline
+              focusTaskId={focusTaskId}
               workspaceKey={bindingKey(state.workspaceBinding)}
               visible={chatVisible}
               workspaceName={state.workspace?.name ?? "当前工作区"}
@@ -3529,6 +3544,9 @@ export function App() {
             id:"",author:"owner",body:text,roleId:null,attachments:[]
           },task) : undefined}
           tasks={taskOptions}
+          targetScope={targetScope}
+          boardEntry={returnTarget?.conversationId === currentConversationId ? returnTarget?.bookmark : undefined}
+          onTarget={setComposerTarget}
           switching={creatingConversation || waitingForConversation || bindingBusy || backupBusy}
           workspaceRoot={isBound ? (state.workspaceBinding?.root ?? "") : ""}
           projectId={isBound ? (state.workspace?.projectId ?? "") : ""}
@@ -3551,6 +3569,7 @@ export function App() {
 
             {showAttachedInspector && (
               <StudioInspector
+                scope={timeline.scope}
                 work={conversationWork}
                 onWork={openWork}
                 canReview={viewer==="owner"}
@@ -3573,8 +3592,9 @@ export function App() {
         {showDrawerInspector && (
           <InspectorDrawer onClose={() => setMobileInspectorOpen(false)}>
               <StudioInspector
+                scope={timeline.scope}
                 work={conversationWork}
-                onWork={openWork}
+                onWork={item => { setMobileInspectorOpen(false); openWork(item); }}
                 canReview={viewer==="owner"}
                 openReview={openReview}
                 roles={state.roles ?? []}
@@ -3608,7 +3628,7 @@ export function App() {
       {isBound && draftMessage && planEdit && <PlanDraftDialog message={draftMessage} edit={planEdit}
         binding={state.workspaceBinding} post={api.postJson}
         projectRoot={state.workspaceBinding?.root ?? ""}
-        tasks={revision?.taskId ? [{id:revision.taskId,label:state.graph?.nodes.find(n=>n.id===revision.taskId)?.label ?? revision.title}] : taskOptions}
+        tasks={revision?.taskId ? (state.graph?.nodes ?? []).filter(n => n.kind === "task" && n.id === revision.taskId) : taskOptions}
         revision={revision}
         preview={<ExecutionPreview status={planReadiness} accessIssue={planPrivacy}
           onConfigure={opener => openSettingsFrom(opener, {taskId:"", tab:"members"})}/>}

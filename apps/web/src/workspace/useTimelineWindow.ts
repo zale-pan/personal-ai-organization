@@ -57,6 +57,11 @@ export function useTimelineWindow({ api, viewer, conversationId, binding, messag
   const [busy, setBusy] = useState<Direction>();
   const [error, setError] = useState("");
   const [goLatest, setGoLatest] = useState(0);
+  // Outline and find live outside the message stream. Let the mounted reader
+  // take a position snapshot just before either of them navigates.
+  const originReader = useRef<(() => void) | null>(null);
+  const markOrigin = useCallback(() => originReader.current?.(), []);
+  const [returned, setReturned] = useState(0);
   const [pageRevision, setPageRevision] = useState(0);
   const request = useRef<AbortController | null>(null);
   const current = useMemo(() => history?.scope === scope && latest.messages.length
@@ -80,7 +85,7 @@ export function useTimelineWindow({ api, viewer, conversationId, binding, messag
     if (viewer !== "owner") query.set("roleId", viewer);
     const response = await api.fetchJson<T>("/api/conversations/" + encodeURIComponent(conversationId) + "/messages?" + query, signal);
     const actual = response.workspaceBinding;
-    if (!actual || actual.instanceId !== binding.instanceId || actual.epoch !== binding.epoch ||
+    if (!actual || actual.root !== binding.root || actual.instanceId !== binding.instanceId || actual.epoch !== binding.epoch ||
         actual.projectId !== binding.projectId || actual.workspaceMode !== binding.workspaceMode) {
       throw new Error("项目已切换，请重新查找。");
     }
@@ -140,22 +145,23 @@ export function useTimelineWindow({ api, viewer, conversationId, binding, messag
         result.workspaceBinding.root !== binding?.root || !result.messageId) throw new Error("未读消息已不可用。");
     return result.messageId;
   }, [binding?.root, conversationId, read, viewer]);
-  const earlierQuestions = useCallback(async (before: string, signal: AbortSignal) => {
+  const earlierQuestions = useCallback(async (before: string | undefined, signal: AbortSignal, question?: string) => {
     const result = await read<{
       workspaceBinding: WorkspaceBinding; conversationId: string; viewerRoleId: string;
       questions: Question[]; more: boolean;
-    }>({ outline: "1", before }, signal);
+    }>({ outline: "1", ...(before && { before }), ...(question && { question }) }, signal);
     if (result.conversationId !== conversationId || result.viewerRoleId !== viewer ||
         result.workspaceBinding.root !== binding?.root) throw new Error("对话已切换。");
     return result;
   }, [binding?.root, conversationId, read, viewer]);
   return {
-    scope,
+    scope, returned,
     earlierQuestions,
     messages: current.messages,
     search: latest.hasMore ? search : undefined,
     paging: {
-      busy, error, pageRevision, goLatest, seeking, firstUnread,
+      busy, error, pageRevision, goLatest, seeking, firstUnread, markOrigin, originReader,
+      finishReturn: () => { closeSearch(); setReturned(n => n + 1); },
       before: current.hasMore ? () => load("before", current.messages[0].id) : undefined,
       after: current.hasNewer ? () => load("after", current.messages.at(-1)!.id) : undefined,
       reveal: (id: string, signal?: AbortSignal) => load("around", id, signal),

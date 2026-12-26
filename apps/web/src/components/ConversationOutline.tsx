@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { questionLabel, type Question } from "../../../../packages/contracts/question.ts";
 import type { Message } from "../types.ts";
+import { CloseIcon, SearchIcon } from "./Icons.tsx";
+import "./ConversationOutline.css";
 
 export interface OutlineProps {
   scope: string;
@@ -9,15 +11,71 @@ export interface OutlineProps {
   newer: boolean;
   busy: boolean;
   jump: (id?: string) => void;
-  earlier: (before: string, signal: AbortSignal) => Promise<{ questions: Question[]; more: boolean }>;
+  earlier: (before: string | undefined, signal: AbortSignal, question?: string) => Promise<{ questions: Question[]; more: boolean }>;
 }
 
-function prompts(messages: Message[]) {
+export function prompts(messages: Message[]) {
   return messages.flatMap(m => {
     if (m.roleId || m.source || !/^(owner|user)$/i.test(m.author.trim())) return [];
     const label = questionLabel(m.body);
     return label ? [{ id: m.id, label, private: !!m.audience?.length }] : [];
   });
+}
+
+// Keep just one page of matches. Clearing the field restores the original
+// index, including any earlier page opened by the reader.
+function useQuestionFilter(earlier: OutlineProps["earlier"], navigate: (id: string) => void) {
+  const [term, setTerm] = useState<string>();
+  const [cursors, setCursors] = useState<string[]>([]);
+  const [page, setPage] = useState<{ questions: Question[]; more: boolean; failed?: boolean }>();
+  const query = term?.trim();
+  const actions = useRef({ earlier, navigate });
+  actions.current = { earlier, navigate };
+  const submit = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!query) return;
+    const controller = new AbortController();
+    let started = false;
+    let jump = false;
+    const run = async () => {
+      if (started) return;
+      started = true;
+      try {
+        const result = await actions.current.earlier(cursors.at(-1), controller.signal, query);
+        if (controller.signal.aborted) return;
+        setPage(result);
+        const latest = result.questions.at(-1);
+        if (jump && latest) actions.current.navigate(latest.id);
+      } catch {
+        if (!controller.signal.aborted) setPage({ questions: [], more: false, failed: true });
+      }
+    };
+    const timer = setTimeout(run, cursors.length ? 0 : 180);
+    // Enter flushes the debounce or joins an in-flight read. Editing, Esc
+    // or leaving the scope cancels both the read and any scheduled jump.
+    submit.current = () => { jump = true; clearTimeout(timer); void run(); };
+    return () => { submit.current = undefined; controller.abort(); clearTimeout(timer); };
+  }, [query, cursors]);
+  const changePage = (next: string[]) => { setPage(undefined); setCursors(next); };
+  const before = page?.questions[0]?.id;
+  return {
+    term, query, page,
+    submit: () => {
+      const latest = page?.questions.at(-1);
+      if (latest) navigate(latest.id);
+      else if (!page) submit.current?.();
+    },
+    edit: (value?: string) => { setTerm(value); changePage([]); },
+    retry: () => changePage([...cursors]),
+    older: before && page?.more ? () => changePage([...cursors, before]) : undefined,
+    newer: cursors.length ? () => changePage(cursors.slice(0, -1)) : undefined,
+  };
+}
+
+function matchLabel(label: string, pattern?: RegExp) {
+  const hit = pattern?.exec(label);
+  if (!hit) return label;
+  return <>{label.slice(0, hit.index)}<mark>{hit[0]}</mark>{label.slice(hit.index + hit[0].length)}</>;
 }
 
 // Keep the prompt active through its reply. Only remeasure on scroll or
@@ -29,12 +87,21 @@ function useCurrentPrompt(visible: Question[], newer: boolean) {
     const stream = document.querySelector<HTMLElement>(".messages.stream-scroll");
     if (!stream) return;
     const byId = new Set(visible.map(q => "msg:" + q.id));
-    const entries = [...stream.querySelectorAll<HTMLElement>("[data-entry-id]")].filter(el => byId.has(el.dataset.entryId!));
+    const rows = [...stream.querySelectorAll<HTMLElement>("[data-entry-id]")];
+    const entries = rows.filter(el => byId.has(el.dataset.entryId!));
+    const newestFirst = [...entries].reverse();
     let frame = 0;
     function update() {
       frame = 0;
       if (!stream || !stream.clientHeight) return;
       const area = stream.getBoundingClientRect();
+      // Find centers the match, so the prompt near the top of the viewport
+      // can be several questions away. Follow a visible match first.
+      const hit = rows.find(row => row.classList.contains("at-found"));
+      if (hit && hit.getBoundingClientRect().bottom > area.top && hit.getBoundingClientRect().top < area.bottom) {
+        const prompt = newestFirst.find(row => row === hit || row.compareDocumentPosition(hit) & Node.DOCUMENT_POSITION_FOLLOWING);
+        if (prompt) { setCurrent(prompt.dataset.entryId?.slice(4)); return; }
+      }
       const target = entries.find(row => row.dataset.entryId === "msg:" + clicked.current);
       if (target && target.getBoundingClientRect().bottom > area.top && target.getBoundingClientRect().top < area.bottom) {
         setCurrent(clicked.current);
@@ -77,9 +144,22 @@ export function ConversationOutline({ messages, history, newer, earlier, busy, j
   const visible = useMemo(() => prompts(messages), [messages]);
   const [current, select] = useCurrentPrompt(visible, newer);
   const first = messages[0].id;
+  const navigate = (id: string) => {
+    if (busy) return;
+    select(id);
+    jump(id);
+  };
+  const filter = useQuestionFilter(earlier, navigate);
+  const pattern = filter.query ? new RegExp(filter.query.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"), "iu") : undefined;
+  const open = filter.term !== undefined;
+  const trigger = useRef<HTMLButtonElement>(null);
+  const closeFilter = () => {
+    filter.edit();
+    requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
+  };
   const [extra, setExtra] = useState<{ before: string; rows: Question[]; cursors: string[]; more: boolean }>();
   const previous = extra?.before === first ? extra : undefined;
-  const rows = previous?.rows.length ? previous.rows : visible;
+  const rows = filter.query ? filter.page?.questions ?? [] : previous?.rows.length ? previous.rows : visible;
   const canReadMore = history && (previous?.more ?? true);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -109,7 +189,11 @@ export function ConversationOutline({ messages, history, newer, earlier, busy, j
     try {
       const result = await earlier(before, controller.signal);
       if (controller.signal.aborted) return;
-      setExtra({ before: first, rows: result.questions, cursors, more: result.more });
+      // If the next page emptied in the meantime, don't discard the page
+      // the reader was looking at or their route back to the newer labels.
+      setExtra(direction === "older" && !result.questions.length && previous
+        ? { ...previous, more: false }
+        : { before: first, rows: result.questions, cursors, more: result.more });
     } catch {
       if (!controller.signal.aborted) setFailed(true);
     } finally {
@@ -131,18 +215,57 @@ export function ConversationOutline({ messages, history, newer, earlier, busy, j
     if (!pane) return;
     const row = pane.querySelector<HTMLElement>('[aria-current="location"]');
     if (!row) { pane.scrollTop = pane.scrollHeight; return; }
-    if (row.offsetTop < pane.scrollTop) pane.scrollTop = row.offsetTop;
-    else if (row.offsetTop + row.offsetHeight > pane.scrollTop + pane.clientHeight) {
-      pane.scrollTop = row.offsetTop + row.offsetHeight - pane.clientHeight;
-    }
-  }, [active, previous, first]);
-  if (!rows.length && !loading && !failed) return null;
+    const follow = () => {
+      if (row.offsetTop < pane.scrollTop) pane.scrollTop = row.offsetTop;
+      else if (row.offsetTop + row.offsetHeight > pane.scrollTop + pane.clientHeight) {
+        pane.scrollTop = row.offsetTop + row.offsetHeight - pane.clientHeight;
+      }
+    };
+    follow();
+    // Expanding the task above the outline shrinks this pane without changing
+    // the active question. Keep that question visible unless the reader has
+    // independently scrolled the outline to look for something else.
+    let height = pane.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const previousHeight = height;
+      height = pane.clientHeight;
+      if (height < previousHeight && row.offsetTop >= pane.scrollTop &&
+          row.offsetTop + row.offsetHeight <= pane.scrollTop + previousHeight + 1) follow();
+    });
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [active, previous, first, open, filter.page]);
+  if (!open && !rows.length && !loading && !failed) return null;
   const canBack = previous && !startingPage && !!previous.rows.length;
   const showLatest = newer || canBack || (visible.length > 0 && active !== visible.at(-1)?.id);
   return (
-    <section className="inspector-card question-outline" aria-label="对话目录">
-      <header className="inspector-card-head">
+    <section className="inspector-card question-outline" aria-label="对话目录" onKeyDown={e => {
+      if (open && e.key === "Escape" && !e.nativeEvent.isComposing) {
+        e.preventDefault(); e.stopPropagation(); closeFilter();
+      }
+    }}>
+      {open ? <header className="inspector-card-head question-search">
+        <input className="ctrl" role="searchbox" autoFocus placeholder="查找提问" aria-label="查找提问"
+          maxLength={256} value={filter.term} onChange={e => filter.edit(e.target.value)} onKeyDown={e => {
+            if (e.nativeEvent.isComposing || busy) return;
+            if (e.key === "Enter" && filter.query) {
+              e.preventDefault();
+              filter.submit();
+            } else if (e.key === "ArrowDown") {
+              e.preventDefault();
+              list.current?.querySelector<HTMLButtonElement>("button:last-child")?.focus();
+            }
+          }} />
+        {filter.older && <button type="button" className="inspector-link-btn" onClick={filter.older}
+          aria-label="查看更早的匹配提问">更早</button>}
+        {filter.newer && <button type="button" className="inspector-link-btn" onClick={filter.newer}
+          aria-label="返回较新的匹配提问">较新</button>}
+        <button className="inspector-link-btn question-search-toggle" type="button" onClick={closeFilter}
+          aria-label="关闭提问查找" title="关闭提问查找 (Esc)"><CloseIcon /></button>
+      </header> : <header className="inspector-card-head">
         <h2 className="inspector-card-title">对话目录</h2>
+        <button ref={trigger} type="button" className="inspector-link-btn question-search-toggle"
+          onClick={() => filter.edit("")} title="查找提问" aria-label="查找提问"><SearchIcon size={15} /></button>
         {canReadMore && <button type="button" className="inspector-link-btn" disabled={loading || busy}
           onClick={() => void readEarlier()} aria-label="查看更早的提问">{loading ? "读取中…" : "更早"}</button>}
         {canBack && <button type="button" className="inspector-link-btn" disabled={loading || busy}
@@ -154,8 +277,12 @@ export function ConversationOutline({ messages, history, newer, earlier, busy, j
           jump();
           if (list.current) list.current.scrollTop = list.current.scrollHeight;
         }}>最新</button>}
-      </header>
-      {failed && <span role="alert" className="at-warning">无法读取更早的提问，请重试。</span>}
+      </header>}
+      {filter.query && !rows.length ? <div className="question-search-status" role="status">
+        {!filter.page ? "查找中…" : filter.page.failed ? <>
+          查找失败，<button className="inspector-link-btn" type="button" onClick={filter.retry}>重试</button>
+        </> : "未找到相关提问"}
+      </div> : !filter.query && failed && <span role="alert" className="at-warning">无法读取更早的提问，请重试。</span>}
       <div className="question-list" ref={list} onKeyDown={event => {
         const row = event.target as HTMLButtonElement;
         const next = event.key === "ArrowUp" ? row.previousElementSibling :
@@ -165,9 +292,9 @@ export function ConversationOutline({ messages, history, newer, earlier, busy, j
         {rows.map(row => <button type="button" key={row.id} disabled={busy}
           aria-current={row.id === active ? "location" : undefined}
           aria-label={"定位提问 " + (row.private ? "私密 " : "") + row.label} title={row.label}
-          onClick={() => { select(row.id); jump(row.id); }}>
+          onClick={() => navigate(row.id)}>
           {row.private && <span className="question-private" aria-hidden="true">私密</span>}
-          <span>{row.label}</span>
+          <span>{matchLabel(row.label, pattern)}</span>
         </button>)}
       </div>
     </section>

@@ -517,6 +517,12 @@ test("formal feedback preserves automated checks, hides private successors and a
     await expect(summary).toContainText("项目根目录");
     await expect(summary).not.toContainText('"argv"');
     await expect(summary).not.toContainText("验收条件 · 1");
+    const checks = summary.locator(".at-criteria");
+    await expect(checks.locator("code")).toBeHidden();
+    await checks.locator("summary").press("Enter");
+    await expect(checks.locator("code")).toBeVisible();
+    await expect(checks.locator("code")).toContainText("alpha-verified");
+    expect(await summary.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     page.once("dialog", dialog => {
       expect(dialog.message()).toContain("允许在本机项目副本中运行以下检查吗？");
       expect(dialog.message()).toContain("alpha-verified");
@@ -524,6 +530,8 @@ test("formal feedback preserves automated checks, hides private successors and a
     });
     await button("批准并开始实施").click({ timeout: 15_000 });
     const old = page.getByTestId("development-round-card");
+    await expect(checks.locator("summary")).toContainText("自动检查 1/1 通过", { timeout: 25_000 });
+    await expect(checks.locator("code")).toBeHidden();
     await old.getByRole("button", { name: "审查改动" }).click({ timeout: 25_000 });
     const before = await state();
     const round = before.developmentRounds![0];

@@ -65,7 +65,10 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
   const [taskId, setTaskId] = useState(() => restored?.taskId ?? revision?.taskId ?? tasks.find(t => t.id === suggestedTaskId)?.id ?? "");
   const [taskResult, setTaskResult] = useState<{ key: string; issue: string; failed?: boolean }>();
   const [retry, setRetry] = useState(0);
-  const accessInput = taskId && !edit.progress?.unconfirmed ? JSON.stringify({
+  // New drafts can be retargeted. A retry with an existing submission must
+  // preserve its original identity and use the server's reconciliation path.
+  const taskMissing = !!taskId && !edit.progress && !tasks.some(task => task.id === taskId);
+  const accessInput = taskId && !taskMissing && !edit.progress?.unconfirmed ? JSON.stringify({
     workspaceBinding: binding, taskId, sourceMessageId: message.id || undefined, visibility: message.audience ?? [],
   }) : "";
   useEffect(() => {
@@ -90,7 +93,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
   const showReferences = addingReferences || needsReferences || !!references.trim();
   const files = paths.map(file => projectFile(projectRoot, file.path));
   const inputs = projectFiles(projectRoot, references);
-  const invalid = files.some(file => file.error) || !!inputs.error || (!!accessInput && (!taskCheck || !!taskCheck.issue));
+  const invalid = taskMissing || files.some(file => file.error) || !!inputs.error || (!!accessInput && (!taskCheck || !!taskCheck.issue));
   const editFile = (index:number, path:string) => setPaths(old => old.map((entry,i) => index === i ? {...entry,path} : entry));
   const [acceptance, setAcceptance] = useState(()=>restored?.acceptance ?? restoreCriteria(revision).manual);
   const [checks, setChecks] = useState<PlanFields["checks"]>(()=>restored?.checks ?? restoreCriteria(revision).checks);
@@ -199,14 +202,20 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
                 <input autoFocus required className="ctrl" value={title}
                   onChange={e => setTitle(e.target.value)} placeholder="这次要完成什么？" />
               </label>
-              {tasks.length > 0 && <label className="plan-field-label">
+              {(tasks.length > 0 || taskMissing) && <label className="plan-field-label">
                 <span>归属任务</span>
                 <select className="ctrl" value={taskId} disabled={!!revision?.taskId || !!edit.progress} onChange={e => setTaskId(e.target.value)}>
+                  {taskMissing && <option value={taskId} disabled>原任务不可用</option>}
                   {!revision?.taskId && <option value="">{edit.progress?.taskId && !taskId ? "已关联 · " + edit.progress.title : "新建任务"}</option>}
                   {tasks.map(t => <option key={t.id} value={t.id}>追加轮次 · {t.label}</option>)}
                 </select>
               </label>}
               </div>
+              {taskMissing && <div className="at-warning" role="alert">
+                {revision?.taskId
+                  ? "原任务已不可用，无法提交返修。请先复制要保留的内容，关闭后从项目任务检查原改动。"
+                  : "这个任务已不可用，请重新选择归属任务。"}
+              </div>}
               {taskCheck?.issue && <div className="at-warning" role="alert">
                 {taskCheck.issue}
                 {taskCheck.failed && <button type="button" className="btn btn-ghost btn-xs"

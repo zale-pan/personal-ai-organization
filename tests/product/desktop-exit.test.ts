@@ -383,7 +383,7 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
       await page.getByRole("button", {name: "新建", exact: true}).click({timeout: 5_000});
       await expect(page.locator(".nav-conv-row.active .nav-conv-title")).toHaveText("新对话");
       await expect(input).toHaveValue("");
-      await expect(page.locator(".nav-conv-row:not(.active)")).toContainText("草稿");
+      await expect(page.locator(".nav-conv-row:not(.active) .nav-conv-main")).toHaveAccessibleDescription(/已置顶，.*有未发送的草稿/);
       await page.route("**/api/messages", route => route.abort("failed"), { times: 1 });
       await input.fill("还没有送达的消息");
       await input.press("Enter");
@@ -450,7 +450,7 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
       const first = page.locator(".nav-conv-row").first();
       await expect(first).toHaveAttribute("data-pinned", "true");
       await expect(first).toHaveAttribute("data-unread", "1");
-      await expect(page.locator(".nav-conv-row:not(.active)")).toContainText("草稿");
+      await expect(first.locator(".nav-conv-main")).toHaveAccessibleDescription(/已置顶，.*有未发送的草稿，1 条新消息/);
       await expect(page.locator("html")).toHaveAttribute("data-density", "comfortable");
       await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
       const restored = await page.evaluate(async () => {

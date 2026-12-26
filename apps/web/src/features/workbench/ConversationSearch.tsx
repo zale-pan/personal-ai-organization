@@ -10,10 +10,11 @@ interface SearchProps {
   total?: number;
   search?: (query: string, signal: AbortSignal) => Promise<string[]>;
   reveal: TimelinePaging["reveal"];
+  markOrigin: () => void;
   close: () => void;
 }
 
-export function ConversationSearch({ initial, messages, total, search, reveal, close }: SearchProps) {
+export function ConversationSearch({ initial, messages, total, search, reveal, close, markOrigin }: SearchProps) {
   const [term, setTerm] = useState(initial?.query ?? "");
   const [target, setTarget] = useState(initial?.id);
   const [index, setIndex] = useState(0);
@@ -31,6 +32,14 @@ export function ConversationSearch({ initial, messages, total, search, reveal, c
   const selected = target ? ids.indexOf(target) : index < ids.length ? index : 0;
   const current = ids[selected];
   const inWindow = messages.some(m => m.id === current);
+  const visited = useRef(false);
+  useEffect(() => {
+    // Treat successive matches as one excursion. No match means no movement.
+    if (current && !visited.current) {
+      visited.current = true;
+      markOrigin();
+    }
+  }, [current, markOrigin]);
 
   useEffect(() => { input.current?.focus(); input.current?.select(); }, []);
   useEffect(() => {

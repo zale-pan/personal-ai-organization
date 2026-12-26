@@ -1,7 +1,7 @@
 import { conversationTaskLinks } from "../graph/conversation-links.ts";
 import { HandoffVisibility } from "./handoff-visibility.ts";
 import { automaticTitle, hiddenTitles } from "./conversation-title.ts";
-import { questionLabel, type Question } from "../contracts/question.ts";
+import { questionLabel, questionText, type Question } from "../contracts/question.ts";
 import { isHandoffText } from "../contracts/handoff.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -308,6 +308,29 @@ export function assertContained(root: string, path: string): void {
   if (existsSync(path) && lstatSync(path).isSymbolicLink()) {
     throw new Error("workspace path uses a link or reparse");
   }
+}
+
+// Match only viewer-safe text. Some characters expand on case conversion.
+// Convert the hit back to the original offset and don't split emoji at the edges.
+function searchSnippet(text: string, needle: string, keepShort = false) {
+  const folded = text.toLocaleLowerCase();
+  const index = folded.indexOf(needle);
+  if (index < 0) return "";
+  if (keepShort && text.length <= 40) return text;
+  let offset = index;
+  if (folded.length !== text.length) {
+    let consumed = 0;
+    offset = 0;
+    for (const char of text) {
+      consumed += char.toLocaleLowerCase().length;
+      if (consumed > index) break;
+      offset += char.length;
+    }
+  }
+  const left = offset <= 8 ? text.slice(0, offset) :
+    Array.from(text.slice(Math.max(0, offset - 10), offset)).slice(-5).join("");
+  const right = Array.from(text.slice(offset, offset + 120)).slice(0, 60).join("");
+  return (offset > left.length ? "…" : "") + left + right + (offset + right.length < text.length ? "…" : "");
 }
 
 export class WorkspaceStore {
@@ -1744,20 +1767,32 @@ export class WorkspaceStore {
       .map(row => String(row.id));
   }
 
-  // Only used on demand for prompts preceding the current timeline window.
+  // On demand only. Start a filtered outline from the newest visible prompt.
   // A cursor may be any visible message, including a reply before the first
   // prompt in the loaded window. Never expose attachment or session details.
-  earlierQuestions(conversationId: string, before: string, roleId?: string) {
+  earlierQuestions(conversationId: string, before: string | undefined, roleId?: string, question?: string) {
+    if (!before && !question) return null;
     const { clauses, params } = this.messageScope(roleId, conversationId);
     const scope = " FROM messages WHERE " + (clauses.join(" AND ") || "1");
-    const anchor = this.db.prepare("SELECT id, created_at" + scope + " AND id = ?").get(...params, before);
-    if (!anchor) return null;
+    let filters = "";
+    if (before) {
+      const anchor = this.db.prepare("SELECT id, created_at" + scope + " AND id = ?").get(...params, before);
+      if (!anchor) return null;
+      filters += " AND (created_at, id) < (?, ?)";
+      params.push(String(anchor.created_at), String(anchor.id));
+    }
+    const needle = question?.toLocaleLowerCase();
+    if (needle) {
+      filters += " AND instr(" + (needle === needle.toLocaleUpperCase() ? "body" : "pa_fold(body)") + ", ?) > 0";
+      params.push(needle);
+    }
     const rows = this.db.prepare(
-      "SELECT id, body, audience" + scope + " AND (created_at, id) < (?, ?)" +
+      "SELECT id, body, audience" + scope +
       " AND role_id IS NULL AND lower(trim(author)) IN ('owner', 'user')" +
       (this.sourceColumns().includes("agent_session_id") ? " AND agent_session_id IS NULL" : "") +
+      filters +
       " ORDER BY created_at DESC, id DESC",
-    ).iterate(...params, String(anchor.created_at), String(anchor.id));
+    ).iterate(...params);
     let visibility: HandoffVisibility | undefined;
     const questions: Question[] = [];
     for (const row of rows) {
@@ -1766,7 +1801,9 @@ export class WorkspaceStore {
         visibility ??= this.handoffVisibility(roleId);
         body = visibility.body(String(row.id), body);
       }
-      const label = questionLabel(body);
+      // Filter again after excluding generated prompts, quoted material and
+      // masked sources. A hit (including the more flag) is itself information.
+      const label = needle ? searchSnippet(questionText(body), needle, true).replace(/\s+/g, " ") : questionLabel(body);
       if (!label) continue;
       if (questions.length === 24) return { questions: questions.reverse(), more: true };
       questions.push({ id: String(row.id), label, private: !!row.audience });
@@ -1811,32 +1848,11 @@ export class WorkspaceStore {
         visibility ??= this.handoffVisibility(roleId);
         text = visibility.body(id, text);
       }
-      let folded = text.toLocaleLowerCase();
-      let index = folded.indexOf(needle);
-      const byFile = index < 0 && row.attachment != null;
-      if (byFile) {
-        text = String(row.attachment);
-        folded = text.toLocaleLowerCase();
-        index = folded.indexOf(needle);
-      }
-      if (index < 0) continue;
+      let snippet = searchSnippet(text, needle);
+      const byFile = !snippet && row.attachment != null;
+      if (byFile) snippet = searchSnippet(String(row.attachment), needle);
+      if (!snippet) continue;
       if (hits.length === 8) return { hits, more: true };
-      // Some characters expand on case conversion. Convert the hit offset
-      // back to the original text and don't split emoji at the edges.
-      let offset = index;
-      if (folded.length !== text.length) {
-        let consumed = 0;
-        offset = 0;
-        for (const char of text) {
-          consumed += char.toLocaleLowerCase().length;
-          if (consumed > index) break;
-          offset += char.length;
-        }
-      }
-      const left = offset <= 8 ? text.slice(0, offset) :
-        Array.from(text.slice(Math.max(0, offset - 10), offset)).slice(-5).join("");
-      const right = Array.from(text.slice(offset, offset + 120)).slice(0, 60).join("");
-      const snippet = (offset > left.length ? "…" : "") + left + right + (offset + right.length < text.length ? "…" : "");
       hits.push({ id, conversationId: String(row.conversation), snippet: byFile ? "附件 · " + snippet : snippet });
     }
     return { hits, more: false };

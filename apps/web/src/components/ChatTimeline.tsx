@@ -189,6 +189,7 @@ export function ChatTimeline({
   visible = true,
   conversationId = null,
   conversationTitle,
+  focusTaskId,
   conversationHistory,
   handoffLinks,
   folioNumber = "P.01",
@@ -258,6 +259,7 @@ export function ChatTimeline({
   visible?: boolean;
   conversationId?: string | null;
   conversationTitle?: string;
+  focusTaskId?: string;
   conversationHistory?: ReactNode;
   handoffLinks?: HandoffLinks;
   folioNumber?: string;
@@ -456,7 +458,7 @@ export function ChatTimeline({
   // Sending -> failed adds a row without changing the timeline entry count.
   const failures = pendingMessages.filter(item => item.status === "failed")
     .map(item => item.tempId + ":" + (item.savedId ?? "")).join(",");
-  const { scrollRef, handleScroll, scrollToBottom, jump } = useReadingPosition(
+  const { scrollRef, handleScroll, latestPage, jump, origin, returnToOrigin } = useReadingPosition(
     readerScope,
     visible && !conversationSwitching,
     entries.length,
@@ -531,8 +533,9 @@ export function ChatTimeline({
   const pairLabel = implementation && reviewer && implementation.id !== reviewer.id
     ? `实施 · ${implementation.name}　独立审核 · ${reviewer.name}` : null;
   // Focus the newest unresolved work item. Never let a past approval act on a later plan.
-  const latestWork = newestFirst[0];
-  const focus = newestFirst.find(e => {
+  const scoped = focusTaskId ? newestFirst.filter(e => e.data.taskId === focusTaskId) : newestFirst;
+  const latestWork = scoped[0];
+  const focus = scoped.find(e => {
     if (e.kind === "plan") return e.data.state !== "rejected" &&
       !plans.some(p => p.planId === e.data.planId && p.version > e.data.version) &&
       !developmentRounds.some(r => r.planId === e.data.planId && r.planVersion === e.data.version);
@@ -542,7 +545,7 @@ export function ChatTimeline({
       (e.data.state === "running" || e.data.state === "ready" || (e.data.state === "failed" && e === latestWork));
   });
   const focusLabel = focus?.kind === "plan"
-    ? ({ draft: "待审核方案", review_pending: "方案审核中", awaiting_user: "待你批准", approved: "待开始实施", rejected: "已驳回" })[focus.data.state]
+    ? ({ draft: "方案草稿", review_pending: "方案审核中", awaiting_user: "待你批准", approved: "待开始实施", rejected: "已驳回" })[focus.data.state]
     : focus?.kind === "round"
       ? focus.data.state === "applied" ? "已采纳 · 待收尾" : resolveDevRoundDisplayStatus(focus.data, queueJobs).label
       : focus?.kind === "direct_build"
@@ -566,9 +569,20 @@ export function ChatTimeline({
                 {workspaceName} · {messageTotal ?? messages.length} 条 · {roles.length} 人
                 {latestMessageTime ? ` · ${latestMessageTime}` : ""}
               </p>
+              {origin && (
+                <button type="button" className="reading-return" aria-label={origin === "failed" ? "重试返回原处" : "返回原处"}
+                  title={origin === "failed" ? "原位置暂时不可用，点击重试" : "返回跳转前的阅读位置"}
+                  disabled={!!paging?.busy || origin === "returning"} onClick={returnToOrigin}>
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="m9 14-5-5 5-5M4 9h10a6 6 0 1 1 0 12h-1" />
+                  </svg>
+                  <span>{origin === "failed" ? "重试返回" : "返回原处"}</span>
+                </button>
+              )}
               {visible && !conversationSwitching && (jump || paging?.after) && (
                 <button type="button" className="new-msg-pill" aria-live="polite"
-                  title="跳转到最新消息" onClick={paging?.after ? paging.latestPage : scrollToBottom}>
+                  title="跳转到最新消息" onClick={latestPage}>
                   <span aria-hidden="true">↓</span>{paging?.after ? "回到最新" : jump}
                 </button>
               )}
@@ -586,10 +600,11 @@ export function ChatTimeline({
                 <button type="button" className="proofing-toggle-chip stamp stamp-plan"
                   title="定位到当前任务" onClick={() => {
                     const card = scrollRef.current?.querySelector<HTMLElement>('[data-current-work="true"]');
+                    if (card) paging?.markOrigin();
                     card?.focus({ preventScroll: true });
                     card?.scrollIntoView({ block: "center" });
                   }}>{focusLabel} ↓</button>
-              ) : hasActiveWork ? <span role="status">{activityLabel || "正在处理"}</span> : null}
+              ) : !focusTaskId && hasActiveWork ? <span role="status">{activityLabel || "正在处理"}</span> : null}
               {onHandoff && <button type="button" className="conversation-handoff-btn" onClick={onHandoff}
                 disabled={readOnly || conversationSwitching}
                 title={readOnly ? "恢复副本只读，无法流转" : "编辑交接内容，转到新对话或已有对话"}>
@@ -607,6 +622,9 @@ export function ChatTimeline({
         className="messages stream-scroll"
         aria-label="messages"
         onScroll={handleScroll}
+        onClickCapture={e => {
+          if (e.target instanceof Element && e.target.closest(".timeline-outline button")) paging?.markOrigin();
+        }}
       >
         <div className={`stream-inner${conversationSwitching ? " switching" : ""}`}>
         {paging?.before && <div className="timeline-pages">

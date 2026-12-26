@@ -52,9 +52,23 @@ test("Atelier conversation marks follow visible counts across navigation, scope 
     await page.getByTitle("切换到浅色主题").click();
     await expect(nav.locator("[data-unread]")).toHaveCount(0);
     const first = row("正文");
-    await first.locator(".nav-conv-main").focus();
+    const conversation = first.locator(".nav-conv-main");
+    const actions = first.locator(".nav-conv-actions");
+    await row("校对稿 1").locator(".nav-conv-main").click();
+    await conversation.click();
+    await expect(conversation).toHaveAttribute("aria-current", "true");
+    await expect(actions).toHaveCSS("opacity", "1");
+    await page.mouse.move(750, 300);
+    await expect(conversation).toBeFocused();
+    await expect(actions).toHaveCSS("opacity", "0");
+    await expect(actions).toHaveCSS("pointer-events", "none");
     await page.keyboard.press("Tab");
     await expect(button("置顶对话 正文")).toBeFocused();
+    await expect(actions).toHaveCSS("opacity", "1");
+    await page.keyboard.press("Shift+Tab");
+    await expect(conversation).toBeFocused();
+    await expect(actions).toHaveCSS("opacity", "1");
+    await page.keyboard.press("Tab");
     await page.keyboard.press("Enter");
     await expect(first).toHaveAttribute("data-pinned", "true");
     store.renameConversation(appendix, "附录修订");
@@ -389,6 +403,8 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     await expect(round.locator(".round-decision")).toContainText("尚未写入项目");
     await expect(round.getByText("未执行自动化检查")).toBeHidden();
     await round.screenshot({ path: test.info().outputPath("verified.png") });
+    await expect(page.locator(".studio-inspector .question-outline")).toHaveCount(0);
+    await expect(page.locator(".studio-inspector").getByRole("button", { name: "定位提问 把文件内容改成 alpha-verified" })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath("verified-conversation.png") });
     const disclosure = round.locator(".round-log > summary");
     await disclosure.click();
@@ -425,12 +441,29 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     const stateRoute = "**/api/state?*";
     const rejected = "independent review explicitly rejected candidate (REVIEW REJECTED)";
     let phase: object = {};
+    let longConversation = false;
     await page.route(stateRoute, async route => {
       const response = await route.fetch();
       const json = await response.json();
       const rounds = json.developmentRounds ?? json.collaboration.developmentRounds;
       const current = rounds[0];
       Object.assign(current, phase);
+      if (longConversation) {
+        const plan = json.collaboration.plans.find((p: { planId: string }) => p.planId === current.planId);
+        plan.acceptance = [
+          ...Array.from({ length: 5 }, (_, i) => ({ id: "A" + i, assertion: "[独立审查] " + "核对阅读记录和章节顺序。".repeat(4) })),
+          { id: "C1", assertion: JSON.stringify({ argv: ["node", "check.cjs"], cwd: "." }) },
+        ];
+        // A passing result for a different command must not satisfy the planned check.
+        current.checks = [{ id: "C1", argv: ["node", "other.cjs"], cwd: ".", exitCode: 0 }];
+        current.conflicts = ["sections/".repeat(25) + "a.ts", "b.ts", "c.ts"].map(path => ({ path, operation: "modify", reason: "edited" }));
+        current.applyHistory = { status: "partial", paths: ["first.cjs"] };
+        json.messages.push(...Array.from({ length: 24 }, (_, i) => ({
+          id: "chapter-" + i, author: "owner", roleId: null, audience: [], attachments: [],
+          conversationId: json.activeConversationId, createdAt: new Date(Date.parse(current.updatedAt) + i * 1000).toISOString(),
+          body: "第 " + (i + 1) + " 节的阅读记录可以保存在本地吗？",
+        })));
+      }
       if (current.reviewResultMessageId === "old-approval") current.reviewResultMessageId = current.manifest.reviewResultMessageId;
       if (current.parentRoundId === "parent-rejected") {
         const started = Date.parse(current.createdAt);
@@ -450,6 +483,8 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
         })));
       }
       const progress = json.workSummary.find((w: { id: string }) => w.id === current.id);
+      if (longConversation) Object.assign(progress, { label: "写入未完成" });
+      if (current.state === "running") Object.assign(progress, { group: "running", label: "实施中", review: false });
       if (current.state === "unknown" || current.state === "failed") {
         Object.assign(progress, { label: current.state === "unknown" ? "待核实" : "待修正", detail: current.failureReason });
       }
@@ -457,6 +492,39 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     });
     const outcome = round.locator(".round-outcome");
     const inspector = page.locator(".studio-inspector .at-summary");
+    longConversation = true;
+    await page.reload();
+    const pane = page.locator(".studio-inspector");
+    const checks = inspector.locator(".at-criteria");
+    await expect(checks.locator("summary")).toContainText("1 项检查无记录");
+    await expect(checks.locator("summary")).not.toContainText("1/1 通过");
+    await expect(inspector.locator(".inspector-status")).toContainText("写入未完成");
+    await expect(checks.locator("p:visible")).toHaveCount(0);
+    await expect(inspector.getByText(/仅部分文件写入成功/)).toBeVisible();
+    await expect(inspector.locator(".at-files button:visible")).toHaveCount(2);
+    await expect(inspector.locator(".at-files summary")).toContainText("1 个冲突");
+    await expect(pane.locator(".question-list [aria-current]")).toBeInViewport();
+    await expect(pane.locator(".inspector-member-row").last()).toBeInViewport({ ratio: 1 });
+    expect(await pane.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(await pane.locator(".question-list").evaluate(el => el.clientHeight)).toBeGreaterThan(135);
+    await page.screenshot({ path: test.info().outputPath("inspector-long.png") });
+    await inspector.locator(".at-files summary").click();
+    await expect(inspector.locator(".at-files button:visible")).toHaveCount(4);
+    await checks.locator("summary").press("Enter");
+    await expect(checks.getByText(/无执行记录/)).toContainText("check.cjs");
+    await page.getByTitle("切换到浅色主题").click();
+    await page.setViewportSize({ width: 390, height: 760 });
+    await button("显示右侧栏").click();
+    await expect(inspector.getByText(/仅部分文件写入成功/)).toBeInViewport();
+    await expect(checks.locator("p:visible")).toHaveCount(0);
+    await expect(inspector.locator(".at-files button:visible")).toHaveCount(2);
+    expect(await pane.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.screenshot({ path: test.info().outputPath("inspector-narrow.png") });
+    await page.keyboard.press("Escape");
+    await expect(button("显示右侧栏")).toBeFocused();
+    await page.setViewportSize(viewport);
+    await page.getByTitle("切换到深色主题").click();
+    longConversation = false;
     phase = { state: "running", jobId: "active-job", jobState: "running", writePermission: true,
       submission: null, reviewSessionId: null, reviewJobId: null, reviewResultMessageId: null };
     await page.reload();
@@ -570,7 +638,10 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     await expect(page.getByLabel("当前任务", {exact: true})).not.toHaveValue("");
     const field = page.getByTestId("message-body");
     await field.fill("等我回来看");
-    await expect(page.locator(".nav-conv-row.active")).toContainText("草稿");
+    const activeChat = page.locator(".nav-conv-row.active .nav-conv-main");
+    await expect(activeChat).toHaveAccessibleDescription(/有未发送的草稿/);
+    await expect(activeChat.getByTitle("有未发送的草稿")).toBeVisible();
+    await expect(activeChat.locator(".at-nav-status")).toHaveCount(1);
     const inbox = page.getByRole("button", { name: /待我处理/ }).first();
     await expect(inbox).toContainText("1");
     await inbox.click();

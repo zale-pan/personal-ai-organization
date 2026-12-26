@@ -692,6 +692,7 @@ export function ProjectNavigation({
               const isConfirmingDelete = confirmDeleteConvId === conv.id;
               const isKbdActive = idx === kbdIndex;
               const isPinned = marks.pins.includes(conv.id);
+              const hasDraft = draftIds?.has(conv.id);
               const unread = marks.unread.get(conv.id);
               const isExpanded = expanded === conv.id;
               const pinLabel = isPinned ? "取消置顶" : "置顶对话";
@@ -755,7 +756,7 @@ export function ProjectNavigation({
                         type="button"
                         className="nav-conv-main"
                         aria-current={isActive ? "true" : undefined}
-                        aria-description={[isPinned && "已置顶", unread && unread + " 条新消息"].filter(Boolean).join("，") || undefined}
+                        aria-description={[isPinned && "已置顶", hasDraft && "有未发送的草稿", unread && unread + " 条新消息"].filter(Boolean).join("，") || undefined}
                         onClick={() => {
                           setSearchQuery("");
                           setOnlyUnread(false);
@@ -764,13 +765,13 @@ export function ProjectNavigation({
                           closeIfOverlay();
                         }}
                       >
-                        {isPinned
-                          ? <span className="nav-pin-mark" title="已置顶"><PinIcon filled /></span>
-                          : status && <i className={"at-signal "+status.group} title={statusLabel} aria-hidden="true"/>}
+                        {isPinned && <span className="nav-pin-mark" title="已置顶"><PinIcon filled /></span>}
+                        {hasDraft ? <span className="nav-draft-mark" title="有未发送的草稿" aria-hidden="true">
+                          <PencilIcon size={13} />
+                        </span> : !isPinned && status && <i className={"at-signal "+status.group} title={statusLabel} aria-hidden="true"/>}
                         <span className="nav-conv-title" title={conv.title}>
                           {conv.title}
                         </span>
-                        {draftIds?.has(conv.id) && <small className="at-nav-status" title="有未发送的草稿">草稿</small>}
                         {status && <small className="at-nav-status">{statusLabel}</small>}
                         {unread && <span className="nav-unread-dot" title={unread + " 条新消息"} aria-hidden="true"/>}
                       </button>

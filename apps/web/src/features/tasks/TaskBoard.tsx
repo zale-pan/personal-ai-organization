@@ -10,6 +10,7 @@ import "./TaskBoard.css";
 export type Board = "tasks" | "inbox";
 export interface BoardBookmark {
   page: Board;
+  taskId?: string;
   search: string;
   filter?: WorkGroup;
   group: WorkGroup;
@@ -147,7 +148,7 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
     const buttons = Array.from(list.querySelectorAll<HTMLButtonElement>("[data-board-key]"));
     const trigger = buttons.find(button => button.dataset.boardKey === key);
     bookmark.current = trigger ? {
-      page, search, filter, group: item.group, index: buttons.indexOf(trigger), focus,
+      page, search, filter, group: item.group, taskId: item.taskId, index: buttons.indexOf(trigger), focus,
       previewTop: trigger.closest("article")?.querySelector(".at-preview")?.scrollTop,
       order: buttons.map(button => button.dataset.boardKey!),
       offset: trigger.getBoundingClientRect().top - list.getBoundingClientRect().top,

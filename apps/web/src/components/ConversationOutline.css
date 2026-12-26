@@ -1,0 +1,29 @@
+.question-outline .question-search-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+}
+.studio-inspector .question-outline .question-search {
+  flex-wrap: nowrap;
+}
+.question-search .ctrl {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 30px;
+  padding: 4px 8px;
+  font: 400 13px/1.5 var(--font-sans);
+}
+.question-search-status {
+  font: 400 13px/1.6 var(--font-sans);
+  color: var(--ink-secondary);
+}
+.question-list mark {
+  color: inherit;
+  background: color-mix(in srgb, var(--seal-line) 22%, transparent);
+  border-radius: 2px;
+}
+.margin-drawer-panel .question-outline .inspector-link-btn {
+  min-height: 34px;
+  min-width: 34px;
+}
