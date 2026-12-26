@@ -1,15 +1,18 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
 import { workProgressText } from "./reviewMessage.ts";
-import { boardTaskTitles, boardTitle, type BoardTitleData } from "../features/tasks/boardRows.ts";
+import { boardRows, matchRows } from "../features/tasks/boardRows.ts";
+import type { ReviewSearchEntry } from "../features/review/ReviewPage.tsx";
 import { TasksIcon, AtelierLogo, ChevronDownIcon, CloseIcon, FolderIcon, KeyboardIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./Icons.tsx";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { useConversationMarks } from "../hooks/useConversationMarks.ts";
 import { type MessageHit, useProjectMessageSearch } from "../hooks/useProjectMessageSearch.ts";
 import type { createApiClient } from "../api.ts";
 import { formatShortcut, isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
-import type { ConversationItem, WorkspaceBinding } from "../types.ts";
+import type { ConversationItem, State, WorkspaceBinding } from "../types.ts";
 import "./ProjectNavigation.css";
+
+const TASK_PAGE = 12;
 
 // Use local calendar days, including days with a daylight-saving transition.
 function useConversationDay() {
@@ -76,11 +79,11 @@ export function ProjectNavigation({
   onReadBoundary: (value: { scope: string; seen: number } | null) => void;
   page: "chat" | "review" | "tasks" | "inbox";
   work: WorkSummary[];
-  taskData?: BoardTitleData;
+  taskData?: State;
   draftIds?: ReadonlySet<string>;
   approvalCount: number;
   onBoard: (target:"tasks"|"inbox")=>void;
-  onWork: (item:WorkSummary)=>void;
+  onWork: (item: WorkSummary, matchedPath?: string, searchEntry?: ReviewSearchEntry) => void;
   open: boolean;
   pinned?: boolean;
   searchFocusSeq?: number;
@@ -107,12 +110,16 @@ export function ProjectNavigation({
 }) {
   const [searchQuery, updateSearchQuery] = useState("");
   const [selection, setKbdIndex] = useState(-1);
+  const [selectedProject, setSelectedProject] = useState<string>();
+  const [taskLimit, setTaskLimit] = useState(TASK_PAGE);
   const [cursors, setCursors] = useState<string[]>([]);
   const [composing, setComposing] = useState(false);
   const enterWhenReady = useRef(false);
   const setSearchQuery = (text: string) => {
     updateSearchQuery(text);
     enterWhenReady.current = false;
+    setSelectedProject(undefined);
+    setTaskLimit(TASK_PAGE);
     setCursors([]);
     setKbdIndex(text.trim() ? 0 : -1);
   };
@@ -197,10 +204,17 @@ export function ProjectNavigation({
     });
   }, [recentProjects, bound, currentRoot, normalizedQuery]);
 
-  const taskTitles = useMemo(() => boardTaskTitles(taskData ?? {}), [taskData?.graph, taskData?.messages, taskData?.directBuilds]);
-  const matches = normalizedQuery ? work.filter(w => w.title.toLowerCase().includes(normalizedQuery) ||
-    boardTitle(w, taskTitles).toLowerCase().includes(normalizedQuery)).slice(0, 12) : [];
   const term = composing || !bound || (!pinned && !open) ? "" : searchQuery.trim();
+  // Use the same viewer-scoped snapshot as the board. Build its index only
+  // while searching, and reuse it across keystrokes and result expansion.
+  const searching = !!term;
+  const taskRows = useMemo(() => {
+    if (!searching || !binding || !taskData || taskData.workspaceBinding !== binding) return [];
+    return boardRows(viewer === "owner" ? taskData : { ...taskData, taskFilePaths: undefined });
+  }, [searching, binding, taskData, viewer]);
+  const matches = useMemo(() => term ? matchRows(taskRows, term) : [], [taskRows, term]);
+  const visibleTasks = matches.slice(0, taskLimit);
+  const moreTasks = matches.length > visibleTasks.length;
   const body = useProjectMessageSearch(api, binding, viewer, term, cursors.at(-1));
   // Look titles up in the current, already viewer-filtered navigation.
   // Late results from a deleted conversation have no title and are dropped.
@@ -208,14 +222,49 @@ export function ProjectNavigation({
     const thread = conversations.find(c => c.id === hit.conversationId);
     return thread ? [{ ...hit, title: thread.title }] : [];
   });
-  const messageStart = filteredConversations.length + matches.length;
+  const moreTasksIndex = filteredConversations.length + visibleTasks.length;
+  const messageStart = moreTasksIndex + (moreTasks ? 1 : 0);
   const earlierIndex = messageStart + hits.length;
   const newerIndex = earlierIndex + (body.more ? 1 : 0);
   const projectStart = newerIndex + (cursors.length ? 1 : 0);
   const count = work.filter(w=>w.group==="attention").length + approvalCount;
-  const totalSelectable = projectStart + (body.pending ? 0 : filteredRecent.length);
-
-  const kbdIndex = Math.min(selection, totalSelectable - 1);
+  const projects = term && !body.pending ? filteredRecent : [];
+  const totalSelectable = projectStart + projects.length;
+  const position = Math.min(selection, totalSelectable - 1);
+  // Only an explicit arrow-key selection can switch projects. An empty search
+  // response or a disappearing task must never promote a recent project.
+  const kbdIndex = position >= projectStart && projects[position - projectStart]?.path !== selectedProject ? -1 : position;
+  const moveSelection = (index: number) => {
+    setSelectedProject(projects[index - projectStart]?.path);
+    setKbdIndex(index);
+  };
+  const showMoreTasks = () => {
+    setTaskLimit(limit => limit + TASK_PAGE);
+    moveSelection(moreTasksIndex);
+    searchInputRef.current?.focus({ preventScroll: true });
+  };
+  const openTask = (row: typeof visibleTasks[number], keyboard: boolean) => {
+    const review = viewer === "owner" && row.item.review && (row.item.kind === "direct" || row.item.kind === "round");
+    const input = searchInputRef.current;
+    const trigger = document.activeElement;
+    let entered = false;
+    // This callback belongs to one review request. The lazy module may arrive
+    // after focus or the query has changed, or after navigation was dismissed.
+    const entry: ReviewSearchEntry = keyboard ? {
+      focusBack: button => {
+        if (!button || entered || document.activeElement !== (trigger?.isConnected ? trigger : document.body)) return;
+        if (pinned && (!input || input !== searchInputRef.current || input.value !== searchQuery)) return;
+        button.focus({ preventScroll: true });
+        entered = true;
+      },
+      restore: () => {
+        if (entered && input && input === searchInputRef.current) input.focus();
+      },
+    } : {};
+    if (!keyboard || !review || !pinned) setSearchQuery("");
+    onWork(row.item, row.matchedPath || undefined, review ? entry : undefined);
+    if (!pinned) onClose();
+  };
 
   useEffect(() => {
     if (searchFocusSeq > 0) {
@@ -238,7 +287,7 @@ export function ProjectNavigation({
     }
     searchInputRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
         if (editingConvId) {
           setEditingConvId(null);
@@ -262,7 +311,7 @@ export function ProjectNavigation({
 
   useEffect(() => {
     if (kbdIndex >= 0) drawerRef.current?.querySelector(".kbd-active")?.scrollIntoView({block:"nearest"});
-  }, [kbdIndex, normalizedQuery, body.pending, cursors]);
+  }, [kbdIndex, normalizedQuery, body.pending, cursors, taskLimit]);
 
   const showMessage = (hit: MessageHit) => {
     setSearchQuery("");
@@ -280,10 +329,10 @@ export function ProjectNavigation({
   useEffect(() => {
     // A fast Enter can precede the first body result. Never let it open a
     // recent project instead, or navigate once focus has left the input.
-    if (!enterWhenReady.current || body.pending) return;
+    if (!enterWhenReady.current || body.pending || composing) return;
     enterWhenReady.current = false;
-    if (hits.length && document.activeElement === searchInputRef.current) showMessage(hits[0]);
-  }, [body.pending, hits]);
+    if (!messageStart && hits.length && document.activeElement === searchInputRef.current) showMessage(hits[0]);
+  }, [body.pending, hits, composing, messageStart]);
 
   if (!pinned && !open) return null;
 
@@ -403,9 +452,13 @@ export function ProjectNavigation({
   };
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing || composing) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || composing) {
+      event.stopPropagation();
+      return;
+    }
     enterWhenReady.current = false;
     if (event.key==="Escape" && searchQuery) {
+      event.preventDefault();
       event.stopPropagation();
       setSearchQuery("");
       return;
@@ -418,10 +471,10 @@ export function ProjectNavigation({
     if (totalSelectable === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setKbdIndex((kbdIndex + 1) % totalSelectable);
+      moveSelection((kbdIndex + 1) % totalSelectable);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setKbdIndex(kbdIndex <= 0 ? totalSelectable - 1 : kbdIndex - 1);
+      moveSelection(kbdIndex <= 0 ? totalSelectable - 1 : kbdIndex - 1);
     } else if (event.key === "Enter" && kbdIndex >= 0 && kbdIndex < totalSelectable) {
       event.preventDefault();
       if (kbdIndex < filteredConversations.length) {
@@ -433,14 +486,15 @@ export function ProjectNavigation({
           closeIfOverlay();
         }
       } else {
-        const workItem = matches[kbdIndex - filteredConversations.length];
-        if (workItem) { onWork(workItem); setSearchQuery(""); closeIfOverlay(); return; }
+        const row = visibleTasks[kbdIndex - filteredConversations.length];
+        if (row) { openTask(row, true); return; }
+        if (moreTasks && kbdIndex === moreTasksIndex) { showMoreTasks(); return; }
         const hit = hits[kbdIndex - messageStart];
         if (hit) { showMessage(hit); return; }
         if (body.more && kbdIndex === earlierIndex) { messagePage(true); return; }
         if (cursors.length && kbdIndex === newerIndex) { messagePage(false); return; }
-        const proj = filteredRecent[kbdIndex - projectStart];
-        if (proj) {
+        const proj = projects[kbdIndex - projectStart];
+        if (proj && proj.path === selectedProject) {
           void handleOpenPath(proj.path, proj.name);
         }
       }
@@ -453,7 +507,7 @@ export function ProjectNavigation({
       <div className="nav-section nav-top-section">
         <details
           className="toc-switcher-fold"
-          open={Boolean(normalizedQuery && filteredRecent.length > 0) || manualOpen || undefined}
+          open={Boolean(term && filteredRecent.length > 0) || manualOpen || undefined}
         >
           <summary className="toc-switcher-summary" title={currentRoot}>
             <FolderIcon size={16} />
@@ -595,10 +649,10 @@ export function ProjectNavigation({
             className="nav-search-input"
             aria-label="搜索对话或项目"
             placeholder="对话、消息、任务"
-            title="搜索对话、消息、任务或项目"
-            onCompositionStart={() => setComposing(true)}
+            title="搜索对话、消息、任务、文件名或项目"
+            onCompositionStart={() => { enterWhenReady.current = false; setComposing(true); }}
             onCompositionEnd={() => setComposing(false)}
-            onBlur={() => { enterWhenReady.current = false; }}
+            onBlur={() => { enterWhenReady.current = false; setComposing(false); }}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={handleSearchKeyDown}
@@ -805,10 +859,23 @@ export function ProjectNavigation({
         </div>
       )}
 
-      {!!matches.length && <div className="at-nav at-hits" role="group" aria-label="匹配任务"><strong>匹配任务</strong>
-        {matches.map((w,i)=><button type="button" key={w.kind+w.id}
-          className={kbdIndex===filteredConversations.length+i?"kbd-active":""}
-          onClick={()=>{setSearchQuery("");onWork(w);closeIfOverlay();}}>{boardTitle(w, taskTitles)} · {workProgressText(w).label}</button>)}
+      {!!matches.length && <div className="nav-message-results at-hits" role="group" aria-label="匹配任务">
+        <div className="nav-section-head">任务 · {matches.length}</div>
+        {visibleTasks.map((row, i) => {
+          const source = row.sources.find(c => c.name.toLowerCase().includes(normalizedQuery));
+          const hint = row.matchedPath || source?.name || row.label;
+          return <button type="button" key={row.key}
+            title={row.title + " · " + hint}
+            className={kbdIndex === filteredConversations.length + i ? "kbd-active" : ""}
+            onClick={event => openTask(row, event.detail === 0)}>
+            <span>{highlight(row.title, normalizedQuery)}</span>
+            {row.matchedPath ? <span className="nav-hit-path">
+              <bdi dir="ltr">{highlight(hint, normalizedQuery.replaceAll("\\", "/"))}</bdi>
+            </span> : <span>{highlight(hint, normalizedQuery)}</span>}
+          </button>;
+        })}
+        {moreTasks && <button type="button" className={kbdIndex === moreTasksIndex ? "kbd-active" : ""}
+          onClick={showMoreTasks}>显示更多任务（剩余 {matches.length - visibleTasks.length}）</button>}
       </div>}
       {term && <section className="nav-message-results" aria-label="匹配消息" aria-busy={body.pending}>
         <div className="nav-section-head" role="status">

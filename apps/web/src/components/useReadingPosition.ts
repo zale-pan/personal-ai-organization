@@ -47,6 +47,7 @@ export function useReadingPosition(
   paging: TimelinePaging | undefined,
   onFollowingChange: (following: boolean) => void,
   unreadEntry?: string,
+  pendingLayout?: string,
 ) {
   // No message bodies or scroll state on disk. Closing the timeline drops the cache.
   const density = useDensity();
@@ -138,7 +139,7 @@ export function useReadingPosition(
     if (!paged && latest && latest !== saved.latest && messages >= saved.messages) next = "有新消息";
     else if (!paged && entries > saved.entries && next !== "有新消息") next = "有新动态";
     remember(next);
-  }, [scope, active, entries, messages, latest, first, density, pageRevision, latestRequest, paging?.error, onFollowingChange, unreadEntry]);
+  }, [scope, active, entries, messages, latest, first, density, pageRevision, latestRequest, paging?.error, onFollowingChange, unreadEntry, pendingLayout]);
 
   return { scrollRef, handleScroll, scrollToBottom, jump };
 }

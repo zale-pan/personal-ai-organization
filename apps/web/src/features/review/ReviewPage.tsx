@@ -24,10 +24,16 @@ export interface ReviewSession {
   cleared?: boolean;
 }
 
+export interface ReviewSearchEntry {
+  focusBack?: (button: HTMLButtonElement | null) => void;
+  restore?: () => void;
+}
+
 export interface ReviewPageProps {
   kind: ReviewKind;
   id: string;
   initialPath?: string;
+  searchEntry?: ReviewSearchEntry;
   workspaceBinding: WorkspaceBinding;
   viewerRoleId: string;
   readOnly: boolean;
@@ -288,6 +294,12 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
     setEvidence(false);
     setComments(notes);
   };
+  // A second Ctrl+K result may point at another file in the same mounted
+  // review. Switch in place so unsent comments and scroll positions survive.
+  useLayoutEffect(() => {
+    const target = props.initialPath;
+    if (props.searchEntry && target && target !== path && files.some(entry => entry.file.path === target)) switchFile(target);
+  }, [props.searchEntry, props.initialPath]);
   const locate = (note: ReviewComment) => {
     switchFile(note.path);
     const preview = files.find(item => item.file.path === note.path);
@@ -620,7 +632,8 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
   return (
     <section className={"rv-page" + (focused ? " rv-focused" : "")} aria-label="审查改动" aria-busy={working || loading}>
       <header className="rv-row rv-head">
-        <button type="button" className="btn btn-ghost" disabled={working} onClick={props.onBack}>← 返回</button>
+        <button ref={props.searchEntry?.focusBack} type="button" className="btn btn-ghost" disabled={working}
+          onClick={() => { props.onBack(); props.searchEntry?.restore?.(); }}>← 返回</button>
         <h2 title={snapshot?.title}>{snapshot?.title || "审查改动"}</h2>
         {snapshot && <button type="button" className="btn btn-line rv-focus-toggle" ref={focusToggle}
           aria-pressed={focused} title={focused ? "退出专注审查（Esc）" : "收起导航和验收栏，展开文件差异"}

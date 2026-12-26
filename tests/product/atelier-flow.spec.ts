@@ -209,6 +209,118 @@ test("Atelier task selection keeps a readable preview when switching boards and 
   }
 });
 
+test("Atelier returns to the selected filtered task from a linked conversation without replacing history", async ({ page }) => {
+  test.setTimeout(60_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
+  const { startServer } = await import(moduleURL("apps/local-server/http.ts"));
+  const { WorkspaceStore } = await import(moduleURL("packages/workspace/project-store.ts"));
+  const { createSnapshotCandidate } = await import(moduleURL("packages/workspace/candidates.ts"));
+  const base = mkdtempSync(join(resolve(PA_TEST_ROOT), "atelier-board-return-"));
+  const root = join(base, "book"), other = join(base, "other");
+  mkdirSync(root);
+  mkdirSync(other);
+  WorkspaceStore.initialize(other, "新项目", []).close();
+  const store = WorkspaceStore.initialize(root, "校对", [{ id: "editor", name: "编辑", kind: "implementation", backend: "none" }]);
+  const appendix = store.createConversation({ title: "附录" }).id;
+  writeFileSync(join(root, "page.txt"), "before");
+  store.createDraftTask("核对出版日期");
+  for (let i = 0; i < 12; i++) {
+    const task = store.createDraftTask("Direct Build: 排版 " + i);
+    const round = store.createDraftRound(task.id, "排版");
+    const message = store.sendMessage({ conversationId: appendix, author: "owner", body: "排版 " + i });
+    const candidate = await createSnapshotCandidate(store, {
+      projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: "sample-" + i,
+      inputs: ["page.txt"], exclusions: [],
+    });
+    writeFileSync(join(candidate.sourcePath, "page.txt"), "after");
+    store.db.prepare(
+      "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+      " VALUES (?,?,?,?,'editor',?,?,?,'ready','2026-12-01','2026-12-01')",
+    ).run("book-" + i, store.projectId, appendix, message.id, candidate.candidateId, task.id, round.id);
+  }
+  store.renameConversation("default", "正文");
+  store.db.prepare("UPDATE conversations SET updated_at=? WHERE id='default'")
+    .run(new Date(Date.parse(store.listConversations()[0].updatedAt) + 1).toISOString());
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "synthetic-board-return";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  try {
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const heading = page.locator(".masthead-title");
+    const back = button("返回项目任务");
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.setViewportSize({ width: 1320, height: 610 });
+    await page.goto(server.url);
+    await expect(heading).toHaveText("正文");
+    await button("项目任务").click();
+    const filter = page.getByRole("searchbox", { name: "筛选任务" });
+    await button("待处理").click();
+    await filter.fill("排版");
+    const list = page.locator(".at-board-body");
+    const selected = list.locator("article[data-work-id]").nth(10);
+    await selected.locator(".at-title button").click();
+    const link = selected.getByRole("button", { name: /原对话.*附录/ });
+    await expect(link).toBeVisible();
+    const top = await list.evaluate(el => el.scrollTop);
+    expect(top).toBeGreaterThan(0);
+    await link.click();
+    await expect(heading).toHaveText("附录");
+    await expect(back).toBeEnabled();
+    await expect(button("后退到「正文」")).toBeEnabled();
+    await back.click();
+    await expect(filter).toHaveValue("排版");
+    await expect(button("待处理")).toHaveAttribute("aria-pressed", "true");
+    await expect(link).toBeFocused();
+    expect(Math.abs(await list.evaluate(el => el.scrollTop) - top)).toBeLessThanOrEqual(2);
+    await button("返回对话").click();
+    await expect(back).toHaveCount(0);
+    await button("项目任务").click();
+    await expect(filter).toHaveValue("");
+    await page.locator("[data-board-chat]").first().click();
+    await expect(back).toBeEnabled();
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(back).toBeInViewport({ ratio: 1 });
+    await expect(button("会话流转")).toBeInViewport({ ratio: 1 });
+    await back.focus();
+    await page.keyboard.press("Alt+ArrowLeft");
+    await expect(heading).toHaveText("正文");
+    await expect(back).toHaveCount(0);
+    await button("前进到「附录」").click();
+    await expect(heading).toHaveText("附录");
+    await expect(back).toHaveCount(0);
+    await page.setViewportSize({ width: 1320, height: 680 });
+    const revisit = async () => {
+      await button("项目任务").click();
+      await filter.fill("排版");
+      await page.locator("[data-board-chat]").first().click();
+      await expect(back).toBeEnabled();
+    };
+    await revisit();
+    await button("应用设置").click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
+    await page.getByLabel("viewer-nav").selectOption("editor");
+    await button("关闭 (Esc)").click();
+    await expect(button("返回我的视角")).toBeVisible();
+    await expect(back).toHaveCount(0);
+    await button("返回我的视角").click();
+    await expect(back).toHaveCount(0);
+    await revisit();
+    await page.locator(".toc-switcher-summary").click();
+    await button("输入路径").click();
+    await page.getByLabel("switch-project-path").fill(other);
+    await button("打开目录").click();
+    await expect(page.locator(".toc-switcher-summary")).toHaveAttribute("title", other);
+    await expect(back).toHaveCount(0);
+  } finally {
+    await server.close();
+    host.store?.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
 test("Atelier dual agents stop before adoption and rollback survives closure", async ({ page }) => {
   test.setTimeout(90_000);
   if (!process.env.PA_TEST_ROOT || !process.env.PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
@@ -255,6 +367,17 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     const brief = new CollaborationStore(store).listPlans()[0].reviewBrief;
     expect(brief).toContain("USER CONFIRMATION: NONE");
     expect(brief).toContain("PLAN REVIEW APPROVED");
+    await button("待我处理").click();
+    const pendingSearch = page.getByRole("searchbox", { name: "筛选任务" });
+    await pendingSearch.fill("待批准");
+    const planLink = page.locator("[data-board-key][aria-label='查看方案']");
+    await planLink.click();
+    await expect(page.getByTestId("plan-card")).toBeInViewport();
+    await button("返回待我处理").click();
+    await expect(pendingSearch).toHaveValue("待批准");
+    await expect(planLink).toBeFocused();
+    await button("返回对话").click();
+    await expect(button("返回待我处理")).toHaveCount(0);
     await button("批准并开始实施").click({timeout: 12000});
     await expect(page.getByTestId("development-round-card").getByRole("button", {name:"审查改动"})).toBeVisible({timeout: 18000});
     expect(readFileSync(file, "utf8")).toBe("alpha\n");

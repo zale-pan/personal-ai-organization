@@ -232,6 +232,27 @@
   max-width: min(100%, 25ch);
 }
 .proof-entry .msg-time { font-size: 12px; }
+.masthead-right-col:has(.pending-locate) { flex-wrap: wrap; justify-content: flex-end; }
+.masthead-right-col .pending-locate { color: var(--err-ink); background: var(--err-bg); border-color: var(--err-border); }
+.proof-entry .msg-pending-error-row {
+  max-width: 100%;
+  justify-content: flex-end;
+  gap: 3px;
+  border-radius: var(--radius-ctrl);
+}
+.proof-entry .msg-pending-error-row:focus-visible { outline: 2px solid var(--seal-line); outline-offset: 2px; }
+.proof-entry .msg-pending-error-row .msg-pending-error-text {
+  max-width: 100%;
+  text-align: right;
+  background: none;
+  border: 0;
+  padding: 3px 6px;
+  font-size: 13px;
+}
+.proof-entry .msg-pending-error-row .msg-action-btn { min-height: 30px; font-size: 13px; }
+.proof-entry .msg-pending-error-row .msg-pending-retry-btn { color: var(--ink-primary); background: var(--bg-recessed); }
+.proof-entry .msg-pending-error-row .msg-pending-dismiss-btn { color: var(--ink-muted); }
+.proof-entry .msg-pending-error-row .msg-pending-dismiss-btn:hover { color: var(--danger); }
 .proof-entry .msg-action-btn { white-space: nowrap; }
 .proof-entry .msg-action-bar .msg-action-btn {
   justify-content: center;

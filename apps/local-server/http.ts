@@ -2350,7 +2350,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
             h.sourceMessageIds.every(id => host.store!.isMessageVisible(id, roleId))),
         );
         const page = limit === undefined ? undefined
-          : reading.listMessagePage({ conversationId: activeConversationId, roleId, limit });
+          : reading.listMessagePage({ conversationId: activeConversationId, roleId, limit, includeSendReceipts: !roleId });
         json(response, 200, {
           ...workbench,
           workspace: host.store.info(),
@@ -2364,6 +2364,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           directBuilds: projectBuilds.filter(build => build.conversationId === activeConversationId),
           taskFilePaths: roleId ? undefined : boardFilePaths(projectBuilds, activeConversationId),
           messages: page?.messages ?? reading.listMessages(roleId, activeOnly ? activeConversationId : requestedConvId),
+          sendReceipts: page?.sendReceipts,
           messagePage: page?.messagePage,
           tasks: taskLabels ? tasks.filter(task => taskLabels.has(task.id))
             .map(task => ({ ...task, title: taskLabels.get(task.id)! })) : tasks,

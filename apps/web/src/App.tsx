@@ -4,6 +4,7 @@ import type { PlanSession } from "./features/delegation/PlanSupervision.tsx";
 import type { ReviewDraft, ReviewKind } from "../../../packages/contracts/review.ts";
 import type { WorkSummary } from "../../../packages/graph/work-summary.ts";
 import { ReviewPage, type ReviewSession } from "./features/review/DeferredReview.tsx";
+import type { ReviewSearchEntry } from "./features/review/ReviewPage.tsx";
 import { ExecutionPreview, usePlanReadiness } from "./features/workbench/ExecutionPreview.tsx";
 import { ConversationSearch } from "./features/workbench/ConversationSearch.tsx";
 import "./features/workbench/workbench.css";
@@ -192,7 +193,7 @@ export function App() {
   const [assistant, setAssistant] = useState<AssistantEntry | null>(null);
   const [planSession, setPlanSession] = useState<PlanSession>();
   type ReviewTarget = { kind: ReviewKind; id: string; initialPath?: string };
-  const [review, setReview] = useState<(ReviewTarget & { back?: ReviewTarget }) | null>(null);
+  const [review, setReview] = useState<(ReviewTarget & { back?: ReviewTarget; searchEntry?: ReviewSearchEntry }) | null>(null);
   const reviewSession = useRef(new Map<string, ReviewSession>());
   const [findOpen, setFindOpen] = useState<boolean | {
     id: string; query: string; conversationId: string; request: string;
@@ -342,6 +343,16 @@ export function App() {
   const [workMode, setWorkMode] = useState<WorkMode>(() => loadInitialWorkMode());
   const modes = useConversationModes();
   const [activeConversationId, setActiveConversationId] = useState<string | undefined>(undefined);
+  const [boardReturn, setBoardReturn] = useState<{
+    bookmark: BoardBookmark; conversationId: string; scope: string;
+  } | null>(null);
+  const conversationScope = JSON.stringify([bindingKey(state?.workspaceBinding), viewer]);
+  const returnTarget = boardReturn?.scope === conversationScope &&
+    boardReturn.conversationId === activeConversationId ? boardReturn : null;
+  useLayoutEffect(() => {
+    // Creating, archiving or handing off a conversation may change the selection outside the sidebar.
+    if (boardReturn && !returnTarget) setBoardReturn(null);
+  }, [boardReturn, returnTarget]);
   const activeConversationIdRef = useRef<string | undefined>(undefined);
   const timeline = useTimelineWindow({
     api,
@@ -399,6 +410,7 @@ export function App() {
   function resetNavigation() {
     leaveCreation();
     boardBookmark.current = null;
+    setBoardReturn(null);
     focusAfterSwitch.current = false;
     setBoard(null);
     setReview(null);
@@ -1184,7 +1196,7 @@ export function App() {
     if (binding !== bindingKey(bindingRef.current)) throw new Error("当前项目已更改，请重新选择。");
     const count = pendingRef.current.length;
     if (count && !window.confirm(pendingWarning(count) + "\n仍要放弃重试并切换项目吗？")) {
-      throw new Error("已保留当前项目，请返回原对话重试或删除未发送的消息。");
+      throw new Error("已保留当前项目，请返回原对话重试或移除未确认的消息。");
     }
     await post("/api/workspace", target);
   };
@@ -1216,6 +1228,41 @@ export function App() {
     }
   };
 
+  const pendingScopeActive = (item: PendingMessage) => item.viewer === viewerRef.current &&
+    bindingKey(item.payload.workspaceBinding) === bindingKey(bindingRef.current) &&
+    item.conversationId === activeConversationIdRef.current;
+
+  const deliverPending = async (item: PendingMessage) => {
+    let result: Message & Parameters<typeof dispatchNotice>[0];
+    try {
+      result = await api.postJson("/api/messages", item.payload);
+    } catch (reason) {
+      const error = requestError(reason, "未能确认消息已保存");
+      setPendingMessages(list => list.map(entry => entry.tempId === item.tempId
+        ? { ...entry, status: "failed", error } : entry));
+      return false;
+    }
+
+    // A successful POST is final. A slow or failed refresh must neither block
+    // closing nor offer another send. Keep just the public message fields while
+    // waiting for the next snapshot, deduplicating an earlier SSE response.
+    setPendingMessages(list => list.filter(entry => entry.tempId !== item.tempId));
+    if (pendingScopeActive(item)) {
+      const { id, conversationId, body, author, roleId, createdAt, attachments } = result;
+      if (id && conversationId === item.conversationId && !result.audience?.length) {
+        setState(current => {
+          if (!current || current.activeConversationId !== conversationId ||
+              bindingKey(current.workspaceBinding) !== bindingKey(item.payload.workspaceBinding) ||
+              current.messages?.some(m => m.id === id)) return current;
+          const delivered = { id, conversationId, body, author, roleId, createdAt, attachments };
+          return { ...current, messages: [...current.messages ?? [], delivered] };
+        });
+      }
+      void load();
+    }
+    return { saved: true, notice: dispatchNotice(result) };
+  };
+
   const send = async (message: ComposerMessage, requestId: string) => {
     if (timeline.paging.after) timeline.paging.latestPage();
     const targetConversationId =
@@ -1233,48 +1280,23 @@ export function App() {
       payload: messageRequest(message, requestId, effectiveWorkMode, targetConversationId, state?.workspaceBinding),
     };
     setPendingMessages((prev) => [...prev, pendingItem]);
-    try {
-      const result = await api.postJson<Parameters<typeof dispatchNotice>[0]>("/api/messages", pendingItem.payload);
-      await load();
-      setPendingMessages((prev) => prev.filter((item) => item.tempId !== tempId));
-      return {
-        saved: true,
-        notice: dispatchNotice(result),
-      };
-    } catch (reason) {
-      const errMsg = requestError(reason, "发送失败");
-      setPendingMessages((prev) =>
-        prev.map((item) => (item.tempId === tempId ? { ...item, status: "failed", error: errMsg } : item)),
-      );
-      return false;
-    }
+    return deliverPending(pendingItem);
   };
 
   const retryPendingMessage = (tempId: string) => {
-    const target = pendingMessages.find((item) => item.tempId === tempId);
-    if (!target || target.status === "sending" || target.viewer !== viewerRef.current ||
-        bindingKey(target.payload.workspaceBinding) !== bindingKey(bindingRef.current)) return;
+    const target = pendingRef.current.find(item => item.tempId === tempId);
+    if (!target || target.status !== "failed" || !pendingScopeActive(target)) return;
     setPendingMessages((prev) =>
       prev.map((item) => (item.tempId === tempId ? { ...item, status: "sending", error: undefined } : item)),
     );
-    void api.postJson<Parameters<typeof dispatchNotice>[0]>("/api/messages", target.payload)
-      .then(async result => {
-        await load();
-        const notice = dispatchNotice(result);
-        if (notice && viewerRef.current === viewer && bindingKey(state?.workspaceBinding) === bindingKey(bindingRef.current)
-          && activeConversationIdRef.current === target.conversationId) setError(notice);
-        setPendingMessages((prev) => prev.filter((item) => item.tempId !== tempId));
-      })
-      .catch((reason) => {
-        const errMsg = requestError(reason, "发送失败");
-        setPendingMessages((prev) =>
-          prev.map((item) => (item.tempId === tempId ? { ...item, status: "failed", error: errMsg } : item)),
-        );
-      });
+    void deliverPending(target).then(result => {
+      if (result && result.notice && pendingScopeActive(target)) setError(result.notice);
+    });
   };
 
   const dismissPendingMessage = (tempId: string) => {
-    setPendingMessages((prev) => prev.filter((item) => item.tempId !== tempId));
+    setPendingMessages(list => list.filter(item =>
+      item.tempId !== tempId || item.status !== "failed" || !pendingScopeActive(item)));
   };
 
   const discardDirectBuildAction = async (build: { id: string }) => {
@@ -2733,8 +2755,10 @@ export function App() {
     });
   };
 
-  const selectConversationAction = (conversationId: string, fromKeyboard = false) => {
+  const selectConversationAction = (conversationId: string, fromKeyboard = false, origin?: BoardBookmark | null) => {
     leaveCreation();
+    setBoardReturn(origin && origin.page === board ? { bookmark: origin, scope: conversationScope, conversationId } : null);
+    boardBookmark.current = null;
     focusAfterSwitch.current = fromKeyboard;
     setBoard(null); setReview(null); setMobileInspectorOpen(false); setFindOpen(false); setAnchor(null);
     if (conversationId === activeConversationIdRef.current) {
@@ -2982,18 +3006,19 @@ export function App() {
 
   const work = loadedViewer === viewer ? state.workSummary ?? [] : [];
   const conversationWork = work.filter(w => w.conversations.includes(currentConversationId ?? "default"));
-  const openBoard = (page: Board) => {
+  const openBoard = (page: Board, restore?: BoardBookmark) => {
     leaveCreation();
-    if (!review || board !== page) boardBookmark.current = null;
+    setBoardReturn(null);
+    if (!review || board !== page) boardBookmark.current = restore ?? null;
     setBoard(page); setReview(null); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
   };
-  const openReview = (kind:ReviewKind,id:string,initialPath?:string,back?:ReviewTarget) => {
+  const openReview = (kind:ReviewKind,id:string,initialPath?:string,back?:ReviewTarget,searchEntry?:ReviewSearchEntry) => {
     if (viewer !== "owner" || !state.workspaceBinding) return;
     leaveCreation();
-    setReview({kind,id,initialPath,back}); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
+    setReview({kind,id,initialPath,back,searchEntry}); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
   };
   const openGraph = (item?:WorkSummary) => openSettingsFrom(null,{taskId:item?.taskId ?? "",roundId:item?.roundId,tab:"tasks"});
-  const openWork = (item:WorkSummary,fromAssistant = false) => {
+  const openWork = (item:WorkSummary,fromAssistant = false, origin?: BoardBookmark | null) => {
     if (item.review && viewer==="owner" && (item.kind==="direct" || item.kind==="round")) {
       const back = fromAssistant && review && (review.id !== item.id || review.kind !== item.kind)
         ? {kind:review.kind,id:review.id,initialPath:review.initialPath} : review?.back;
@@ -3003,7 +3028,7 @@ export function App() {
     const target = item.conversations.find(id=>id===currentConversationId)
       ?? item.conversations.find(id => conversations.some(c => c.id === id));
     if (!target || item.kind==="task" || item.kind==="job") { openGraph(item); return; }
-    selectConversationAction(target);
+    selectConversationAction(target, false, origin);
     setAnchor({kind:item.kind==="direct"?"direct-build":item.kind==="discussion"?"disc":item.kind,id:item.id});
   };
   const startPlan = (message:TimelineMessage,taskId?:string,rev?:ReviewDraft) => {
@@ -3157,9 +3182,11 @@ export function App() {
           key={bindingKey(state.workspaceBinding)+viewer}
           page={review?"review":board ?? "chat"}
           work={work}
-          taskData={loadedViewer === viewer ? { graph: state.graph, messages: state.messages, directBuilds: state.directBuilds } : undefined}
+          taskData={loadedViewer === viewer ? state : undefined}
           approvalCount={pendingApprovalsCount}
-          onWork={openWork}
+          onWork={(item, path, entry) => entry && (item.kind === "direct" || item.kind === "round")
+            ? openReview(item.kind, item.id, path, review?.back, entry)
+            : openWork(item)}
           onBoard={openBoard}
           open={navOpen}
           pinned={isDesktopViewport}
@@ -3206,8 +3233,9 @@ export function App() {
             board && <TaskBoard key={board} page={board} state={state} onBoard={openBoard}
               bookmark={boardBookmark}
               readOnly={isRestoredReadOnly || viewer!=="owner"} busy={collabBusy || queueBusy || codexBusy}
-              decide={decideApproval} onWork={openWork} onGraph={openGraph}
-              onCancel={cancelQueueJob} onChat={id=>selectConversationAction(id ?? currentConversationId ?? "default")}
+              decide={decideApproval} onWork={item => openWork(item, false, boardBookmark.current)} onGraph={openGraph}
+              onCancel={cancelQueueJob} onChat={id => selectConversationAction(id ?? currentConversationId ?? "default",
+                false, id ? boardBookmark.current : null)}
               onNew={canCreateConversation ? ()=>void createConversationAction().catch(e=>setError(e.message)) : undefined}/>}
         </div>}
 
@@ -3296,7 +3324,10 @@ export function App() {
                 select: selectConversationAction, failed: !!loadError,
               } : undefined}
               conversationHistory={<ConversationHistory
-                key={JSON.stringify([bindingKey(state.workspaceBinding), viewer])}
+                key={conversationScope}
+                boardReturn={returnTarget && returnTarget.conversationId === currentConversationId ? {
+                  page: returnTarget.bookmark.page, go: () => openBoard(returnTarget.bookmark.page, returnTarget.bookmark),
+                } : undefined}
                 conversations={conversations} current={currentConversationId}
                 switching={waitingForConversation}
                 blocked={!chatVisible || !!assistant || settings || shortcutHelpOpen || !!draftMessage || !!handoffDraft ||
@@ -3314,7 +3345,7 @@ export function App() {
               pendingMessages={pendingMessages.filter(
                 item => item.viewer === viewer && bindingKey(item.payload.workspaceBinding) === bindingKey(state.workspaceBinding) &&
                   item.conversationId === (currentConversationId ?? "default"),
-              )}
+              ).map(item => ({ ...item, savedId: state.sendReceipts?.[item.payload.requestId] }))}
               discussions={waitingForConversation ? [] : discussions}
               reviewRequests={reviewRequests}
               plans={waitingForConversation ? [] : conversationPlans}

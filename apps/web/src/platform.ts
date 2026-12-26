@@ -213,7 +213,7 @@ export function registerPendingCount(read: () => number) {
 }
 
 export function pendingWarning(count: number) {
-  return `还有 ${count} 条消息未确认保存。继续后将失去重试这些消息及附件的机会，已送达的消息不会撤回。`;
+  return `还有 ${count} 条消息未确认保存或投递结果。继续后将失去重试这些消息及附件的机会，已送达的消息不会撤回。`;
 }
 
 export async function flushActiveDrafts(options?: { confirmPendingSeparately: true }): Promise<DraftFlushResult> {
@@ -225,7 +225,7 @@ export async function flushActiveDrafts(options?: { confirmPendingSeparately: tr
   if (!count || options?.confirmPendingSeparately) return result;
   return {
     ok: false, dirty: true, saved: result.saved, pendingMessages: true,
-    error: [result.error, pendingWarning(count), "请返回原对话重试或删除未发送的消息。"].filter(Boolean).join("\n"),
+    error: [result.error, pendingWarning(count), "请返回原对话重试或移除未确认的消息。"].filter(Boolean).join("\n"),
   };
 }
 

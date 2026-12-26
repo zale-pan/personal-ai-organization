@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ConversationItem } from "../types.ts";
+import type { Board } from "../features/tasks/TaskBoard.tsx";
+import { TasksIcon } from "./Icons.tsx";
 import "./ConversationHistory.css";
 
 type Trail = { ids: string[]; index: number };
@@ -28,12 +30,13 @@ function visit(previous: Trail, current: string, titles: Map<string, string>, pe
 
 // Scoped by workspace and viewer at the call site. Only successful loads
 // enter the trail. Drafts and reading positions stay with their usual owners.
-export function ConversationHistory({ conversations, current, switching, blocked, onSelect }: {
+export function ConversationHistory({ conversations, current, switching, blocked, onSelect, boardReturn }: {
   conversations: ConversationItem[];
   current: string | null;
   switching: boolean;
   blocked: boolean;
   onSelect: (id: string) => void;
+  boardReturn?: { page: Board; go: () => void };
 }) {
   const [trail, setTrail] = useState<Trail>({ ids: [], index: -1 });
   const pending = useRef<number | null>(null);
@@ -74,9 +77,15 @@ export function ConversationHistory({ conversations, current, switching, blocked
     return () => window.removeEventListener("keydown", navigate);
   }, [blocked, switching, trail, titles, current, onSelect]);
 
-  if (trail.ids.length < 2) return null;
+  const back = boardReturn?.page === "inbox" ? "返回待我处理" : "返回项目任务";
   return (
-    <div role="group" aria-label="对话浏览历史" className="conversation-history">
+    <>
+    {boardReturn && <button type="button" className="conversation-board-return"
+      disabled={blocked || switching} aria-label={back} title={back} onClick={boardReturn.go}>
+      <TasksIcon size={15} />
+      <span>{boardReturn.page === "inbox" ? "返回待办" : "返回任务"}</span>
+    </button>}
+    {trail.ids.length >= 2 && <div role="group" aria-label="对话浏览历史" className="conversation-history">
       {[-1, 1].map(step => {
         const title = titles.get(trail.ids[trail.index + step]);
         const label = step < 0 ? "后退" : "前进";
@@ -92,6 +101,7 @@ export function ConversationHistory({ conversations, current, switching, blocked
           </svg>
         </button>;
       })}
-    </div>
+    </div>}
+    </>
   );
 }

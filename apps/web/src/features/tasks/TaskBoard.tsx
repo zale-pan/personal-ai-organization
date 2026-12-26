@@ -16,6 +16,8 @@ export interface BoardBookmark {
   order: string[];
   index: number;
   offset: number;
+  focus?: { conversation: string } | "detail" | "row";
+  previewTop?: number;
 }
 
 function Updated({ value }: { value: string }) {
@@ -139,16 +141,20 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
     const next = event.key === "ArrowDown" ? index + 1 : input ? buttons.length - 1 : index - 1;
     (buttons[next] ?? field.current)?.focus();
   };
-  const open = (item: WorkSummary, key: string) => {
-    if (item.review && body.current) {
-      const buttons = Array.from(body.current.querySelectorAll<HTMLButtonElement>("[data-board-key]"));
-      const trigger = buttons.find(button => button.dataset.boardKey === key);
-      if (trigger) bookmark.current = {
-        page, search, filter, group: item.group, index: buttons.indexOf(trigger),
-        order: buttons.map(button => button.dataset.boardKey!),
-        offset: trigger.getBoundingClientRect().top - body.current.getBoundingClientRect().top,
-      };
-    }
+  const remember = (item: WorkSummary, key: string, focus?: BoardBookmark["focus"]) => {
+    const list = body.current;
+    if (!list) return;
+    const buttons = Array.from(list.querySelectorAll<HTMLButtonElement>("[data-board-key]"));
+    const trigger = buttons.find(button => button.dataset.boardKey === key);
+    bookmark.current = trigger ? {
+      page, search, filter, group: item.group, index: buttons.indexOf(trigger), focus,
+      previewTop: trigger.closest("article")?.querySelector(".at-preview")?.scrollTop,
+      order: buttons.map(button => button.dataset.boardKey!),
+      offset: trigger.getBoundingClientRect().top - list.getBoundingClientRect().top,
+    } : null;
+  };
+  const open = (item: WorkSummary, key: string, detail = false) => {
+    remember(item, key, item.review ? undefined : detail ? "detail" : "row");
     onWork(item);
   };
   useLayoutEffect(() => {
@@ -160,12 +166,18 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
     const group = buttons.filter(button => button.dataset.group === saved.group);
     const available = new Map(group.map(button => [button.dataset.boardKey!, button]));
     const sequence = [...saved.order.slice(saved.index), ...saved.order.slice(0, saved.index).reverse()];
-    const target = available.get(sequence.find(key => available.has(key)) ?? "") ?? group[0] ?? buttons[0];
+    const same = saved.focus && buttons.find(button => button.dataset.boardKey === saved.order[saved.index]);
+    const target = same ?? available.get(sequence.find(key => available.has(key)) ?? "") ?? group[0] ?? buttons[0];
     if (target) {
       setSelection(target.dataset.boardKey);
       list.scrollTop += target.getBoundingClientRect().top - list.getBoundingClientRect().top - saved.offset;
-      target.focus({ preventScroll: true });
-      target.scrollIntoView({ block: "nearest" });
+      const preview = same?.closest("article")?.querySelector<HTMLElement>(".at-preview");
+      if (preview && saved.previewTop) preview.scrollTop = saved.previewTop;
+      const selector = typeof saved.focus === "object" ? '[data-board-chat="' + CSS.escape(saved.focus.conversation) + '"]'
+        : saved.focus === "detail" ? ".at-board-actions .btn-primary" : null;
+      const control = (selector && preview?.querySelector<HTMLButtonElement>(selector)) || target;
+      control.focus({ preventScroll: true });
+      control.scrollIntoView({ block: "nearest" });
     } else field.current?.focus();
   }, [saved]);
   return <section className="at-board at-task-board" aria-label={inbox ? "待我处理" : "项目任务"}>
@@ -252,7 +264,8 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
                   {checkSummary && <p>{checkSummary}</p>}
                   {sources.length > 0 && <div className="at-references">
                     {sources.map(({ id, name }, index) =>
-                      <button type="button" key={id} onClick={() => onChat(id)} title={name}>
+                      <button type="button" key={id} data-board-chat={id} title={name}
+                        onClick={() => { remember(item, key, { conversation: id }); onChat(id); }}>
                         <span aria-hidden="true">↗</span>
                         {index === 0 ? "原对话" : "关联对话"}{name !== title && " · " + name}
                       </button>)}
@@ -265,7 +278,7 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
                     {job && !readOnly && <button type="button" className="btn btn-ghost" disabled={busy}
                       onClick={() => { if (window.confirm("取消当前执行？已写入的项目文件不会自动撤销。")) void onCancel(job.id); }}>取消执行</button>}
                     {item.roundId && item.review && <button type="button" className="btn btn-ghost" onClick={() => onGraph(item)}>任务记录</button>}
-                    <button type="button" className="btn btn-primary" onClick={() => open(item, key)}>
+                    <button type="button" className="btn btn-primary" onClick={() => open(item, key, true)}>
                       {item.review ? "查看改动" : primary}
                     </button>
                   </div>

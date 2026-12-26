@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { WorkspaceHost } from "../../apps/local-server/http.ts";
@@ -558,6 +558,173 @@ test("project and local find reveal exact text in folded code and long replies a
     await local.press("Escape");
     await expect(blocks.last().locator(".diff-line")).toHaveCount(90);
     expect(await page.evaluate(() => CSS.highlights.has("atelier-message"))).toBe(false);
+  });
+});
+
+test("Ctrl+K matches task board paths, status and conversations and expands past twelve results", async ({ page }) => {
+  test.setTimeout(60_000);
+  await withTimeline(page, async (store, other) => {
+    const { createSnapshotCandidate } = await import(pathToFileURL(resolve("packages/workspace/candidates.ts")).href);
+    const task = store.createDraftTask("Direct Build: 校对营地地图");
+    const round = store.createDraftRound(task.id, "草稿");
+    const message = store.sendMessage({ author: "owner", conversationId: other, body: "校对营地地图", audience: ["editor"] });
+    writeFileSync(join(store.root, "base.txt"), "sample");
+    const candidate = await createSnapshotCandidate(store, {
+      projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: "route",
+      inputs: ["base.txt"], exclusions: [],
+    });
+    mkdirSync(join(candidate.sourcePath, "src"));
+    writeFileSync(join(candidate.sourcePath, "src", "a.txt"), "another file");
+    writeFileSync(join(candidate.sourcePath, "src", "route.txt"), "不应出现在搜索里的文件正文");
+    store.db.prepare("INSERT INTO direct_builds " +
+      "(id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+      " VALUES ('route',?,?,?,'editor',?,?,?,'ready','2026-12-01','2026-12-01')")
+      .run(store.projectId, other, message.id, candidate.candidateId, task.id, round.id);
+    for (let i = 1; i <= 14; i++) store.createDraftTask("分段校勘 " + i);
+    const update = async () => {
+      const response = page.waitForResponse(r => new URL(r.url()).pathname === "/api/state");
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await response;
+    };
+    await update();
+    const search = page.getByLabel("搜索对话或项目");
+    const tasks = page.getByRole("group", { name: "匹配任务" });
+    const buttons = tasks.getByRole("button");
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("项目任务").click();
+    const board = page.getByLabel("筛选任务");
+    const query = "SRC\\ROUTE.txt";
+    for (const keyword of ["待采纳", "附录", query]) {
+      await board.fill(keyword);
+      await expect(page.locator("[data-work-id]")).toHaveCount(1);
+      await page.keyboard.press("Control+k");
+      await search.fill(keyword);
+      await expect(buttons).toHaveCount(1);
+      await expect(buttons).toContainText("校对营地地图");
+    }
+    await expect(tasks).toContainText("src/route.txt");
+    await search.fill("不应出现在搜索里的文件正文");
+    await expect(tasks).toHaveCount(0);
+    await search.fill(query);
+    await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+    await expect(search).toBeFocused();
+    let release!: () => void;
+    const pending = new Promise<void>(done => { release = done; });
+    let requested = false;
+    await page.route("**/api/reviews/direct/route?*", async route => {
+      requested = true;
+      await pending;
+      await route.continue();
+    }, { times: 1 });
+    await search.press("Enter");
+    try {
+      await expect.poll(() => requested).toBe(true);
+      await expect(button("← 返回")).toBeFocused();
+      await search.focus();
+    } finally { release(); }
+    await expect(page.locator('.rv-files [aria-current="true"]')).toHaveAttribute("title", "src/route.txt");
+    await expect(search).toBeFocused();
+    await search.fill("src/a.txt");
+    await search.press("Enter");
+    await expect(page.locator('.rv-files [aria-current="true"]')).toHaveAttribute("title", "src/a.txt");
+    await expect(button("← 返回")).toBeFocused();
+    await button("← 返回").click();
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue("src/a.txt");
+    await board.fill(query);
+    await page.route("**/api/state?*", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.taskFilePaths.route.updatedAt = "stale";
+      await route.fulfill({ response, json: data });
+    }, { times: 1 });
+    await update();
+    await expect(page.locator("[data-work-id]")).toHaveCount(0);
+    await page.keyboard.press("Control+k");
+    await search.fill(query);
+    await expect(tasks).toHaveCount(0);
+    await search.fill("分段校勘");
+    await expect(buttons).toHaveCount(13);
+    const more = tasks.getByRole("button", { name: /显示更多任务/ });
+    for (let i = 0; i < 12; i++) await search.press("ArrowDown");
+    await expect(more).toHaveClass(/kbd-active/);
+    await search.press("Enter");
+    await expect(buttons).toHaveCount(14);
+    await expect(more).toHaveCount(0);
+    await expect(buttons.nth(12)).toHaveClass(/kbd-active/);
+    await expect(buttons.nth(12)).toBeInViewport();
+    await search.press("ArrowUp");
+    await expect(buttons.nth(11)).toHaveClass(/kbd-active/);
+    await search.press("Escape");
+    await expect(search).toHaveValue("");
+    await expect(tasks).toHaveCount(0);
+    await button("应用设置").click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
+    await page.getByLabel("viewer-nav").selectOption("outside");
+    await button("关闭 (Esc)").click();
+    await expect(button("返回我的视角")).toBeVisible();
+    await page.keyboard.press("Control+k");
+    for (const keyword of [query, "校对营地地图"]) {
+      await search.fill(keyword);
+      await expect(tasks).toHaveCount(0);
+    }
+    await button("返回我的视角").click();
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.keyboard.press("Control+k");
+    await search.fill("分段校勘");
+    await more.click();
+    await expect(buttons).toHaveCount(14);
+    await expect(search).toBeFocused();
+    await expect(buttons.nth(12)).toBeInViewport();
+    expect(await tasks.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThan(2);
+    await search.press("Escape");
+    await expect(search).toBeFocused();
+    await search.press("Escape");
+    await expect(search).toHaveCount(0);
+  });
+});
+
+test("Ctrl+K never auto-selects recent projects after fast input or IME composition", async ({ page }) => {
+  let switches = 0;
+  await page.addInitScript(() => {
+    Object.assign(window, { desktopAPI: {
+      bootstrap: async () => ({ localUrl: location.origin, sessionToken: "timeline-synthetic" }),
+      recent: {
+        list: async () => ({ data: [{ name: "另一个项目", path: "/synthetic-recent" }] }),
+        record: async () => ({ ok: true }),
+      },
+      draft: { read: async (scope: object) => ({ ok: true, data: { ...scope, revision: 0,
+        body: "", selectedRoleIds: [], hadAttachments: false, attachmentDescriptions: [] } }) },
+    } });
+  });
+  await page.route("**/api/workspace", route => {
+    if (route.request().method() !== "POST") return route.continue();
+    switches++;
+    return route.fulfill({ status: 409, json: { error: "synthetic" } });
+  });
+  await withTimeline(page, async () => {
+    await page.keyboard.press("Control+k");
+    const search = page.getByLabel("搜索对话或项目");
+    await search.dispatchEvent("compositionstart");
+    await search.fill("另一个项目");
+    await search.press("Enter");
+    await search.dispatchEvent("compositionend");
+    await search.press("Enter");
+    await expect(page.getByLabel("匹配消息")).toContainText("无匹配消息");
+    await search.press("Enter");
+    const recent = page.locator(".nav-recent-item");
+    await expect(recent).toBeVisible();
+    await expect(recent).not.toHaveClass(/kbd-active/);
+    await search.press("ArrowDown");
+    await expect(recent).toHaveClass(/kbd-active/);
+    await search.fill("另一个");
+    await expect(page.getByLabel("匹配消息")).toContainText("无匹配消息");
+    await expect(recent).not.toHaveClass(/kbd-active/);
+    expect(switches).toBe(0);
+    await search.press("ArrowUp");
+    await search.press("Enter");
+    await expect.poll(() => switches).toBe(1);
   });
 });
 

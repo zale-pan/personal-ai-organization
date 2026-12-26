@@ -170,6 +170,7 @@ export interface MessagePageRequest {
   conversationId: string;
   roleId?: string;
   limit: number;
+  includeSendReceipts?: boolean;
   before?: string;
   after?: string;
   around?: string;
@@ -178,6 +179,7 @@ export interface MessagePageRequest {
 
 export interface MessagePage {
   messages: Message[];
+  sendReceipts?: Record<string, string>;
   messagePage: { hasMore: boolean; hasNewer: boolean; before?: string; after?: string };
 }
 
@@ -1507,7 +1509,7 @@ export class WorkspaceStore {
     };
   }
 
-  private readMessages(where: string, params: string[]): Message[] {
+  private readMessages(where: string, params: string[], sendReceipts?: Record<string, string>): Message[] {
     const hasMentions = this.hasMessageMentionsColumn();
     const hasConv = this.hasMessageConversationIdColumn();
     const selectCols = [
@@ -1517,6 +1519,7 @@ export class WorkspaceStore {
       "author",
       "body",
       "audience",
+      ...(sendReceipts ? ["request_id"] : []),
       ...(hasMentions ? ["mentions"] : []),
       ...this.sourceColumns(),
       "created_at",
@@ -1525,6 +1528,15 @@ export class WorkspaceStore {
       "SELECT " + selectCols + " FROM messages" + where + " ORDER BY created_at, id",
     ).all(...params);
     if (!rows.length) return [];
+
+    // An owner snapshot may arrive before the response to a send. Keep the
+    // correlation separate from Message so it never enters chat or model text.
+    if (sendReceipts) for (const row of rows) {
+      if (row.author === "user" && row.role_id === null && !row.audience &&
+          typeof row.request_id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(row.request_id)) {
+        sendReceipts[row.request_id] = String(row.id);
+      }
+    }
 
     // Load attachment metadata for just the visible IDs, without one SELECT
     // per message or a variable-length SQL parameter list.
@@ -1809,12 +1821,14 @@ export class WorkspaceStore {
     const ids = older.slice(0, left).reverse();
     if (around !== undefined) ids.push(around);
     ids.push(...newer.slice(0, right));
+    const sendReceipts = request.includeSendReceipts && !request.roleId ? {} : undefined;
     const messages = ids.length
       ? this.readMessages(" WHERE id IN (SELECT value FROM json_each(?))" +
         (request.roleId ? " AND " + VISIBLE_MESSAGE : ""),
-        [JSON.stringify(ids), ...(request.roleId ? [request.roleId] : [])])
+        [JSON.stringify(ids), ...(request.roleId ? [request.roleId] : [])], sendReceipts)
       : [];
     return {
+      ...(sendReceipts && Object.keys(sendReceipts).length ? { sendReceipts } : {}),
       messages: request.roleId ? this.protectHandoffHeaders(messages, [request.roleId]) : messages,
       messagePage: {
         hasMore: after !== undefined || older.length > left,

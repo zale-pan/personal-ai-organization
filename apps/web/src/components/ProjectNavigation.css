@@ -44,6 +44,12 @@
 .nav-message-results span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .nav-message-results span + span { color: var(--ink-secondary); font-size: 12px; font-weight: 400; }
 .nav-message-results mark { color: var(--seal-line); font-weight: 650; background: transparent; }
+.nav-message-results.at-hits { max-height: min(310px, 42vh); }
+.nav-message-results.at-hits button { min-width: 0; }
+.nav-message-results .nav-hit-path {
+  direction: rtl;
+  text-align: left;
+}
 .nav-message-pager { display: flex; justify-content: space-between; }
 .at-workspace .nav-conv-row .nav-conv-actions {
   background: var(--paper-ground);
