@@ -184,6 +184,15 @@ process.stdin.on("data", (chunk: string) => {
   }
 });
 
+function startCancellableTurn(): void {
+  turnActive = true;
+  trace({ event: "fixture_turn_started", threadId: currentThreadId, turnId: currentTurnId });
+  send({
+    method: "turn/started",
+    params: { threadId: currentThreadId, turn: { id: currentTurnId, status: "inProgress", items: [] } },
+  });
+}
+
 function completeTurn(status: "completed" | "failed" | "interrupted", assistantText?: string): void {
   if (activeTimer) {
     clearTimeout(activeTimer);
@@ -510,20 +519,7 @@ function handleIncoming(msg: Record<string, unknown>): void {
     });
 
     if (scenario === "startup-race" || scenario === "active-cancel" || scenario === "never-started") {
-      if (scenario !== "never-started") {
-        const delayMs = scenario === "startup-race" ? 350 : 0;
-        setTimeout(() => {
-          turnActive = true;
-          trace({ event: "fixture_turn_started", threadId: currentThreadId, turnId: currentTurnId });
-          send({
-            method: "turn/started",
-            params: {
-              threadId: currentThreadId,
-              turn: { id: currentTurnId, status: "inProgress", items: [] },
-            },
-          });
-        }, delayMs);
-      }
+      if (scenario === "active-cancel") startCancellableTurn();
       activeTimer = setTimeout(() => {
         completeTurn("completed", "Timed out waiting for interrupt");
       }, 60_000);
@@ -709,6 +705,9 @@ function handleIncoming(msg: Record<string, unknown>): void {
   if (method === "turn/interrupt") {
     if (["startup-race", "active-cancel", "never-started"].includes(scenario) && !turnActive) {
       sendError(id!, -32600, "no active turn to interrupt");
+      trace({ event: "fixture_no_active_turn", id, threadId: currentThreadId, turnId: currentTurnId });
+      // Only the first rejected interrupt releases the startup barrier.
+      if (scenario === "startup-race") startCancellableTurn();
       return;
     }
     if (scenario === "interrupt-ack-only") {

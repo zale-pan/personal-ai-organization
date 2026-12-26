@@ -883,7 +883,7 @@ test("approvals work for command/file and forbid accept for permissions; cancel 
   // 2) Cancel: clean interrupt confirms cancelled; ack-only interrupt enters interrupted_unknown
   for (const scenario of ["interrupt-clean", "interrupt-ack-only"] as const) {
     const ctx = setupWorkspace(scenario);
-    const codex = makeBackend(ctx.store, scenario, undefined, { requestTimeoutMs: 600 });
+    const codex = makeBackend(ctx.store, scenario);
     const queue = new RunQueue(ctx.store, { backends: [codex] });
     const provider = new ProviderStore(ctx.store);
     try {
@@ -1092,10 +1092,15 @@ test("F03 startup-race, active-cancel, and never-started preserve cancellation i
         .trim()
         .split("\n")
         .filter(Boolean)
-        .map((l) => JSON.parse(l) as { method?: string });
+        .map((l) => JSON.parse(l) as { method?: string; event?: string });
       assert.equal(events.filter((e) => e.method === "turn/start").length, 1);
-      const interrupts = events.filter((e) => e.method === "turn/interrupt").length;
-      assert.ok(interrupts >= 1 && interrupts <= 2, `expected 1..2 bounded turn/interrupt, got ${interrupts}`);
+      const sequence = events.map(e => e.method ?? e.event).filter(name =>
+        name === "turn/start" || name === "turn/interrupt" || name === "fixture_no_active_turn" || name === "fixture_turn_started");
+      assert.deepEqual(sequence, scenario === "startup-race"
+        ? ["turn/start", "turn/interrupt", "fixture_no_active_turn", "fixture_turn_started", "turn/interrupt"]
+        : scenario === "active-cancel"
+          ? ["turn/start", "fixture_turn_started", "turn/interrupt"]
+          : ["turn/start", "turn/interrupt", "fixture_no_active_turn"]);
       assert.equal(await readWriteLease(ctx.store), null);
     } finally {
       await queue.close();
