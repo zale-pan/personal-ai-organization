@@ -873,6 +873,7 @@ html[data-desktop="1"] .atelier-topbar {
 .role-tone-3 { --agent-tone: var(--role-tone-3); --agent-tone-bg: var(--role-tone-3-bg); --agent-tone-border: var(--role-tone-3-border); }
 .role-tone-4 { --agent-tone: var(--role-tone-4); --agent-tone-bg: var(--role-tone-4-bg); --agent-tone-border: var(--role-tone-4-border); }
 .role-tone-5 { --agent-tone: var(--role-tone-5); --agent-tone-bg: var(--role-tone-5-bg); --agent-tone-border: var(--role-tone-5-border); }
+.role-identity { color: var(--agent-tone, var(--ink-primary)); }
 
 .msg-agent-row {
   display: flex;
@@ -3547,8 +3548,7 @@ pre {
   color: var(--agent-tone, var(--ink-primary));
 }
 .onboarding-member-pill[data-role-tone] .onboarding-member-status {
-  color: var(--agent-tone, var(--ink-muted));
-  opacity: 0.78;
+  color: var(--ink-muted);
 }
 .onboarding-member-pill.is-unready {
   border: 1px dashed var(--line-soft);

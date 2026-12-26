@@ -96,7 +96,7 @@
   line-height: 1.6;
 }
 
-.studio-inspector .inspector-member-name { font-size: 13px; }
+.studio-inspector .inspector-member-name { font-size: 13px; color: var(--agent-tone, var(--ink-primary)); }
 .studio-inspector .inspector-member-row .inspector-signal { font-size: 12px; }
 .studio-inspector .inspector-count { font-size: 12px; color: var(--ink-secondary); }
 .studio-inspector .question-outline .inspector-card-head { gap: 4px; }

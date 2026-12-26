@@ -1,15 +1,34 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { Lexer, type MarkedToken, type Token } from "marked";
 import { isFileSubmission } from "../../../../packages/contracts/handoff.ts";
 import type { Message, MessagePage, Role } from "../types.ts";
 import { CloseIcon } from "./Icons.tsx";
+import { roleToneClass } from "../role-tone.ts";
 import "./TaskMessages.css";
 
 type Page = { messages: Message[]; messagePage: MessagePage };
 
+// Use the chat parser so a literal #, ** or backtick inside code stays intact.
+function replyExcerpt(text: string) {
+  const inline = (items: Token[]): string => (items as MarkedToken[]).map(token => {
+    if (token.type === "strong") return inline(token.tokens);
+    if (token.type === "codespan") return token.text;
+    return token.raw;
+  }).join("");
+  try {
+    return (Lexer.lex(text) as MarkedToken[]).map(block =>
+      block.type === "paragraph" || (block.type === "heading" && /^ {0,3}#{1,6}\s/.test(block.raw))
+        ? inline(block.tokens) : block.raw,
+    ).join(" ");
+  } catch { return text; }
+}
+
 function preview(message: Message) {
   if (isFileSubmission(message.body)) return "文件提交";
   if (message.body.startsWith("[方案评审] ")) return message.body.split("\n", 1)[0];
-  return message.body.slice(0, 300).replace(/\s+/g, " ").trim() || message.attachments[0]?.name || "附件";
+  const text = message.body.slice(0, 300);
+  const excerpt = message.roleId && !/^(owner|user|system)$/i.test(message.author) ? replyExcerpt(text) : text;
+  return excerpt.replace(/\s+/g, " ").trim() || message.attachments[0]?.name || "附件";
 }
 
 const time = new Intl.DateTimeFormat("zh-CN", {
@@ -71,12 +90,16 @@ export function TaskMessages({ taskId, label, read, roles, jump, onClose, busy }
         page ? "当前对话没有相关消息" : "正在查找…"}
     </div> : <div className="task-messages-list">
       {[...page.messages].reverse().map(message => {
-        const speaker = /^(owner|user)$/i.test(message.author) ? "我" :
+        const mine = /^(owner|user)$/i.test(message.author);
+        const system = message.author.toLowerCase() === "system";
+        const speaker = mine ? "我" : system ? "系统" :
           roles.find(role => role.id === message.roleId)?.name ?? message.author;
+        const identity = !mine && !system && message.roleId
+          ? "role-identity " + roleToneClass(message.roleId, roles) : undefined;
         const stamp = Date.parse(message.createdAt ?? "");
         return <button key={message.id} type="button" className="task-message" disabled={busy}
           onClick={() => { close(); jump(message.id); }}>
-          <span><strong>{speaker}</strong>{!!message.audience?.length && <span>私密</span>}
+          <span><strong className={identity}>{speaker}</strong>{!!message.audience?.length && <span>私密</span>}
             {Number.isFinite(stamp) && <time dateTime={message.createdAt}>{time.format(stamp)}</time>}
           </span>
           <span>{preview(message)}</span>

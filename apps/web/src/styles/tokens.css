@@ -150,33 +150,33 @@
   --diff-hunk-bg: rgba(25, 28, 26, 0.05);
   --diff-hunk-ink: var(--ink-secondary);
 
-  /* Monochrome Ink Role Identity (6-color role rainbow REMOVED) */
+  /* Member names only. Body text and status indicators use semantic ink. */
   --role-impl: var(--ink-primary);
   --role-rev: var(--ink-primary);
   --role-disc: var(--ink-secondary);
   --role-sys: var(--ink-muted);
 
-  --role-tone-0: var(--ink-primary);
+  --role-tone-0: #225991;
   --role-tone-0-bg: var(--paper-surface);
   --role-tone-0-border: var(--rule-strong);
 
-  --role-tone-1: var(--ink-primary);
+  --role-tone-1: #056253;
   --role-tone-1-bg: var(--paper-surface);
   --role-tone-1-border: var(--rule-strong);
 
-  --role-tone-2: var(--ink-primary);
+  --role-tone-2: #654491;
   --role-tone-2-bg: var(--paper-surface);
   --role-tone-2-border: var(--rule-strong);
 
-  --role-tone-3: var(--ink-primary);
+  --role-tone-3: #884413;
   --role-tone-3-bg: var(--paper-surface);
   --role-tone-3-border: var(--rule-strong);
 
-  --role-tone-4: var(--ink-primary);
+  --role-tone-4: #943452;
   --role-tone-4-bg: var(--paper-surface);
   --role-tone-4-border: var(--rule-strong);
 
-  --role-tone-5: var(--ink-primary);
+  --role-tone-5: #4D5E17;
   --role-tone-5-bg: var(--paper-surface);
   --role-tone-5-border: var(--rule-strong);
 
@@ -310,27 +310,27 @@
   --role-disc: var(--ink-secondary);
   --role-sys: var(--ink-muted);
 
-  --role-tone-0: var(--ink-primary);
+  --role-tone-0: #8EBDF3;
   --role-tone-0-bg: var(--paper-surface);
   --role-tone-0-border: var(--rule-strong);
 
-  --role-tone-1: var(--ink-primary);
+  --role-tone-1: #78CEB5;
   --role-tone-1-bg: var(--paper-surface);
   --role-tone-1-border: var(--rule-strong);
 
-  --role-tone-2: var(--ink-primary);
+  --role-tone-2: #C4AAF0;
   --role-tone-2-bg: var(--paper-surface);
   --role-tone-2-border: var(--rule-strong);
 
-  --role-tone-3: var(--ink-primary);
+  --role-tone-3: #EDB37D;
   --role-tone-3-bg: var(--paper-surface);
   --role-tone-3-border: var(--rule-strong);
 
-  --role-tone-4: var(--ink-primary);
+  --role-tone-4: #F09EB8;
   --role-tone-4-bg: var(--paper-surface);
   --role-tone-4-border: var(--rule-strong);
 
-  --role-tone-5: var(--ink-primary);
+  --role-tone-5: #BFD37D;
   --role-tone-5-bg: var(--paper-surface);
   --role-tone-5-border: var(--rule-strong);
 

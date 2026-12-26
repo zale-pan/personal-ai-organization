@@ -299,6 +299,8 @@ test("task messages keep adjacent replies distinct, page back and preserve the c
     }).id;
     db.sendMessage({ author: "owner", conversationId: "default", workTaskId: a, body: "书签怎么合并？" });
     const early = reply(a, "先保留本地书签");
+    reply(a, "# 标题截断｜白鹭三号\n**测试规则**：`count ** 2`，保留 #12");
+    db.sendMessage({ author: "owner", conversationId: "default", workTaskId: a, body: "# 原文 **不改写**" });
     for (let i = 0; i < 16; ++i) reply(a, "检查同步记录 " + i);
     for (let i = 0; i < 130; ++i) db.sendMessage({ author: "owner", conversationId: "default", body: "往来 " + i });
     const lastA = reply(a, "同步完成");
@@ -326,6 +328,8 @@ test("task messages keep adjacent replies distinct, page back and preserve the c
     await expect(dialog.getByText("键盘测试通过")).toHaveCount(0);
     await dialog.getByRole("button", { name: "更早" }).click();
     await expect(dialog.getByText("书签怎么合并？")).toBeVisible();
+    await expect(dialog.getByText("标题截断｜白鹭三号 测试规则：count ** 2，保留 #12", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("# 原文 **不改写**", { exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath("task-messages.png") });
     await dialog.getByText("先保留本地书签").click();
     await expect(row(early)).toBeInViewport();

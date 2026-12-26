@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { MessageBody } from "./MessageBody.tsx";
 import { groupCriteria } from "./reviewCriteria.ts";
 import { planReviewDetails } from "./reviewMessage.ts";
@@ -90,7 +90,7 @@ export function PlanCard({
   onFreezeAndDispatch,
 }: {
   plan: PlanSummary;
-  pairLabel?: string | null;
+  pairLabel?: ReactNode;
   readiness: PlanReadiness;
   session?: PlanSession;
   onConfigurePair?: (opener: HTMLElement) => void;

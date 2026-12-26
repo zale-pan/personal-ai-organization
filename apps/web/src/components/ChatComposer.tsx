@@ -4,6 +4,7 @@ import { TaskChoice } from "./TaskChoice.tsx";
 import { formatShortcut } from "../platform.ts";
 import { discussionGroupIssue } from "../../../../packages/contracts/review.ts";
 import { labelFor, mentionPattern } from "../../../../packages/contracts/mentions.ts";
+import { roleToneClass } from "../role-tone.ts";
 import { draftText, emptyContent, type DraftContent } from "./composer-draft.ts";
 import { useComposerDraft } from "./useComposerDraft.ts";
 import type { WorkspaceBinding } from "../types.ts";
@@ -509,7 +510,7 @@ export function ChatComposer({
                     onMouseDown={event => event.preventDefault()}
                     onClick={() => addMention(member, menu)}
                   >
-                    <span className="mention-name">@{member.label}</span>
+                    <span className={`mention-name role-identity ${roleToneClass(member.id, roles)}`}>@{member.label}</span>
                     <span className="mention-kind">
                       {member.kind === "implementation" ? "实施" : member.kind === "review" ? "审核" : member.kind === "discussion" ? "讨论" : member.kind}
                     </span>
@@ -534,7 +535,7 @@ export function ChatComposer({
                 const member = members.find(item => item.id === id)!;
                 return (
                   <span key={id} className="composer-chip" title={[member.label, member.model].filter(Boolean).join(" · ")}>
-                    <span>@{member.label}</span>
+                    <span className={`role-identity ${roleToneClass(member.id, roles)}`}>@{member.label}</span>
                     <button type="button" disabled={disabled} aria-label={"移除 " + member.name} onClick={() => removeMention(member)}>
                       <CloseIcon size={14} />
                     </button>
@@ -576,7 +577,8 @@ export function ChatComposer({
               onKeyDown={event => { if (event.repeat && event.key === "Enter") event.preventDefault(); }}>
               {selected.length >= limit ? <span>{mentionLimitText}</span> : address.choices.map(member => (
                 <button type="button" key={member.id} title={"提及 @" + member.label}
-                  onClick={() => confirmAddress(member)}>提及 @{member.label}</button>
+                  onClick={() => confirmAddress(member)}>提及 <span
+                    className={`role-identity ${roleToneClass(member.id, roles)}`}>@{member.label}</span></button>
               ))}
               <button type="button" title={"不提及 @" + address.name + "，按普通文字处理"}
                 onClick={() => confirmAddress()}>仅作文字</button>

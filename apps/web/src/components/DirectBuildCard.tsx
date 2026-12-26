@@ -1,5 +1,6 @@
 import { RollbackAction, type ApplyHistory, type RollbackHandler } from "./RollbackAction.tsx";
 import { useId, useLayoutEffect, useRef, useState } from "react";
+import { roleToneClass } from "../role-tone.ts";
 import { ChevronDownIcon, CodeIcon, TrashIcon } from "./Icons.tsx";
 import "./DirectBuildCard.css";
 import { formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
@@ -44,6 +45,7 @@ function statusBadgeLabel(status: DirectBuildFileStat["status"]): string {
 
 export function DirectBuildCard({
   build,
+  roles,
   readOnly,
   busy,
   onRollback,
@@ -53,6 +55,7 @@ export function DirectBuildCard({
   onOpenMembersSettings,
 }: {
   build: DirectBuildItem;
+  roles: readonly { id: string }[];
   readOnly: boolean;
   busy: boolean;
   onRollback?: RollbackHandler;
@@ -67,6 +70,9 @@ export function DirectBuildCard({
   const [diffData, setDiffData] = useState<CandidateDiffPreviewData | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const member = roles.some(role => role.id === build.roleId)
+    ? <span className={`role-identity ${roleToneClass(build.roleId, roles)}`}>{build.roleName}</span>
+    : build.roleName;
   const previewId = useId();
   const card = useRef<HTMLElement>(null);
   const reveal = useRef<{ button: HTMLButtonElement; top: number; shifted?: number } | null>(null);
@@ -98,7 +104,7 @@ export function DirectBuildCard({
 
   if (build.supersededByPlanId) {
     return <div className="direct-build-strip" data-testid="direct-build-card">
-      <span className="direct-build-strip-text">{build.roleName} · 快速修改已转返修，原版本未写入项目</span>
+      <span className="direct-build-strip-text">{member} · 快速修改已转返修，原版本未写入项目</span>
       {onApply && !readOnly && <button type="button" className="btn btn-soft" disabled={busy}
         onClick={() => void onApply(build)}>查看原审查</button>}
     </div>;
@@ -117,7 +123,7 @@ export function DirectBuildCard({
         aria-live="polite"
       >
         <span className="sig-running" aria-hidden="true" />
-        <span className="direct-build-strip-text">快速修改 · {build.roleName} 正在处理…</span>
+        <span className="direct-build-strip-text">快速修改 · {member} 正在处理…</span>
       </div>
     );
   }
@@ -169,7 +175,7 @@ export function DirectBuildCard({
         <div className="disc-inline-main">
           <span className="sig-fail" aria-hidden="true" />
           <span className="disc-inline-badge err">快速修改失败</span>
-          <span className="disc-inline-who">{build.roleName}</span>
+          <span className="disc-inline-who">{member}</span>
           <span className="disc-inline-sep" aria-hidden="true">·</span>
           <span className="disc-inline-msg">{friendlyError}</span>
         </div>
@@ -254,7 +260,7 @@ export function DirectBuildCard({
     >
       <header className="direct-build-head">
         <div className="direct-build-title-row">
-          <span className="direct-build-title"><CodeIcon size={17} />{build.roleName} 修改了 {build.changedFilesCount} 个文件</span>
+          <span className="direct-build-title"><CodeIcon size={17} /><span>{member} 修改了 {build.changedFilesCount} 个文件</span></span>
           <span className="at-warning">未经独立验收</span>
         </div>
         <div className="direct-build-actions">

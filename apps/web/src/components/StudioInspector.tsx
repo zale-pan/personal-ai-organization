@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
-import { avatarInitial, roleToneIndex } from "../role-tone.ts";
+import { avatarInitial, roleToneClass } from "../role-tone.ts";
 import { ChevronDownIcon, CloseIcon } from "./Icons.tsx";
 import { ConversationOutline, prompts, type OutlineProps } from "./ConversationOutline.tsx";
 import type { Role } from "../types.ts";
@@ -255,7 +255,7 @@ export function StudioInspector({
         ) : (
           <ul className="inspector-member-list">
             {roles.map((role) => {
-              const toneIndex = roleToneIndex(role.id || role.name);
+              const tone = roleToneClass(role.id, roles);
               const isReady = isMemberReady(role);
               const dotClass = memberStatusDotClass(role);
               const statusText = memberStatusTooltip(role);
@@ -264,7 +264,7 @@ export function StudioInspector({
                 <li key={role.id}>
                   <button
                     type="button"
-                    className={`inspector-member-row role-tone-${toneIndex}${isReady ? "" : " is-unready"}`}
+                    className={`inspector-member-row ${tone}${isReady ? "" : " is-unready"}`}
                     disabled={isReady && readOnly}
                     title={model + " · " + (
                       isReady
@@ -283,7 +283,7 @@ export function StudioInspector({
                       {avatarInitial(role.name)}
                     </span>
                     <span className="inspector-member-info">
-                      <span className="inspector-member-name">{role.name}</span>
+                      <span className={`inspector-member-name role-identity ${tone}`}>{role.name}</span>
                     </span>
                     <span className="inspector-member-right">
                       <span className="inspector-at-cue" aria-hidden="true">

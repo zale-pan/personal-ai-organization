@@ -34,6 +34,7 @@
 }
 .masthead-main .reading-return { color: var(--ink-secondary); background: transparent; }
 .masthead-main .incoming-name { max-width: 7em; overflow: hidden; text-overflow: ellipsis; }
+.masthead-main .incoming-name .role-identity { font-weight: 600; }
 @container chat (max-width: 760px) {
   .masthead-main .incoming-name { display: none; }
 }
@@ -185,6 +186,17 @@
   color: var(--ink-primary);
 }
 .timeline-outline ~ :is(h1,h2,h3,h4,h5,h6) { scroll-margin-top: 16px; }
+/* In long replies, give numbered sections a little more air than inline
+   emphasis. Keep the selected density for prose and shorter answers. */
+.proof-entry .msg-agent-body > .md-reading > .timeline-outline ~ :is(h1,h2,h3) {
+  font-size: 1.08em;
+  font-weight: 600;
+  line-height: 1.48;
+  margin-block: 1.18em .35em;
+}
+.proof-entry .msg-agent-body > .md-reading > .timeline-outline ~ h1 { font-size: 1.2em; }
+.proof-entry .msg-agent-body > .md-reading > .timeline-outline ~ h2 { font-size: 1.14em; }
+.proof-entry .msg-agent-body > .md-reading > .timeline-outline ~ :is(h1,h2,h3) strong { font-weight: inherit; }
 
 .timeline-review-request {
   color: var(--ink-secondary);
@@ -266,7 +278,9 @@
   color: var(--ink-secondary);
 }
 .proof-entry .message-task-name:is(:hover, :focus-visible) { color: var(--seal-text); text-decoration: underline; }
-:root:not([data-theme="dark"]) .proof-entry .msg-agent-row .msg-agent-name { color: var(--seal-text); }
+.proof-entry .msg-agent-meta .msg-agent-name.role-identity { color: var(--agent-tone, var(--ink-primary)); }
+.proof-entry .msg-agent-row .msg-agent-meta { gap: 4px 10px; }
+.proof-entry .msg-agent-meta :is(.role-model-pill, .msg-time) { font-weight: 400; }
 .proof-entry .msg-agent-meta .role-model-pill {
   overflow: hidden;
   text-overflow: ellipsis;

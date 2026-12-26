@@ -31,7 +31,8 @@
   padding: 10px 13px;
 }
 .task-message > span:first-child { color: var(--ink-secondary); font-size: 13px; margin-bottom: 3px; }
-.task-message time { flex: none; }
+.task-message .role-identity { font-weight: 600; }
+.task-message time { flex: none; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
 .task-message > span:last-child {
   display: -webkit-box;
   -webkit-line-clamp: 2;

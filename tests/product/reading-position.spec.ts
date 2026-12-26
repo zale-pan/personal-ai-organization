@@ -559,3 +559,62 @@ test("a burst beyond the last page avoids a false count and keeps its jump throu
     await page.unrouteAll({ behavior: "wait" });
   });
 });
+
+test("member identity colors survive collisions, renaming and both reading themes", async ({ page }) => {
+  // writer and reader share the same hash, as do impl and implementation.
+  const ids = ["review", "impl", "implementation", "designer", "writer", "reader"];
+  await withWorkspace(page, store => {
+    store.sendMessage({ author: "owner", body: "检查这段笔记" });
+    store.sendMessage({ author: "system", body: "系统提示" });
+    for (const id of ids) {
+      store.addRole({ id, name: id, kind: "discussion", backend: "none", agentConfig: "none" });
+      const body = id === "impl" ? "## 总览\n\n**重点**\n\n### 目录\n\n" + "正文".repeat(160) + "\n\n### 结语" : "来自 " + id;
+      store.sendMessage({ roleId: id, author: id, body });
+    }
+  }, async () => {
+    const stream = page.locator(".messages.stream-scroll");
+    const rows = stream.locator(".msg-agent-row");
+    await expect(rows).toHaveCount(ids.length);
+    await expect(stream.locator(":is(.msg-user-meta, .msg-system-wrap) .role-identity")).toHaveCount(0);
+    const identities = () => rows.evaluateAll(nodes => Object.fromEntries(nodes.map(row => [
+      row.querySelector(".msg-agent-name")!.textContent!.replace(/^新名-/, ""), row.getAttribute("data-role-tone"),
+    ])));
+    const before = await identities();
+    expect(new Set(Object.values(before)).size).toBe(ids.length);
+    for (const theme of ["dark", "light"]) {
+      await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+      const samples = await rows.evaluateAll(nodes => {
+        const luminance = (rgb: string) => rgb.match(/\d+/g)!.slice(0, 3).reduce((sum, channel, i) => {
+          const v = Number(channel) / 255;
+          return sum + [0.2126, 0.7152, 0.0722][i] * (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+        }, 0);
+        return nodes.map(row => {
+          const name = row.querySelector(".msg-agent-name")!;
+          const color = getComputedStyle(name).color;
+          let paper = name;
+          while (paper.parentElement && getComputedStyle(paper).backgroundColor === "rgba(0, 0, 0, 0)") paper = paper.parentElement;
+          const ink = luminance(color), bg = luminance(getComputedStyle(paper).backgroundColor);
+          return { color, body: getComputedStyle(row.querySelector(".msg-agent-body")!).color,
+            ratio: (Math.max(ink, bg) + .05) / (Math.min(ink, bg) + .05) };
+        });
+      });
+      expect(new Set(samples.map(s => s.color)).size).toBe(ids.length);
+      expect(new Set(samples.map(s => s.body)).size).toBe(1);
+      expect(Math.min(...samples.map(s => s.ratio))).toBeGreaterThanOrEqual(5);
+    }
+    const sizes = await stream.locator(".md-reading:has(.timeline-outline)").evaluate(el =>
+      ["h2", "h3", "p strong"].map(tag => parseFloat(getComputedStyle(el.querySelector(tag)!).fontSize)));
+    expect(sizes[0]).toBeGreaterThan(sizes[1]);
+    expect(sizes[1]).toBeGreaterThan(sizes[2]);
+    await page.route("**/api/state?*", async route => {
+      const response = await route.fetch();
+      const state = await response.json();
+      for (const role of state.roles.reverse()) role.name = "新名-" + role.name;
+      await route.fulfill({ response, json: state });
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(stream.locator(".msg-agent-name").filter({ hasText: "新名-" })).toHaveCount(ids.length);
+    expect(await identities()).toEqual(before);
+    await page.unrouteAll({ behavior: "wait" });
+  });
+});

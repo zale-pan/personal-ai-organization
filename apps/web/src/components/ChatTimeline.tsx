@@ -11,7 +11,7 @@ import { isFileSubmission } from "../../../../packages/contracts/handoff.ts";
 import { reviewMessageText } from "./reviewMessage.ts";
 import { activeRoundLabel, isVerificationReply, roundRejection, verificationAttempts } from "./roundProgress.ts";
 import { PlanReviewReply } from "./PlanReviewReply.tsx";
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   BugIcon,
   CheckIcon,
@@ -38,7 +38,7 @@ import type { DiscussionSummary, QueueJob } from "./GroupSettings.tsx";
 import { providerStatusLabel } from "./settings/providerStatus.ts";
 import { discussionStateLabel, formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
 import { DiscussionRecovery, recoveryDetail } from "./DiscussionRecovery.tsx";
-import { roleToneIndex } from "../role-tone.ts";
+import { roleToneClass, roleToneIndex } from "../role-tone.ts";
 
 function HandoffIcon() {
   return (
@@ -544,8 +544,10 @@ export function ChatTimeline({
   }
   const implementation = roles.find(r => r.id === pair?.implementationRoleId);
   const reviewer = roles.find(r => r.id === pair?.reviewRoleId);
+  const memberName = (id: string, name: string) =>
+    <span className={"role-identity " + roleToneClass(id, roles)}>{name}</span>;
   const pairLabel = implementation && reviewer && implementation.id !== reviewer.id
-    ? `实施 · ${implementation.name}　独立审核 · ${reviewer.name}` : null;
+    ? <>实施 · {memberName(implementation.id, implementation.name)}　独立审核 · {memberName(reviewer.id, reviewer.name)}</> : null;
   // Focus the newest unresolved work item. Never let a past approval act on a later plan.
   const scoped = focusTaskId ? newestFirst.filter(e => e.data.taskId === focusTaskId ||
     (e.kind === "direct_build" && directTasks.get(e.data.id) === focusTaskId)) : newestFirst;
@@ -601,7 +603,9 @@ export function ChatTimeline({
                   aria-label={(sender ? sender + "，" : "") + replyLabel + "，" + replyAction + replyHint}
                   disabled={incoming.busy} onClick={incoming.open}>
                   <span aria-hidden="true">↓</span>
-                  {sender && <span className="incoming-name">{sender}</span>}
+                  {firstSender && <span className="incoming-name">
+                    {memberName(incoming.roleId, firstSender)}{incoming.multiple && "等"}
+                  </span>}
                   {incoming.failed ? "重试定位" : replyLabel}
                 </button>
               ) : visible && !conversationSwitching && (jump || paging?.after) && (
@@ -676,7 +680,7 @@ export function ChatTimeline({
                 <div className="onboarding-members studio-hero-members" aria-label="已配置成员预览">
                   {roles.length > 0 ? (
                     roles.map((role) => {
-                      const toneIndex = roleToneIndex(role.id || role.name);
+                      const toneIndex = roleToneIndex(role.id, roles);
                       const isReady =
                         role.configValid !== false &&
                         (role.providerStatus === "ready" || role.providerStatus === "running" || role.providerStatus === "configured");
@@ -710,7 +714,7 @@ export function ChatTimeline({
                             className={isReady ? "sig-queued" : "sig-unknown"}
                             aria-hidden="true"
                           />
-                          <span className="onboarding-member-name">@{role.name}</span>
+                          <span className="onboarding-member-name">{memberName(role.id, "@" + role.name)}</span>
                           {!isReady && <span className="onboarding-member-status">{statusLabel}</span>}
                         </button>
                       );
@@ -926,7 +930,7 @@ export function ChatTimeline({
               );
             }
 
-            const isSystem = message.author === "system";
+            const isSystem = authorLower === "system";
             const kindLabel = role ? roleKindLabel(role.kind) : "";
             const displayAuthor = isSystem
               ? "系统"
@@ -989,7 +993,7 @@ export function ChatTimeline({
               );
             }
 
-            const toneIndex = roleToneIndex(role?.id || role?.name || message.roleId || displayAuthor);
+            const toneIndex = message.roleId ? roleToneIndex(message.roleId, roles) : undefined;
             const submission = isFileSubmission(message.body);
             const canQuote = allowQuote && !submission && !!message.body.trim();
 
@@ -1000,7 +1004,7 @@ export function ChatTimeline({
                 const prevMsg = prevEntry.data;
                 const prevAuthorLower = prevMsg.author.toLowerCase();
                 const prevIsMine = prevAuthorLower === "user" || prevAuthorLower === "owner";
-                const prevIsSystem = prevMsg.author === "system";
+                const prevIsSystem = prevAuthorLower === "system";
                 if (!prevIsMine && !prevIsSystem) {
                   const prevRole = prevMsg.roleId ? roles.find((item) => item.id === prevMsg.roleId) : undefined;
                   const prevDisplayAuthor = prevRole
@@ -1034,13 +1038,13 @@ export function ChatTimeline({
                   {isGroupedContinuation ? "" : folioText}
                 </div>
                 <article
-                  className={`message left msg-agent-row role-tone-${toneIndex}${isGroupedContinuation ? " is-grouped" : ""}`}
+                  className={`message left msg-agent-row${toneIndex === undefined ? "" : " role-tone-" + toneIndex}${isGroupedContinuation ? " is-grouped" : ""}`}
                   data-role-tone={toneIndex}
                 >
                 <div className="msg-agent-col">
                   {!isGroupedContinuation && (
                     <div className="msg-agent-meta">
-                      <strong className="msg-agent-name"><SparklesIcon size={15} />{displayAuthor}</strong>
+                      <strong className="msg-agent-name role-identity"><SparklesIcon size={15} />{displayAuthor}</strong>
                       {taskName}
                       {kindLabel && displayAuthor !== kindLabel && (
                         <span className="role-kind-pill tinted">{kindLabel}</span>
@@ -1108,11 +1112,14 @@ export function ChatTimeline({
 
           if (entry.kind === "discussion") {
             const d = entry.data;
-            const participantNames = d.participantRoleIds
-              .map((rid) => roles.find((r) => r.id === rid)?.name ?? `未知成员#${rid.slice(0, 6)}`)
-              .join("、");
             const isTerminal = d.state === "completed" || d.state === "cancelled";
             if (isTerminal && (!showTechnicalDetails || !showHistory)) return null;
+            const names = d.participantRoleIds.map(rid =>
+              roles.find(r => r.id === rid)?.name ?? `未知成员#${rid.slice(0, 6)}`);
+            const participantNames = names.join("、");
+            const participants = d.participantRoleIds.map((id, i) => (
+              <Fragment key={id}>{i > 0 && "、"}{memberName(id, names[i])}</Fragment>
+            ));
             if (isTerminal) {
               return (
                 <div key={entry.id} data-entry-id={entry.id} className="proof-entry proof-entry-meta">
@@ -1126,7 +1133,7 @@ export function ChatTimeline({
                           {discussionStateLabel(d.state)}
                         </span>
                         <span>
-                          {participantNames} · 已完成 {d.completedTurns}/{d.maxTurns} 轮
+                          {participants} · 已完成 {d.completedTurns}/{d.maxTurns} 轮
                         </span>
                       </span>
                       <span className="flow-sub">技术详情</span>
@@ -1157,7 +1164,7 @@ export function ChatTimeline({
                   >
                     <div className="disc-inline-main">
                       <span className="sig-running" aria-hidden="true" />
-                      <span className="disc-inline-who">{participantNames}</span>
+                      <span className="disc-inline-who">{participants}</span>
                       <span className="disc-inline-msg">
                         {d.state === "running" ? "正在思考…" : "等待启动"}
                       </span>
@@ -1232,7 +1239,7 @@ export function ChatTimeline({
                     <span className={`disc-inline-badge ${showErrorTone ? "err" : "warn"}`}>
                       {statusText}
                     </span>
-                    <span className="disc-inline-who">{participantNames}</span>
+                    <span className="disc-inline-who">{participants}</span>
                     <span className="disc-inline-sep" aria-hidden="true">·</span>
                     <span className="disc-inline-msg">{friendlyDetail}</span>
                   </div>
@@ -1316,6 +1323,7 @@ export function ChatTimeline({
                 </div>
                 <DirectBuildCard
                   build={entry.data}
+                  roles={roles}
                   readOnly={readOnly || viewer !== "owner"}
                   busy={busy || busyDirectBuildId === entry.data.id}
                   onRollback={onRollback}
