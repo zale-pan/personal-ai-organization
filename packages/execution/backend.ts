@@ -49,6 +49,7 @@ export interface QueueJob extends QueueInput {
   attempt: number;
   runId: string | null;
   ownerToken: string | null;
+  unknownLiveCleared?: boolean;
   lastSequence: number;
   inputHash: string;
   agentRequestId: string | null;

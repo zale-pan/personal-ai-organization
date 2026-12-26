@@ -1,6 +1,8 @@
 import type { ReviewComment, ReviewFollowUpComment, ReviewSnapshot } from "../../../../../packages/contracts/review.ts";
 import { CheckIcon, CloseIcon, ShieldIcon } from "../../components/Icons.tsx";
 import { commandLabel, groupCriteria, readCriterion } from "../../components/reviewCriteria.ts";
+import { roleToneClass } from "../../role-tone.ts";
+import { reviewSource, type ReviewContext } from "./ReviewConversation.tsx";
 
 type Criterion = ReviewSnapshot["acceptance"][number];
 
@@ -90,12 +92,19 @@ function FollowUp({ review, onInspect, onCompare }: FollowUpProps) {
   );
 }
 
-export function ReviewEvidence({ review, notes, onLocate, onRevise, onInspect, onCompare }: FollowUpProps & {
+export function ReviewEvidence({ review, context, projectId, notes, onLocate, onRevise, onInspect, onCompare }: FollowUpProps & {
+  context?: ReviewContext;
+  projectId: string;
   notes: ReviewComment[];
   onLocate: (note: ReviewComment) => void;
   onRevise?: (draft: ReviewSnapshot["feedback"][number]["draft"]) => void;
 }) {
   const { checks, reviewVerdict, feedback } = review;
+  const { direct, round } = reviewSource(context, projectId, review);
+  const roles = context?.roles ?? [];
+  // Keep historical credits intact, even when a role was renamed or removed.
+  const credit = (name: string, id?: string) => id && roles.some(member => member.id === id)
+    ? <span className={`role-identity ${roleToneClass(id, roles)}`}>{name}</span> : name;
   const verdictLabel = reviewVerdict === "approved" ? "独立审查通过"
     : reviewVerdict === "rejected" ? "独立审查未通过"
     : reviewVerdict === "ambiguous" ? "独立审查结论不明确" : "暂无独立审查结论";
@@ -114,8 +123,8 @@ export function ReviewEvidence({ review, notes, onLocate, onRevise, onInspect, o
       <section>
         <h3><ShieldIcon /> 验收记录</h3>
         {(review.implementationName || review.reviewerName) && <div className="rv-members">
-          {review.implementationName && <span>实施 · {review.implementationName}</span>}
-          {review.reviewerName && <span>审核 · {review.reviewerName}</span>}
+          {review.implementationName && <span>实施 · {credit(review.implementationName, direct?.roleId ?? round?.manifest?.implementationRoleId)}</span>}
+          {review.reviewerName && <span>审核 · {credit(review.reviewerName, round?.manifest?.reviewRoleId)}</span>}
         </div>}
         {review.kind === "round" && (
           <strong className={reviewVerdict === "approved" ? "rv-positive" : reviewVerdict === "rejected" ? "rv-negative" : ""}>

@@ -287,6 +287,121 @@ test("task lookup uses conversation names and the same priorities as the inspect
   }, false, seedTaskChat);
 });
 
+test("task messages keep adjacent replies distinct, page back and preserve the current draft", async ({ page }, info) => {
+  let db!: WorkspaceStore;
+  await withWorkspace(page, async () => {
+    const chat = page.getByLabel("对话列表", { exact: true }).getByText("阅读列表", { exact: true });
+    await chat.click();
+    const a = await addTask(page, "书签同步");
+    const b = await addTask(page, "无障碍设计");
+    const reply = (workTaskId: string, body: string) => db.sendMessage({
+      author: "impl", roleId: "impl", conversationId: "default", workTaskId, body,
+    }).id;
+    db.sendMessage({ author: "owner", conversationId: "default", workTaskId: a, body: "书签怎么合并？" });
+    const early = reply(a, "先保留本地书签");
+    reply(a, "# 标题截断｜白鹭三号\n**测试规则**：`count ** 2`，保留 #12");
+    db.sendMessage({ author: "owner", conversationId: "default", workTaskId: a, body: "# 原文 **不改写**" });
+    for (let i = 0; i < 16; ++i) reply(a, "检查同步记录 " + i);
+    for (let i = 0; i < 130; ++i) db.sendMessage({ author: "owner", conversationId: "default", body: "往来 " + i });
+    const lastA = reply(a, "同步完成");
+    const firstB = reply(b, "开始检查键盘操作");
+    const lastB = reply(b, "键盘测试通过");
+    const back = reply(a, "本地书签已保留");
+    for (let i = 0; i < 12; ++i) db.sendMessage({ author: "owner", conversationId: "default", body: "其他消息 " + i });
+    const row = (id: string) => page.locator('[data-entry-id="msg:' + id + '"]');
+    await page.reload();
+    await chat.click();
+    await expect(row(lastA).locator(".message-task-name")).toHaveText("书签同步");
+    await expect(row(firstB).locator(".message-task-name")).toHaveText("无障碍设计");
+    await expect(row(lastB).locator(".is-grouped")).toHaveCount(1);
+    await expect(row(lastB).locator(".message-task-name")).toHaveCount(0);
+    await expect(row(early)).toHaveCount(0);
+    const picker = page.getByLabel("当前任务", { exact: true });
+    const field = page.getByTestId("message-body");
+    await picker.selectOption(b);
+    await field.fill("继续检查焦点");
+    await row(back).evaluate(el => el.scrollIntoView({ block: "center" }));
+    await page.screenshot({ path: info.outputPath("task-breaks.png") });
+    await row(back).locator(".message-task-name").click();
+    const dialog = page.getByRole("dialog", { name: "本任务消息 · 书签同步" });
+    await expect(dialog.getByText("本地书签已保留")).toBeVisible();
+    await expect(dialog.getByText("键盘测试通过")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "更早" }).click();
+    await expect(dialog.getByText("书签怎么合并？")).toBeVisible();
+    await expect(dialog.getByText("标题截断｜白鹭三号 测试规则：count ** 2，保留 #12", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("# 原文 **不改写**", { exact: true })).toBeVisible();
+    await page.screenshot({ path: info.outputPath("task-messages.png") });
+    await dialog.getByText("先保留本地书签").click();
+    await expect(row(early)).toBeInViewport();
+    await expect(picker).toHaveValue(b);
+    await expect(field).toHaveValue("继续检查焦点");
+    await page.getByRole("button", { name: "返回原处" }).click();
+    await expect(row(back)).toBeInViewport();
+    await page.setViewportSize({ width: 360, height: 720 });
+    await page.getByRole("button", { name: "本任务消息", exact: true }).click();
+    const other = page.getByRole("dialog", { name: "本任务消息 · 无障碍设计" });
+    const latest = other.getByRole("button").filter({ hasText: "键盘测试通过" });
+    await expect(latest).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await expect(latest).toBeFocused();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+    await page.screenshot({ path: info.outputPath("task-messages-narrow.png") });
+    await page.keyboard.press("Escape");
+    await expect(other).toHaveCount(0);
+    await expect(field).toHaveValue("继续检查焦点");
+  }, false, store => { db = store; seedTaskChat(store); });
+});
+
+test("bound quick changes keep their execution ID and follow the visible source across pages", async ({ page }) => {
+  let db!: WorkspaceStore;
+  await withWorkspace(page, async () => {
+    const chat = page.getByLabel("对话列表", { exact: true }).getByText("阅读列表", { exact: true });
+    await chat.click();
+    const a = await addTask(page, "书签同步");
+    const b = await addTask(page, "无障碍设计");
+    const source = db.sendMessage({ conversationId: "default", author: "owner", workTaskId: a, body: "调整书签样式" });
+    for (let i = 0; i < 130; ++i) db.sendMessage({ author: "owner", conversationId: "default", body: "往来 " + i });
+    let hidden = false;
+    await page.route("**/api/state*", async route => {
+      const response = await route.fetch();
+      const state = await response.json();
+      if (!state.graph?.taskConversations?.[a]?.includes("default")) return route.fulfill({ response });
+      const createdAt = new Date().toISOString();
+      const execution = { id: "quick-visible", taskId: "internal", roundId: "internal-round" };
+      if (hidden) delete state.graph.messageBindings[source.id];
+      for (const task of state.graph.nodes) if (task.id === a || task.id === b) task.label = "同名任务";
+      state.directBuilds = [{ ...execution, messageId: source.id, conversationId: "default", roleId: "impl",
+        roleName: "Implementation", state: "ready", changedFilesCount: 1, createdAt, updatedAt: createdAt,
+        files: [{ path: "index.ts", status: "modified", additions: 1, deletions: 1 }] }];
+      state.workSummary.unshift({ ...execution, kind: "direct", title: "调整书签样式", label: "待采纳",
+        detail: "", conversations: ["default"], group: "attention", review: true, updatedAt: createdAt });
+      await route.fulfill({ response, json: state });
+    });
+    await page.reload();
+    await chat.click();
+    const picker = page.getByLabel("当前任务", { exact: true });
+    await expect(picker.locator("option").filter({ hasText: "同名任务" })).toHaveCount(2);
+    await expect(page.locator('[data-entry-id="msg:' + source.id + '"]')).toHaveCount(0);
+    await picker.selectOption(a);
+    const focus = page.getByTitle("定位到当前任务", { exact: true });
+    const summary = page.locator(".studio-inspector .at-summary");
+    await expect(focus).toContainText("快速修改");
+    await expect(summary).toContainText("待采纳");
+    await focus.click();
+    await expect(page.locator('[data-entry-id="direct-build:quick-visible"]')).toBeFocused();
+    await picker.selectOption(b);
+    await expect(focus).toContainText("方案草稿");
+    await expect(summary).not.toContainText("待采纳");
+    await picker.selectOption(a);
+    await expect(focus).toContainText("快速修改");
+    hidden = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(focus).toContainText("方案草稿");
+    await expect(summary).not.toContainText("待采纳");
+    await page.unrouteAll({ behavior: "wait" });
+  }, false, store => { db = store; seedTaskChat(store); });
+});
+
 function quoteMessages(store: WorkspaceStore) {
   store.renameConversation("default", "行程");
   store.sendMessage({ author: "owner", body: "讨论下周的行程" });
@@ -889,4 +1004,110 @@ test("Atelier cancels an attachment send after switching conversations even if t
     await expect(attachment).toBeVisible();
     expect(sent).toEqual([]);
   });
+});
+
+test("pasted member addresses require an explicit recipient or plain text choice before discussion dispatch", async ({ page }) => {
+  await withWorkspace(page, async () => {
+    const sent: Array<{ body: string; mentions: string[] }> = [];
+    page.on("request", request => {
+      if (request.url().endsWith("/api/messages") && request.method() === "POST") sent.push(request.postDataJSON());
+    });
+    await page.getByRole("radio", { name: "讨论" }).click();
+    const body = page.getByTestId("message-body");
+    const send = page.getByRole("button", { name: "发送", exact: true });
+    const choice = page.getByRole("button", { name: "提及 @校对员", exact: true });
+    const plain = page.getByRole("button", { name: "仅作文字" });
+    const value = "@校对员 下一步核对省略号的数量";
+    await body.focus();
+    await page.keyboard.insertText(value);
+    await expect(choice).toBeVisible();
+    await expect(send).toBeDisabled();
+    await body.press("Enter");
+    await expect(choice).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(body).toBeFocused();
+    await expect(body).toHaveValue(value);
+    await expect(choice).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "移除 校对员" })).toBeVisible();
+    expect(sent).toHaveLength(0);
+    await body.press("Enter");
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0]).toMatchObject({ body: value, mentions: ["review"] });
+
+    const literal = "@校对员，今天先讨论";
+    await body.fill(literal);
+    await expect(send).toBeDisabled();
+    await plain.click();
+    await expect(send).toBeEnabled();
+    expect(sent).toHaveLength(1);
+    await send.click();
+    await expect.poll(() => sent.length).toBe(2);
+    expect(sent[1]).toMatchObject({ body: literal, mentions: [] });
+
+    for (const text of ["> @校对员 引用", "`@校对员 样例`", "甲@校对员.com", "@Implementation.example.com", "@校对员甲", "问问 @校对员 进度"]) {
+      await body.fill(text);
+      await expect(plain).toHaveCount(0);
+      await expect(send).toBeEnabled();
+    }
+    await body.fill(literal);
+    await expect(choice).toBeVisible();
+    await page.getByRole("radio", { name: "快速修改" }).click();
+    await expect(plain).toHaveCount(0);
+    await expect(send).toBeDisabled();
+  });
+});
+
+test("ambiguous pasted names keep punctuation, never pick a member by order and fit a narrow composer", async ({ page }) => {
+  await withWorkspace(page, async () => {
+    await page.getByRole("radio", { name: "讨论" }).click();
+    await page.setViewportSize({ width: 320, height: 700 });
+    const body = page.getByTestId("message-body");
+    await body.fill("＠明鉴、@校对员：请核对两处");
+    const choices = page.getByRole("group", { name: "确认提及" });
+    await expect(choices.getByRole("button", { name: /提及 @明鉴#/ })).toHaveCount(2);
+    await expect(page.getByRole("button", { name: "发送", exact: true })).toBeDisabled();
+    await expect.poll(() => page.locator(".composer-editor").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await choices.getByRole("button", { name: "提及 @明鉴#west" }).click();
+    await expect(body).toHaveValue("@明鉴#west、@校对员：请核对两处");
+    await choices.getByRole("button", { name: "提及 @校对员" }).click();
+    await expect(body).toHaveValue("@明鉴#west、 @校对员：请核对两处");
+    await expect(choices).toHaveCount(0);
+    await expect(page.locator(".composer-chip")).toHaveCount(2);
+  }, false, store => {
+    for (const id of ["east", "west"]) store.addRole({ id, name: "明鉴", kind: "review", agentConfig: "none", backend: "none" });
+  });
+});
+
+test("literal addresses reset with text and task changes while confirmed chips stay with the draft", async ({ page }) => {
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const picker = page.getByLabel("当前任务", { exact: true });
+    await page.getByLabel("对话列表", { exact: true }).getByText("阅读列表", { exact: true }).click();
+    const first = await addTask(page, "主屏排版");
+    const second = await addTask(page, "书签同步");
+    await page.getByRole("radio", { name: "讨论" }).click();
+    const plain = page.getByRole("button", { name: "仅作文字" });
+    const send = page.getByRole("button", { name: "发送", exact: true });
+    await field.fill("  @校对  ");
+    await expect(plain).toHaveCount(0);
+    const value = "  @校对员，给这段加批注   ";
+    await field.fill(value);
+    await plain.click();
+    await expect(send).toBeEnabled();
+    for (const target of [first, second, ""]) {
+      await picker.selectOption(target);
+      await expect(plain).toBeVisible();
+      await expect(send).toBeDisabled();
+      await plain.click();
+    }
+    await field.fill(value + "再查一遍");
+    await expect(plain).toBeVisible();
+    await page.getByRole("button", { name: "@ 提及" }).click();
+    await page.getByRole("option", { name: /@校对员/ }).click();
+    await expect(field).toHaveValue(value + "再查一遍");
+    await picker.selectOption(first);
+    await expect(page.getByRole("button", { name: "移除 校对员" })).toBeVisible();
+    await expect(send).toBeEnabled();
+    await expect(plain).toHaveCount(0);
+  }, false, seedTaskChat);
 });

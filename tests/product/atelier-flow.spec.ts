@@ -441,6 +441,8 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     const stateRoute = "**/api/state?*";
     const rejected = "independent review explicitly rejected candidate (REVIEW REJECTED)";
     let phase: object = {};
+    let probes = 0;
+    let allowed = 0;
     let longConversation = false;
     await page.route(stateRoute, async route => {
       const response = await route.fetch();
@@ -448,6 +450,11 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
       const rounds = json.developmentRounds ?? json.collaboration.developmentRounds;
       const current = rounds[0];
       Object.assign(current, phase);
+      if (current.jobId === "stopped-impl") {
+        json.queue = [{ id: current.jobId, projectId: current.projectId, taskId: current.taskId,
+          roundId: current.roundId, state: "interrupted_unknown", unknownLiveCleared: probes >= 2 }];
+        json.queueAcknowledgedIds = allowed ? [current.jobId] : [];
+      }
       if (longConversation) {
         const plan = json.collaboration.plans.find((p: { planId: string }) => p.planId === current.planId);
         plan.acceptance = [
@@ -616,12 +623,83 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
       }
       await disclosure.click();
       await expect(round.getByText("失败原因", { exact: false })).toBeVisible();
-      await expect(round).toContainText(patch.failureReason);
+      if (patch.state === "unknown") {
+        await expect(round).toContainText("独立验收中断，没有收到可核实的结论");
+        await expect(round).not.toContainText(patch.failureReason);
+        const technical = async (enabled: boolean) => {
+          await button("应用设置").click();
+          const developer = page.getByRole("switch", { name: "开发者模式" });
+          if (await developer.getAttribute("aria-checked") !== "true") await developer.click();
+          await page.getByRole("tab", { name: "执行与诊断" }).click();
+          await page.getByLabel("显示消息技术详情").setChecked(enabled);
+          if (!enabled) await developer.click();
+          await button("关闭 (Esc)").click();
+        };
+        await technical(true);
+        await round.locator("summary", { hasText: "技术详情" }).click();
+        await expect(round.getByText(patch.failureReason, { exact: true })).toBeVisible();
+        await technical(false);
+        await expect(round).not.toContainText(patch.failureReason);
+      } else {
+        await expect(round).toContainText(patch.failureReason);
+      }
       await disclosure.click();
       if (patch.failureReason === "account/read timeout") {
         await round.screenshot({ path: test.info().outputPath("interrupted.png") });
       }
     }
+    phase = { state: "unknown", jobId: "stopped-impl", jobState: "interrupted_unknown",
+      failureReason: "active implementation job interrupted across restart", writePermission: false,
+      submission: null, reviewJobId: null, reviewSessionId: null, reviewResultMessageId: null };
+    await page.route("**/api/queue/stopped-impl/*", async route => {
+      const request = route.request();
+      const action = request.url().split("/").at(-1);
+      expect(request.method()).toBe("POST");
+      if (action === "recover") probes++;
+      else {
+        expect(action).toBe("acknowledge");
+        expect(request.postDataJSON().allowNewExecution).toBe(true);
+        allowed++;
+      }
+      await route.fulfill({ json: { id: "stopped-impl", state: "interrupted_unknown", sequence: 5 } });
+    });
+    await page.reload();
+    const action = (name: string) => round.getByRole("button", { name, exact: true });
+    await expect(outcome).toContainText("实施中断");
+    await expect(round).not.toContainText("across restart");
+    await expect(action("确认中断")).toHaveCount(0);
+    await action("核对中断").click();
+    await expect(outcome).toContainText("尚无法确认进程已停止");
+    await expect(action("确认中断")).toHaveCount(0);
+    await action("再次核对").click();
+    await expect(outcome).toContainText("进程已停止");
+    await action("确认中断").click();
+    await action("取消").click();
+    expect(allowed).toBe(0);
+    await action("确认中断").click();
+    await expect(round).toContainText("不会重试本轮");
+    await round.screenshot({ path: test.info().outputPath("confirm-interruption.png") });
+    await action("允许后续执行").click();
+    await expect(outcome).toContainText("收尾后可开启新一轮");
+    await expect(page.getByTitle("定位到当前任务", { exact: true })).toContainText("待收尾");
+    await expect(action("放弃本轮并收尾")).toBeVisible();
+    await expect(action("核对中断")).toHaveCount(0);
+    expect(allowed).toBe(1);
+    expect(probes).toBe(2);
+    phase = { ...phase, closure: { status: "blocked", operationId: "close", stage: "references_released",
+      blockedResources: [
+        { resourceId: "candidate", path: "working", reason: "UNRESOLVED_FAILURE_INVESTIGATION", consumerId: "round" },
+        { resourceId: "candidate", path: "working", reason: "ACTIVE_FOREIGN_CONSUMER", consumerId: "agent-session:reviewer" },
+      ] } };
+    await page.reload();
+    await expect(outcome).toContainText("收尾受阻");
+    await expect(round.getByText(/成员会话仍在使用副本/)).toBeVisible();
+    const foreign = round.getByText(/ACTIVE_FOREIGN_CONSUMER/);
+    await expect(foreign).toBeHidden();
+    await expect(action("恢复收尾")).toBeVisible();
+    await round.locator("summary", { hasText: "收尾详情" }).click();
+    await expect(foreign).toBeVisible();
+
     const ambiguous = "independent review did not produce an explicit REVIEW APPROVED decision";
     phase = { state: "failed", failureReason: ambiguous };
     await page.reload();

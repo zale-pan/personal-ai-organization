@@ -26,11 +26,15 @@ type Review = {
 };
 type Round = Review & {
   id: string; planId: string; planVersion: number; taskId: string; roundId: string;
+  projectId?: string; reviewSessionId?: string | null; submission?: unknown;
   state: string; jobId?: string | null; reviewJobId?: string | null; parentRoundId?: string | null;
   jobState?: string | null; updatedAt: string; failureReason?: string | null;
   closure?: { status: string } | null;
 };
-type Job = { id: string; taskId: string; roundId: string; state: string; updatedAt?: string; backend: string };
+type Job = {
+  id: string; taskId: string; roundId: string; state: string; updatedAt?: string; backend: string;
+  projectId?: string; unknownLiveCleared?: boolean; unknownAcknowledged?: boolean;
+};
 type Direct = Review & {
   id: string; taskId: string; roundId: string; conversationId: string; roleName: string;
   jobId?: string | null; state: string; updatedAt: string; changedFilesCount: number;
@@ -67,11 +71,27 @@ function reviewStatus(review: Review): Status | undefined {
   if (review.supersededByPlanId) return ["done", "已转返修"];
 }
 
-function roundStage(round: Round, jobState?: string | null): Status {
+// A review is a separate execution. Never target the implementation job if
+// the review is hidden or missing. Consent alone is not proof of process exit.
+export function roundInterruption(round: Round, lookup: (id: string) => Job | undefined, acknowledged?: Set<string>) {
+  if (round.state !== "unknown" && round.state !== "dispatched") return;
+  if (round.supersededByPlanId || round.closure?.status === "complete") return;
+  const id = round.reviewJobId || round.reviewSessionId || round.submission ? round.reviewJobId : round.jobId;
+  if (!id) return;
+  const job = lookup(id);
+  if (!job || job.id !== id || job.state !== "interrupted_unknown" ||
+      job.projectId !== round.projectId || job.taskId !== round.taskId || job.roundId !== round.roundId) return;
+  const cleared = job.unknownLiveCleared === true;
+  const settled = cleared && (job.unknownAcknowledged === true || acknowledged?.has(id) === true);
+  return { id, cleared, settled, label: settled ? "中断已确认 · 待收尾" : cleared ? "待确认中断" : "待核实" };
+}
+
+function roundStage(round: Round, jobState?: string | null, interruption?: ReturnType<typeof roundInterruption>): Status {
   const status = reviewStatus(round);
   if (status) return status;
   if (round.closure?.status === "complete") return ["done", "已收尾"];
   if (round.closure?.status === "blocked") return ["attention", "收尾受阻"];
+  if (interruption) return ["attention", interruption.label];
   if (round.state === "dispatched" || round.state === "running") {
     if (jobState === "queued") return ["queued", "等待实施"];
     if (jobState === "succeeded") return ["attention", "待提交验收"];
@@ -107,7 +127,8 @@ export function summarizeWork(input: {
   const latest = new Map<string, Plan>();
   const parents = new Set(input.rounds.map(r => r.parentRoundId));
   const jobs = new Map(input.jobs.map(j => [j.id, j]));
-  const handled = new Set(input.queueAcknowledgedIds);
+  const acknowledged = new Set(input.queueAcknowledgedIds);
+  const handled = new Set(acknowledged);
   const reviewDiscussions = new Set(input.plans.map(p => p.reviewDiscussionId));
   const discussionJobs = new Map<string, Job>();
   // The graph excludes internal project discussion containers. Do not turn
@@ -136,8 +157,9 @@ export function summarizeWork(input: {
     const p = latest.get(r.planId);
     if (!p || p.version !== r.planVersion || parents.has(r.id)) continue;
     represented.add(r.planId);
-    const job = jobs.get((r.state === "verifying" ? r.reviewJobId : r.jobId) ?? "");
-    const [group, label] = roundStage(r, job?.state ?? r.jobState);
+    const interruption = roundInterruption(r, id => jobs.get(id), acknowledged);
+    const job = jobs.get(interruption?.id ?? (r.state === "verifying" ? r.reviewJobId : r.jobId) ?? "");
+    const [group, label] = roundStage(r, job?.state ?? r.jobState, interruption);
     work.push({
       kind: "round", id: r.id, title: p.title, taskId: r.taskId, roundId: r.roundId, jobId: job?.id,
       conversations: links(r.taskId, p.sourceMessageId), group, label, updatedAt: r.updatedAt,

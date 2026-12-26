@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ResourceStore } from "../memory/resource-store.ts";
 import { WorkspaceStore } from "../workspace/project-store.ts";
 import { ProviderStore } from "./provider-store.ts";
+import { CODEX_BACKEND_ID, CODEX_BACKEND_VERSION } from "./codex-protocol.ts";
 import { ModelApiBackend } from "./model-api-backend.ts";
 import {
   assertValidBackendRegistry,
@@ -194,6 +195,7 @@ export class RunQueue {
       attempt: Number(row.attempt),
       runId: row.run_id === null ? null : String(row.run_id),
       ownerToken: row.owner_token === null ? null : String(row.owner_token),
+      ...(row.state === "interrupted_unknown" ? { unknownLiveCleared: row.unknown_live_cleared === 1 } : {}),
       lastSequence: Number(row.last_sequence),
       inputHash: String(row.input_hash),
     };
@@ -1240,6 +1242,88 @@ export class RunQueue {
     }
   }
 
+  // DevelopmentLoop fences an interrupted implementation on reopen by removing
+  // the queue owner token and replacing the stage. Only the durable attempt may
+  // restore this identity. Never requeue a fenced round or infer exit from NULL.
+  private unstartedImplementation(id: string, closingRoundId?: string) {
+    if (!this.workspace.hasTable("development_rounds")) return;
+    const row = this.getJobRow(id);
+    if (closingRoundId ? row.stage !== "before_spawn" || row.unknown_live_cleared !== 1 || !row.acknowledged_request_id :
+        row.stage !== "terminal" || row.owner_token !== null || row.unknown_live_cleared !== 0) return;
+    if (row.state !== "interrupted_unknown" || row.backend !== CODEX_BACKEND_ID || row.backend_version !== CODEX_BACKEND_VERSION ||
+        typeof row.owner_pid !== "number" || !Number.isSafeInteger(row.owner_pid) || row.owner_pid <= 0 ||
+        typeof row.run_id !== "string" || !/^[a-f0-9-]{36}$/.test(row.run_id) ||
+        typeof row.owner_started_at !== "string" || !Number.isFinite(Date.parse(row.owner_started_at))) return;
+    const evidence = this.workspace.db.prepare(`
+      SELECT a.owner_token, a.cmd_fingerprint, d.id AS development_id, r.acknowledged_by_run_id FROM run_queue_jobs j
+      JOIN run_queue_attempts a ON a.job_id=j.id AND a.project_id=j.project_id AND a.attempt=j.attempt
+        AND a.run_id=j.run_id AND a.owner_pid=j.owner_pid AND a.owner_started_at=j.owner_started_at
+        AND a.session_id IS NULL AND j.session_id IS NULL AND a.state=? AND a.stage='before_spawn'
+      JOIN runs r ON r.id=j.run_id AND r.project_id=j.project_id AND r.task_id=j.task_id AND r.round_id=j.round_id
+        AND r.attempt=j.attempt AND r.backend=j.backend AND r.state=a.state AND r.request_fingerprint=a.cmd_fingerprint
+        AND r.owner_pid=j.owner_pid AND r.owner_started_at=j.owner_started_at AND r.request_id='queue:'||j.id||':attempt:'||j.attempt
+      JOIN development_rounds d ON d.job_id=j.id AND d.project_id=j.project_id AND d.task_id=j.task_id
+        AND d.round_id=j.round_id AND d.state='unknown' AND d.write_permission=0
+      JOIN agent_requests ar ON ar.id=j.agent_request_id AND ar.project_id=j.project_id AND ar.task_id=j.task_id
+        AND ar.round_id=j.round_id AND ar.backend=j.backend AND ar.purpose='execute' AND ar.candidate_id=d.candidate_id
+      WHERE j.id=? AND j.project_id=? AND NOT EXISTS (
+        SELECT 1 FROM agent_attempts WHERE job_id=j.id OR run_id=j.run_id OR agent_request_id=j.agent_request_id
+      ) LIMIT 2`).all(closingRoundId ? "interrupted_unknown" : "starting", id, this.workspace.projectId);
+    if (evidence.length !== 1) return;
+    const { owner_token, cmd_fingerprint } = evidence[0];
+    if (typeof owner_token !== "string" || !owner_token) return;
+    if (closingRoundId && (evidence[0].development_id !== closingRoundId || row.owner_token !== owner_token ||
+        evidence[0].acknowledged_by_run_id !== "queue-ack:" + row.acknowledged_request_id)) return;
+    try {
+      process.kill(row.owner_pid, 0);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return;
+    }
+    const root = join(this.workspace.dataPath, "runs", row.run_id);
+    try {
+      // This Codex adapter opens stdout.bin and stderr.bin before spawn.
+      // Anything beyond the durable command makes the startup point uncertain.
+      const files = readdirSync(root, { withFileTypes: true });
+      if (files.length !== 1 || files[0].name !== "command.json" || !files[0].isFile()) return;
+      const raw = JSON.parse(readFileSync(join(root, "command.json"), "utf8"));
+      const cmd = validateCommandRecordShape(raw);
+      if (!cmd || raw.startedAt !== row.owner_started_at || cmd.kind !== "os-process" ||
+          cmd.projectId !== row.project_id || cmd.jobId !== id || cmd.taskId !== row.task_id ||
+          cmd.roundId !== row.round_id || cmd.runId !== row.run_id || cmd.attempt !== row.attempt ||
+          cmd.ownerToken !== owner_token || cmd.backend !== row.backend || cmd.backendVersion !== row.backend_version ||
+          cmd.inputHash !== row.input_hash || cmd.cmdFingerprint !== cmd_fingerprint) return;
+    } catch { return; }
+    const live = inspectQueueJobLiveStatus(this.workspace.dataPath, { ...row, stage: "before_spawn", owner_token });
+    if (!live.canClearUnknown) return;
+    return { owner_token, attempt: Number(row.attempt), runId: row.run_id, reason: String(row.unknown_reason),
+      acknowledgedRequestId: row.acknowledged_request_id };
+  }
+
+  confirmedBeforeSpawn(id: string, developmentRoundId: string): boolean {
+    if (!developmentRoundId) return false;
+    try { return !!this.unstartedImplementation(id, developmentRoundId); }
+    catch { return false; }
+  }
+
+  private checkFencedImplementation(id: string): void {
+    this.withTx(() => {
+      const evidence = this.unstartedImplementation(id);
+      if (!evidence) return;
+      this.workspace.db.prepare(
+        "UPDATE run_queue_jobs SET owner_token=?, stage='before_spawn' WHERE id=? AND project_id=? AND owner_token IS NULL",
+      ).run(evidence.owner_token, id, this.workspace.projectId);
+      this.markUnknownInDb(id, evidence.attempt, evidence.owner_token, evidence.runId, evidence.reason, true);
+      // An older UI could record consent before checking the process. Preserve
+      // that exact decision when bringing the corresponding run into sync.
+      if (evidence.acknowledgedRequestId) {
+        this.workspace.db.prepare(
+          "UPDATE runs SET acknowledged_by_run_id=? WHERE id=? AND state='interrupted_unknown' AND acknowledged_by_run_id IS NULL",
+        ).run("queue-ack:" + evidence.acknowledgedRequestId, evidence.runId);
+      }
+    });
+  }
+
   async recover(id: string): Promise<QueueJob> {
     this.workspace.assertWritable("RunQueue.recover");
     assertBoundedString(id, "job id");
@@ -1248,6 +1332,10 @@ export class RunQueue {
       const state = String(row.state) as QueueState;
 
       if (state === "interrupted_unknown") {
+        if (row.owner_token === null) {
+          this.checkFencedImplementation(id);
+          return this.get(id);
+        }
         const unkEntry = this.unknownHandles.get(id);
         if (unkEntry && unkEntry.attempt === row.attempt && unkEntry.ownerToken === row.owner_token) {
           const probe = await unkEntry.handle.probe().catch(() => ({ running: true, identityConfirmed: false }));

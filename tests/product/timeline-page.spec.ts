@@ -52,10 +52,13 @@ async function withTimeline(page: Page, run: (store: WorkspaceStore, otherId: st
   }
 }
 
-test("manual chat recovery preserves the original message and draft", async ({ page }) => {
+for (const [scenario, detail] of [
+  ["resume-unavailable", "找不到原会话，这条消息尚未发出。"],
+  ["resume-active-writer", "原会话当时被占用，这条消息尚未发出。"],
+] as const) test("manual chat recovery preserves the original message and draft · " + scenario, async ({ page }) => {
   test.setTimeout(120_000);
   const { recoveryFixture } = await import(pathToFileURL(resolve("tests/product/fixtures/discussion-recovery.ts")).href);
-  const f = await recoveryFixture({ web: resolve(process.env.PA_BUILD_DIR!) });
+  const f = await recoveryFixture({ web: resolve(process.env.PA_BUILD_DIR!), scenario });
   try {
     await f.wait(await f.send("之前谈到的青梅"));
     const id = await f.send("接着上次继续");
@@ -64,6 +67,8 @@ test("manual chat recovery preserves the original message and draft", async ({ p
     await page.goto(f.server.url);
     const rebuild = page.getByRole("button", { name: "换新会话继续" });
     await expect(rebuild).toBeInViewport();
+    await expect(page.getByText(detail).first()).toBeVisible();
+    await expect(page.getByText("原会话已失效", { exact: false })).toHaveCount(0);
     const draft = page.getByTestId("message-body");
     await draft.fill("仍在编辑的下一条");
     expect(f.requests()).toHaveLength(1);

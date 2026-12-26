@@ -3,6 +3,7 @@ import { assertNotReverting, checkApplyTarget, commitApplyFile, getApplyHistory,
 import { sha256Hex as hashApplyContent } from "./contracts.ts";
 import { assertDelegationDigest, checkDelegatedScope, delegatedRole } from "./delegation-store.ts";
 import { canReceiveChat, chatHistory } from "../graph/conversation-links.ts";
+import { chatTaskHeading } from "../graph/projection.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -201,7 +202,8 @@ function buildDirectBuildPrompt(store: WorkspaceStore, message: Message, body: s
   const remaining = directHistoryBudget(body, restricted);
   if (remaining < 0) throw new CollaborationError("invalid_input", "快速修改指令过长，请拆分后重试。");
   const recent = chatHistory(store, message, audience);
-  return DIRECT_HEADER + recentChatText(recent, remaining, "build") + directInstruction(body, restricted);
+  const heading = chatTaskHeading(store, message.id, audience, remaining);
+  return DIRECT_HEADER + heading + recentChatText(recent, remaining - Buffer.byteLength(heading), "build") + directInstruction(body, restricted);
 }
 
 // The restricted harness never receives a write-capable shell. The host supplies

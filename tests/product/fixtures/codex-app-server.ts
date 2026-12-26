@@ -354,6 +354,10 @@ function handleIncoming(msg: Record<string, unknown>): void {
       sendError(id!, -32002, "thread not found on native store");
       return;
     }
+    if (method === "thread/resume" && scenario === "resume-active-writer") {
+      sendError(id!, -32600, "thread " + params.threadId + " already has an active writer");
+      return;
+    }
     if (typeof params.threadId === "string" && params.threadId) {
       currentThreadId = params.threadId;
     } else {

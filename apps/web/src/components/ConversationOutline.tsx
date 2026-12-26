@@ -95,9 +95,10 @@ function useCurrentPrompt(visible: Question[], newer: boolean) {
       frame = 0;
       if (!stream || !stream.clientHeight) return;
       const area = stream.getBoundingClientRect();
-      // Find centers the match, so the prompt near the top of the viewport
-      // can be several questions away. Follow a visible match first.
-      const hit = rows.find(row => row.classList.contains("at-found"));
+      // Find centers the match. Preserve its question after Escape or
+      // reopening the outline until the user resumes manual scrolling.
+      const match = stream.dataset.readingMatch;
+      const hit = match && rows.find(row => row.dataset.entryId === match);
       if (hit && hit.getBoundingClientRect().bottom > area.top && hit.getBoundingClientRect().top < area.bottom) {
         const prompt = newestFirst.find(row => row === hit || row.compareDocumentPosition(hit) & Node.DOCUMENT_POSITION_FOLLOWING);
         if (prompt) { setCurrent(prompt.dataset.entryId?.slice(4)); return; }

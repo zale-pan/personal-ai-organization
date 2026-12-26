@@ -370,3 +370,251 @@ test("Atelier keeps the chosen density after reload and supports reading and wri
     }
   });
 });
+
+test("new member replies reach an older reading window without stealing its position or the draft", async ({ page }) => {
+  const actors = [{ id: "review", name: "明鉴" }, { id: "edit", name: "知行" }];
+  await withWorkspace(page, store => {
+    for (const actor of actors) store.addRole({ ...actor, kind: "review", backend: "none", agentConfig: "none" });
+    store.db.exec("BEGIN");
+    const insert = store.db.prepare(
+      "INSERT INTO messages(id,conversation_id,author,body,audience,created_at) VALUES (?, 'default','owner',?,'',?)");
+    for (let i = 0; i < 161; i++) insert.run("line-" + i, "第" + i + "节 " +
+      (i === 17 ? "琥珀色批注" : "正文"), new Date(1_760_000_000_000 + i).toISOString());
+    store.db.exec("COMMIT");
+  }, async store => {
+    const draft = page.getByTestId("message-body");
+    await draft.fill("保留这条草稿");
+    const find = page.getByRole("searchbox", { name: "消息关键词" });
+    await page.keyboard.press("Control+f");
+    await find.fill("琥珀色批注");
+    const old = page.locator('[data-entry-id="msg:line-17"]');
+    const position = () => old.evaluate(el => el.getBoundingClientRect().top -
+      el.closest(".messages")!.getBoundingClientRect().top);
+    const current = page.locator('.question-list [aria-current="location"]');
+    await expect(old).toBeInViewport();
+    await expect(current).toContainText("第17节");
+    await find.press("Escape");
+    await expect(find).toHaveCount(0);
+    await expect(current).toContainText("第17节");
+    const start = await position();
+    const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const badge = page.locator(".incoming-reply");
+    await expect(badge).toHaveCount(0);
+    const first = store.sendMessage({ author: "明鉴", roleId: "review", body: "批注的审核反馈" });
+    await refresh();
+    await expect(badge).toContainText("明鉴");
+    await expect(badge).toContainText("1 条新回复");
+    store.sendMessage({ author: "知行", roleId: "edit", body: "后续实现步骤" });
+    await refresh();
+    await expect(badge).toContainText("明鉴等");
+    await expect(badge).toContainText("2 条新回复");
+    await refresh();
+    await expect.poll(position).toBeCloseTo(start, 0);
+    await expect(current).toContainText("第17节");
+    await page.route("**/api/conversations/default/messages?*", async route => {
+      if (new URL(route.request().url()).searchParams.get("around") === first.id) {
+        await route.fulfill({ status: 503, json: {} });
+      } else await route.continue();
+    });
+    await badge.click();
+    await expect(badge).toContainText("重试定位");
+    await expect.poll(position).toBeCloseTo(start, 0);
+    await page.unroute("**/api/conversations/default/messages?*");
+    await badge.click();
+    await expect(page.locator('[data-entry-id="msg:' + first.id + '"]')).toBeFocused();
+    await expect(page.getByText("批注的审核反馈", { exact: true })).toBeInViewport();
+    await page.getByRole("button", { name: "返回原处" }).click();
+    await expect.poll(position).toBeCloseTo(start, 0);
+    await expect(current).toContainText("第17节");
+    await expect(draft).toHaveValue("保留这条草稿");
+    await expect(badge).toHaveCount(0);
+    await expect(page.locator(".new-msg-pill")).toContainText("回到最新");
+    await draft.press("Enter");
+    await expect(page.locator(".messages")).toContainText("保留这条草稿");
+    await expect(badge).toHaveCount(0);
+  });
+});
+
+test("Ctrl+F keeps the question for a matched reply through Escape and a second jump", async ({ page }) => {
+  await withWorkspace(page, store => {
+    store.addRole({ id: "review", name: "明鉴", kind: "review", backend: "none", agentConfig: "none" });
+    for (let i = 0; i < 25; i++) {
+      store.sendMessage({ author: "owner", body: "第" + i + "个问题" });
+      if (i === 5) store.sendMessage({ author: "明鉴", roleId: "review", body: "查找我这条评语" });
+    }
+  }, async store => {
+    const stream = page.locator(".messages.stream-scroll");
+    const offset = () => stream.evaluate(el => el.scrollTop);
+    await stream.evaluate(el => { el.scrollTop = 1050; });
+    await expect(page.locator(".new-msg-pill")).toBeVisible();
+    await page.keyboard.press("Control+f");
+    const find = page.getByRole("searchbox", { name: "消息关键词" });
+    await find.fill("查找我这条评语");
+    await expect(stream.locator(".at-found")).toBeInViewport();
+    const current = page.locator('.question-list [aria-current="location"]');
+    await expect(current).toContainText("第5个问题");
+    await find.press("Escape");
+    await expect(current).toContainText("第5个问题");
+    await page.setViewportSize({ width: 390, height: 768 });
+    await expect(current).toHaveCount(0);
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await expect(current).toContainText("第5个问题");
+    store.sendMessage({ author: "明鉴", roleId: "review", body: "下一条评语" });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.locator(".incoming-reply").click();
+    await expect(stream.getByText("下一条评语", { exact: true })).toBeInViewport();
+    await page.getByRole("button", { name: "返回原处" }).click();
+    await expect.poll(offset).toBe(1050);
+    await expect(page.locator(".new-msg-pill")).toContainText("回到最新");
+  });
+});
+
+test("reply notices exclude progress and track individual answers read through another jump", async ({ page }) => {
+  await withWorkspace(page, store => {
+    store.addRole({ id: "edit", name: "知行", kind: "implementation", backend: "none", agentConfig: "none" });
+    store.addRole({ id: "review", name: "明鉴", kind: "review", backend: "none", agentConfig: "none" });
+    for (let i = 0; i < 15; i++) store.sendMessage({ author: "owner", body: "阅读章节 " + i });
+  }, async store => {
+    const stream = page.locator(".messages.stream-scroll");
+    const badge = page.locator(".incoming-reply");
+    await stream.evaluate(el => { el.scrollTop = 300; });
+    await expect(page.locator(".new-msg-pill")).toBeVisible();
+    const pending = new Set<string>();
+    await page.route("**/api/state?*", async route => {
+      const response = await route.fetch();
+      const state = await response.json();
+      for (const message of state.messages) if (pending.has(message.id)) message.progress = true;
+      await route.fulfill({ response, json: state });
+    });
+    const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const progress = store.sendMessage({ author: "知行", roleId: "edit", body: "正在检查" });
+    pending.add(progress.id);
+    const final = store.sendMessage({ author: "知行", roleId: "edit", body: "十段检查结果。".repeat(330) });
+    pending.add(final.id);
+    await refresh();
+    const answer = page.locator('[data-entry-id="msg:' + final.id + '"]');
+    await expect(answer).toBeAttached();
+    await expect(badge).toHaveCount(0);
+    pending.delete(final.id);
+    await refresh();
+    await expect(badge).toContainText("1 条新回复");
+    const review = store.sendMessage({ author: "明鉴", roleId: "review", body: "复核完毕" });
+    for (let i = 0; i < 9; i++) store.sendMessage({ author: "owner", body: "后续问题 " + i });
+    await refresh();
+    await expect(badge).toContainText("2 条新回复");
+    await expect(badge).toContainText("知行等");
+    await answer.evaluate(row => row.scrollIntoView({ block: "start" }));
+    await expect(answer).toBeInViewport();
+    await expect(badge).toContainText("2 条新回复");
+    await answer.evaluate(row => row.scrollIntoView({ block: "end" }));
+    await expect(badge).toContainText("1 条新回复");
+    await expect(badge).toContainText("明鉴");
+    await badge.click();
+    await expect(page.locator('[data-entry-id="msg:' + review.id + '"]')).toBeFocused();
+    await expect(badge).toHaveCount(0);
+    await page.unrouteAll({ behavior: "wait" });
+  });
+});
+
+test("a burst beyond the last page avoids a false count and keeps its jump through a refresh", async ({ page }) => {
+  await withWorkspace(page, store => {
+    store.addRole({ id: "edit", name: "知行", kind: "implementation", backend: "none", agentConfig: "none" });
+    for (let i = 0; i < 90; i++) store.sendMessage({ author: "owner", body: "原文 " + i });
+  }, async store => {
+    const badge = page.locator(".incoming-reply");
+    await page.keyboard.press("Control+f");
+    const find = page.getByRole("searchbox", { name: "消息关键词" });
+    await find.fill("原文 11");
+    const old = page.locator(".messages .at-found");
+    await expect(old).toBeInViewport();
+    await find.press("Escape");
+    await expect(badge).toHaveCount(0);
+    const post = (i: number) => store.sendMessage({ author: "知行", roleId: "edit", body: "离线期间收到的回复 " + i });
+    const replies = Array.from({ length: 55 }, (_, i) => post(i));
+    const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await refresh();
+    await expect(badge).toContainText("有新回复");
+    await expect(badge).not.toContainText(/\d+ 条|知行/);
+    await expect(badge).toHaveAttribute("title", /仅检查最近一页/);
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    let target: string | null = null;
+    await page.route("**/api/conversations/default/messages?*", async route => {
+      const around = new URL(route.request().url()).searchParams.get("around");
+      if (around) { target = around; await blocked; }
+      await route.continue();
+    });
+    try {
+      await badge.click();
+      await expect.poll(() => target).toBe(replies[5].id);
+      post(55);
+      const refreshed = page.waitForResponse(response => response.url().includes("/api/state?"));
+      await refresh();
+      await refreshed;
+      await expect(badge).toBeDisabled();
+    } finally { release(); }
+    await expect(page.locator('[data-entry-id="msg:' + replies[5].id + '"]')).toBeFocused();
+    await expect(badge).toBeEnabled();
+    await expect(badge).toContainText("有新回复");
+    await page.unrouteAll({ behavior: "wait" });
+  });
+});
+
+test("member identity colors survive collisions, renaming and both reading themes", async ({ page }) => {
+  // writer and reader share the same hash, as do impl and implementation.
+  const ids = ["review", "impl", "implementation", "designer", "writer", "reader"];
+  await withWorkspace(page, store => {
+    store.sendMessage({ author: "owner", body: "检查这段笔记" });
+    store.sendMessage({ author: "system", body: "系统提示" });
+    for (const id of ids) {
+      store.addRole({ id, name: id, kind: "discussion", backend: "none", agentConfig: "none" });
+      const body = id === "impl" ? "## 总览\n\n**重点**\n\n### 目录\n\n" + "正文".repeat(160) + "\n\n### 结语" : "来自 " + id;
+      store.sendMessage({ roleId: id, author: id, body });
+    }
+  }, async () => {
+    const stream = page.locator(".messages.stream-scroll");
+    const rows = stream.locator(".msg-agent-row");
+    await expect(rows).toHaveCount(ids.length);
+    await expect(stream.locator(":is(.msg-user-meta, .msg-system-wrap) .role-identity")).toHaveCount(0);
+    const identities = () => rows.evaluateAll(nodes => Object.fromEntries(nodes.map(row => [
+      row.querySelector(".msg-agent-name")!.textContent!.replace(/^新名-/, ""), row.getAttribute("data-role-tone"),
+    ])));
+    const before = await identities();
+    expect(new Set(Object.values(before)).size).toBe(ids.length);
+    for (const theme of ["dark", "light"]) {
+      await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+      const samples = await rows.evaluateAll(nodes => {
+        const luminance = (rgb: string) => rgb.match(/\d+/g)!.slice(0, 3).reduce((sum, channel, i) => {
+          const v = Number(channel) / 255;
+          return sum + [0.2126, 0.7152, 0.0722][i] * (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+        }, 0);
+        return nodes.map(row => {
+          const name = row.querySelector(".msg-agent-name")!;
+          const color = getComputedStyle(name).color;
+          let paper = name;
+          while (paper.parentElement && getComputedStyle(paper).backgroundColor === "rgba(0, 0, 0, 0)") paper = paper.parentElement;
+          const ink = luminance(color), bg = luminance(getComputedStyle(paper).backgroundColor);
+          return { color, body: getComputedStyle(row.querySelector(".msg-agent-body")!).color,
+            ratio: (Math.max(ink, bg) + .05) / (Math.min(ink, bg) + .05) };
+        });
+      });
+      expect(new Set(samples.map(s => s.color)).size).toBe(ids.length);
+      expect(new Set(samples.map(s => s.body)).size).toBe(1);
+      expect(Math.min(...samples.map(s => s.ratio))).toBeGreaterThanOrEqual(5);
+    }
+    const sizes = await stream.locator(".md-reading:has(.timeline-outline)").evaluate(el =>
+      ["h2", "h3", "p strong"].map(tag => parseFloat(getComputedStyle(el.querySelector(tag)!).fontSize)));
+    expect(sizes[0]).toBeGreaterThan(sizes[1]);
+    expect(sizes[1]).toBeGreaterThan(sizes[2]);
+    await page.route("**/api/state?*", async route => {
+      const response = await route.fetch();
+      const state = await response.json();
+      for (const role of state.roles.reverse()) role.name = "新名-" + role.name;
+      await route.fulfill({ response, json: state });
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(stream.locator(".msg-agent-name").filter({ hasText: "新名-" })).toHaveCount(ids.length);
+    expect(await identities()).toEqual(before);
+    await page.unrouteAll({ behavior: "wait" });
+  });
+});

@@ -4,6 +4,8 @@ import { CodeBlock } from "./MessageBody.tsx";
 import { commandLabel } from "./reviewCriteria.ts";
 import { checkSummary } from "./roundProgress.ts";
 import { reviewDecision, reviewDecisionLabel, reviewFailureText } from "./reviewMessage.ts";
+import type { QueueJob } from "./GroupSettings.tsx";
+import { roundInterruption } from "../../../../packages/graph/work-summary.ts";
 import "./DevelopmentRound.css";
 
 export interface CandidateDiffFilePreview {
@@ -125,6 +127,26 @@ export interface DevelopmentRoundSummary {
   updatedAt: string;
 }
 
+export function ClosureNotice({ closure }: { closure?: DevelopmentClosureSummary }) {
+  if (!closure?.lastError && !closure?.blockedResources?.length) return null;
+  const { blockedResources: blocked, lastError } = closure;
+  const message = lastError ? "收尾未完成，请查看详情后重试。"
+    : blocked.some(item => item.reason === "UNAPPLIED_CANDIDATE") ? "副本中还有未采纳的改动，请先审查。"
+    : blocked.some(item => item.consumerId.startsWith("agent-session:")) ? "成员会话仍在使用副本。会话结束后可恢复收尾。"
+    : blocked.some(item => item.reason === "UNRESOLVED_FAILURE_INVESTIGATION") ? "故障排查还在使用这份副本，结束后可恢复收尾。"
+    : "本轮资源仍在使用，解除占用后可恢复收尾。";
+  return <div className="round-closure-notice">
+    <span role={lastError ? "alert" : "status"}>{message}</span>
+    <details className="sub-fold">
+      <summary>收尾详情</summary>
+      {lastError && <p>{lastError.code} · {lastError.message}</p>}
+      {!!blocked.length && <ul>{blocked.map(item =>
+        <li key={item.resourceId + ":" + item.consumerId}>{item.path} · {item.reason} · {item.consumerId}</li>
+      )}</ul>}
+    </details>
+  </div>;
+}
+
 export function developmentClosureLabel(closure?: DevelopmentClosureSummary): string {
   if (!closure) return "待收尾";
   switch (closure.status) {
@@ -198,8 +220,9 @@ function failedStage(round: DevelopmentRoundSummary, job: string | null) {
 
 export function resolveDevRoundDisplayStatus(
   round: DevelopmentRoundSummary,
-  queueJobs?: Array<{ id: string; state: string }>,
+  queueJobs?: QueueJob[],
 ): DevRoundDisplayStatus {
+  const interruption = roundInterruption(round, id => queueJobs?.find(job => job.id === id));
   const matchedQueueJobState =
     round.jobId && queueJobs
       ? queueJobs.find((job) => job.id === round.jobId)?.state ?? null
@@ -249,7 +272,7 @@ export function resolveDevRoundDisplayStatus(
     }
     if (effectiveJobState === "interrupted_unknown") {
       return {
-        label: "实施已中断",
+        label: interruption?.cleared ? interruption.label : "实施已中断",
         implementationLabel: "实施已中断",
         isActivelyRunning: false,
         isDispatchedSucceeded: false,
@@ -278,6 +301,7 @@ export function resolveDevRoundDisplayStatus(
       : round.closure?.status === "blocked" ? "收尾受阻"
       : round.supersededByPlanId ? "已转返修"
       : round.closure?.status === "complete" ? "已收尾"
+      : interruption?.cleared ? interruption.label
       : round.state === "failed" || round.state === "unknown" ? failedStage(round, effectiveJobState)
       : developmentStateLabel(round.state),
     implementationLabel: implementationStatusText(round, effectiveJobState),
@@ -368,6 +392,9 @@ export function DevelopmentRound({
   onReviewMessage,
   round,
   queueJobs,
+  queueBusy,
+  onRecoverQueueJob,
+  onAcknowledgeQueueJob,
   viewer,
   readOnly,
   busy,
@@ -388,7 +415,10 @@ export function DevelopmentRound({
   rejection?: { id?: string; reason?: string };
   onReviewMessage?: (id: string) => void;
   round: DevelopmentRoundSummary;
-  queueJobs?: Array<{ id: string; state: string }>;
+  queueJobs?: QueueJob[];
+  queueBusy?: boolean;
+  onRecoverQueueJob?: (id: string) => Promise<void>;
+  onAcknowledgeQueueJob?: (id: string) => Promise<void>;
   viewer: string;
   readOnly: boolean;
   busy: boolean;
@@ -461,6 +491,11 @@ export function DevelopmentRound({
   };
 
   const displayStatus = resolveDevRoundDisplayStatus(round, queueJobs);
+  const [checked, setChecked] = useState<string>();
+  const [confirmId, setConfirmId] = useState<string>();
+  const interrupted = historical ? undefined : roundInterruption(round, id => queueJobs?.find(job => job.id === id));
+  const { cleared, settled } = interrupted ?? {};
+  const canRecover = interrupted && isOwner && !readOnly && onRecoverQueueJob && onAcknowledgeQueueJob;
 
   const isFailed = !historical && (
     round.state === "failed" ||
@@ -493,6 +528,7 @@ export function DevelopmentRound({
     : reviewStarted(round) ? "上次验收未完成" : "上次实施未完成";
   const status = hasChildRetry ? priorStatus + " · 已重试"
     : historical || round.closure?.status === "blocked" || round.closure?.status === "complete" ? displayStatus.label
+    : interrupted ? (reviewStarted(round) ? "验收" : "实施") + (settled ? "中断已确认" : "中断")
     : ready ? "独立验收通过"
     : rejection ? "独立验收 · 未通过" : activity && !displayStatus.isDispatchedTerminalFailure && !displayStatus.isDispatchedSucceeded
       ? activity : displayStatus.label;
@@ -504,6 +540,7 @@ export function DevelopmentRound({
   const confirmClosure = () => {
     if (historical || !onClose || readOnly || busy || !isOwner) return;
     const message = round.state === "apply_conflict" ? "已写入的文件不会自动撤回，剩余改动将不再采纳。确认结束本轮？"
+      : settled ? "收尾将放弃本轮改动，之后可以重新开始。确认收尾？"
       : round.state === "unknown" ? "执行结果还未核实。收尾后将不能再采纳这次修改，确认结束本轮？"
       : "收尾后将不能再采纳这次修改。确认放弃本轮改动并保存摘要？";
     if (!closeWouldDiscard || window.confirm(message)) void onClose(round);
@@ -539,7 +576,12 @@ export function DevelopmentRound({
             {ready && <span>尚未写入项目</span>}
             {round.supersededByPlanId && <span>原版本未写入项目，请查看返修方案</span>}
             {!historical && round.writePermission && !activity && <span>仅在批准范围内修改副本</span>}
-            {!historical && round.state === "unknown" && <span>请先核对运行记录</span>}
+            {interrupted && !(settled && round.closure?.status === "blocked") ? <span>
+              {settled ? "收尾后可开启新一轮" : cleared ? "进程已停止，执行结果未知" :
+                checked === interrupted.id && !queueBusy ? "尚无法确认进程已停止，请稍后再核对" :
+                "请先核对进程是否已停止"}
+            </span> : !interrupted && !historical && round.state === "unknown" && round.closure?.status !== "complete" &&
+              <span>请先核对运行记录</span>}
             {!historical && round.state === "failed" && status === "独立验收未完成" &&
               <span>请检查审核成员连接或运行记录</span>}
           </div>
@@ -550,6 +592,22 @@ export function DevelopmentRound({
           </div> : title}
         </div>
         <div className="button-row btn-row round-actions">
+          {canRecover && !settled && (!cleared ?
+            <button type="button" className="btn btn-primary" disabled={busy || queueBusy}
+              onClick={async () => { await onRecoverQueueJob(interrupted.id); setChecked(interrupted.id); }}>
+              {checked === interrupted.id ? "再次核对" : "核对中断"}
+            </button> : confirmId !== interrupted.id ?
+            <button type="button" className="btn btn-primary" disabled={busy || queueBusy}
+              onClick={() => setConfirmId(interrupted.id)}>确认中断</button> :
+            <>
+              <span>不会重试本轮。</span>
+              <button type="button" className="btn btn-primary" disabled={busy || queueBusy}
+                onClick={() => { setConfirmId(undefined); void onAcknowledgeQueueJob(interrupted.id); }}>允许后续执行</button>
+              <button type="button" className="btn btn-ghost" onClick={() => setConfirmId(undefined)}>取消</button>
+            </>)}
+          {settled && onClose && isOwner && !readOnly && !round.closure?.operationId && round.state === "unknown" &&
+            <button type="button" className="btn btn-soft" disabled={busy || queueBusy}
+              onClick={confirmClosure}>放弃本轮并收尾</button>}
           {!historical && round.jobId && onCancelJob && isOwner && !readOnly &&
             (round.state === "dispatched" || round.state === "running") &&
             ["queued", "starting", "running"].includes(displayStatus.effectiveJobState ?? "") && (
@@ -614,20 +672,7 @@ export function DevelopmentRound({
         </div>
       )}
 
-      {round.closure?.lastError && (
-        <div className="error" role="alert">
-          收尾错误（{round.closure.lastError.code}）：{round.closure.lastError.message}
-        </div>
-      )}
-
-      {round.closure && round.closure.blockedResources.length > 0 && (
-        <div className="status-box" role="status">
-          收尾阻断资源：
-          {round.closure.blockedResources
-            .map((b) => `${b.path} (${b.reason} / ${b.consumerId})`)
-            .join("；")}
-        </div>
-      )}
+      <ClosureNotice closure={round.closure} />
 
       <details className="sub-fold round-log">
         <summary>{ready ? "验收记录" : "查看记录"}</summary>
@@ -647,7 +692,9 @@ export function DevelopmentRound({
             <li key={check.id}><code>{commandLabel(check)}</code> · {check.exitCode === 0 ? "通过" : "未通过"}</li>
           )}</ul> : <p>未执行自动化检查</p>}
         </>}
-        {round.failureReason && !rejection && <p>失败原因：{reviewFailureText(round.failureReason)}</p>}
+        {round.failureReason && !rejection && <p>失败原因：{round.state === "unknown"
+          ? (reviewStarted(round) ? "独立验收中断，没有收到可核实的结论。" : "实施中断，没有收到可核实的提交。")
+          : reviewFailureText(round.failureReason)}</p>}
         {showTechnicalDetails && (
           <details className="sub-fold">
             <summary>
@@ -663,6 +710,7 @@ export function DevelopmentRound({
             <div className="meta">
               任务 {round.taskId} · 候选 {round.candidateId} · Manifest {round.manifestHash}
             </div>
+            {round.state === "unknown" && round.failureReason && <div className="meta">{round.failureReason}</div>}
             {round.submission && (
               <div className="meta">
                 候选提交：{round.submission.files.map((p) => `${p.path} (${p.operation})`).join(", ") || "无变更"}
@@ -688,7 +736,7 @@ export function DevelopmentRound({
               {diffOpen ? "收起改动预览" : "查看改动预览"}
             </button>
           )}
-          {!historical && onClose && ["applied", "failed", "unknown", "verified", "apply_conflict"].includes(round.state) &&
+          {!settled && !historical && onClose && ["applied", "failed", "unknown", "verified", "apply_conflict"].includes(round.state) &&
             round.closure?.status !== "complete" && !round.closure?.operationId && (
               <button type="button" className={`btn btn-ghost${closeWouldDiscard ? " round-discard" : ""}`}
                 disabled={readOnly || busy || !isOwner} onClick={confirmClosure}>

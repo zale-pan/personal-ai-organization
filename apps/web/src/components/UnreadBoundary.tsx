@@ -50,6 +50,7 @@ export function useUnreadBoundary(
 
   async function locate() {
     if (seen === undefined || !paging || paging.busy || location.finding) return;
+    paging.markOrigin();
     const controller = request.current = new AbortController();
     setLocation(prev => ({ ...prev, finding: true, failed: false }));
     try {

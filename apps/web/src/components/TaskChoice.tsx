@@ -7,10 +7,11 @@ const plain: Item = { id: "", label: "普通对话" };
 
 // The task graph disambiguates project-wide names. Only collisions inside
 // this conversation should need a suffix in the composer and plan dialog.
-export function conversationTaskChoices(tasks: Item[], work: WorkSummary[]): Item[] {
+export function conversationTaskChoices(tasks: Item[], work: WorkSummary[], directTasks: Map<string, string>): Item[] {
   const status = new Map<string, string>();
   for (const item of work) {
-    if (!status.has(item.taskId)) status.set(item.taskId, item.label);
+    const id = item.kind === "direct" ? directTasks.get(item.id) ?? item.taskId : item.taskId;
+    if (!status.has(id)) status.set(id, item.label);
   }
   const statuses = new Set(tasks.map(task => status.get(task.id)));
   const groups = new Map<string, string[]>();
@@ -31,8 +32,9 @@ export function conversationTaskChoices(tasks: Item[], work: WorkSummary[]): Ite
   });
 }
 
-export function TaskChoice({ tasks, value, unavailable, disabled, overlayOpen, onChoose, focusComposer }: {
+export function TaskChoice({ tasks, value, unavailable, disabled, overlayOpen, onChoose, onTaskMessages, focusComposer }: {
   tasks: Item[]; value: string; unavailable: boolean; disabled: boolean; overlayOpen: boolean;
+  onTaskMessages: (id: string) => void;
   onChoose: (id: string) => void; focusComposer: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -66,6 +68,15 @@ export function TaskChoice({ tasks, value, unavailable, disabled, overlayOpen, o
       {tasks.length > 1 && <button type="button" className="composer-tool-btn task-lookup" disabled={disabled}
         title="搜索并切换任务 (Alt+J)" aria-label="搜索并切换任务" aria-keyshortcuts="Alt+J"
         aria-haspopup="dialog" onClick={() => setOpen(true)}><SearchIcon size={15} /></button>}
+      {current?.id && <button className="composer-tool-btn task-messages-trigger" type="button" disabled={!enabled}
+        title="本任务消息" aria-label="本任务消息" aria-haspopup="dialog"
+        onClick={() => onTaskMessages(current.id)}>
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2ZM8 9h8M8 13h5" />
+        </svg>
+        <span>本任务消息</span>
+      </button>}
     </div>
     {unavailable && <p role="alert" className="at-warning">
       草稿原来的任务已不可用，请重新选择任务或普通对话。

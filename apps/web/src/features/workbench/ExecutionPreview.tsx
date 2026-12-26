@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ExecutionPreview as Result } from "../../../../../packages/contracts/review.ts";
 import type { State, WorkspaceBinding } from "../../types.ts";
+import { roleToneClass } from "../../role-tone.ts";
 import "./ExecutionPreview.css";
 
 const access = {read:"只读",candidate:"写入副本",patch:"提交补丁",none:"没有权限"};
@@ -58,7 +59,7 @@ export function usePlanReadiness(state: State | null, post: PreviewPost, enabled
     }
     if (error) break;
   }
-  return { impl, review, configured, checking, error, ready: !!current && !error,
+  return { roles: state?.roles, impl, review, configured, checking, error, ready: !!current && !error,
     refresh: () => setRevision(n => n + 1) };
 }
 
@@ -79,13 +80,16 @@ export function ExecutionPreview({ status, onConfigure, accessIssue }: {
   accessIssue?: string;
   status: PlanReadiness; onConfigure: (opener: HTMLElement) => void;
 }) {
-  const { impl, review, configured, checking, error } = status;
+  const { impl, review, roles = [], configured, checking, error } = status;
+  const name = (member: typeof impl) => member && <b title={member.model ?? ""}>
+    <span className={`role-identity ${roleToneClass(member.id, roles)}`}>{member.name}</span>
+  </b>;
   return <section className="plan-check" aria-label="执行预检">
     <div role="status">
       {accessIssue ? <span className="at-warning">{accessIssue}</span> :
        !configured ? "送审前请选择两位成员，一位负责实施，另一位独立审核。" :
        checking ? "正在核对成员配置…" : error ? <span className="at-warning">{error}</span> :
-       <>实施 <b title={impl?.model ?? ""}>{impl?.name}</b>　独立审核 <b title={review?.model ?? ""}>{review?.name}</b></>}
+       <>实施 {name(impl)}　独立审核 {name(review)}</>}
     </div>
     {error && !accessIssue && <button type="button" className="btn btn-ghost" onClick={status.refresh}>重新检查</button>}
     {!checking && <button type="button" className="btn btn-ghost" onClick={e => onConfigure(e.currentTarget)}>成员设置</button>}
@@ -159,8 +163,10 @@ export function useDirectExecution({
       ? "实施成员配置已变化，请刷新后重试" : preview.reason || (!preview.available ? "请检查成员配置" : ""));
   const directExecution = enabled && preview?.available && !error
     ? { roleId: preview.roleId, configVersion: preview.configVersion } : undefined;
+  const assigned = member ?? chosen;
   return {
-    directExecution, error, member: member?.label ?? chosen?.label, preview, owner, needsMember: owner && !members.length,
+    directExecution, error, member: assigned?.label, memberTone: assigned && roleToneClass(assigned.id, members),
+    preview, owner, needsMember: owner && !members.length,
     canRefresh: !invalid, refresh: () => setRevision(value => value + 1),
   };
 }
@@ -175,7 +181,7 @@ export function DirectExecutionLine({ status, onSettings }: {
   const title = preview && [member, backend, preview.model, access[preview.access]].filter(Boolean).join(" · ");
   return (
     <div className="direct-preview" role="status" aria-label="快速修改预检">
-      {member && <strong title={title}>实施 · {member}</strong>}
+      {member && <strong title={title}>实施 · <span className={`role-identity ${status.memberTone}`}>{member}</span></strong>}
       {error ? <>
         <span className={status.needsMember ? undefined : "at-warning"}>{error}</span>
         {canRefresh && <button type="button" onClick={refresh}>重新检查</button>}

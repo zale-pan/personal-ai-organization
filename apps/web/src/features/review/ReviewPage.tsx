@@ -491,6 +491,7 @@ function ReviewSheet({ review, scope, locked, receipt, onApply, onDiscard, onRol
           : <div className="rv-hint">没有可显示的文件差异。</div>}
         <aside className="rv-evidence" id="rv-context" aria-label="验收详情">
           <ReviewEvidence review={review} notes={notes} onLocate={locate}
+            context={props.conversation} projectId={props.workspaceBinding.projectId}
             onCompare={props.viewerRoleId === "owner" && !locked && !stale ? openComparison : undefined}
             onRevise={canComment && !locked ? props.onRevise : undefined}
             onInspect={note => {

@@ -44,6 +44,7 @@ export interface MessageSourceRef {
 }
 
 export interface Message {
+  progress?: boolean;
   conversationId?: string;
   audience?: string[];
   id: string;

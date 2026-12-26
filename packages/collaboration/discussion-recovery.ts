@@ -1,5 +1,5 @@
 import { canReceiveChat } from "../graph/conversation-links.ts";
-import { hasRejectedResume } from "../execution/resume-receipt.ts";
+import { rejectedResume, resumeFailure } from "../execution/resume-receipt.ts";
 import type { WorkspaceStore } from "../workspace/project-store.ts";
 import type { DiscussionWithFrozenConfigs } from "./collaboration-store.ts";
 import type { Discussion, DiscussionStep } from "./contracts.ts";
@@ -62,7 +62,9 @@ export function discussionRecovery(store: WorkspaceStore, d: Discussion): Discus
   }
   if (d.state !== "failed" || step.state !== "failed" || step.mode !== "resume" || !step.sessionId || job.session_id !== step.sessionId ||
       job.state !== "failed" || job.stage !== "terminal" || !job.run_id || (d.elapsedMs ?? 0) >= d.totalTimeMs ||
-      d.reservedTurns > d.maxTurns || !hasRejectedResume(store, step.jobId, String(job.run_id), Number(job.attempt))) return unavailable;
+      d.reservedTurns > d.maxTurns) return unavailable;
+  const rejection = rejectedResume(store, step.jobId, String(job.run_id), Number(job.attempt));
+  if (!rejection) return unavailable;
   const safe = store.db.prepare(`
     SELECT 1 FROM run_queue_attempts a
     JOIN runs r ON r.id=a.run_id AND r.project_id=a.project_id
@@ -70,11 +72,12 @@ export function discussionRecovery(store: WorkspaceStore, d: Discussion): Discus
     JOIN context_deliveries c ON c.agent_request_id=? AND c.project_id=a.project_id
     WHERE a.project_id=? AND a.job_id=? AND a.attempt=? AND a.run_id=?
       AND a.state='failed' AND r.state='failed' AND a.stage='terminal'
-      AND s.status='unavailable' AND s.native_available=0 AND s.purpose='planning'
+      AND s.status=? AND s.native_available=? AND s.purpose='planning'
       AND c.session_id=s.id AND c.turn_id IS NULL AND c.attempt_id IS NULL AND c.acknowledged_at IS NULL
       AND c.state='failed' AND c.id=(SELECT context_delivery_id FROM collaboration_steps WHERE id=?)
       AND NOT EXISTS (SELECT 1 FROM agent_attempts WHERE job_id=a.job_id OR agent_request_id=c.agent_request_id)
-  `).get(step.sessionId, step.agentRequestId, store.projectId, step.jobId, job.attempt, job.run_id, step.id);
+  `).get(step.sessionId, step.agentRequestId, store.projectId, step.jobId, job.attempt, job.run_id,
+    rejection === "occupied" ? "closed" : "unavailable", rejection === "occupied" ? 1 : 0, step.id);
   if (!safe) return;
   if (!currentMemberChat(store, d)) return { action: "changed" };
   if (store.db.prepare(`
@@ -83,7 +86,8 @@ export function discussionRecovery(store: WorkspaceStore, d: Discussion): Discus
         (state='interrupted_unknown' AND (unknown_live_cleared<>1 OR acknowledged_request_id IS NULL)))
     UNION ALL SELECT 1 FROM runs WHERE project_id=? AND state IN ('created','starting','running') LIMIT 1
   `).get(store.projectId, store.projectId)) return { action: "busy" };
-  return { action: "rebuild" };
+  // An old error string may clarify the label only after every safety gate.
+  return { action: "rebuild", resumeFailure: rejection === "legacy" ? resumeFailure(step.errorMessage ?? "") : rejection };
 }
 
 // Run only after explicit queue verification or on reopen. A stale discussion

@@ -3290,7 +3290,16 @@ export class DevelopmentLoopController {
   // implementation turn must not pin that candidate forever. Leave unrelated
   // discussions, investigative pins and any unfinished attempts alone.
   private closeSupersededSessions(round: DevelopmentRoundRecord, hasReplacement: boolean): void {
-    if (round.state !== "applied" && !(round.state === "verified" && hasReplacement)) return;
+    // An explicitly discarded, never-started implementation can leave a
+    // dedicated planning session as the sole remaining candidate consumer.
+    // A failed/unknown turn, a shared candidate or a separate investigation
+    // must keep its references. Recheck the original attempt on every recovery.
+    const unstarted = round.state === "unknown" && !round.writePermission && !round.parentRoundId &&
+      !round.implementationSessionId && !round.reviewSessionId && !round.reviewJobId && !round.submission &&
+      !!round.jobId && !this.store.db.prepare(
+        "SELECT 1 FROM development_rounds WHERE project_id=? AND candidate_id=? AND id<>? LIMIT 1",
+      ).get(this.store.projectId, round.candidateId, round.id) && this.queue.confirmedBeforeSpawn(round.jobId, round.id);
+    if (!unstarted && round.state !== "applied" && !(round.state === "verified" && hasReplacement)) return;
     // Older manifests can omit review provenance. Keep their leases untouched
     // without skipping the independent parent implementation cleanup below.
     const { reviewRequestId, reviewResultMessageId, reviewRoleId } = round.manifest;
@@ -3307,6 +3316,11 @@ export class DevelopmentLoopController {
       reviewResultMessageId, reviewRoleId) : [];
     const [review] = reviews;
     if (reviews.length === 1 && typeof review.session_id === "string" && typeof review.job_id === "string") {
+      if (unstarted) {
+        const safe = new Set([`candidate:${round.candidateId}`, `dev-round-${round.id}`, `agent-session:${review.session_id}`]);
+        const candidate = new ResourceStore(this.store).list().find(r => r.kind === "candidate" && r.producerId === round.candidateId);
+        if (!candidate || candidate.consumers.some(c => c.state === "active" && !safe.has(c.consumerId))) return;
+      }
       this.closeDedicatedCodexReview(round, review.session_id, review.job_id, reviewResultMessageId);
     }
     // Saving a replacement never grants permission to retire parent executions.

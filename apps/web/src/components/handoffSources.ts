@@ -52,6 +52,7 @@ function readingAnchor(hasNewer: boolean, hit?: HandoffHit) {
 export function startPublicHandoff(state: State, conversationId: string, loaded: Message[], hasNewer: boolean, hit?: HandoffHit) {
   const context = readingAnchor(hasNewer, hit);
   const taskMessages = new Set(Object.keys(state.graph?.messageBindings ?? {}));
+  for (const id of state.graph?.ambiguousReplyIds ?? []) taskMessages.add(id);
   // A source can be shared by several plans and therefore lack a unique task.
   for (const plan of state.collaboration?.plans ?? []) {
     if (plan.sourceMessageId) taskMessages.add(plan.sourceMessageId);

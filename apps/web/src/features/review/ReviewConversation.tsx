@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { roleToneClass } from "../../role-tone.ts";
 import type { ReviewSnapshot } from "../../../../../packages/contracts/review.ts";
 import type { TimelineMessage } from "../../components/ChatTimeline.tsx";
 import { MessageBody } from "../../components/MessageBody.tsx";
@@ -45,7 +46,7 @@ function useLinkedMessage(conversationId: string, id: string | null | undefined,
   return local ?? (result?.key === key ? result.message : undefined);
 }
 
-function ConversationEntry({ label, body }: { label: string; body: string }) {
+function ConversationEntry({ label, body }: { label: ReactNode; body: string }) {
   const [expanded, setExpanded] = useState(false);
   if (body.length <= 90 && body.split("\n").length <= 3) {
     return <div><strong className="rv-author">{label}</strong><MessageBody body={body} /></div>;
@@ -56,14 +57,19 @@ function ConversationEntry({ label, body }: { label: string; body: string }) {
   </details>;
 }
 
+export function reviewSource(context: ReviewContext | undefined, projectId: string, review: ReviewSnapshot) {
+  const matches = (item: { id: string; projectId: string; candidateId: string }) =>
+    item.id === review.id && item.projectId === projectId && item.candidateId === review.candidateId;
+  const direct = review.kind === "direct" ? context?.directBuilds?.find(matches) : undefined;
+  const round = review.kind !== "round" ? undefined : context?.rounds?.find(matches);
+  return { direct, round };
+}
+
 export function ReviewConversation({ context, binding, review, fetchJson }: {
   context: ReviewContext; binding: WorkspaceBinding; review: ReviewSnapshot; fetchJson: ReadMessage;
 }) {
   const { projectId } = binding;
-  const matches = (item: { id: string; projectId: string; candidateId: string }) =>
-    item.id === review.id && item.projectId === projectId && item.candidateId === review.candidateId;
-  const direct = review.kind === "direct" ? context.directBuilds?.find(matches) : undefined;
-  const round = review.kind !== "round" ? undefined : context.rounds?.find(matches);
+  const { direct, round } = reviewSource(context, projectId, review);
   const plan = !round ? undefined : context.plans?.find(item => item.projectId === projectId &&
     item.planId === round.planId && item.version === round.planVersion);
   const conversationId = review.conversationId ?? direct?.conversationId ?? context.sourceId ?? context.id;
@@ -88,13 +94,15 @@ export function ReviewConversation({ context, binding, review, fetchJson }: {
   return <section aria-label="相关对话" className="rv-conversation">
     <h3>相关对话</h3>
     {messages.map(message => {
-      const author = /^(user|owner)$/i.test(message.author) ? "我"
-        : context.roles?.find(role => role.id === message.roleId)?.name ?? message.author;
+      const roles = context.roles ?? [];
+      const role = roles.find(member => member.id === message.roleId);
+      const author = /^(user|owner)$/i.test(message.author) ? "我" : role
+        ? <span className={`role-identity ${roleToneClass(role.id, roles)}`}>{role.name}</span> : message.author;
       const body = reviewMessageText(message, reviews, verificationReplies, attempts.get(message.id));
       const kind = message === source ? "原始需求" : message === final ? "验收答复" :
         message === reply ? direct ? "修改说明" : "方案审核" :
         message.source?.sessionId === round?.reviewSessionId ? "审核过程" : "实施记录";
-      return <ConversationEntry key={message.id} label={kind + " · " + author} body={body} />;
+      return <ConversationEntry key={message.id} label={<>{kind} · {author}</>} body={body} />;
     })}
   </section>;
 }

@@ -22,6 +22,13 @@
   overflow-wrap: anywhere;
 }
 .round-result .flow-title { min-width: 0; line-height: 1.5; }
+.round-closure-notice {
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+  font: 400 14px/1.55 var(--font-sans);
+}
+.round-closure-notice .sub-fold { margin-top: 4px; }
+.round-closure-notice ul { margin: 6px 0; padding-inline-start: 18px; font: 13px/1.6 var(--font-mono); }
 .round-result .round-heading .proof-version-num { white-space: nowrap; }
 
 .round-result .round-file {
