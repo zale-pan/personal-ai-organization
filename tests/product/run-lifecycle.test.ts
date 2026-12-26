@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createLocalDiagnosticBackend } from "../../packages/execution/backend.ts";
+import { beginWindowsPreStartJobMonitor, createLocalDiagnosticBackend, pidAlive } from "../../packages/execution/backend.ts";
 import { createProcessBackend, LocalRunner } from "../../packages/execution/local-runner.ts";
 import { QueueError, RunQueue } from "../../packages/execution/run-queue.ts";
 import { RunStore } from "../../packages/execution/run-store.ts";
@@ -473,6 +474,42 @@ test("RunQueue recovers crash windows safely, rejects stale events, and cancels 
     try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* scratch */ }
   }
 });
+
+test("Windows releases the detached pre-start monitor after a failed pipe connection",
+  { skip: process.platform !== "win32" }, async t => {
+    const path = root();
+    const open = fs.openSync;
+    let rejected = false;
+    // Exercise the actual READY handshake but lose the client before it can
+    // open the pipe. The helper should notice staging cleanup and exit.
+    const hook = t.mock.method(fs, "openSync", (file: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => {
+      if (typeof file === "string" && file.startsWith(`\\\\.\\pipe\\pa-pin-${process.pid}-`)) {
+        rejected = true;
+        throw new Error("simulated unavailable monitor pipe");
+      }
+      return open(file, flags, mode);
+    });
+    syncBuiltinESMExports();
+    try {
+      const monitor = await beginWindowsPreStartJobMonitor({
+        artifactRoot: path, projectId: "test", jobId: "job", runId: "run",
+        attempt: 1, ownerToken: "owner", jobStartedAt: new Date().toISOString(),
+      });
+      if (!rejected) await monitor.abort();
+      assert.ok(rejected);
+      const result = await monitor.commit({ childPid: 0, sessionId: "unavailable" });
+      assert.equal(result.pinned, false);
+      assert.ok(result.pinPid);
+      const deadline = Date.now() + 5000;
+      while (pidAlive(result.pinPid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal(pidAlive(result.pinPid), false, "the detached helper must not wait indefinitely");
+      assert.equal(existsSync(join(path, "job-empty.json")), false);
+    } finally {
+      hook.mock.restore();
+      syncBuiltinESMExports();
+      rmSync(path, { recursive: true, force: true });
+    }
+  });
 
 test("T03-F01: orphaned child and descendant block RunQueue and RunStore even after acknowledgeUnknown until exit and recover", async () => {
   const path = root();
