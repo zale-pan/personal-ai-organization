@@ -161,6 +161,7 @@ export interface MessagePage {
 }
 
 export interface State {
+  sendReceipts?: Record<string, string>;
   messagePage?: MessagePage;
   changeSeq?: number;
   workSummary?: import("../../../packages/graph/work-summary.ts").WorkSummary[];

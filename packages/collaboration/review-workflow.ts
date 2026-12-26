@@ -1,11 +1,14 @@
 import { readFileSync } from "node:fs";
-import { parseReviewDiff, type ReviewDraft, type ReviewFeedback, type ReviewFile, type ReviewFollowUp, type ReviewKind, type ReviewSnapshot } from "../contracts/review.ts";
+import {
+  parseReviewDiff, type ReviewDraft, type ReviewFeedback, type ReviewFile, type ReviewFollowUp, type ReviewKind,
+  type ReviewRevisionResponse, type ReviewSnapshot,
+} from "../contracts/review.ts";
 import { workTaskForMessage } from "../graph/conversation-links.ts";
 import { truncateUtf8Safe } from "../memory/context.ts";
 import { requireCurrentReview, reviewSuccessor } from "../memory/review-links.ts";
 import { checkApplyTarget, getApplyHistory } from "../workspace/apply-history.ts";
 import { scanCandidateDirectoryFiles } from "../workspace/apply-verified.ts";
-import { buildCandidateDiffPreview, reviewDigest } from "../workspace/candidate-diff.ts";
+import { buildCandidateDiffPreview, reviewDigest, revisionDiff, type SafeFileReadResult } from "../workspace/candidate-diff.ts";
 import { getCandidate, type CandidateBaseline } from "../workspace/candidates.ts";
 import type { WorkspaceStore } from "../workspace/project-store.ts";
 import { CollaborationStore, validateAllowedJsonBody } from "./collaboration-store.ts";
@@ -52,7 +55,7 @@ function reviewFollowUp(loop: DevelopmentLoopController, collab: CollaborationSt
 }
 
 export async function readReview(loop: DevelopmentLoopController, kind: ReviewKind, id: string,
-    context?: { digest: unknown; paths: ReadonlySet<string>; only?: boolean }) {
+    context?: { digest: unknown; paths: ReadonlySet<string>; only?: boolean; onProposed?: (file: SafeFileReadResult) => void }) {
   const store = loop.store;
   const collab = new CollaborationStore(store);
   const round = kind === "round" ? loop.getRound(id) : null;
@@ -89,11 +92,17 @@ export async function readReview(loop: DevelopmentLoopController, kind: ReviewKi
       includeUnscopedCandidateFiles: true, reviewOwner: { kind, id },
       fullContext: context && {
         paths: context.paths, only: context.only, digest, manifestHash: round?.manifestHash,
-        collect: file => complete.set(file.path, file),
+        collect(file, proposed) {
+          complete.set(file.path, file);
+          context.onProposed?.(proposed);
+        },
       },
     });
     files = preview.files;
-    for (const file of files) if (file.unavailableReason) conflicts.add(file.path);
+    for (const file of files) {
+      // A display-size limit must not mask a real scope, baseline or submission conflict.
+      if (file.unavailableReason && !(file.truncated && context?.onProposed)) conflicts.add(file.path);
+    }
     if (state !== "applied") {
       for (const path of scanned.unsafePaths) conflicts.add(path);
       const scope = round ? new Set(round.manifest.paths.map(p => p.path)) : null;
@@ -139,6 +148,43 @@ export async function readReview(loop: DevelopmentLoopController, kind: ReviewKi
 }
 
 type Review = Awaited<ReturnType<typeof readReview>>;
+
+export async function readReviewRevision(loop: DevelopmentLoopController, id: string, path: string,
+    digest: string, previousDigest: string, feedbackId: string): Promise<ReviewRevisionResponse> {
+  const current = loop.getRound(id);
+  const collab = new CollaborationStore(loop.store);
+  const plan = collab.getPlan(current.planId, current.planVersion);
+  const origin = reviewFollowUp(loop, collab, plan);
+  if (!origin || origin.requestId !== feedbackId || origin.digest !== previousDigest || origin.candidateId === current.candidateId) {
+    throw new CollaborationError("stale_version", "返修来源或版本已变化，请刷新审查。");
+  }
+  // Never accept an arbitrary old round, candidate or file from the client.
+  if (!origin.comments.some(note => note.path === path) || !current.manifest.paths.some(entry => entry.path === path) ||
+      (origin.kind === "round" && !loop.getRound(origin.id).manifest.paths.some(entry => entry.path === path))) {
+    throw new CollaborationError("not_found", "该文件不在本次返修对比范围内。");
+  }
+  async function proposed(kind: ReviewKind, reviewId: string, expected: string, candidateId: string) {
+    let file: SafeFileReadResult | undefined;
+    const { snapshot } = await readReview(loop, kind, reviewId, {
+      digest: expected, paths: new Set([path]), only: true, onProposed(value) { file = value; },
+    });
+    if (snapshot.digest !== expected || snapshot.candidateId !== candidateId || !file || snapshot.conflicts.includes(path)) {
+      throw new CollaborationError("stale_version", "文件已清理或版本已变化，无法对比。");
+    }
+    return file;
+  }
+  const before = await proposed(origin.kind, origin.id, previousDigest, origin.candidateId);
+  const after = await proposed("round", id, digest, current.candidateId);
+  const successor = reviewSuccessor(loop.store, origin.kind, origin.id);
+  if (successor?.plan_id !== plan.planId || successor.request_id !== feedbackId || successor.digest !== previousDigest) {
+    throw new CollaborationError("stale_version", "返修来源已变化，请刷新审查。");
+  }
+  return {
+    id, kind: "round", candidateId: current.candidateId, digest,
+    previous: { kind: origin.kind, id: origin.id, candidateId: origin.candidateId, requestId: feedbackId, digest: previousDigest },
+    ...revisionDiff(path, before, after),
+  };
+}
 
 function assertCurrent(snapshot: ReviewSnapshot, digest: unknown) {
   if (!digest || digest !== snapshot.digest || !snapshot.canFeedback) {

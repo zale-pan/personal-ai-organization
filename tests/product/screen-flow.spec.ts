@@ -635,23 +635,26 @@ test("member settings preserve drafts and keyboard access through folds, edits, 
 test("member settings keep secret drafts separate and retire stale probes without model calls", async ({ page }) => {
   const models = [{ id: "fixture-local", verified: true, efforts: ["low", "high"], defaultEffort: "low" }];
   let status = "unchecked";
+  let deepSeekConfigured = false;
   const backends = () => [
     { id: "codex-app-server", label: "Codex", available: true, statusKind: "ready", providers: [{ id: "local", models }] },
     { id: "agy", label: "AGY", available: false, statusKind: "auth_required", providers: [] },
     { id: "openai-api", label: "OpenAI", available: true, statusKind: status, credentialConfigured: status !== "unconfigured", providers: [{ id: "api", models }] },
-    { id: "deepseek-api", label: "DeepSeek", available: true, statusKind: "unconfigured", credentialConfigured: false, providers: [] },
+    { id: "deepseek-api", label: "DeepSeek", available: true, statusKind: deepSeekConfigured ? "unchecked" : "unconfigured", credentialConfigured: deepSeekConfigured, providers: [] },
+    { id: "deepseek-harness", label: "DeepSeek Harness", available: false, providers: [] },
   ];
   let probes = 0;
   await page.route("**/api/backends/capabilities", async route => route.fulfill({ json: { backends: backends() } }));
   await page.route("**/api/backends/credentials", async route => {
     if (route.request().method() === "POST") {
-      status = "unchecked";
+      if (route.request().postDataJSON().backend === "deepseek-api") deepSeekConfigured = true;
+      else status = "unchecked";
       return route.fulfill({ json: { backends: backends() } });
     }
     const empty = { source: "none", configured: false, maskedKey: null, baseUrl: null };
     await route.fulfill({ json: { credentials: {
       "openai-api": { ...empty, configured: status !== "unconfigured" },
-      "deepseek-api": empty,
+      "deepseek-api": { ...empty, configured: deepSeekConfigured },
     } } });
   });
   await page.route("**/api/backends/credentials/openai-api", async route => {
@@ -660,6 +663,9 @@ test("member settings keep secret drafts separate and retire stale probes withou
   });
   await page.route("**/api/backends/probe", async route => {
     probes++;
+    if (route.request().postDataJSON().backend === "deepseek-harness") {
+      return route.fulfill({ json: { results: { "deepseek-harness": { ok: false, status: "auth_error" } } } });
+    }
     status = "ready";
     await route.fulfill({ json: { backends: backends(), results: { "openai-api": { ok: true, status, latencyMs: 4 } } } });
   });
@@ -712,7 +718,38 @@ test("member settings keep secret drafts separate and retire stale probes withou
     await page.getByRole("button", { name: "应用设置", exact: true }).click();
     await page.getByRole("button", { name: "管理模型连接" }).click();
     await expect(other).toHaveValue("");
+    await other.fill("fixture-deepseek");
+    await page.getByLabel("save-credential-deepseek-api").click();
+    await expect(other).toHaveValue("");
+    await expect(page.getByTestId("provider-status-deepseek-api")).toHaveText("已配置，未检测");
     expect(probes).toBe(2);
+    const harness = page.getByTestId("provider-status-deepseek-harness");
+    await page.getByLabel("probe-backend-deepseek-harness").click();
+    await expect(harness).toHaveText("密钥无效");
+    await other.fill("fixture-replacement");
+    await page.getByLabel("save-credential-deepseek-api").click();
+    await expect(other).toHaveValue("");
+    await expect(harness).toHaveText("未检测");
+    expect(probes).toBe(3);
+  });
+});
+
+test("uninstalled DSH is optional and installation instructions are only shown on demand", async ({ page }) => {
+  const backends = [{ id: "deepseek-harness", label: "DeepSeek Harness", available: false, statusKind: "not_installed",
+    reason: "仅使用 DeepSeek API 时无需安装。", providers: [] }];
+  await page.route("**/api/backends/capabilities", route => route.fulfill({ json: { backends } }));
+  await withProject(page, async () => {
+    await page.getByRole("button", { name: "应用设置", exact: true }).click();
+    await page.getByRole("button", { name: "管理模型连接" }).click();
+    await expect(page.getByTestId("provider-status-deepseek-harness")).toHaveText("未安装（可选）");
+    const card = page.getByTestId("provider-card-deepseek-harness");
+    const hint = card.getByTestId("provider-hint-deepseek-harness");
+    await expect(hint).toBeHidden();
+    await card.getByRole("button", { name: "安装方式" }).click();
+    await expect(hint).toContainText("npm ci --prefix");
+    await expect(card).toContainText("npm run dsh:install");
+    await card.getByRole("button", { name: "收起" }).click();
+    await expect(hint).toBeHidden();
   });
 });
 

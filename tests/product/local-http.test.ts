@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { request as httpRequest } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts";
@@ -33,6 +34,111 @@ test("unbound server can initialize a workspace through the public API", async (
     host.store?.close();
     try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* scratch */ }
   }
+});
+
+test("a recent workspace never initializes a missing project or migrates an unverified identity", async t => {
+  const base = root();
+  const current = WorkspaceStore.initialize(join(base, "当前"), "同名项目", []);
+  const host: { store: WorkspaceStore | null } = { store: current };
+  const server = await startServer(host, { token: "recent-test" });
+  t.after(async () => {
+    await server.close();
+    host.store?.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+  const attempt = async (path: string, expectedProjectId: string | null, expectedWorkspaceMode?: string) => {
+    const response = await fetch(server.url + "/api/workspace", {
+      method: "POST", headers: { origin: server.url, "content-type": "application/json", "x-pa-token": "recent-test" },
+      body: JSON.stringify({ path, expectedProjectId, expectedWorkspaceMode }),
+    });
+    assert.equal(response.status, 409);
+    assert.equal(host.store, current);
+  };
+  const absent = join(base, "缺失");
+  await attempt(absent, "other");
+  await attempt(absent, current.projectId, "restored-read-only");
+  await attempt(absent, current.projectId, "read-write");
+  assert.equal(existsSync(absent), false);
+  mkdirSync(absent);
+  await attempt(absent, null);
+  await attempt(absent, "unrecognized");
+  assert.equal(existsSync(join(absent, ".personal-agent")), false);
+  const replacement = WorkspaceStore.initialize(absent, "同名项目", []);
+  const id = replacement.projectId;
+  replacement.close();
+  const metadata = join(absent, ".personal-agent", "metadata.json");
+  const database = join(absent, ".personal-agent", "state.sqlite");
+  const content = readFileSync(database);
+  const original = readFileSync(metadata);
+  await attempt(absent, current.projectId);
+  await attempt(absent, id, "restored-read-only");
+  await attempt(current.root, current.projectId, "restored-read-only");
+  await attempt(absent, id, "invalid-mode");
+  assert.deepEqual(readFileSync(database), content);
+  assert.deepEqual(readFileSync(metadata), original);
+  rmSync(database);
+  await attempt(absent, id);
+  assert.equal(existsSync(database), false);
+});
+
+test("a workspace switch and project writes exclude each other before reading request bodies", async t => {
+  const base = root();
+  const first = join(base, "first");
+  const second = join(base, "second");
+  const host: WorkspaceHost = { store: WorkspaceStore.initialize(join(base, "initial"), "Initial", []) };
+  const server = await startServer(host, { token: "switch-test" });
+  const headers = { origin: server.url, "content-type": "application/json", "x-pa-token": "switch-test" };
+  const url = server.url + "/api/workspace";
+  const start = async (endpoint: string) => {
+    const request = httpRequest(endpoint, { method: "POST", headers: { ...headers, expect: "100-continue" } });
+    const ready = once(request, "continue");
+    request.flushHeaders();
+    await ready;
+    return request;
+  };
+  const finish = async (request: Awaited<ReturnType<typeof start>>, body: object) => {
+    const done = once(request, "response");
+    request.end(JSON.stringify(body));
+    const [response] = await done;
+    response.resume();
+    assert.equal(response.statusCode, 201);
+  };
+  const request = await start(url);
+  let messageRequest: typeof request | undefined;
+  t.after(async () => {
+    request.destroy();
+    messageRequest?.destroy();
+    await server.close();
+    host.store?.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+  const compete = () => fetch(url, { method: "POST", headers, body: JSON.stringify({ path: second }) });
+  const rejected = await compete();
+  assert.equal(rejected.status, 409);
+  assert.equal((await rejected.json() as { code: string }).code, "RESOURCE_BUSY");
+  assert.equal(existsSync(second), false);
+  const message = { roleId: null, author: "user", body: "only in first" };
+  for (const endpoint of ["messages", "conversations", "queue"]) {
+    const blocked = await fetch(server.url + "/api/" + endpoint, {
+      method: "POST", headers, body: JSON.stringify(message),
+    });
+    assert.equal(blocked.status, 409);
+    assert.equal((await blocked.json() as { code: string }).code, "RESOURCE_BUSY");
+  }
+  assert.equal(host.store?.listMessages().length, 0);
+  await finish(request, { path: first });
+  assert.equal(host.store?.root, first);
+  assert.equal(host.store?.listMessages().length, 0);
+  messageRequest = await start(server.url + "/api/messages");
+  const duringMessage = await compete();
+  assert.equal(duringMessage.status, 409);
+  assert.equal((await duringMessage.json() as { code: string }).code, "RESOURCE_BUSY");
+  assert.equal(existsSync(second), false);
+  await finish(messageRequest, message);
+  assert.deepEqual(host.store?.listMessages().map(row => row.body), ["only in first"]);
+  assert.equal((await compete()).status, 201);
+  assert.equal(host.store?.root, second);
+  assert.equal(host.store?.listMessages().length, 0);
 });
 
 test("local HTTP requires token and same origin for writes", async () => {

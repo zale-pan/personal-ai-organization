@@ -6,6 +6,7 @@ import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts
 import { CollaborationStore } from "../../packages/collaboration/collaboration-store.ts";
 import {
   applyDirectBuild,
+  directHistoryBudget,
   discardDirectBuild,
   recoverInterruptedDirectBuilds,
   selectDirectBuildRole,
@@ -533,6 +534,181 @@ test("POST /api/messages with autoDispatch: true auto-targets a configured role 
   }
 });
 
+test("long project turns keep the full current instruction, skip acknowledged echoes and restore bounded snapshots", async () => {
+  const { createBackup } = await import("../../packages/memory/workspace-backup.ts");
+  const { restoreBackup } = await import("../../packages/memory/workspace-restore.ts");
+  const dir = createTempTestDir("chat-budget-");
+  const root = join(dir, "source");
+  const backups = join(dir, "backups");
+  mkdirSync(root);
+  mkdirSync(backups);
+  writeFileSync(join(root, "x.ts"), "0");
+  const store = WorkspaceStore.initialize(root, "Context", [
+    { id: "impl", name: "Impl", kind: "implementation", backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex" },
+    { id: "rev", name: "Rev", kind: "review" },
+  ]);
+  const token = "context-budget-test";
+  const host: WorkspaceHost = { store, codexConfig: codexCfg(), autoDiscoverEnabled: false };
+  const server = await startServer(host, { token });
+  const collab = new CollaborationStore(store);
+  collab.setConfig({ requestId: "cfg-chat", expectedRevision: 0, implementationRoleId: "impl", reviewRoleId: "rev" });
+  const send = async (body: string, mode = "plan", conversationId = "default", audience?: string[]) => {
+    const response = await fetch(server.url + "/api/messages", {
+      method: "POST", headers: { origin: server.url, "x-pa-token": token, "content-type": "application/json" },
+      body: JSON.stringify({ body, author: "user", mentions: ["impl"], mode, conversationId, audience }),
+    });
+    assert.equal(response.status, 201);
+    const { dispatch } = await response.json();
+    if (dispatch.status === "blocked") {
+      assert.equal(dispatch.code, "PROMPT_TOO_LONG");
+      assert.match(dispatch.reason, /过长/);
+      assert.doesNotMatch(dispatch.reason, /PRIVATE/);
+      return null;
+    }
+    assert.equal(dispatch.status, "dispatched");
+    if (mode === "build") {
+      await waitForActiveDirectBuilds();
+      return String(store.db.prepare("SELECT prompt FROM agent_requests WHERE purpose='execute' ORDER BY rowid DESC").get()?.prompt);
+    }
+    const disc = await waitFor(async () => collab.getDiscussion(dispatch.discussionId),
+      d => ["completed", "failed", "blocked"].includes(d.state), 30_000);
+    assert.equal(disc.state, "completed", disc.blockedReason ?? "project turn failed");
+    const req = store.db.prepare("SELECT prompt FROM agent_requests WHERE id = ?").get(disc.steps![0].agentRequestId!);
+    const prompt = String(req?.prompt);
+    assert.ok(Buffer.byteLength(prompt) <= 65_536);
+    assert.equal(prompt.split(body).length, 2);
+    return prompt;
+  };
+  try {
+    const put = (body: string, audience?: string[]) => store.sendMessage({ author: "owner", body, audience });
+    put("OLD_UNRELATED" + "甲".repeat(8000));
+    put("RECENT_CONSTRAINT");
+    put("PRIVATE_NOTE", ["rev"]);
+    const initial = await send("TARGET_EXACT" + "乙🙂".repeat(2800) + "FINAL_REQUIREMENT");
+    assert.match(initial!, /RECENT_CONSTRAINT/);
+    assert.doesNotMatch(initial!, /OLD_UNRELATED|PRIVATE_NOTE/);
+    put("NEW_BACKGROUND");
+    const next = await send("follow up 1");
+    assert.match(next!, /NEW_BACKGROUND/);
+    assert.doesNotMatch(next!, /TARGET_EXACT|OLD_UNRELATED|FINAL_REQUIREMENT|PRIVATE_NOTE/);
+    const third = await send("follow up 2");
+    assert.ok(Buffer.byteLength(third!) < 1024);
+    assert.doesNotMatch(third!, /TARGET_EXACT|follow up 1|NEW_BACKGROUND|OLD_UNRELATED/);
+    const huge = "EXTRA_LONG" + "中🙂".repeat(9300) + "KEEP_TAIL";
+    await send(huge);
+    const snapshot = store.db.prepare("SELECT bytes, truncated, text FROM context_snapshots ORDER BY rowid DESC LIMIT 1").get()!;
+    assert.equal(snapshot.truncated, 1);
+    assert.equal(snapshot.bytes, Buffer.byteLength(String(snapshot.text)));
+    assert.ok(Number(snapshot.bytes) <= 49_152 && !String(snapshot.text).includes("�"));
+    const delivery = store.db.prepare("SELECT mode, context_text, sources_json FROM context_deliveries ORDER BY rowid DESC LIMIT 1").get()!;
+    assert.equal(delivery.mode, "delta");
+    assert.equal(JSON.parse(String(delivery.sources_json))[0].complete, true);
+    assert.ok(String(delivery.context_text).includes(huge));
+    const buildId = store.createConversation({ title: "build" }).id;
+    for (let i = 0; i < 12; i++) store.sendMessage({ author: "owner", conversationId: buildId,
+      body: "outline-" + i + "甲".repeat(1189) + "🙂尾" });
+    const request = "BEGIN_GOAL" + "中文🙂".repeat(3500) + "DO_NOT_CHANGE";
+    const prompt = await send(request, "build", buildId);
+    assert.ok(prompt!.includes(request));
+    assert.match(prompt!, /outline-11/);
+    assert.doesNotMatch(prompt!, /outline-0|�/);
+    assert.match(prompt!, /改动要点。$/);
+    assert.ok(Buffer.byteLength(prompt!) <= 65_536);
+    const count = () => store.db.prepare("SELECT count(*) n FROM agent_requests").get()!.n;
+    const previous = count();
+    for (const part of ["x", "中🙂"]) {
+      const exact = (limit: number) => {
+        const base = "PRIVATE" + part.repeat(Math.floor((limit - 7) / Buffer.byteLength(part)));
+        return base + "x".repeat(limit - Buffer.byteLength(base));
+      };
+      assert.equal(await send(exact(65_537)), null);
+      assert.equal(await send(exact(directHistoryBudget("", false) + 1), "build", buildId), null);
+    }
+    assert.equal(count(), previous);
+    const backup = await createBackup(store, {
+      projectId: store.projectId, operationId: "chat-bk", destinationRoot: backups, includeProjectPaths: ["x.ts"],
+    });
+    const targetRoot = join(dir, "restored");
+    restoreBackup({ operationId: "chat-restore", backupPath: backup.backupPath, expectedProjectId: store.projectId,
+      expectedManifestHash: backup.manifestHash, targetRoot });
+    const restored = WorkspaceStore.open(targetRoot);
+    try {
+      assert.equal(restored.workspaceMode, "restored-read-only");
+      assert.deepEqual(restored.db.prepare("SELECT bytes, truncated, text FROM context_snapshots ORDER BY rowid DESC LIMIT 1").get(), snapshot);
+    } finally { restored.close(); }
+  } finally {
+    await server.close();
+    store.close();
+    cleanup(dir);
+  }
+});
+
+test("project chat rebuilds after a transferred private title changes visibility", async () => {
+  const { chatHistory } = await import("../../packages/graph/conversation-links.ts");
+  const { buildOrReuseContextSnapshot, prepareContextDelivery } = await import("../../packages/memory/context.ts");
+  const { sha256Hex } = await import("../../packages/collaboration/contracts.ts");
+  const dir = createTempTestDir("chat-visibility-");
+  const store = WorkspaceStore.initialize(dir, "Context", [
+    { id: "impl", name: "Impl", kind: "implementation", backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex" },
+    { id: "rev", name: "Rev", kind: "review" },
+  ]);
+  const token = "context-visibility-test";
+  const server = await startServer({ store, codexConfig: codexCfg(), autoDiscoverEnabled: false }, { token });
+  const collab = new CollaborationStore(store);
+  collab.setConfig({ requestId: "cfg-chat", expectedRevision: 0, implementationRoleId: "impl", reviewRoleId: "rev" });
+  try {
+    const source = store.createConversation({ title: "新对话" }).id;
+    const hidden = store.sendMessage({ author: "owner", conversationId: source, body: "PRIVATE_TITLE", audience: ["impl"] });
+    const visible = store.sendMessage({ author: "owner", conversationId: source, body: "PUBLIC_CONTENT" });
+    const first = store.handoffConversation({ fromConversationId: source, content: visible.body, sourceMessageIds: [visible.id] });
+    const nested = store.handoffConversation({ fromConversationId: first.targetConversation.id,
+      content: first.message.body, sourceMessageIds: [first.message.id] });
+    const conversationId = nested.targetConversation.id;
+    const turn = async (body: string) => {
+      const response = await fetch(server.url + "/api/messages", {
+        method: "POST", headers: { origin: server.url, "x-pa-token": token, "content-type": "application/json" },
+        body: JSON.stringify({ body, author: "user", mentions: ["impl"], conversationId }),
+      });
+      const { dispatch } = await response.json();
+      const disc = await waitFor(async () => collab.getDiscussion(dispatch.discussionId),
+        d => ["completed", "failed", "blocked"].includes(d.state), 30_000);
+      assert.equal(disc.state, "completed");
+      const step = disc.steps![0];
+      const prompt = String(store.db.prepare("SELECT prompt FROM agent_requests WHERE id = ?").get(step.agentRequestId!)?.prompt);
+      return { disc, step, prompt };
+    };
+    const before = await turn("first question");
+    assert.match(before.prompt, /PRIVATE_TITLE/);
+    const { taskId, roundId, candidateId } = before.disc;
+    const input = { taskId, roundId, roleId: "impl", sourceIds: [nested.message.id], targetVisibility: ["impl", "rev"] };
+    const mixed = buildOrReuseContextSnapshot(store, input);
+    assert.doesNotMatch(mixed.text, /PRIVATE_TITLE/);
+    assert.match(mixed.text, /PUBLIC_CONTENT/);
+    const projected = store.listMessages("rev", conversationId)[0];
+    assert.equal(mixed.sources[0].hash, sha256Hex(projected.body));
+    const delivery = prepareContextDelivery(store, { ...input, purpose: "planning", candidateId,
+      sessionId: null, requestId: "mixed-visibility" });
+    assert.equal(delivery.sources[0].hash, mixed.sources[0].hash);
+    assert.doesNotMatch(delivery.contextText, /PRIVATE_TITLE/);
+    // A transfer stays public even if the original automatic title is withdrawn.
+    store.db.prepare("UPDATE messages SET audience = 'rev' WHERE id = ?").run(hidden.id);
+    const after = await turn("second question");
+    assert.notEqual(before.step.sessionId, after.step.sessionId);
+    assert.doesNotMatch(after.prompt, /PRIVATE_TITLE/);
+    assert.match(after.prompt, /PUBLIC_CONTENT/);
+    assert.match(after.prompt, /first question/);
+    const trigger = store.sendMessage({ author: "owner", conversationId, body: "next" });
+    const history = chatHistory(store, trigger, ["impl"]);
+    assert.ok(!history.some(m => m.id === before.step.resultMessageId));
+    assert.ok(history.some(m => m.id === after.step.resultMessageId));
+    assert.doesNotMatch(JSON.stringify(history), /PRIVATE_TITLE/);
+  } finally {
+    await server.close();
+    store.close();
+    cleanup(dir);
+  }
+});
+
 test("selected work task isolates build and discussion histories, replies and native sessions", async () => {
   const { createCandidate } = await import("../../packages/workspace/candidates.ts");
   const { createHash } = await import("node:crypto");
@@ -594,6 +770,10 @@ test("selected work task isolates build and discussion histories, replies and na
     store.sendMessage({ author: "owner", body: "SECRET", workTaskId: alpha, audience: ["rev"] });
     store.sendMessage({ author: "owner", body: "GENERAL" });
     store.sendMessage({ author: "owner", body: "BRAVO_ONLY", workTaskId: bravo });
+    // Filter hidden rows before applying the twelve-message limit.
+    for (let i = 0; i < 15; i++) {
+      store.sendMessage({ author: "owner", body: "SECRET " + i, workTaskId: alpha, audience: ["rev"] });
+    }
     const a = await send("ALPHA_INIT", alpha);
     assert.match(a, /ALPHA_SOURCE/);
     assert.doesNotMatch(a, /GENERAL|SECRET|BRAVO|PRIVATE/);

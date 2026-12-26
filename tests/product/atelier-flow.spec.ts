@@ -209,6 +209,118 @@ test("Atelier task selection keeps a readable preview when switching boards and 
   }
 });
 
+test("Atelier returns to the selected filtered task from a linked conversation without replacing history", async ({ page }) => {
+  test.setTimeout(60_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
+  const { startServer } = await import(moduleURL("apps/local-server/http.ts"));
+  const { WorkspaceStore } = await import(moduleURL("packages/workspace/project-store.ts"));
+  const { createSnapshotCandidate } = await import(moduleURL("packages/workspace/candidates.ts"));
+  const base = mkdtempSync(join(resolve(PA_TEST_ROOT), "atelier-board-return-"));
+  const root = join(base, "book"), other = join(base, "other");
+  mkdirSync(root);
+  mkdirSync(other);
+  WorkspaceStore.initialize(other, "新项目", []).close();
+  const store = WorkspaceStore.initialize(root, "校对", [{ id: "editor", name: "编辑", kind: "implementation", backend: "none" }]);
+  const appendix = store.createConversation({ title: "附录" }).id;
+  writeFileSync(join(root, "page.txt"), "before");
+  store.createDraftTask("核对出版日期");
+  for (let i = 0; i < 12; i++) {
+    const task = store.createDraftTask("Direct Build: 排版 " + i);
+    const round = store.createDraftRound(task.id, "排版");
+    const message = store.sendMessage({ conversationId: appendix, author: "owner", body: "排版 " + i });
+    const candidate = await createSnapshotCandidate(store, {
+      projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: "sample-" + i,
+      inputs: ["page.txt"], exclusions: [],
+    });
+    writeFileSync(join(candidate.sourcePath, "page.txt"), "after");
+    store.db.prepare(
+      "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+      " VALUES (?,?,?,?,'editor',?,?,?,'ready','2026-12-01','2026-12-01')",
+    ).run("book-" + i, store.projectId, appendix, message.id, candidate.candidateId, task.id, round.id);
+  }
+  store.renameConversation("default", "正文");
+  store.db.prepare("UPDATE conversations SET updated_at=? WHERE id='default'")
+    .run(new Date(Date.parse(store.listConversations()[0].updatedAt) + 1).toISOString());
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "synthetic-board-return";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  try {
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const heading = page.locator(".masthead-title");
+    const back = button("返回项目任务");
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.setViewportSize({ width: 1320, height: 610 });
+    await page.goto(server.url);
+    await expect(heading).toHaveText("正文");
+    await button("项目任务").click();
+    const filter = page.getByRole("searchbox", { name: "筛选任务" });
+    await button("待处理").click();
+    await filter.fill("排版");
+    const list = page.locator(".at-board-body");
+    const selected = list.locator("article[data-work-id]").nth(10);
+    await selected.locator(".at-title button").click();
+    const link = selected.getByRole("button", { name: /原对话.*附录/ });
+    await expect(link).toBeVisible();
+    const top = await list.evaluate(el => el.scrollTop);
+    expect(top).toBeGreaterThan(0);
+    await link.click();
+    await expect(heading).toHaveText("附录");
+    await expect(back).toBeEnabled();
+    await expect(button("后退到「正文」")).toBeEnabled();
+    await back.click();
+    await expect(filter).toHaveValue("排版");
+    await expect(button("待处理")).toHaveAttribute("aria-pressed", "true");
+    await expect(link).toBeFocused();
+    expect(Math.abs(await list.evaluate(el => el.scrollTop) - top)).toBeLessThanOrEqual(2);
+    await button("返回对话").click();
+    await expect(back).toHaveCount(0);
+    await button("项目任务").click();
+    await expect(filter).toHaveValue("");
+    await page.locator("[data-board-chat]").first().click();
+    await expect(back).toBeEnabled();
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(back).toBeInViewport({ ratio: 1 });
+    await expect(button("会话流转")).toBeInViewport({ ratio: 1 });
+    await back.focus();
+    await page.keyboard.press("Alt+ArrowLeft");
+    await expect(heading).toHaveText("正文");
+    await expect(back).toHaveCount(0);
+    await button("前进到「附录」").click();
+    await expect(heading).toHaveText("附录");
+    await expect(back).toHaveCount(0);
+    await page.setViewportSize({ width: 1320, height: 680 });
+    const revisit = async () => {
+      await button("项目任务").click();
+      await filter.fill("排版");
+      await page.locator("[data-board-chat]").first().click();
+      await expect(back).toBeEnabled();
+    };
+    await revisit();
+    await button("应用设置").click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
+    await page.getByLabel("viewer-nav").selectOption("editor");
+    await button("关闭 (Esc)").click();
+    await expect(button("返回我的视角")).toBeVisible();
+    await expect(back).toHaveCount(0);
+    await button("返回我的视角").click();
+    await expect(back).toHaveCount(0);
+    await revisit();
+    await page.locator(".toc-switcher-summary").click();
+    await button("输入路径").click();
+    await page.getByLabel("switch-project-path").fill(other);
+    await button("打开目录").click();
+    await expect(page.locator(".toc-switcher-summary")).toHaveAttribute("title", other);
+    await expect(back).toHaveCount(0);
+  } finally {
+    await server.close();
+    host.store?.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
 test("Atelier dual agents stop before adoption and rollback survives closure", async ({ page }) => {
   test.setTimeout(90_000);
   if (!process.env.PA_TEST_ROOT || !process.env.PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
@@ -255,6 +367,17 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     const brief = new CollaborationStore(store).listPlans()[0].reviewBrief;
     expect(brief).toContain("USER CONFIRMATION: NONE");
     expect(brief).toContain("PLAN REVIEW APPROVED");
+    await button("待我处理").click();
+    const pendingSearch = page.getByRole("searchbox", { name: "筛选任务" });
+    await pendingSearch.fill("待批准");
+    const planLink = page.locator("[data-board-key][aria-label='查看方案']");
+    await planLink.click();
+    await expect(page.getByTestId("plan-card")).toBeInViewport();
+    await button("返回待我处理").click();
+    await expect(pendingSearch).toHaveValue("待批准");
+    await expect(planLink).toBeFocused();
+    await button("返回对话").click();
+    await expect(button("返回待我处理")).toHaveCount(0);
     await button("批准并开始实施").click({timeout: 12000});
     await expect(page.getByTestId("development-round-card").getByRole("button", {name:"审查改动"})).toBeVisible({timeout: 18000});
     expect(readFileSync(file, "utf8")).toBe("alpha\n");
@@ -397,6 +520,179 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     await host.codex?.close();
     await host.dsh?.close();
     store.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("Atelier unread boundary survives opening the latest page and seeks older pages only on demand", async ({ page }) => {
+  test.setTimeout(45_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
+  const { startServer } = await import(moduleURL("apps/local-server/http.ts"));
+  const { WorkspaceStore } = await import(moduleURL("packages/workspace/project-store.ts"));
+  const base = mkdtempSync(join(resolve(PA_TEST_ROOT), "atelier-unread-"));
+  const root = join(base, "work");
+  mkdirSync(root);
+  const store = WorkspaceStore.initialize(root, "阅读演示", []);
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const target = store.createConversation({ title: "设计" }).id;
+  const send = (body: string) => store.sendMessage({ conversationId: target, author: "owner", body });
+  send("早就读过了");
+  store.renameConversation("default", "开发");
+  store.db.prepare("UPDATE conversations SET updated_at = ? WHERE id = 'default'").run(new Date(Date.now() + 1).toISOString());
+  const token = "synthetic-unread";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  const marker = page.getByRole("separator", { name: "上次读到这里" });
+  const jump = page.getByRole("button", { name: "定位首条未读消息" });
+  const row = (title: string) => page.locator(".nav-conv-row").filter({ has: page.getByText(title, { exact: true }) });
+  const seeks: string[] = [];
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.searchParams.has("seen")) seeks.push(url.searchParams.get("seen")!);
+  });
+  try {
+    await page.addInitScript((value: string) => localStorage.setItem("pa_token", value), token);
+    await page.setViewportSize({ width: 1220, height: 740 });
+    await page.goto(server.url);
+    await expect(row("开发")).toBeVisible();
+    await page.waitForFunction(() => Object.keys(localStorage).some(k => k.startsWith("atelier:conversation-marks:")));
+    await expect(marker).toHaveCount(0);
+    for (let i = 0; i < 76; i++) send("新增消息 " + i);
+    const first = store.listMessages(undefined, target)[1].id;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(row("设计")).toHaveAttribute("data-unread", "76");
+    await row("设计").locator(".nav-conv-main").click();
+    await expect(jump).toHaveText("76 条新消息");
+    await expect(row("设计")).not.toHaveAttribute("data-unread", "76");
+    await expect(marker).toHaveCount(0);
+    expect(seeks).toEqual([]);
+    await page.setViewportSize({ width: 320, height: 700 });
+    await expect(jump).toBeInViewport({ ratio: 1 });
+    await expect(page.locator(".conversation-handoff-btn")).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 1220, height: 740 });
+    await jump.focus();
+    await page.keyboard.press("Enter");
+    await expect(marker).toBeFocused();
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await expect(marker).toBeInViewport();
+    await expect(page.locator(".unread-boundary + [data-entry-id]")).toHaveAttribute("data-entry-id", "msg:" + first);
+    await expect(jump).toHaveCount(0);
+    expect(seeks).toEqual(["1"]);
+    await page.reload();
+    await expect(page.locator(".masthead-title")).toHaveText("设计");
+    await expect(marker).toHaveCount(0);
+    await expect(jump).toHaveCount(0);
+    await row("开发").locator(".nav-conv-main").click();
+    await expect(page.locator(".masthead-title")).toHaveText("开发");
+    const recent = send("最新的一条消息");
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(row("设计")).toHaveAttribute("data-unread", "1");
+    await row("设计").locator(".nav-conv-main").click();
+    await expect(marker).toBeInViewport();
+    await expect(page.locator(".unread-boundary + [data-entry-id]")).toHaveAttribute("data-entry-id", "msg:" + recent.id);
+    await expect(jump).toHaveCount(0);
+    expect(seeks).toEqual(["1"]);
+  } finally {
+    await server.close();
+    host.store?.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("Atelier handoff links follow visible IDs across pages and return to the exact transfer", async ({ page }) => {
+  test.setTimeout(45_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
+  const { startServer } = await import(moduleURL("apps/local-server/http.ts"));
+  const { WorkspaceStore } = await import(moduleURL("packages/workspace/project-store.ts"));
+  const base = mkdtempSync(join(resolve(PA_TEST_ROOT), "atelier-handoff-"));
+  const root = join(base, "work");
+  const other = join(base, "other");
+  mkdirSync(root);
+  mkdirSync(other);
+  WorkspaceStore.initialize(other, "另一个项目", []).close();
+  const store = WorkspaceStore.initialize(root, "流转演示", []);
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const send = (conversationId: string, body: string) => store.sendMessage({ conversationId, author: "owner", body });
+  store.renameConversation("default", "来源旧名");
+  const first = send("default", "第一条原文");
+  for (let n = 0; n < 70; n++) send("default", "历史记录 " + n);
+  const last = send("default", "最后一条原文");
+  const target = store.createConversation({ title: "实施" }).id;
+  const transfer = store.handoffConversation({ fromConversationId: "default", toConversationId: target,
+    sourceMessageIds: [first.id, last.id], content: "两条消息的汇总" });
+  store.renameConversation("default", "已重命名");
+  const otherSource = store.createConversation({ title: "已重命名" }).id;
+  send(otherSource, "同名对话，不能跳到这里");
+  const fake = send(target, "【来自「假标签」的会话流转】\n\n普通消息");
+  store.db.prepare("UPDATE conversations SET updated_at = ? WHERE id = ?").run(new Date(Date.now() + 5000).toISOString(), target);
+  const token = "synthetic-handoff";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  const entry = (id: string) => page.locator('[data-entry-id="msg:' + id + '"]');
+  const rail = page.getByRole("group", { name: "会话流转定位" });
+  const link = entry(transfer.message.id).getByRole("button", { name: /会话流转 · 来自「已重命名」/ });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  try {
+    await page.addInitScript((value: string) => localStorage.setItem("pa_token", value), token);
+    await page.setViewportSize({ width: 1220, height: 740 });
+    await page.goto(server.url);
+    await expect(link).toBeVisible();
+    await expect(entry(fake.id)).toContainText("假标签");
+    await expect(entry(fake.id).locator(".msg-handoff-tag")).toHaveCount(0);
+    const field = page.getByTestId("message-body");
+    await field.fill("流转目标的草稿");
+    await link.focus();
+    await page.keyboard.press("Enter");
+    await expect(entry(first.id)).toBeInViewport();
+    await expect(rail).toContainText("原文 1 / 2");
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await expect(entry(first.id)).toBeInViewport();
+    await button("下一条原文").click();
+    await expect(entry(last.id)).toBeInViewport();
+    await expect(rail).toContainText("原文 2 / 2");
+    for (let n = 0; n < 66; n++) send(target, "后续工作 " + n);
+    await button("返回流转消息").click();
+    await expect(link).toBeFocused();
+    await expect(link).toBeInViewport();
+    await expect(rail).toBeHidden();
+    await expect(field).toHaveValue("流转目标的草稿");
+
+    // An older page may no longer be visible when the reader follows the link.
+    await page.route("**/messages?around=*", route => route.fulfill({ status: 404, json: {} }), { times: 1 });
+    await link.click();
+    await expect(rail).toContainText("无法查看这条原文");
+    await button("返回流转消息").click();
+    await expect(link).toBeFocused();
+    await page.route("**/api/state?*", async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), handoffs: [] } });
+    }, { times: 1 });
+    await link.click();
+    await expect(rail).toContainText("无法查看这条原文");
+    await expect(entry(first.id)).toHaveCount(0);
+    await page.route("**/api/state?*", async route => {
+      const url = new URL(route.request().url());
+      url.searchParams.set("conversationId", "default");
+      const response = await route.fetch({ url: url.href });
+      const json = await response.json();
+      json.conversations = json.conversations.filter((c: { id: string }) => c.id !== target);
+      await route.fulfill({ response, json: { ...json, handoffs: [] } });
+    }, { times: 1 });
+    await button("返回流转消息").click();
+    await expect(rail).toContainText("流转消息已不可用");
+    await expect(link).toHaveCount(0);
+    await page.locator(".toc-switcher-summary").click();
+    await button("输入路径").click();
+    await page.getByLabel("switch-project-path").fill(other);
+    await button("打开目录").click();
+    await expect(page.locator(".toc-switcher-summary")).toHaveAttribute("title", other);
+    await expect(rail).toBeHidden();
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+    await server.close();
+    host.store?.close();
     rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

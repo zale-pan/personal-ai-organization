@@ -681,6 +681,82 @@ test("Atelier never carries unsent comments to another version of the same candi
   await expect(page.getByText("只给当前版本的意见")).toBeVisible();
 });
 
+test("compare proposed revisions on demand, stay read-only and reject mismatched versions", async ({ page }) => {
+  const data = snapshot();
+  const file = data.files[1];
+  const origin = { kind: "round" as const, id: "previous", requestId: "original-request",
+    candidateId: "previous-candidate", digest: "fedcba9876543210" };
+  data.followUp = {
+    ...origin, createdAt: "2026-12-18T06:00:00.000Z",
+    comments: [{ path: file.path, side: "new", line: 288, text: "平板也使用单栏。" }],
+  };
+  let mode = "normal", calls = 0;
+  await open(page, data, "", async (route, path) => {
+    calls++;
+    const params = new URL(route.request().url()).searchParams;
+    expect(path).toBe(file.path);
+    expect(params.get("previousDigest")).toBe(origin.digest);
+    expect(params.get("feedbackId")).toBe(origin.requestId);
+    const long = mode === "long";
+    const diff = "--- a/file\n+++ b/file\n" + (long ? "@@ -1,201 +1,201 @@\n" : "@@ -1,2 +1,2 @@\n") +
+      " unchanged line\n".repeat(long ? 200 : 1) + "-last proposal\n+new proposal";
+    await route.fulfill({ json: {
+      id: data.id, kind: data.kind, candidateId: data.candidateId, digest: mode === "current" ? "stale" : data.digest,
+      previous: { ...origin, digest: mode === "previous" ? "stale" : origin.digest },
+      file: { ...file, diff, binary: mode === "binary", truncated: mode === "large" }, unchanged: mode === "same",
+    } });
+  });
+  const compare = page.getByRole("button", { name: /对比返修前后/ });
+  const dialog = page.getByRole("dialog", { name: "返修前后" });
+  await expect(compare).toBeVisible();
+  expect(calls).toBe(0);
+  await compare.click();
+  await expect(dialog).toContainText("上轮新文件第 288 行");
+  await expect(dialog.locator(".rv-split-head")).toContainText("返修前返修后");
+  await expect(dialog).toContainText("last proposal");
+  await expect(dialog).toContainText("new proposal");
+  await expect(dialog).toContainText("unchanged line");
+  expect(await dialog.evaluate(el => el.clientHeight / window.innerHeight)).toBeLessThan(0.65);
+  await expect(dialog.locator("button.rv-anchor")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "单栏" }).click();
+  await expect(dialog.locator(".rv-split")).toHaveCount(0);
+  await page.keyboard.press("Control+f");
+  await dialog.getByLabel("差异关键词").fill("proposal");
+  await expect(dialog.locator("mark[aria-current]")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(compare).toBeFocused();
+  await expect(page.locator(".rv-file-head")).toContainText(data.files[0].path);
+  for (const [scenario, message] of [["previous", "请刷新审查"], ["current", "请刷新审查"],
+    ["binary", "二进制文件"], ["large", "文件过大"], ["same", "两版文件内容相同"]]) {
+    mode = scenario;
+    await compare.click();
+    await expect(dialog).toContainText(message);
+    await expect(dialog).not.toContainText("proposal");
+    await dialog.getByRole("button", { name: "关闭返修对比" }).click();
+  }
+  mode = "long";
+  await compare.click();
+  await expect(dialog).toContainText("new proposal");
+  expect(await dialog.evaluate(el => el.clientHeight / window.innerHeight)).toBeGreaterThan(0.78);
+  await expect(dialog.locator(".rv-scroll")).toBeVisible();
+  await page.setViewportSize({ width: 788, height: 692 });
+  await page.keyboard.press("Escape");
+  await expect(compare).toBeFocused();
+  await expect(compare).toBeInViewport();
+  mode = "normal";
+  await page.setViewportSize({ width: 320, height: 640 });
+  await compare.click();
+  await expect(dialog.locator(".rv-file-head > code")).toBeVisible();
+  await expect(dialog).toContainText("new proposal");
+  await expect(dialog.locator(".rv-split")).toHaveCount(0);
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(compare).toBeFocused();
+});
+
 test("a revision keeps previous feedback read-only, links by path and never claims an old line is current", async ({ page }) => {
   const data = snapshot();
   data.followUp = {
@@ -699,11 +775,13 @@ test("a revision keeps previous feedback read-only, links by path and never clai
   await expect(prior).not.toContainText("按日期分组");
   await expect(prior).not.toContainText("已修复");
   await expect(prior).toContainText("本轮差异未包含此文件");
-  await expect(prior.getByRole("button")).toHaveCount(1);
+  await expect(prior.getByRole("button", { name: /对比返修前后/ })).toHaveCount(1);
+  const inspect = prior.getByRole("button", { name: /查看本轮差异/ });
+  await expect(inspect).toHaveCount(1);
   await prior.locator("summary").click();
   await expect(prior.getByText("previous-candidate")).toBeVisible();
   await expect(prior.getByText("original-request")).toBeVisible();
-  await prior.getByRole("button").click();
+  await inspect.click();
   await expect(page.getByRole("region", { name: "文件差异" })).toBeFocused();
   await expect(page.locator(".rv-file-head")).toContainText(data.files[1].path);
   await expect(page.getByLabel("行批注")).toHaveCount(0);
@@ -715,7 +793,7 @@ test("a revision keeps previous feedback read-only, links by path and never clai
   await page.evaluate(() => document.documentElement.dataset.theme = "dark");
   await page.getByLabel("选择审查文件").selectOption(data.files[0].path);
   await page.getByRole("button", { name: "验收与批注 · 2" }).click();
-  await prior.getByRole("button").click();
+  await inspect.click();
   await expect(page.getByText("平板也使用单栏。", { exact: true }).filter({ visible: true })).toBeVisible();
   await expect(page.getByLabel("选择审查文件")).toHaveValue(data.files[1].path);
   await expect(page.getByRole("region", { name: "文件差异" })).toBeInViewport();

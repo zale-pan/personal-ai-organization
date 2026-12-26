@@ -10,6 +10,21 @@ const LEGACY_STATE_FILENAME = "desktop-state.v1.json";
 const MAX_RECENT_PROJECTS = 20;
 const MAX_DRAFT_BODY_BYTES = 512 * 1024;
 const MAX_MARK_SCOPES = 128;
+const MAX_REVIEW_DRAFTS = 24;
+const MAX_REVIEW_BYTES = 256 * 1024;
+
+function validReviewProgress(value) {
+  return typeof value?.path === "string" &&
+    (value.requestId === undefined || typeof value.requestId === "string") &&
+    Array.isArray(value.seen) && value.seen.every(p => typeof p === "string") &&
+    Array.isArray(value.positions) && value.positions.every(entry => Array.isArray(entry) &&
+      typeof entry[0] === "string" && Number.isFinite(entry[1]) && entry[1] >= 0) &&
+    Array.isArray(value.comments) && value.comments.length <= 50 &&
+    value.comments.every(c => typeof c?.path === "string" && ["old", "new"].includes(c.side) &&
+      Number.isSafeInteger(c.line) && c.line > 0 && typeof c.text === "string" && c.text.length <= 1000 &&
+      (c.endLine === undefined || Number.isSafeInteger(c.endLine) && c.endLine >= c.line) &&
+      (c.acceptanceId === undefined || typeof c.acceptanceId === "string"));
+}
 
 function validMarks(value) {
   if (!value || typeof value !== "object" || Object.keys(value).length !== 2 ||
@@ -44,7 +59,7 @@ function defaultState() {
   };
 }
 
-function canonicalizePath(inputPath) {
+function canonicalizePath(inputPath, resolveLinks = true) {
   if (typeof inputPath !== "string") return "";
   const trimmed = inputPath.trim();
   if (!trimmed || trimmed.includes("\0") || !path.isAbsolute(trimmed)) {
@@ -52,7 +67,7 @@ function canonicalizePath(inputPath) {
   }
   let resolved = path.resolve(trimmed);
   try {
-    if (fs.existsSync(resolved)) {
+    if (resolveLinks && fs.existsSync(resolved)) {
       resolved = fs.realpathSync.native ? fs.realpathSync.native(resolved) : fs.realpathSync(resolved);
     }
   } catch {
@@ -178,6 +193,9 @@ class DesktopStateStore {
               ? parsed.windowBounds
               : { width: 1440, height: 900 },
           drafts: { ...parsed.drafts },
+          reviews: Object.fromEntries(Object.entries(parsed.reviews ?? {}).filter(([key, value]) =>
+            /^[a-f0-9]{64}$/.test(key) && typeof value === "string" && value.length <= MAX_REVIEW_BYTES * 2
+          ).slice(0, MAX_REVIEW_DRAFTS)),
           marks: Object.fromEntries(Object.entries(parsed.marks ?? {}).filter(([, value]) => validMarks(value)).slice(0, MAX_MARK_SCOPES)),
           appearance: validAppearance(parsed.appearance) ? parsed.appearance : DEFAULT_APPEARANCE,
         };
@@ -354,6 +372,60 @@ class DesktopStateStore {
     return saved;
   }
 
+  // A revision is readable only in its original project. Keep both file
+  // paths and unsent comments out of the plaintext preference file.
+  reviewProgress(input, safeStorage) {
+    const { workspaceRoot, projectId, viewer, kind, id, candidateId, digest, progress } = input;
+    const scope = makeDraftKey(workspaceRoot, projectId, viewer);
+    if (this.corrupted || !scope || viewer !== "owner" || !["direct", "round"].includes(kind) ||
+        ![id, candidateId].every(s => typeof s === "string" && s.length > 0 && s.length <= 256) ||
+        typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) return { ok: false };
+    const key = crypto.createHash("sha256").update(JSON.stringify([scope, kind, id, candidateId, digest])).digest("hex");
+    const previous = this.state.reviews ?? {};
+    if (!previous[key] && progress == null) return { ok: true };
+    const entries = Object.entries(previous).filter(([name]) => key !== name);
+    if (progress !== null) {
+      try {
+        if (!safeStorage?.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === "basic_text") {
+          return { ok: false };
+        }
+        if (progress === undefined) {
+          const saved = JSON.parse(safeStorage.decryptString(Buffer.from(previous[key], "base64")));
+          return saved.key === key && validReviewProgress(saved.progress)
+            ? { ok: true, progress: saved.progress } : { ok: false };
+        }
+        if (!validReviewProgress(progress)) return { ok: false };
+        const data = JSON.stringify({ key, progress });
+        if (Buffer.byteLength(data) > MAX_REVIEW_BYTES) return { ok: false };
+        entries.unshift([key, safeStorage.encryptString(data).toString("base64")]);
+      } catch { return { ok: false }; }
+    }
+    this.state.reviews = Object.fromEntries(entries.slice(0, MAX_REVIEW_DRAFTS));
+    const saved = this.persistAtomic();
+    if (!saved.ok) this.state.reviews = previous;
+    return saved;
+  }
+
+  removeRecentProject(input) {
+    const canonical = canonicalizePath(input?.path, false);
+    const id = input?.projectId;
+    if (!canonical || (id !== null && (typeof id !== "string" || !id.trim()))) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT" };
+    }
+    const previous = this.state.recentProjects;
+    const index = previous.findIndex(item => item && (item.projectId ?? null) === id &&
+      canonicalizePath(item.path, false) === canonical);
+    if (index < 0) return { ok: false, code: "DESKTOP_RECENT_CHANGED", message: "最近项目已变化，请重新选择。" };
+    // Never touch the workspace or its per-identity drafts, marks, or review checkpoints.
+    this.state.recentProjects = previous.filter((_, i) => i !== index);
+    const saved = this.persistAtomic();
+    if (!saved.ok) {
+      this.state.recentProjects = previous;
+      return saved;
+    }
+    return { ok: true };
+  }
+
   recordRecentProject(input) {
     if (!input || typeof input.path !== "string" || !input.path.trim()) {
       return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "project path is required" };
@@ -366,7 +438,8 @@ class DesktopStateStore {
     const name = typeof input.name === "string" && input.name.trim() ? input.name.trim() : path.basename(normalized);
     const projectId = typeof input.projectId === "string" && input.projectId.trim() ? input.projectId.trim() : null;
     const previous = this.state.recentProjects;
-    const filtered = previous.filter((item) => item.canonicalPath !== canonical);
+    const filtered = previous.filter((item) => item.canonicalPath !== canonical &&
+      canonicalizePath(item.path, false) !== canonicalizePath(normalized, false));
     const conversationId = input.conversationId ??
       previous.find(item => item.canonicalPath === canonical && item.projectId === projectId)?.conversationId;
     if (conversationId !== undefined &&

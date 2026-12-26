@@ -18,12 +18,32 @@ const {
   validateRecentRecordRequest,
 } = require("../../apps/desktop/main.cjs");
 const { DesktopServiceHost, verifyPackagedResources, sha256File } = require("../../apps/desktop/service-host.cjs");
+const { createBuildConfig, desktopIdentity } = require("../../apps/desktop/build-config.cjs");
 const {
   DesktopCredentialsStore,
   CREDENTIALS_FILENAME,
   validateCredentialSaveRequest,
   validateCredentialClearRequest,
 } = require("../../apps/desktop/credentials-store.cjs");
+
+test("daily preview has a separate desktop identity only when both preview flags are enabled", () => {
+  const normal = desktopIdentity({});
+  const preview = desktopIdentity({ PA_TRIAL_BUILD: "1" });
+  const daily = desktopIdentity({ PA_TRIAL_BUILD: "1", PA_DAILY_PREVIEW: "1" });
+  assert.deepEqual(desktopIdentity({ PA_DAILY_PREVIEW: "1" }), normal);
+  assert.equal(normal.productName, "Personal AI Organization");
+  assert.equal(preview.productName, "Atelier Preview");
+  assert.equal(preview.packageName, "atelier-preview");
+  assert.equal(daily.productName, "Atelier Daily");
+  assert.equal(daily.packageName, "atelier-daily");
+  assert.equal(new Set([normal.appId, preview.appId, daily.appId]).size, 3);
+  for (const identity of [normal, preview, daily]) {
+    const config = createBuildConfig({ outputRoot: "out", stagingRoot: "stage", identity });
+    assert.equal(config.productName, identity.productName);
+    assert.equal(config.win.executableName, identity.productName);
+    assert.equal(config.appId, identity.appId);
+  }
+});
 
 test("navigation guard allows only exact loopback service origin and rejects remote or file URLs", () => {
   const origin = "http://127.0.0.1:43210";
@@ -56,6 +76,29 @@ test("desktop accepts a verified local project folder only while unbound and nev
     assert.deepEqual(await resolveDroppedProject(folder, unbound), { ok: true, path: fs.realpathSync.native(folder) });
     assert.deepEqual(fs.readdirSync(folder), []);
     assert.equal(fs.existsSync(path.join(base, "missing")), false);
+  });
+
+test("Windows drive checks reject timeouts and recheck even previously accepted drives",
+  { skip: process.platform !== "win32" }, async t => {
+    const folder = createTempTestDir("drive-probe-");
+    t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+    const unbound = { queryWorkspaceBinding: async () => ({ ok: true, bound: false }) };
+    const answers = ["Fixed", "Network", "timeout", "Unknown"];
+    t.mock.method(require("node:child_process"), "execFile",
+      (_program: string, _args: string[], _options: unknown, complete: (error: unknown, output: string) => void) => {
+        const result = answers.shift();
+        if (result === "timeout") complete({ killed: true }, "Fixed");
+        else complete(null, result ?? "");
+      });
+    assert.equal((await resolveDroppedProject(folder, unbound)).ok, true);
+    const network = await resolveDroppedProject(folder, unbound);
+    assert.equal(network.ok, false);
+    const timeout = await resolveDroppedProject(folder, unbound);
+    assert.equal(timeout.ok, false);
+    assert.equal(timeout.code, "DESKTOP_DRIVE_TIMEOUT");
+    assert.notEqual(timeout.message, network.message);
+    assert.equal((await resolveDroppedProject(folder, unbound)).ok, false);
+    assert.deepEqual(answers, []);
   });
 
 test("desktop reload binds encrypted key to the saved endpoint, never falls back on address change or clear", async t => {

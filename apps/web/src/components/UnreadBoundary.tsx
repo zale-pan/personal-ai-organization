@@ -1,0 +1,78 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
+import "./UnreadBoundary.css";
+
+type Location = { id?: string; finding?: boolean; reached?: boolean; failed?: boolean };
+
+export function useUnreadBoundary(
+  scope: string, seen: number | undefined, total: number,
+  messages: { id: string }[], paging?: TimelinePaging,
+) {
+  const count = seen !== undefined ? total - seen : 0;
+  const active = count > 0 && !!paging;
+  const [location, setLocation] = useState<Location>({});
+  const line = useRef<HTMLDivElement>(null);
+  const request = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    setLocation({});
+    return () => request.current?.abort();
+  }, [scope, seen, active]);
+
+  // The current page normally contains the first unread message. Retain its
+  // real ID when older pages load. Only a user gesture may issue an OFFSET read.
+  const local = !paging?.after && count > 0 && count <= messages.length ? messages[messages.length - count].id : undefined;
+  const id = active ? location.id ?? local : undefined;
+  const shown = id && messages.some(m => m.id === id) ? id : undefined;
+  useLayoutEffect(() => {
+    if (local && active && !location.id) setLocation(prev => ({ ...prev, id: local }));
+  }, [active, local, location.id]);
+
+  useEffect(() => {
+    const marker = line.current;
+    if (!marker || !shown || location.reached || location.finding || paging?.busy) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.intersectionRatio >= 0.5)) setLocation(prev => ({ ...prev, reached: true }));
+    }, { root: marker.closest(".messages"), threshold: 0.5 });
+    observer.observe(marker);
+    return () => observer.disconnect();
+  }, [shown, location.reached, location.finding, paging?.busy]);
+
+  const [arrival, setArrival] = useState<AbortController>();
+  useEffect(() => {
+    if (!arrival || arrival.signal.aborted) return;
+    const marker = line.current;
+    if (marker) {
+      marker.focus({ preventScroll: true });
+      marker.scrollIntoView({ block: "start" });
+    }
+    setLocation(prev => ({ ...prev, finding: false, reached: !!marker, failed: !marker }));
+  }, [arrival]);
+
+  async function locate() {
+    if (seen === undefined || !paging || paging.busy || location.finding) return;
+    const controller = request.current = new AbortController();
+    setLocation(prev => ({ ...prev, finding: true, failed: false }));
+    try {
+      const messageId = id ?? await paging.firstUnread(seen, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!shown) await paging.reveal(messageId, controller.signal);
+      if (controller.signal.aborted) return;
+      setLocation({ id: messageId, finding: true });
+      setArrival(controller);
+    } catch {
+      if (!controller.signal.aborted) setLocation({ failed: true });
+    }
+  }
+
+  return {
+    entry: shown && "msg:" + shown,
+    marker: <div key="unread-boundary" className="unread-boundary" role="separator"
+      ref={line} tabIndex={-1} aria-label="上次读到这里">上次读到这里</div>,
+    jump: active && !location.reached && <button type="button" className="unread-locate"
+      title={location.failed ? "定位失败，点击重试" : "定位首条未读消息"}
+      aria-label={location.failed ? "定位失败，点击重试" : "定位首条未读消息"}
+      disabled={location.finding || !!paging.busy} onClick={locate}>
+      {location.finding ? "定位中…" : location.failed ? "重试定位" : count + " 条新消息"}
+    </button>,
+  };
+}

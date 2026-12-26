@@ -51,7 +51,13 @@ export function PreviousComment({ note }: { note: ReviewFollowUpComment }) {
   );
 }
 
-function FollowUp({ review, onInspect }: { review: ReviewSnapshot; onInspect: (note: ReviewFollowUpComment) => void }) {
+interface FollowUpProps {
+  review: ReviewSnapshot;
+  onInspect: (note: ReviewFollowUpComment) => void;
+  onCompare?: (note: ReviewFollowUpComment) => void;
+}
+
+function FollowUp({ review, onInspect, onCompare }: FollowUpProps) {
   const source = review.followUp;
   if (!source) return null;
   const paths = new Set(review.files.map(file => file.path));
@@ -71,8 +77,12 @@ function FollowUp({ review, onInspect }: { review: ReviewSnapshot; onInspect: (n
           <strong>{index + 1}. <code>{note.path}</code></strong>
           <PreviousComment note={note} />
           {paths.has(note.path)
-            ? <button type="button" className="btn btn-line" onClick={() => onInspect(note)}
-              aria-label={"查看本轮差异 · 批注 " + (index + 1) + " · " + note.path}>查看本轮差异</button>
+            ? <div className="rv-follow-up-actions">
+              {onCompare && <button type="button" className="btn btn-line" onClick={() => onCompare(note)}
+                aria-label={"对比返修前后 · 批注 " + (index + 1) + " · " + note.path}>对比返修前后</button>}
+              <button type="button" className="btn btn-ghost" onClick={() => onInspect(note)}
+                aria-label={"查看本轮差异 · 批注 " + (index + 1) + " · " + note.path}>查看本轮差异</button>
+            </div>
             : <span className="rv-unmatched">本轮差异未包含此文件</span>}
         </div>
       ))}
@@ -80,12 +90,10 @@ function FollowUp({ review, onInspect }: { review: ReviewSnapshot; onInspect: (n
   );
 }
 
-export function ReviewEvidence({ review, notes, onLocate, onRevise, onInspect }: {
-  review: ReviewSnapshot;
+export function ReviewEvidence({ review, notes, onLocate, onRevise, onInspect, onCompare }: FollowUpProps & {
   notes: ReviewComment[];
   onLocate: (note: ReviewComment) => void;
   onRevise?: (draft: ReviewSnapshot["feedback"][number]["draft"]) => void;
-  onInspect: (note: ReviewFollowUpComment) => void;
 }) {
   const { acceptance, checks, reviewVerdict, feedback } = review;
   const verdictLabel = reviewVerdict === "approved" ? "独立审查通过"
@@ -116,7 +124,7 @@ export function ReviewEvidence({ review, notes, onLocate, onRevise, onInspect }:
         )}
         {review.kind === "round" && <p className="rv-muted">{evidenceLimit(review)}</p>}
       </section>
-      <FollowUp review={review} onInspect={onInspect} />
+      <FollowUp review={review} onInspect={onInspect} onCompare={onCompare} />
       {acceptance.length > 0 && (
         <section>
           <h3>验收条件 · {acceptance.length}</h3>

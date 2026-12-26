@@ -210,7 +210,10 @@ export function CredentialsProbePanel({
               const baseUrlValue = draftUrls[spec.id] ?? cred?.baseUrl ?? "";
               const showBaseUrlInput = expandedUrlFor[spec.id] ?? Boolean(cred?.baseUrl?.trim());
               const dirty = Boolean(keyValue.trim() || baseUrlValue.trim() !== (cred?.baseUrl ?? ""));
-              const actionHint = !isApi && statusKind !== "ready" ? cap?.actionHint?.trim() || null : null;
+              const optionalDsh = spec.id === "deepseek-harness" && statusKind === "not_installed";
+              const actionHint = optionalDsh
+                ? "npm ci --prefix .\\resources\\server\\packages\\execution\\dsh-runtime --omit=optional --ignore-scripts --no-fund --no-audit"
+                : !isApi && statusKind !== "ready" ? cap?.actionHint?.trim() || null : null;
               const showActionHint = Boolean(actionHint && (devMode || expandedHintFor[spec.id]));
               const errorLine = formatProbeErrorMessage(probe, statusKind, isApi || spec.id === "deepseek-harness", devMode);
               const detail = spec.id === "deepseek-harness" && statusKind === "unconfigured"
@@ -227,7 +230,7 @@ export function CredentialsProbePanel({
                     <div className="provider-card-title">
                       <strong>{displayLabel}</strong>
                       <span className={`tag ${statusPillTone(statusKind)}`} data-testid={`provider-status-${spec.id}`}>
-                        {connectionLabel(statusKind)}
+                        {optionalDsh ? "未安装（可选）" : connectionLabel(statusKind)}
                       </span>
                       {metaParts.length > 0 && (
                         <span className="provider-meta" data-testid={probe ? `probe-result-${spec.id}` : undefined}>
@@ -285,6 +288,12 @@ export function CredentialsProbePanel({
                     )}
                   </div>
 
+                  {showActionHint && optionalDsh && (
+                    <div className="member-note">
+                      {cap?.reason} 桌面版请在程序目录用 Node.js 24 和 npm 运行下方命令。
+                      从源码启动时，在仓库根目录运行 <code>npm run dsh:install</code>。完成后重新探测。
+                    </div>
+                  )}
                   {showActionHint && actionHint && (
                     <div className="provider-cmd-chip" data-testid={`provider-hint-${spec.id}`}>
                       <code>{actionHint}</code>

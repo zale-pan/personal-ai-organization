@@ -77,7 +77,7 @@ test("Atelier verifies the direct executor, blocks invalid selections and accoun
     await field.press("Enter");
     await page.getByRole("button", { name: "移除 小林" }).click();
     await expect(preview).toContainText("实施 · 小周");
-    await expect(preview).toContainText("配置执行后端");
+    await expect(preview).toContainText("请先为成员选择模型服务");
     await expect(send).toBeDisabled();
     await preview.getByRole("button", { name: "成员设置" }).click();
     await expect(page.getByRole("tab", { name: "成员与模型" })).toHaveAttribute("aria-selected", "true");
@@ -177,6 +177,183 @@ test("Atelier moves keyboard focus immediately, reports retry delivery, and refu
   });
 });
 
+
+test("Atelier keeps a confirmed message visible while refresh is stalled or fails without offering retry", async ({ page }) => {
+  await withWorkspace(page, false, async store => {
+    const field = page.getByTestId("message-body");
+    const text = "已经保存的一条消息";
+    const pending = page.getByTestId("pending-message");
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let posts = 0;
+    let refreshes = 0;
+    await page.route("**/api/messages", route => {
+      posts++;
+      return route.continue();
+    });
+    await page.route("**/api/state?*", async route => {
+      if (!posts) return route.continue();
+      refreshes++;
+      await gate;
+      await route.fulfill({ status: 503, json: { error: "稍后刷新记录" } });
+    });
+    const response = page.waitForResponse(r => r.url().endsWith("/api/messages") && r.status() === 201);
+    await field.fill(text);
+    await field.press("Enter");
+    const { id } = await (await response).json();
+    const confirmed = page.locator('[data-entry-id="msg:' + id + '"]');
+    try {
+      await expect.poll(() => refreshes).toBeGreaterThan(0);
+      await expect(confirmed).toContainText(text);
+      await expect(pending).toHaveCount(0);
+      expect(await page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBe(true);
+      await field.fill("新的输入");
+    } finally {
+      release();
+    }
+    await expect(page.locator(".error-text")).toContainText("稍后刷新记录");
+    await expect(confirmed).toHaveCount(1);
+    await expect(pending).toHaveCount(0);
+    await expect(field).toHaveValue("新的输入");
+    expect(posts).toBe(1);
+    expect(store.listMessages().filter(message => message.body === text)).toHaveLength(1);
+  });
+});
+
+test("Atelier shows only one copy when an SSE snapshot arrives before the send acknowledgement", async ({ page }) => {
+  await withWorkspace(page, false, async store => {
+    store.addRole({ id: "guest", name: "旁观者", kind: "review", backend: "none", agentConfig: "none" });
+    const body = "比发送响应先到的消息";
+    const earlier = store.sendMessage({ author: "user", conversationId: "default", body, requestId: "fixture-not-a-ui-request" });
+    await page.locator(".nav-conv-row").filter({ hasText: "第一章" }).click();
+    await expect(page.locator(".masthead-title")).toHaveText("第一章");
+    const field = page.getByTestId("message-body");
+    const bubbles = page.locator(".msg-user-body").filter({ hasText: body });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const posts: { requestId: string }[] = [];
+    await page.route("**/api/messages", async route => {
+      posts.push(route.request().postDataJSON());
+      if (posts.length !== 1) return route.continue();
+      await route.fetch();
+      await gate;
+      await route.abort("failed");
+    });
+    const snapshot = page.waitForResponse(async response => response.url().includes("/api/state?") &&
+      (await response.json()).messages?.some((item: { body: string; id: string }) => item.body === body && item.id !== earlier.id));
+    await field.fill(body);
+    await field.press("Enter");
+    try {
+      const owner = await (await snapshot).json() as State;
+      const message = owner.messages?.find(m => m.body === body && m.id !== earlier.id);
+      const requestId = posts[0].requestId;
+      expect(message?.id).toBeTruthy();
+      expect(owner.sendReceipts).toEqual({ [requestId]: message!.id });
+      expect(JSON.stringify(owner.messages)).not.toContain(requestId);
+      const headers = { "x-pa-token": "execution-preview-fixture", origin: new URL(page.url()).origin };
+      const path = new URL("/api/state?messages=active&limit=50", page.url()).href;
+      expect([401, 403]).toContain((await page.request.get(path)).status());
+      const guest = await page.request.get(path + "&roleId=guest", { headers });
+      expect(guest.ok()).toBeTruthy();
+      expect(await guest.text()).not.toContain(requestId);
+      const history = await page.request.get(new URL("/api/conversations/default/messages?limit=50", page.url()).href, { headers });
+      expect(history.ok()).toBeTruthy();
+      expect(await history.text()).not.toContain(requestId);
+      await expect(page.getByTestId("pending-message")).toContainText("已保存，正在确认投递");
+      // Two intentionally identical submissions must never be merged by body.
+      await expect(bubbles).toHaveCount(2);
+    } finally {
+      release();
+    }
+    const retry = page.getByRole("button", { name: "重试", exact: true });
+    await expect(retry).toBeVisible();
+    await expect(page.getByTestId("pending-message")).toContainText("消息已保存，投递结果未确认");
+    await expect(bubbles).toHaveCount(2);
+    await retry.click();
+    await expect(page.getByTestId("pending-message")).toHaveCount(0);
+    await expect(bubbles).toHaveCount(2);
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toEqual(posts[0]);
+    expect(store.listMessages().filter(message => message.body === body)).toHaveLength(2);
+  });
+});
+
+test("Atelier locates a failed message after returning, copies only its body and retries once with the pinned payload", async ({ page }) => {
+  await withWorkspace(page, false, async store => {
+    await page.setViewportSize({ width: 1024, height: 705 });
+    store.addRole({ id: "rev", name: "小周", kind: "review", backend: "none", agentConfig: "none" });
+    for (let i = 0; i < 16; i++) store.sendMessage({ author: "owner", body: "历史记录 " + i });
+    await page.reload();
+    const field = page.getByTestId("message-body");
+    const pending = page.getByTestId("pending-message");
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const locate = button("未确认的消息");
+    const body = "@小周 保留 **原始正文**，不要复制附件";
+    const draft = "稍后再发的新草稿";
+    await page.evaluate(() => {
+      let copied = "";
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async (text: string) => { copied = text; }, readText: async () => copied },
+      });
+    });
+    const requests: unknown[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/messages", async route => {
+      requests.push(route.request().postDataJSON());
+      if (requests.length === 1) return route.abort("failed");
+      await gate;
+      await route.continue();
+    });
+    await page.getByRole("radio", { name: "讨论" }).click();
+    await button("@ 提及").click();
+    await page.getByRole("option", { name: /小周/ }).click();
+    await field.fill(body);
+    await expect(button("移除 小周")).toBeVisible();
+    await page.getByLabel("attachment", { exact: true }).setInputFiles({
+      name: "sample.txt", mimeType: "text/plain", buffer: Buffer.from("isolated sample"),
+    });
+    await field.press("Enter");
+    await expect(pending).toContainText("sample.txt");
+    await expect(button("复制正文")).toBeInViewport({ ratio: 1 });
+    await expect(locate).toHaveCount(0);
+    await field.fill(draft);
+    await page.locator(".stream-scroll").evaluate(el => { el.scrollTop = 0; });
+    await expect(locate).toBeVisible();
+    for (const name of ["下一章", "第一章"]) {
+      await page.locator(".nav-conv-row").filter({ hasText: name }).click();
+      await expect(page.locator(".masthead-title")).toHaveText(name);
+      if (name === "下一章") {
+        await expect(locate).toHaveCount(0);
+        await expect(pending).toHaveCount(0);
+      }
+    }
+    await expect(field).toHaveValue(draft);
+    await locate.click();
+    await expect(button("复制正文")).toBeInViewport({ ratio: 1 });
+    await expect(locate).toHaveCount(0);
+    await button("复制正文").click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(body);
+    await expect(field).toHaveValue(draft);
+    expect(requests).toHaveLength(1);
+    try {
+      await button("重试").evaluate(el => { (el as HTMLButtonElement).click(); (el as HTMLButtonElement).click(); });
+      await expect(pending).toContainText("发送中");
+      await expect.poll(() => requests.length).toBe(2);
+      await expect(button("移除")).toHaveCount(0);
+    } finally {
+      release();
+    }
+    await expect(pending).toHaveCount(0);
+    await expect(field).toHaveValue(draft);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toMatchObject({
+      body, mentions: ["rev"], attachments: [{ name: "sample.txt" }], requestId: expect.any(String),
+    });
+    expect(requests[1]).toEqual(requests[0]);
+    expect(store.listMessages().filter(message => message.body === body)).toHaveLength(1);
+  });
+});
 
 test("Atelier protects pending messages on leave without replacing the next draft or retry ID", async ({ page }) => {
   await withWorkspace(page, false, async (store, _post, other) => {

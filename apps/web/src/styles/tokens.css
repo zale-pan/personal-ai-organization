@@ -20,19 +20,19 @@
   --text-xl: 26px;
 
   /* Paper and ink */
-  --paper-ground: #ECECE8;
-  --paper-surface: #FAFAF7;
+  --paper-ground: #F1F0EC;
+  --paper-surface: #FCFBF9;
   --paper-elevated: #FFFFFF;
-  --paper-code: #EFEFEB;
+  --paper-code: #F2F1EE;
 
-  --ink-primary: #242421;
-  --ink-on-primary: #FAFAF7;
+  --ink-primary: #282723;
+  --ink-on-primary: #FCFBF9;
   --ink-primary-hover: #393A36;
-  --ink-secondary: #50524E;
-  --ink-muted: #616360;
+  --ink-secondary: #55534D;
+  --ink-muted: #68665F;
 
-  --rule-hair: #DEDED8;
-  --rule-strong: #B7B8B1;
+  --rule-hair: #E4E1DA;
+  --rule-strong: #B8B4AA;
 
   /* Vermilion */
   --seal-line: #9E3B33;
@@ -63,12 +63,12 @@
   --bg-header: var(--paper-ground);
   --bg-pane: var(--paper-ground);
   --bg-pane-hover: rgba(25, 28, 26, 0.045);
-  --bg-pane-active: #DEDFD9;
+  --bg-pane-active: #E9E2D9;
   --bg-recessed: rgba(25, 28, 26, 0.04);
   --bg-surface: var(--paper-elevated);
   --bg-surface-subtle: var(--paper-ground);
-  --bg-surface-hover: #E5E6E0;
-  --bg-user-bubble: var(--paper-ground);
+  --bg-surface-hover: #EBE9E3;
+  --bg-user-bubble: #F0EEE9;
 
   --bg-sidebar: var(--paper-ground);
   --bg-frame: var(--paper-surface);
@@ -185,7 +185,7 @@
   --shadow-card: none;
   --shadow-seg: none;
   --shadow-pill: none;
-  --shadow-composer: 0 2px 6px #16151308;
+  --shadow-composer: 0 1px 3px #382D2110, 0 5px 18px #382D2108;
   --shadow-float: 0 12px 32px rgba(25, 28, 26, 0.12), 0 2px 6px rgba(25, 28, 26, 0.06);
   --shadow-drawer: 0 16px 40px rgba(25, 28, 26, 0.16), 0 2px 8px rgba(25, 28, 26, 0.08);
 }

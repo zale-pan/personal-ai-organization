@@ -9,13 +9,14 @@
   border-radius: 12px;
   background: var(--paper-elevated);
   box-shadow: var(--shadow-composer);
-  transition: border-color 140ms ease;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 .composer .composer-editor:focus-within {
   border-color: var(--ink-primary);
 }
 :root:not([data-theme="dark"]) .composer .composer-editor:focus-within {
-  border-color: var(--seal-line);
+  border-color: color-mix(in srgb, var(--ink-secondary) 72%, var(--rule-strong));
+  box-shadow: 0 0 0 3px var(--bg-recessed), var(--shadow-composer);
 }
 .composer .composer-editor.is-dragging {
   outline: 2px dashed var(--seal-line);
@@ -80,6 +81,20 @@
   margin: 0;
 }
 .composer-editor .composer-toolbar-left { gap: 4px; }
+.composer-editor .direct-preview {
+  padding-inline: 3px;
+  gap: 2px 8px;
+}
+.composer-editor .direct-preview button {
+  border-radius: var(--radius-ctrl);
+  padding-inline: 7px;
+  text-decoration: none;
+  background: var(--bg-recessed);
+}
+.composer-editor .direct-preview button:hover { background: var(--bg-pane-active); }
+@container compose (min-width: 548px) {
+  .composer-editor .direct-preview button:first-of-type { margin-inline-start: auto; }
+}
 .composer-more { position: relative; }
 .composer-more-panel {
   position: absolute;

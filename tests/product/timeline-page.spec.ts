@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { WorkspaceHost } from "../../apps/local-server/http.ts";
@@ -51,6 +51,32 @@ async function withTimeline(page: Page, run: (store: WorkspaceStore, otherId: st
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   }
 }
+
+test("manual chat recovery preserves the original message and draft", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { recoveryFixture } = await import(pathToFileURL(resolve("tests/product/fixtures/discussion-recovery.ts")).href);
+  const f = await recoveryFixture({ web: resolve(process.env.PA_BUILD_DIR!) });
+  try {
+    await f.wait(await f.send("之前谈到的青梅"));
+    const id = await f.send("接着上次继续");
+    await f.wait(id);
+    await page.addInitScript((value: string) => localStorage.setItem("pa_token", value), f.token);
+    await page.goto(f.server.url);
+    const rebuild = page.getByRole("button", { name: "换新会话继续" });
+    await expect(rebuild).toBeInViewport();
+    const draft = page.getByTestId("message-body");
+    await draft.fill("仍在编辑的下一条");
+    expect(f.requests()).toHaveLength(1);
+    await rebuild.click();
+    await expect.poll(() => f.collab.getDiscussion(id).state, { timeout: 20000 }).toBe("completed");
+    await expect(rebuild).toHaveCount(0);
+    await expect(page.getByText("接着上次继续", { exact: true })).toHaveCount(1);
+    await expect(draft).toHaveValue("仍在编辑的下一条");
+    expect(f.requests()).toHaveLength(2);
+  } finally {
+    await f.close();
+  }
+});
 
 test("recent window, anchored history, cross-page find, handoff and return to latest", async ({ page }) => {
   const urls: URL[] = [];
@@ -561,6 +587,173 @@ test("project and local find reveal exact text in folded code and long replies a
   });
 });
 
+test("Ctrl+K matches task board paths, status and conversations and expands past twelve results", async ({ page }) => {
+  test.setTimeout(60_000);
+  await withTimeline(page, async (store, other) => {
+    const { createSnapshotCandidate } = await import(pathToFileURL(resolve("packages/workspace/candidates.ts")).href);
+    const task = store.createDraftTask("Direct Build: 校对营地地图");
+    const round = store.createDraftRound(task.id, "草稿");
+    const message = store.sendMessage({ author: "owner", conversationId: other, body: "校对营地地图", audience: ["editor"] });
+    writeFileSync(join(store.root, "base.txt"), "sample");
+    const candidate = await createSnapshotCandidate(store, {
+      projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: "route",
+      inputs: ["base.txt"], exclusions: [],
+    });
+    mkdirSync(join(candidate.sourcePath, "src"));
+    writeFileSync(join(candidate.sourcePath, "src", "a.txt"), "another file");
+    writeFileSync(join(candidate.sourcePath, "src", "route.txt"), "不应出现在搜索里的文件正文");
+    store.db.prepare("INSERT INTO direct_builds " +
+      "(id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+      " VALUES ('route',?,?,?,'editor',?,?,?,'ready','2026-12-01','2026-12-01')")
+      .run(store.projectId, other, message.id, candidate.candidateId, task.id, round.id);
+    for (let i = 1; i <= 14; i++) store.createDraftTask("分段校勘 " + i);
+    const update = async () => {
+      const response = page.waitForResponse(r => new URL(r.url()).pathname === "/api/state");
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await response;
+    };
+    await update();
+    const search = page.getByLabel("搜索对话或项目");
+    const tasks = page.getByRole("group", { name: "匹配任务" });
+    const buttons = tasks.getByRole("button");
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("项目任务").click();
+    const board = page.getByLabel("筛选任务");
+    const query = "SRC\\ROUTE.txt";
+    for (const keyword of ["待采纳", "附录", query]) {
+      await board.fill(keyword);
+      await expect(page.locator("[data-work-id]")).toHaveCount(1);
+      await page.keyboard.press("Control+k");
+      await search.fill(keyword);
+      await expect(buttons).toHaveCount(1);
+      await expect(buttons).toContainText("校对营地地图");
+    }
+    await expect(tasks).toContainText("src/route.txt");
+    await search.fill("不应出现在搜索里的文件正文");
+    await expect(tasks).toHaveCount(0);
+    await search.fill(query);
+    await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+    await expect(search).toBeFocused();
+    let release!: () => void;
+    const pending = new Promise<void>(done => { release = done; });
+    let requested = false;
+    await page.route("**/api/reviews/direct/route?*", async route => {
+      requested = true;
+      await pending;
+      await route.continue();
+    }, { times: 1 });
+    await search.press("Enter");
+    try {
+      await expect.poll(() => requested).toBe(true);
+      await expect(button("← 返回")).toBeFocused();
+      await search.focus();
+    } finally { release(); }
+    await expect(page.locator('.rv-files [aria-current="true"]')).toHaveAttribute("title", "src/route.txt");
+    await expect(search).toBeFocused();
+    await search.fill("src/a.txt");
+    await search.press("Enter");
+    await expect(page.locator('.rv-files [aria-current="true"]')).toHaveAttribute("title", "src/a.txt");
+    await expect(button("← 返回")).toBeFocused();
+    await button("← 返回").click();
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue("src/a.txt");
+    await board.fill(query);
+    await page.route("**/api/state?*", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.taskFilePaths.route.updatedAt = "stale";
+      await route.fulfill({ response, json: data });
+    }, { times: 1 });
+    await update();
+    await expect(page.locator("[data-work-id]")).toHaveCount(0);
+    await page.keyboard.press("Control+k");
+    await search.fill(query);
+    await expect(tasks).toHaveCount(0);
+    await search.fill("分段校勘");
+    await expect(buttons).toHaveCount(13);
+    const more = tasks.getByRole("button", { name: /显示更多任务/ });
+    for (let i = 0; i < 12; i++) await search.press("ArrowDown");
+    await expect(more).toHaveClass(/kbd-active/);
+    await search.press("Enter");
+    await expect(buttons).toHaveCount(14);
+    await expect(more).toHaveCount(0);
+    await expect(buttons.nth(12)).toHaveClass(/kbd-active/);
+    await expect(buttons.nth(12)).toBeInViewport();
+    await search.press("ArrowUp");
+    await expect(buttons.nth(11)).toHaveClass(/kbd-active/);
+    await search.press("Escape");
+    await expect(search).toHaveValue("");
+    await expect(tasks).toHaveCount(0);
+    await button("应用设置").click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
+    await page.getByLabel("viewer-nav").selectOption("outside");
+    await button("关闭 (Esc)").click();
+    await expect(button("返回我的视角")).toBeVisible();
+    await page.keyboard.press("Control+k");
+    for (const keyword of [query, "校对营地地图"]) {
+      await search.fill(keyword);
+      await expect(tasks).toHaveCount(0);
+    }
+    await button("返回我的视角").click();
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.keyboard.press("Control+k");
+    await search.fill("分段校勘");
+    await more.click();
+    await expect(buttons).toHaveCount(14);
+    await expect(search).toBeFocused();
+    await expect(buttons.nth(12)).toBeInViewport();
+    expect(await tasks.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThan(2);
+    await search.press("Escape");
+    await expect(search).toBeFocused();
+    await search.press("Escape");
+    await expect(search).toHaveCount(0);
+  });
+});
+
+test("Ctrl+K never auto-selects recent projects after fast input or IME composition", async ({ page }) => {
+  let switches = 0;
+  await page.addInitScript(() => {
+    Object.assign(window, { desktopAPI: {
+      bootstrap: async () => ({ localUrl: location.origin, sessionToken: "timeline-synthetic" }),
+      recent: {
+        list: async () => ({ data: [{ name: "另一个项目", path: "/synthetic-recent" }] }),
+        record: async () => ({ ok: true }),
+      },
+      draft: { read: async (scope: object) => ({ ok: true, data: { ...scope, revision: 0,
+        body: "", selectedRoleIds: [], hadAttachments: false, attachmentDescriptions: [] } }) },
+    } });
+  });
+  await page.route("**/api/workspace", route => {
+    if (route.request().method() !== "POST") return route.continue();
+    switches++;
+    return route.fulfill({ status: 409, json: { error: "synthetic" } });
+  });
+  await withTimeline(page, async () => {
+    await page.keyboard.press("Control+k");
+    const search = page.getByLabel("搜索对话或项目");
+    await search.dispatchEvent("compositionstart");
+    await search.fill("另一个项目");
+    await search.press("Enter");
+    await search.dispatchEvent("compositionend");
+    await search.press("Enter");
+    await expect(page.getByLabel("匹配消息")).toContainText("无匹配消息");
+    await search.press("Enter");
+    const recent = page.locator(".nav-recent-item");
+    await expect(recent).toBeVisible();
+    await expect(recent).not.toHaveClass(/kbd-active/);
+    await search.press("ArrowDown");
+    await expect(recent).toHaveClass(/kbd-active/);
+    await search.fill("另一个");
+    await expect(page.getByLabel("匹配消息")).toContainText("无匹配消息");
+    await expect(recent).not.toHaveClass(/kbd-active/);
+    expect(switches).toBe(0);
+    await search.press("ArrowUp");
+    await search.press("Enter");
+    await expect.poll(() => switches).toBe(1);
+  });
+});
+
 test("project message search drops stale terms, wrong bindings and late owner responses", async ({ page }) => {
   await withTimeline(page, async () => {
     const search = page.getByLabel("搜索对话或项目");
@@ -655,11 +848,14 @@ test("changing conversation aborts slow pages and switching viewer drops private
   });
 });
 
-test("coalesces workbench events, recovers a sequence gap, and reuses project-wide reads during switches", async ({ page }) => {
+async function controlEvents(page: Page) {
   await page.addInitScript(() => {
     const request = window.fetch.bind(window);
+    let offline = false;
+    window.addEventListener("test-reconnect", () => { offline = false; });
     window.fetch = (input, init) => {
       if (input !== "/api/events") return request(input, init);
+      if (offline) return Promise.resolve(new Response(null, { status: 503 }));
       return Promise.resolve(new Response(new ReadableStream({
         start(controller) {
           const push = ({ event, seq, scope }: { event: string; seq: number; scope: string }) => {
@@ -667,12 +863,22 @@ test("coalesces workbench events, recovers a sequence gap, and reuses project-wi
               "event: " + event + "\ndata: " + JSON.stringify({ seq, scope }) + "\n\n",
             ));
           };
-          window.addEventListener("test-seq", event => push((event as CustomEvent).detail));
+          const forward = (event: Event) => push((event as CustomEvent).detail);
+          window.addEventListener("test-seq", forward);
+          window.addEventListener("test-disconnect", () => {
+            offline = true;
+            window.removeEventListener("test-seq", forward);
+            controller.close();
+          }, { once: true });
           push({ event: "ready", seq: 0, scope: "state" });
         },
       }), { headers: { "content-type": "text/event-stream" } }));
     };
   });
+}
+
+test("coalesces workbench events, recovers a sequence gap, and reuses project-wide reads during switches", async ({ page }) => {
+  await controlEvents(page);
   const paths: string[] = [];
   page.on("request", req => paths.push(new URL(req.url()).pathname));
   await withTimeline(page, async store => {
@@ -702,5 +908,67 @@ test("coalesces workbench events, recovers a sequence gap, and reuses project-wi
     await expect(scroll).toContainText("恢复后读取");
     expect(paths.filter(path => path === "/api/state")).toHaveLength(1);
     await expect(project).toHaveValue("断线也要保留");
+  });
+});
+
+test("a pending review uses push, catches a late final commit and recovers offline", async ({ page }) => {
+  await page.clock.install();
+  await controlEvents(page);
+  let reads = 0;
+  let running = true;
+  let reviewing = true;
+  await page.route("**/api/state?**", async route => {
+    reads++;
+    const response = await route.fetch();
+    const state = await response.json();
+    // Keep an unrelated plan in progress without starting a model or a real job.
+    if (reviewing) state.collaboration.plans = [{
+      planId: "review", version: 1, state: "review_pending", title: "校对", sourceMessageId: "elsewhere",
+    }];
+    if (running) state.queue = [{ id: "review-job", state: "running" }];
+    await route.fulfill({ response, json: state });
+  });
+  await withTimeline(page, async store => {
+    const scroll = page.locator(".messages.stream-scroll");
+    const publish = (body: string) => store.sendMessage({ conversationId: "default", author: "owner", body });
+    reads = 0;
+    await page.clock.runFor(8_000);
+    expect(reads).toBe(0);
+
+    running = false;
+    publish("队列已结束");
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("test-seq", {
+      detail: { event: "queue-changed", seq: 1, scope: "state" },
+    })));
+    await expect(scroll).toContainText("队列已结束");
+    expect(reads).toBe(1);
+    publish("收尾事务稍后写入");
+    await page.clock.runFor(2_200);
+    await expect(scroll).toContainText("收尾事务稍后写入");
+    expect(reads).toBe(2);
+
+    // A review can outlive the job. A lost event is eventually observed
+    // even if the stream stays open, without frequent full snapshots.
+    await page.clock.runFor(12_000);
+    expect(reads).toBe(2);
+    publish("漏发的通知");
+    await page.clock.runFor(20_500);
+    await expect(scroll).toContainText("漏发的通知");
+    expect(reads).toBe(3);
+
+    await page.evaluate(() => window.dispatchEvent(new Event("test-disconnect")));
+    reviewing = false;
+    publish("断线期间");
+    await page.clock.runFor(2_200);
+    await expect(scroll).toContainText("断线期间");
+    expect(reads).toBe(4);
+    // With no active work, only the reconnect can reveal this change.
+    publish("重连后同步");
+    await page.evaluate(() => window.dispatchEvent(new Event("test-reconnect")));
+    await page.clock.runFor(5_500);
+    await expect(scroll).toContainText("重连后同步");
+    expect(reads).toBe(5);
+    await page.clock.runFor(35_000);
+    expect(reads).toBe(5);
   });
 });

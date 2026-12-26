@@ -70,7 +70,7 @@ export interface CandidateDiffPreviewOptions {
     only?: boolean;
     digest: string;
     manifestHash?: string;
-    collect: (file: CandidateDiffFile) => void;
+    collect: (file: CandidateDiffFile, proposed: SafeFileReadResult) => void;
   };
 }
 
@@ -85,7 +85,7 @@ const MAX_LCS_CELLS = 250_000;
 
 type DiffOp = { type: "equal" | "del" | "add"; line: string };
 
-interface SafeFileReadResult {
+export interface SafeFileReadResult {
   exists: boolean;
   binary: boolean;
   truncatedInput: boolean;
@@ -524,6 +524,17 @@ function fullContextFile(path: string, status: CandidateDiffStatus, before: Safe
   return lines.length > FULL_CONTEXT_LINES + 3 ? tooLarge : { ...file, diff: lines.join("\n") };
 }
 
+// Compare the two verified proposed versions, never a reconstructed patch or the live project.
+export function revisionDiff(path: string, before: SafeFileReadResult, after: SafeFileReadResult) {
+  if (!before.exists && !after.exists) {
+    return { unchanged: true, file: { path, status: "deleted" as const, binary: false, truncated: false, diff: "" } };
+  }
+  const status = !before.exists ? "added" : !after.exists ? "deleted" : "modified";
+  const file = fullContextFile(path, status, before, after);
+  const unchanged = !file.binary && !file.truncated && status === "modified" && before.text === after.text;
+  return { unchanged, file };
+}
+
 export async function buildCandidateDiffPreview(
   store: WorkspaceStore,
   candidateId: string,
@@ -625,7 +636,7 @@ export async function buildCandidateDiffPreview(
 
     if (expand && full) {
       const file = fullContextFile(change.path, status, before, after);
-      full.collect(file);
+      full.collect(file, after);
       if (full.only) {
         files.push(file);
         continue;

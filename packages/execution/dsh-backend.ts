@@ -3,7 +3,7 @@ import type { ModelApiProbeResult } from "./backend-probe.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { WorkspaceStore } from "../workspace/project-store.ts";
 import { pathEqualsCaseAware } from "./codex-protocol.ts";
@@ -14,12 +14,12 @@ import type { Backend, BackendContext, BackendHandle, BackendResult, QueueJob } 
 export const DSH_BACKEND_ID = "deepseek-harness";
 export const DSH_BACKEND_VERSION = "0.2.2-rc.5-adapter.1";
 export const EXPECTED_DSH_VERSION = "0.2.2-rc.5";
+// The CLI entry from the release pinned in dsh-runtime/package-lock.json.
+const EXPECTED_DSH_BIN_SHA256 = "36f86742e0c3cc1c3b2dbaa6582ee00b0c37bc4f5a190f7531b5303bf3efb6d9";
+const DSH_ENTRY = "node_modules/@deepseek-ai/dsh/lib/bin.js";
 export const DEFAULT_DSH_SDK_ROOT =
   resolve(dirname(fileURLToPath(import.meta.url)), "dsh-runtime");
-export const DEFAULT_DSH_BIN = join(
-  DEFAULT_DSH_SDK_ROOT,
-  "node_modules/@deepseek-ai/dsh/lib/bin.js",
-);
+export const DEFAULT_DSH_BIN = join(DEFAULT_DSH_SDK_ROOT, DSH_ENTRY);
 export const DEFAULT_DSH_PROFILE_PATH = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "dsh-restricted.yml",
@@ -265,38 +265,50 @@ function verifyCapabilityWitness(
 
 interface DshRuntimeProbeResult {
   ok: boolean;
+  unchecked?: true;
   version: string | null;
   reason?: string;
   koffiBinding: { nativePath: string; version: string; sha256: string } | null;
 }
 
 const dshRuntimeProbeCache = new Map<string, DshRuntimeProbeResult>();
+// Only passive capability reads may reuse this fingerprint. Actual probes and
+// launches always hash the installed native module again.
+const inspectedNativeFiles = new Map<string, { stamp: string; digest: string }>();
 
 function sha256File(filePath: string): string {
   return createHash("sha256").update(readFileSync(filePath)).digest("hex").toLowerCase();
 }
 
-function findSdkNodeModulesDir(binPath: string): string | null {
-  let cur = dirname(resolve(binPath));
-  for (let i = 0; i < 6; i += 1) {
-    if (cur.endsWith("node_modules") && existsSync(join(cur, "koffi", "package.json"))) {
-      return cur;
-    }
-    const nm = join(cur, "node_modules");
-    if (existsSync(join(nm, "koffi", "package.json"))) {
-      return nm;
-    }
-    const parent = dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
+// Do not search PATH, execute npm, or infer an installation from the open project.
+export function resolveDshBin(env: NodeJS.ProcessEnv, localBin = DEFAULT_DSH_BIN): string {
+  if (existsSync(localBin) || process.platform !== "win32") return localBin;
+  for (const prefix of [env.NPM_CONFIG_PREFIX ?? env.npm_config_prefix, env.APPDATA && join(env.APPDATA, "npm")]) {
+    if (!prefix || !isAbsolute(prefix) || !/^[a-z]:[\\/]/i.test(prefix)) continue;
+    const bin = join(prefix, DSH_ENTRY);
+    if (existsSync(bin)) return bin;
   }
-  return null;
+  return localBin;
+}
+
+function matchesLockedEntry(binPath: string): boolean {
+  try {
+    const pkg = JSON.parse(readFileSync(resolve(dirname(binPath), "../package.json"), "utf8"));
+    return pkg.name === "@deepseek-ai/dsh" && pkg.version === EXPECTED_DSH_VERSION &&
+      pkg.bin?.dsh === "lib/bin.js" && sha256File(binPath) === EXPECTED_DSH_BIN_SHA256;
+  } catch {
+    return false;
+  }
 }
 
 function resolveLockedKoffiBinding(
   binPath: string,
-): { ok: true; nativePath: string; version: string; sha256: string; koffiDir: string } | { ok: false; reason: string } {
-  const sdkNodeModules = findSdkNodeModulesDir(binPath);
+  mode: "probe" | "inspect",
+): { ok: true; nativePath: string; version: string; sha256: string; koffiDir: string } | { ok: false; reason: string } | null {
+  // npm global installs nest dependencies in the scoped package. npm ci hoists them.
+  const packageDir = dirname(dirname(binPath));
+  const sdkNodeModules = [join(packageDir, "node_modules"), resolve(packageDir, "../..")]
+    .find(dir => existsSync(join(dir, "koffi", "package.json")));
   if (!sdkNodeModules) {
     return { ok: false, reason: `DSH koffi dependency missing near ${binPath}` };
   }
@@ -309,8 +321,8 @@ function resolveLockedKoffiBinding(
   } catch {
     return { ok: false, reason: `DSH koffi package.json unreadable: ${koffiPkgPath}` };
   }
-  if (!koffiVersion) {
-    return { ok: false, reason: `DSH koffi version missing in ${koffiPkgPath}` };
+  if (koffiVersion !== "3.1.1") {
+    return { ok: false, reason: "DSH Koffi version mismatch" };
   }
 
   const platformPkg = `koffi-${process.platform}-${process.arch}`;
@@ -323,7 +335,13 @@ function resolveLockedKoffiBinding(
   for (const candidate of candidates) {
     if (!existsSync(candidate)) continue;
     try {
-      const actualSha256 = sha256File(candidate);
+      const stat = statSync(candidate);
+      if (!stat.isFile()) continue;
+      const stamp = [stat.size, stat.mtimeMs, stat.ctimeMs].join("|");
+      const known = inspectedNativeFiles.get(candidate);
+      if (mode === "inspect" && known?.stamp !== stamp) return null;
+      const actualSha256 = mode === "inspect" ? known!.digest : sha256File(candidate);
+      if (mode === "probe") inspectedNativeFiles.set(candidate, { stamp, digest: actualSha256 });
       if (actualSha256 === EXPECTED_DSH_KOFFI_SHA256) {
         return { ok: true, nativePath: candidate, version: koffiVersion, sha256: actualSha256, koffiDir };
       }
@@ -341,12 +359,12 @@ function resolveLockedKoffiBinding(
   };
 }
 
-function probeDshRuntime(executable: string, binPath: string): DshRuntimeProbeResult {
+function probeDshRuntime(executable: string, binPath: string, mode: "probe" | "inspect" = "probe"): DshRuntimeProbeResult {
   if (!existsSync(executable)) {
     return { ok: false, version: null, reason: `Node runtime missing: ${executable}`, koffiBinding: null };
   }
-  if (!existsSync(binPath)) {
-    return { ok: false, version: null, reason: `DSH runtime entry missing: ${binPath}`, koffiBinding: null };
+  if (!existsSync(binPath) || !matchesLockedEntry(binPath)) {
+    return { ok: false, version: null, reason: "DSH package or entry missing or invalid", koffiBinding: null };
   }
   let binMtime = 0;
   try {
@@ -366,7 +384,8 @@ function probeDshRuntime(executable: string, binPath: string): DshRuntimeProbeRe
       koffiBinding: null,
     };
   }
-  const koffiCheck = resolveLockedKoffiBinding(binPath);
+  const koffiCheck = resolveLockedKoffiBinding(binPath, mode);
+  if (!koffiCheck) return { ok: false, unchecked: true, version: EXPECTED_DSH_VERSION, koffiBinding: null };
   if (!koffiCheck.ok) {
     return { ok: false, version: null, reason: koffiCheck.reason, koffiBinding: null };
   }
@@ -374,6 +393,11 @@ function probeDshRuntime(executable: string, binPath: string): DshRuntimeProbeRe
   const cacheKey = `${executable}|${resolve(binPath)}|${binMtime}|${koffiCheck.nativePath}|${koffiCheck.version}`;
   const cached = dshRuntimeProbeCache.get(cacheKey);
   if (cached) return cached;
+  // Refreshing capabilities (including after an API key change) must not run
+  // a user-installed CLI. Only an explicit check or a DSH turn may do that.
+  if (mode === "inspect") {
+    return { ok: false, unchecked: true, version: EXPECTED_DSH_VERSION, koffiBinding: null };
+  }
 
   const verProbe = spawnSync(executable, [binPath, "--version"], {
     timeout: 5000,
@@ -538,7 +562,7 @@ export class DshBackend {
   }
 
   getStatus(): DshBackendStatus {
-    const runtime = this.getRuntimeStatus();
+    const runtime = this.getRuntimeStatus("inspect");
     if (!runtime.available) return runtime;
     const access = this.options.dshArgs?.length && !this.options.connection
       ? this.launcherAccess(runtime.model) : this.access.current(this.connection());
@@ -547,12 +571,11 @@ export class DshBackend {
       reason: access?.ok ? undefined : access?.reason ?? "请先探测 DeepSeek Harness，验证凭据与模型" };
   }
 
-  getRuntimeStatus(): DshBackendStatus {
+  getRuntimeStatus(mode: "probe" | "inspect" = "probe"): DshBackendStatus {
     const profilePath = resolve(this.options.profilePath ?? DEFAULT_DSH_PROFILE_PATH);
     const profileCheck = validateRestrictedProfile(profilePath);
     const hasCustomArgs = Array.isArray(this.options.dshArgs) && this.options.dshArgs.length > 0;
     const executable = this.options.executable ?? process.execPath;
-    const binPath = this.options.dshBin ?? DEFAULT_DSH_BIN;
 
     if (hasCustomArgs) {
       return {
@@ -567,12 +590,18 @@ export class DshBackend {
       };
     }
 
-    const probe = probeDshRuntime(executable, binPath);
-    const reason = !profileCheck.ok ? profileCheck.reason : probe.reason;
+    const binPath = this.options.dshBin ?? resolveDshBin(this.options.env ?? process.env);
+    const probe = probeDshRuntime(executable, binPath, mode);
+    const reason = !profileCheck.ok ? "DeepSeek Harness 的只读配置不可用，请检查应用文件。"
+      : probe.ok ? undefined
+      : probe.unchecked ? "请先探测 DeepSeek Harness。"
+      : !existsSync(binPath) ? "DeepSeek Harness 是可选组件。仅使用 DeepSeek API 时无需安装。"
+      : "DeepSeek Harness 校验未通过，请按应用附带的锁文件重新安装。";
 
     return {
       backend: DSH_BACKEND_ID,
       available: profileCheck.ok && probe.ok,
+      ...(profileCheck.ok && probe.unchecked ? { runtimeAvailable: true } : {}),
       version: probe.version,
       provider: this.options.provider ?? DEFAULT_DSH_PROVIDER,
       model: this.options.model ?? DEFAULT_DSH_MODEL,
@@ -649,8 +678,13 @@ export class DshBackend {
           : DEFAULT_DSH_EFFORT;
 
     const status = this.getStatus();
+    const executable = this.options.executable ?? process.execPath;
+    const hasCustomArgs = Boolean(this.options.dshArgs?.length);
+    const binPath = this.options.dshBin ?? resolveDshBin(this.options.env ?? process.env);
+    const koffiBinding = hasCustomArgs || !status.available || !checked.ok
+      ? null : probeDshRuntime(executable, binPath).koffiBinding;
     const missingModel = checked.ok && !this.options.dshArgs?.length && !checked.sampleModels?.includes(requestedModel);
-    if (!status.available || !checked.ok || missingModel) {
+    if (!status.available || !checked.ok || missingModel || (!hasCustomArgs && !koffiBinding)) {
       return {
         status: "failed",
         sessionId: input.sessionId ?? null,
@@ -692,11 +726,7 @@ export class DshBackend {
     const witnessPath = join(roleHome, `cap-witness-${randomUUID()}.json`);
     rmSync(witnessPath, { force: true });
 
-    const executable = this.options.executable ?? process.execPath;
     const profilePath = status.profilePath;
-    const hasCustomArgs = Array.isArray(this.options.dshArgs) && this.options.dshArgs.length > 0;
-    const binPath = this.options.dshBin ?? DEFAULT_DSH_BIN;
-    const koffiBinding = hasCustomArgs ? null : probeDshRuntime(executable, binPath).koffiBinding;
     const spawnArgs = hasCustomArgs
       ? [...this.options.dshArgs!, "--profile", "sdk", "--patch", profilePath]
       // A 250ms family switch can discard a working IPv4 handshake on dual-stack

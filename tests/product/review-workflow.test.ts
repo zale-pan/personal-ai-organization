@@ -353,6 +353,20 @@ test("multi-file direct feedback is private, durable, idempotent and tied to com
     assert.equal(revised.followUp?.requestId, result.requestId);
     assert.deepEqual(revised.followUp?.comments.map(c => c.text), comments.map(c => c.text));
     assert.deepEqual(revised.feedback, []);
+    const revisedPath = join(next.sourcePath, "input.txt");
+    writeFileSync(revisedPath, "beta corrected\n");
+    const refreshed = await request("/api/reviews/round/" + frozen.id + "?viewerRoleId=owner");
+    const compare = "/api/reviews/round/" + frozen.id + "?" + new URLSearchParams({
+      viewerRoleId: "owner", file: "input.txt", digest: refreshed.digest, previousDigest: review.digest,
+      feedbackId: result.requestId,
+    });
+    const directComparison = await request(compare);
+    assert.deepEqual(directComparison.previous, { ...reviewSource, candidateId: candidate.candidateId });
+    assert.match(directComparison.file.diff, /\n-beta\n\+beta corrected$/);
+    rmSync(join(candidate.sourcePath, "input.txt"));
+    await request(compare, undefined, 409);
+    writeFileSync(join(candidate.sourcePath, "input.txt"), "beta\n");
+    writeFileSync(revisedPath, "alpha\n");
     const backup = await createBackup(store, {
       projectId: store.projectId, operationId: "review-backup", destinationRoot: backups, includeProjectPaths: ["input.txt"],
     });
@@ -466,6 +480,46 @@ for (const action of ["adopt", "revise"]) test("approved round rejects stale evi
       assert.deepEqual(snapshot.feedback, []);
       assert.deepEqual(snapshot.acceptance, revisionInput.acceptance);
       assert.equal((await request(get)).feedback.length, 2);
+
+      // The owner can compare only the proposed contents linked by this exact feedback batch.
+      const revisionTarget = join(next.sourcePath, "input.txt");
+      const loadRevision = async () => request(url + "?viewerRoleId=owner") as Promise<ReviewSnapshot>;
+      const compare = (version: ReviewSnapshot, params: Record<string, string> = {}) => url + "?" + new URLSearchParams({
+        viewerRoleId: "owner", file: "input.txt", digest: version.digest, previousDigest: review.digest,
+        feedbackId: record.requestId, ...params,
+      });
+      await request(compare(snapshot), undefined, 409); // This version has not changed the file.
+      writeFileSync(revisionTarget, "alpha-revised\n");
+      const changed = await loadRevision();
+      const comparison = await request(compare(changed));
+      assert.deepEqual(comparison.previous, { ...reviewSource, candidateId: candidate.candidateId });
+      assert.equal(comparison.digest, changed.digest);
+      assert.equal(comparison.candidateId, next.candidateId);
+      assert.equal(comparison.unchanged, false);
+      assert.match(comparison.file.diff, /\n-alpha-verified\n\+alpha-revised$/);
+      assert.doesNotMatch(comparison.file.diff, /\n-alpha\n/);
+      await request(compare(changed, { viewerRoleId: "other" }), undefined, 403);
+      await request(compare(changed, { feedbackId: "other" }), undefined, 409);
+      await request(compare(changed, { previousDigest: "forged" }), undefined, 409);
+      await request(compare(changed, { file: "other.txt" }), undefined, 404);
+      await request(compare(changed) + "&feedbackId=other", undefined, 400);
+      writeFileSync(target, "changed-after-review\n");
+      await request(compare(changed), undefined, 409);
+      writeFileSync(target, before);
+      writeFileSync(revisionTarget, Buffer.from([0, 1]));
+      await request(compare(changed), undefined, 409);
+      assert.equal((await request(compare(await loadRevision()))).file.binary, true);
+      writeFileSync(revisionTarget, "z".repeat(512 * 1024 + 1));
+      const oversized = await request(compare(await loadRevision()));
+      assert.equal(oversized.file.truncated, true);
+      assert.equal(oversized.file.diff, "");
+      writeFileSync(revisionTarget, "alpha\n");
+      const checked = await request("/api/development/rounds/" + revised.id + "/execute", {
+        ...owner, expectedRevision: revised.revision, manifestHash: revised.manifestHash, confirmed: true,
+      });
+      assert.equal(checked.state, "verified", checked.failureReason);
+      const verified = await loadRevision();
+      assert.equal((await request(compare(verified))).unchanged, true);
       assert.equal(readFileSync(join(root, "input.txt"), "utf8"), "alpha\n");
       return;
     }

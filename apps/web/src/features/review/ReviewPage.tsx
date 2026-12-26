@@ -9,8 +9,9 @@ import { RollbackAction, type RollbackHandler } from "../../components/RollbackA
 import type { WorkspaceBinding } from "../../types.ts";
 import { ReviewDiff } from "./ReviewDiff.tsx";
 import { ReviewEvidence, evidenceLimit } from "./ReviewEvidence.tsx";
+import { RevisionCompareDialog } from "./RevisionCompareDialog.tsx";
 import { ReviewConversation, type ReviewContext } from "./ReviewConversation.tsx";
-import { useReviewProgress } from "./useReviewProgress.ts";
+import { clearReview, restoreReview, sessionKey, useReviewProgress } from "./useReviewProgress.ts";
 import { useReviewFile } from "./useReviewFile.ts";
 import "./review.css";
 
@@ -20,12 +21,19 @@ export interface ReviewSession {
   seen?: Set<string>;
   comments: ReviewComment[];
   requestId?: string;
+  cleared?: boolean;
+}
+
+export interface ReviewSearchEntry {
+  focusBack?: (button: HTMLButtonElement | null) => void;
+  restore?: () => void;
 }
 
 export interface ReviewPageProps {
   kind: ReviewKind;
   id: string;
   initialPath?: string;
+  searchEntry?: ReviewSearchEntry;
   workspaceBinding: WorkspaceBinding;
   viewerRoleId: string;
   readOnly: boolean;
@@ -117,16 +125,28 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
   onSubmit: (comments: ReviewComment[], session: ReviewSession, onSaved: () => void) => void;
 }) {
   // Never attach an unfinished comment to a new candidate, even when paths and line numbers match.
-  const key = JSON.stringify([scope, review.candidateId, review.digest]);
+  const key = sessionKey(scope, review);
   const [memory] = useState<ReviewSession>(() => props.session?.get(key)
     ?? { path: "", positions: new Map(), comments: [] });
-  const { path, index, seen, next, count, toggle, select } = useReviewProgress(review, props, memory);
+  const { path, index, seen, next, count, toggle, select, saver } = useReviewProgress(review, props, memory);
   const [comments, setComments] = useState(memory.comments);
   const [evidence, setEvidence] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [previous, setPrevious] = useState<ReviewFollowUpComment>();
+  const [selectedNote, setSelectedNote] = useState<ReviewFollowUpComment>();
+  const comparison = selectedNote && review.followUp?.comments.includes(selectedNote) ? selectedNote : undefined;
   const grid = useRef<HTMLDivElement>(null);
   const evidenceButton = useRef<HTMLButtonElement>(null);
+  function openComparison(note: ReviewFollowUpComment) {
+    // Keep the invoking button mounted and visible even if resizing folds the side pane.
+    setEvidence(true);
+    setCollapsed(false);
+    setSelectedNote(note);
+  }
+  function closeComparison() {
+    setSelectedNote(undefined);
+    if (!evidenceButton.current?.offsetWidth) setEvidence(false);
+  }
   const commentButton = useRef<HTMLButtonElement>(null);
   const [choosing, setChoosing] = useState(false);
   const [filter, setFilter] = useState("");
@@ -222,7 +242,7 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
     // Let native dialogs, the comment editor and any open workbench overlays
     // handle their own Escape before considering the review below them.
     function handleKey(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== "Escape" || confirm || picker) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== "Escape" || confirm || picker || comparison) return;
       const page = grid.current?.closest(".rv-page");
       if (!page || (event.target !== document.body && !page.contains(event.target as Node))) return;
       const details = (event.target as HTMLElement).closest<HTMLDetailsElement>("details[open]");
@@ -244,10 +264,15 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
     }
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [cancelSelection, choosing, confirm, evidence, focused, onExit, picker]);
+  }, [cancelSelection, choosing, confirm, evidence, focused, onExit, picker, comparison]);
   const updateComments = (next: ReviewComment[]) => {
     memory.comments = next.filter(item => item.text.trim());
     memory.requestId = undefined;
+    if (memory.comments.length) {
+      memory.cleared = false;
+      props.session?.set(key, memory);
+    }
+    saver?.changed();
     setComments(next);
   };
   const dismissPicker = () => {
@@ -269,6 +294,12 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
     setEvidence(false);
     setComments(notes);
   };
+  // A second Ctrl+K result may point at another file in the same mounted
+  // review. Switch in place so unsent comments and scroll positions survive.
+  useLayoutEffect(() => {
+    const target = props.initialPath;
+    if (props.searchEntry && target && target !== path && files.some(entry => entry.file.path === target)) switchFile(target);
+  }, [props.searchEntry, props.initialPath]);
   const locate = (note: ReviewComment) => {
     switchFile(note.path);
     const preview = files.find(item => item.file.path === note.path);
@@ -309,7 +340,8 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
         </option>)}
       </select>}
       {review.digest && <button type="button" className="btn btn-line rv-mark" aria-pressed={seen.has(path)}
-        title={seen.has(path) ? "取消此文件的已看标记" : "仅在当前窗口记下已看，不会采纳文件"} onClick={toggle}>
+        title={seen.has(path) ? "取消此文件的已看标记" : saver
+          ? "标记此文件已看，不会采纳改动" : "仅在当前窗口记下已看，不会采纳文件"} onClick={toggle}>
         {seen.has(path) && <CheckIcon />} {seen.has(path) ? "已看" : "标为已看"}
       </button>}
       {review.digest && files.length > 1 && <button type="button" className="btn btn-ghost rv-next"
@@ -403,6 +435,9 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
         <strong>检测到冲突，请核对项目文件后重新审查。</strong>
         <ul>{review.conflicts.map((reason, i) => <li key={i}>{reason}</li>)}</ul>
       </div>}
+      {comparison && props.viewerRoleId === "owner" && review.followUp &&
+        <RevisionCompareDialog note={comparison} review={review} source={review.followUp}
+          fetchJson={props.fetchJson} onClose={closeComparison} />}
       {picker && <dialog className="rv-dialog rv-picker-dialog" ref={pickerDialog} aria-label="选择审查文件"
         onCancel={event => { event.preventDefault(); dismissPicker(); }}>
         <div className="rv-row">
@@ -418,7 +453,7 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
           <div className="rv-row rv-file-head"><code>{path}</code>{controls}</div>
           <p role="status" className="rv-hint">正在读取完整文件…</p>
         </div> : display ? <ReviewDiff key={path} file={display.file} lines={display.lines} full={!!complete} split={!!complete && split}
-          positions={memory.positions} previous={previous}
+          positions={memory.positions} onProgress={saver?.changed} previous={previous}
           choosing={Boolean(choosing && hasAnchors)} onChoice={() => setChoosing(false)}
           controls={controls}
           comments={comments} onComments={updateComments} acceptance={review.acceptance} enabled={canComment} locked={locked} />
@@ -427,6 +462,7 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
           {props.viewerRoleId === "owner" && props.conversation && <ReviewConversation review={review}
             context={props.conversation} binding={props.workspaceBinding} fetchJson={props.fetchJson} />}
           <ReviewEvidence review={review} notes={notes} onLocate={locate}
+            onCompare={props.viewerRoleId === "owner" && !locked && !stale ? openComparison : undefined}
             onRevise={canComment && !locked ? props.onRevise : undefined}
             onInspect={note => {
               // Prior line numbers describe another candidate. Open the file without inventing a line match.
@@ -453,7 +489,12 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
               setChoosing(!choosing);
             }}><PencilIcon />{choosing ? "取消选行" : "添加批注"}</button>}
           {canComment && pending && <button className="btn btn-primary" type="button" disabled={locked || loading}
-            onClick={() => onSubmit(notes, memory, () => updateComments([]))}>提交返修 · {notes.length}</button>}
+            onClick={() => {
+              memory.requestId ??= crypto.randomUUID();
+              saver?.changed();
+              void saver?.flush();
+              onSubmit(notes, memory, () => updateComments([]));
+            }}>提交返修 · {notes.length}</button>}
           {canApply && <button className="btn btn-primary" type="button" disabled={locked || loading || pending}
             onClick={() => setConfirm("apply")}>采纳改动</button>}
           {review.applyHistory && <RollbackAction key={rollbackKey} kind={review.kind} id={review.id} history={review.applyHistory}
@@ -472,7 +513,7 @@ function ReviewSheet({ review, scope, locked, onApply, onDiscard, onRollback, on
 }
 
 function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string }) {
-  const { kind, id, viewerRoleId, fetchJson, postJson, workspaceBinding } = props;
+  const { kind, id, viewerRoleId, fetchJson, postJson, workspaceBinding, session } = props;
   const [snapshot, setSnapshot] = useState<ReviewSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -510,6 +551,12 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
         || (!next.digest && (next.canApply || next.canFeedback))) {
         throw new Error("项目或审查版本不一致，请重新打开审查。");
       }
+      const key = sessionKey(scope, next);
+      if (session && !session.has(key)) {
+        const restored = await restoreReview(next, props);
+        if (controller.signal.aborted) return;
+        if (restored) session.set(key, restored);
+      }
       setSnapshot(next);
       setLoadError("");
     } catch (error) {
@@ -517,7 +564,7 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [endpoint, fetchJson, id, kind, viewerRoleId, workspaceBinding.root]);
+  }, [endpoint, fetchJson, id, kind, viewerRoleId, workspaceBinding.root, scope, session, props.readOnly]);
 
   useEffect(() => {
     active.current = true;
@@ -544,30 +591,39 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
       }
     }
   };
+  const forget = async () => {
+    const key = sessionKey(scope, snapshot!);
+    const memory = session?.get(key);
+    session?.delete(key);
+    await clearReview(snapshot!, props, memory);
+  };
   const apply = () => perform(async () => {
     const common = { ...identity, reviewDigest: snapshot!.digest, confirmed: true };
     if (kind === "direct") {
       await postJson("/api/direct-builds/" + encoded + "/apply", common);
+      await forget();
     } else {
       const result = await postJson<{ closureWarning?: string }>("/api/development/rounds/" + encoded + "/apply", {
         ...common, requestId: crypto.randomUUID(), expectedRevision: snapshot!.revision,
         manifestHash: snapshot!.manifestHash, closeAfterApply: true,
       });
+      await forget();
       if (result.closureWarning) return "已采纳，收尾未完成。" + result.closureWarning;
     }
   });
   const discard = () => perform(async () => {
     await postJson(endpoint + "/discard", { ...identity, digest: snapshot!.digest, confirmed: true });
+    await forget();
   });
   const rollback: RollbackHandler = (_, __, paths) => perform(async () => {
     const resource = kind === "round" ? "rounds" : "direct-builds";
     await postJson("/api/development/" + resource + "/" + encoded + "/rollback", { ...identity, confirmed: true, paths });
   });
   const submit = (comments: ReviewComment[], memory: ReviewSession, onSaved: () => void) => perform(async () => {
-    memory.requestId ??= crypto.randomUUID();
     const result = await postJson<ReviewFeedback>(endpoint + "/feedback", {
       ...identity, digest: snapshot!.digest, requestId: memory.requestId, comments,
     });
+    await forget();
     if (!active.current) return;
     onSaved();
     props.onRevise(result.draft);
@@ -576,7 +632,8 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
   return (
     <section className={"rv-page" + (focused ? " rv-focused" : "")} aria-label="审查改动" aria-busy={working || loading}>
       <header className="rv-row rv-head">
-        <button type="button" className="btn btn-ghost" disabled={working} onClick={props.onBack}>← 返回</button>
+        <button ref={props.searchEntry?.focusBack} type="button" className="btn btn-ghost" disabled={working}
+          onClick={() => { props.onBack(); props.searchEntry?.restore?.(); }}>← 返回</button>
         <h2 title={snapshot?.title}>{snapshot?.title || "审查改动"}</h2>
         {snapshot && <button type="button" className="btn btn-line rv-focus-toggle" ref={focusToggle}
           aria-pressed={focused} title={focused ? "退出专注审查（Esc）" : "收起导航和验收栏，展开文件差异"}

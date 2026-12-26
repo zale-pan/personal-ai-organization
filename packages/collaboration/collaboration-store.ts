@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { discussionRecovery, reconcileRecoveredChat } from "./discussion-recovery.ts";
 import type { ReviewSource } from "../contracts/review.ts";
 import { linkReviewSuccessor, reviewSuccessor } from "../memory/review-links.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -454,6 +455,10 @@ export class CollaborationStore {
     if (frozenConfigs.length > 0) {
       (discussion as DiscussionWithFrozenConfigs).participantConfigs = frozenConfigs;
     }
+    if (includeSteps) {
+      const recovery = discussionRecovery(this.workspace, discussion);
+      if (recovery) discussion.recovery = recovery;
+    }
     return discussion;
   }
 
@@ -671,6 +676,25 @@ export class CollaborationStore {
     return this.getDiscussion(id);
   }
 
+  reconcileRecoveredJobs(jobId?: string): void {
+    if (this.workspace.workspaceMode === "restored-read-only" || !this.hasTables()) return;
+    this.withTx(() => {
+      const rows = this.workspace.db.prepare(`
+        SELECT DISTINCT d.id FROM collaboration_discussions d
+          JOIN collaboration_steps s ON s.discussion_id=d.id AND s.project_id=d.project_id
+        WHERE d.project_id=? AND d.state IN ('unknown','paused') AND s.job_id IS NOT NULL
+          AND d.request_id='chat-mention-disc:' || d.trigger_message_id
+          AND (? IS NULL OR s.job_id=?)
+      `).all(this.workspace.projectId, jobId ?? null, jobId ?? null);
+      for (const row of rows) {
+        const discussion = this.getDiscussion(String(row.id));
+        if (!jobId || discussion.steps?.at(-1)?.jobId === jobId) {
+          reconcileRecoveredChat(this.workspace, discussion, nowIso());
+        }
+      }
+    });
+  }
+
   reconcileOnOpen(): void {
     if (this.workspace.workspaceMode === "restored-read-only" || !this.hasTables()) return;
     const timestamp = nowIso();
@@ -804,6 +828,7 @@ export class CollaborationStore {
         }
       }
     });
+    this.reconcileRecoveredJobs();
   }
 
   private rowToPlan(row: Record<string, unknown>): PlanVersion {

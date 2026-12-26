@@ -742,6 +742,20 @@ function refMatchesResource(
   return false;
 }
 
+function closureReasons(item: ResourceRecord, snap: RoundLifecycleSnapshot): string[] {
+  const reasons: string[] = [];
+  if (snap.permission !== "closed" || snap.verdict === "unknown") reasons.push("CLOSURE_REQUIRED");
+  if (snap.adoption === "pending" || snap.adoption === "unknown") {
+    reasons.push(item.kind === "candidate" ? "UNAPPLIED_CANDIDATE" : "CLOSURE_REQUIRED");
+  } else if (item.kind === "candidate" && snap.adoption !== "applied" && snap.adoption !== "discarded") {
+    reasons.push("UNAPPLIED_CANDIDATE");
+  }
+  const refers = (entry: unknown) => refMatchesResource(entry, item.resourceId, item.path);
+  if (snap.activeInputs.some(refers)) reasons.push("ACTIVE_INPUT");
+  if (snap.unresolvedPins.some(refers)) reasons.push("UNRESOLVED_PIN");
+  return reasons;
+}
+
 function inspectPathSafetyOrThrow(workspaceRoot: string, relPath: string, kind: ResourceRecord["kind"], producerId: string) {
   const normalizedPath = validateControlledPathSyntax(relPath, kind, producerId);
   return {
@@ -1315,14 +1329,22 @@ export class SpaceManager {
     }
   }
 
-  async inspect(): Promise<StorageSnapshot & { operations: SpaceOperationSummary[]; roundVersions?: Record<string, number> }> {
+  async inspect(): Promise<StorageSnapshot & {
+    operations: SpaceOperationSummary[];
+    roundVersions?: Record<string, number>;
+    cleanupCandidateIds: string[];
+  }> {
     try {
       assertWorkspaceValid(this.workspace);
       const snapshot = inspectStorage(this.workspace);
       const operations = this.listOperations();
 
       const roundVersions: Record<string, number> = {};
+      const verified = new Map<string, RoundLifecycleSnapshot>();
       if (this.options.lifecycle) {
+        const verify = this.createRoundVerifier(new RoundSummaryStore(this.workspace), snap => {
+          roundVersions[snap.roundId] = snap.version;
+        });
         const roundPairs = new Map<string, { taskId: string; roundId: string }>();
         for (const entry of snapshot.entries) {
           for (const c of entry.consumers) {
@@ -1336,23 +1358,47 @@ export class SpaceManager {
         }
         for (const pair of roundPairs.values()) {
           try {
-            const snap = await this.options.lifecycle.readRound({
-              projectId: this.workspace.projectId,
-              taskId: pair.taskId,
-              roundId: pair.roundId,
-            });
-            if (snap && typeof snap.version === "number" && Number.isInteger(snap.version)) {
-              roundVersions[pair.roundId] = snap.version;
-            }
+            const round = await verify(pair.taskId, pair.roundId);
+            verified.set(pair.roundId, round.snapshot);
           } catch {
-            /* ignore unavailable lifecycle version during inspect */
+            // Missing or stale evidence must never count towards the estimate.
           }
         }
       }
 
+      // This read-only estimate never releases references or creates a plan.
+      // Release, plan and execute still revalidate independently at click time.
+      const pending = listAllPendingCleanups(this.workspace).flatMap(p => p.targets);
+      const eligible = new Set<string>();
+      const retained = new Set<string>();
+      for (const item of snapshot.entries) {
+        if (item.presence === "cleaned") continue;
+        const owner = verified.get(item.roundId);
+        const ready = this.workspace.workspaceMode === "read-write" && item.presence === "present" && item.materialized &&
+          owner?.taskId === item.taskId && !closureReasons(item, owner).length &&
+          item.reasons.every(r => ["CONSUMERS_ACTIVE", "UNAPPLIED_CANDIDATE", "CLOSURE_REQUIRED", "DELETE_AUTHORIZATION_REQUIRED"].includes(r)) &&
+          item.consumers.every(consumer => {
+            if (consumer.state !== "active") return true;
+            const round = verified.get(consumer.roundId);
+            return round?.taskId === consumer.taskId && round.releasableConsumerIds.includes(consumer.consumerId) &&
+              !closureReasons(item, round).length;
+          }) &&
+          !pending.some(t => sameResourcePathOrChild(t.path, item.path) || sameResourcePathOrChild(item.path, t.path));
+        if (ready) eligible.add(item.resourceId);
+        else {
+          // Cleaning a directory also removes its descendants.
+          const parts = item.path.split("/");
+          while (parts.length) {
+            retained.add(parts.join("/"));
+            parts.pop();
+          }
+        }
+      }
       return {
         ...snapshot,
         operations,
+        cleanupCandidateIds: snapshot.entries.filter(e => eligible.has(e.resourceId) && !retained.has(e.path))
+          .map(e => e.resourceId),
         ...(Object.keys(roundVersions).length > 0 ? { roundVersions } : {}),
       };
     } catch (error) {
@@ -1591,7 +1637,7 @@ export class SpaceManager {
     return requestedSummaryRoundId;
   }
 
-  private createRoundVerifier(summaryStore: RoundSummaryStore) {
+  private createRoundVerifier(summaryStore: RoundSummaryStore, onSnapshot?: (snapshot: RoundLifecycleSnapshot) => void) {
     const roundCache = new Map<string, {
       snapshot: RoundLifecycleSnapshot;
       summary: ReturnType<RoundSummaryStore["getSummary"]>;
@@ -1619,6 +1665,7 @@ export class SpaceManager {
         taskId,
         roundId,
       });
+      onSnapshot?.(snapshot);
       const summaryRoundId = this.resolveVerifiedSummaryRoundId(snapshot, {
         projectId: this.workspace.projectId,
         taskId,
@@ -1718,21 +1765,7 @@ export class SpaceManager {
       }
 
       const roundData = await readVerifiedRound(item.taskId, item.roundId);
-      const snap = roundData.snapshot;
-      if (snap.permission !== "closed" || snap.verdict === "unknown") {
-        reasons.push("CLOSURE_REQUIRED");
-      }
-      if (snap.adoption === "pending" || snap.adoption === "unknown") {
-        reasons.push(item.kind === "candidate" ? "UNAPPLIED_CANDIDATE" : "CLOSURE_REQUIRED");
-      } else if (item.kind === "candidate" && snap.adoption !== "applied" && snap.adoption !== "discarded") {
-        reasons.push("UNAPPLIED_CANDIDATE");
-      }
-      if (snap.activeInputs.some((entry) => refMatchesResource(entry, item.resourceId, item.path))) {
-        reasons.push("ACTIVE_INPUT");
-      }
-      if (snap.unresolvedPins.some((entry) => refMatchesResource(entry, item.resourceId, item.path))) {
-        reasons.push("UNRESOLVED_PIN");
-      }
+      reasons.push(...closureReasons(item, roundData.snapshot));
       if (onVerifiedItem) {
         onVerifiedItem(item, roundData);
       }

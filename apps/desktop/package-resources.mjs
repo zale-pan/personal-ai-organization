@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 
 const require = createRequire(import.meta.url);
-const { createBuildConfig } = require("./build-config.cjs");
+const { createBuildConfig, desktopIdentity } = require("./build-config.cjs");
 
 const projectRoot = path.resolve(import.meta.dirname, "..", "..");
 const defaultScratch = path.join(projectRoot, ".agent-local");
@@ -93,16 +93,8 @@ copyTreeFiltered(
   path.join(stagingRoot, "server", "packages"),
   (_src, name) => name.endsWith(".ts") || name.endsWith(".sql") || name.endsWith(".json") || name.endsWith(".mjs") || name.endsWith(".cjs"),
 );
-// Include only the isolated, locked SDK tree. The normal source copy skips node_modules.
-const dshDir = path.join("packages", "execution", "dsh-runtime");
-const sdkModules = path.join(projectRoot, dshDir, "node_modules");
-if (!fs.existsSync(path.join(sdkModules, "@deepseek-ai/dsh/lib/bin.js"))) {
-  throw new Error("Missing DSH runtime. Run npm run dsh:install before packaging.");
-}
-fs.cpSync(sdkModules, path.join(stagingRoot, "server", dshDir, "node_modules"), {
-  recursive: true,
-  filter: src => ![".bin", ".cache"].includes(path.basename(src)) && !fs.lstatSync(src).isSymbolicLink(),
-});
+// DSH is optional. The filtered source tree retains the manifests for a user
+// install but skips the SDK, even when the build machine has it installed.
 copyFileChecked(path.join(projectRoot, "packages/execution/dsh-restricted.yml"),
   path.join(stagingRoot, "server/packages/execution/dsh-restricted.yml"));
 // Minimal package.json for ESM type: module in resources/server
@@ -123,7 +115,6 @@ const requiredPaths = [
   "server/apps/local-server/main.ts",
   "server/packages/memory/schema.sql",
   "server/packages/execution/dsh-restricted.yml",
-  "server/packages/execution/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js",
   "web-dist/index.html",
 ];
 const requiredChecks = requiredPaths.map((rel) => {
@@ -163,7 +154,8 @@ if (!fs.existsSync(electronPkgPath) || !fs.existsSync(electronDistDir)) {
 const electronPkg = JSON.parse(fs.readFileSync(electronPkgPath, "utf8"));
 
 const builder = require(builderModulePath);
-const config = createBuildConfig({ outputRoot, stagingRoot });
+const identity = desktopIdentity();
+const config = createBuildConfig({ outputRoot, stagingRoot, identity });
 config.electronDist = electronDistDir;
 config.electronVersion = electronPkg.version;
 
@@ -174,7 +166,7 @@ fs.mkdirSync(path.join(appDir, "apps", "desktop"), { recursive: true });
 fs.writeFileSync(
   path.join(appDir, "package.json"),
   JSON.stringify({
-    name: process.env.PA_TRIAL_BUILD === "1" ? "atelier-preview" : rootPkg.name,
+    name: identity.packageName ?? rootPkg.name,
     productName: config.productName,
     version: rootPkg.version,
     private: true,
@@ -189,6 +181,7 @@ config.directories.app = appDir;
 
 const builtArtifacts = await builder.build({
   targets: builder.Platform.WINDOWS.createTarget(["dir", "zip"], builder.Arch.x64),
+  publish: "never",
   config,
   projectDir: appDir,
 });

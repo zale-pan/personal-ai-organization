@@ -6,6 +6,8 @@ import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
 import { BuildIcon, ChevronDownIcon, CloseIcon, FolderIcon, PlusIcon, RadioIcon, SettingsIcon, SunIcon, TasksIcon, UsersIcon } from "./Icons.tsx";
 import { avatarInitial, roleToneIndex } from "../role-tone.ts";
 import { formatDiscussionError } from "../discussion-status.ts";
+import { DiscussionRecovery, recoveryDetail } from "./DiscussionRecovery.tsx";
+import type { Discussion } from "../../../../packages/collaboration/contracts.ts";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { TaskFlow, type LoadedRoundSummary, type TaskFlowGraph } from "./TaskFlow.tsx";
 import { MemberForm } from "./settings/MemberForm.tsx";
@@ -38,6 +40,7 @@ export interface DiscussionStepSummary {
 }
 
 export interface DiscussionSummary {
+  recovery?: Discussion["recovery"];
   id: string;
   revision: number;
   triggerMessageId: string;
@@ -339,6 +342,7 @@ export interface SpaceEntry {
 export interface SpaceSnapshot {
   projectId: string;
   entries: SpaceEntry[];
+  cleanupCandidateIds: string[];
   totals: {
     registeredPathBytes: number;
     logicalReferencedBytes: number;
@@ -861,7 +865,9 @@ export function GroupSettings({
     control.closest(".provider-card")?.scrollIntoView({ block: "nearest" });
   }, [connectionTarget, modelCredentials, credentialsBusy, probeBusy]);
 
-  useEffect(() => {
+  // The lazy panel takes focus in this commit. Attach Escape before paint too,
+  // so the first key cannot land between the loading dialog and its replacement.
+  useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         if (event.defaultPrevented || hasModalAbove || document.querySelector("dialog[open]")) {
@@ -1529,9 +1535,10 @@ export function GroupSettings({
                         {d.state === "prepared" && (
                           <button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || collabBusy} onClick={() => void onStartDiscussion(d)}>开始协作</button>
                         )}
-                        {(d.state === "paused" || d.state === "blocked" || d.state === "unknown") && (
-                          <button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || collabBusy} onClick={() => void onResumeDiscussion(d, d.state === "unknown")}>继续协作</button>
-                        )}
+                        {recoveryDetail(d) && <span>{recoveryDetail(d)}</span>}
+                        {viewer === "owner" && <DiscussionRecovery discussion={d}
+                          disabled={isRestoredReadOnly || collabBusy || queueBusy} resume={onResumeDiscussion}
+                          verify={onRecoverQueueJob} acknowledge={onAcknowledgeQueueJob} />}
                         {(d.state === "prepared" || d.state === "running" || d.state === "paused" || d.state === "blocked") && (
                           <button type="button" className="btn btn-soft secondary-btn" disabled={isRestoredReadOnly || collabBusy} onClick={() => void onCancelDiscussion(d)}>取消讨论</button>
                         )}

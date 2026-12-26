@@ -1,6 +1,6 @@
 import { RollbackAction, type ApplyHistory, type RollbackHandler } from "./RollbackAction.tsx";
-import { useId, useRef, useState } from "react";
-import { ChevronDownIcon } from "./Icons.tsx";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { ChevronDownIcon, CodeIcon, TrashIcon } from "./Icons.tsx";
 import "./DirectBuildCard.css";
 import { formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
 import { CodeBlock } from "./MessageBody.tsx";
@@ -68,6 +68,28 @@ export function DirectBuildCard({
   const [actionBusy, setActionBusy] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const previewId = useId();
+  const card = useRef<HTMLElement>(null);
+  const reveal = useRef<{ button: HTMLButtonElement; top: number; shifted?: number } | null>(null);
+  useLayoutEffect(() => {
+    const entry = reveal.current;
+    if (!entry || !diffOpen || diffLoading || entry.shifted !== undefined) return;
+    const { button, top } = entry;
+    const stream = button.closest<HTMLElement>(".stream-scroll");
+    // A slow read must not follow the reader to another message or view.
+    if (!stream?.clientHeight || !card.current || Math.abs(stream.scrollTop - top) > 1 ||
+        document.activeElement !== button || !diffData?.files.length) return;
+    const bounds = stream.getBoundingClientRect();
+    const toggle = button.getBoundingClientRect();
+    if (toggle.bottom <= bounds.top || toggle.top >= bounds.bottom) return;
+    // Include the card padding and trailing chat gutter so the newest preview
+    // stays at the end of the stream, without a jump button covering the diff.
+    const extra = card.current.getBoundingClientRect().bottom - bounds.bottom + 20;
+    const shift = Math.min(extra, toggle.top - bounds.top - 8);
+    if (shift > 1) {
+      stream.scrollTop += shift;
+      entry.shifted = stream.scrollTop;
+    }
+  }, [diffOpen, diffLoading, diffData]);
   const discard = useRef<HTMLButtonElement>(null);
   const cancelDiscard = () => {
     setConfirmDiscard(false);
@@ -179,8 +201,14 @@ export function DirectBuildCard({
     );
   }
 
-  const toggleDiff = async () => {
+  const toggleDiff = async (button: HTMLButtonElement) => {
     const nextOpen = !diffOpen;
+    const stream = button.closest<HTMLElement>(".stream-scroll");
+    const previous = reveal.current;
+    if (!nextOpen && stream && previous?.shifted !== undefined && Math.abs(stream.scrollTop - previous.shifted) <= 1) {
+      stream.scrollTop = previous.top;
+    }
+    reveal.current = nextOpen && stream ? { button, top: stream.scrollTop } : null;
     setDiffOpen(nextOpen);
     if (nextOpen && !diffData && !diffLoading && onFetchCandidateDiff) {
       setDiffLoading(true);
@@ -219,30 +247,33 @@ export function DirectBuildCard({
 
   return (
     <section
+      ref={card}
       className="direct-build-card"
       data-testid="direct-build-card"
       aria-label={`${build.roleName} 快速修改完成`}
     >
       <header className="direct-build-head">
         <div className="direct-build-title-row">
-          <span className="direct-build-title">{build.roleName} 修改了 {build.changedFilesCount} 个文件</span>
+          <span className="direct-build-title"><CodeIcon size={17} />{build.roleName} 修改了 {build.changedFilesCount} 个文件</span>
           <span className="at-warning">未经独立验收</span>
         </div>
         <div className="direct-build-actions">
           {onDiscard && !readOnly && (
             <button ref={discard} type="button" className="btn btn-ghost direct-build-btn direct-discard"
+              aria-label="放弃" title="放弃这次修改"
               disabled={busy || actionBusy} aria-expanded={confirmDiscard}
               onClick={() => setConfirmDiscard(!confirmDiscard)}>
-              放弃
+              <TrashIcon size={15} />
             </button>
           )}
           {onFetchCandidateDiff && build.changedFilesCount > 0 && (
             <button
               type="button"
               className="btn btn-ghost direct-build-btn direct-preview-toggle"
+              title={diffOpen ? "收起对话中的差异预览" : "在对话中快速预览差异"}
               aria-expanded={diffOpen}
               aria-controls={diffOpen ? previewId : undefined}
-              onClick={() => void toggleDiff()}
+              onClick={event => void toggleDiff(event.currentTarget)}
             >
               <ChevronDownIcon size={14} />{diffOpen ? "收起预览" : "展开预览"}
             </button>
@@ -251,6 +282,7 @@ export function DirectBuildCard({
             <button
               type="button"
               className="btn btn-primary direct-build-btn"
+              title="打开完整审查，查看文件并决定是否采纳"
               disabled={busy || actionBusy || confirmDiscard}
               onClick={() => void handleApply()}
             >

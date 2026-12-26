@@ -19,6 +19,18 @@
   color: var(--ink-primary);
 }
 .conversation-history button:disabled { opacity: .32; }
+.conversation-board-return {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 4px 6px; min-height: 30px; border: 1px solid var(--rule-hair); border-radius: var(--radius-ctrl);
+  font: 500 13px/1.5 var(--font-sans); color: var(--ink-secondary); background: transparent;
+}
+.conversation-board-return:enabled:is(:hover, :focus-visible) {
+  background: var(--paper-ground); color: var(--ink-primary);
+}
+@container chat (max-width: 490px) {
+  .conversation-board-return { min-width: 32px; }
+  .conversation-board-return span { display: none; }
+}
 @media (pointer: coarse) {
   .conversation-history button { width: 34px; height: 34px; }
 }

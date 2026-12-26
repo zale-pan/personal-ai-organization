@@ -115,23 +115,18 @@ export function chatHistory(store: WorkspaceStore, trigger: Message, recipients:
   const scope = (viewer?: string) => new Set(conversationTaskLinks(store, viewer)
     .filter(l => l.conversationId === trigger.conversationId && (!taskId || l.taskId === taskId))
     .map(l => l.messageId));
-  const allowed = taskId ? recipients.map(roleId => scope(roleId)) : [];
-  const excluded = taskId ? null : scope();
-  const messages = store.listMessages(recipients[0], trigger.conversationId);
-  const index = messages.findIndex(m => m.id === trigger.id);
-  if (index < 0) return [];
-  const history = messages.slice(0, index).filter(m =>
-    (!m.audience?.length || recipients.every(r => m.audience!.includes(r))) &&
-    !excluded?.has(m.id) && allowed.every(ids => ids.has(m.id)),
-  ).slice(-12);
-  return store.protectHandoffHeaders(history, recipients.slice(1));
+  if (!taskId) return store.priorChatMessages(trigger, recipients, { ids: [...scope()], exclude: true });
+  const allowed = (recipients.length ? recipients : store.listRoles().map(r => r.id)).map(scope);
+  if (!allowed.length || allowed.some(ids => !ids.has(trigger.id))) return [];
+  const ids = [...allowed[0]].filter(id => allowed.every(set => set.has(id)));
+  return store.priorChatMessages(trigger, recipients, { ids, exclude: false });
 }
 
 // Reuse native project sessions only when every prior trigger has the same conversation and work task.
 export function sameChatSession(store: WorkspaceStore, sessionId: string, trigger: Message): boolean {
   const taskId = workTaskForMessage(store, trigger.id);
   const rows = store.db.prepare(
-    "SELECT m.id, m.conversation_id, w.task_id FROM agent_attempts a " +
+    "SELECT m.id, m.conversation_id, w.task_id, a.result_message_id FROM agent_attempts a " +
     "LEFT JOIN collaboration_steps s ON s.agent_request_id = a.agent_request_id " +
     "LEFT JOIN collaboration_discussions d ON d.id = s.discussion_id " +
     "LEFT JOIN messages m ON m.id = d.trigger_message_id LEFT JOIN message_work_tasks w ON w.message_id = m.id " +
@@ -143,7 +138,7 @@ export function sameChatSession(store: WorkspaceStore, sessionId: string, trigge
   // must no longer be resumed as ordinary chat after that change of scope.
   if (!taskId) {
     const bound = new Set(conversationTaskLinks(store).map(link => link.messageId));
-    if (rows.some(row => bound.has(String(row.id)))) return false;
+    if (rows.some(row => bound.has(String(row.id)) || bound.has(String(row.result_message_id)))) return false;
     const prior = store.db.prepare(
       "SELECT i.source_id, m.conversation_id FROM context_delivery_items i LEFT JOIN messages m ON m.id = i.source_id " +
       "WHERE i.project_id = ? AND i.session_id = ? AND i.source_kind = 'message'",

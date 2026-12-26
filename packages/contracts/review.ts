@@ -70,6 +70,11 @@ export interface ReviewFileResponse {
   file: ReviewFile;
 }
 
+export interface ReviewRevisionResponse extends ReviewFileResponse {
+  previous: ReviewSource & { candidateId: string };
+  unchanged: boolean;
+}
+
 export interface ReviewDiffLine {
   kind: "header" | "hunk" | "context" | "add" | "delete" | "notice";
   text: string;

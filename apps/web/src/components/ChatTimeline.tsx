@@ -1,6 +1,8 @@
 import "./ChatTimeline.css";
 import { Attachments, type ReadAttachment } from "./Attachments.tsx";
 import { useReadingPosition } from "./useReadingPosition.ts";
+import { useUnreadBoundary } from "./UnreadBoundary.tsx";
+import { useHandoffNavigation, type HandoffLinks } from "./HandoffNavigation.tsx";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import type { RollbackHandler } from "./RollbackAction.tsx";
 import { copyText, MessageBody } from "./MessageBody.tsx";
@@ -33,6 +35,7 @@ import {
 import type { DiscussionSummary } from "./GroupSettings.tsx";
 import { providerStatusLabel } from "./settings/providerStatus.ts";
 import { discussionStateLabel, formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
+import { DiscussionRecovery, recoveryDetail } from "./DiscussionRecovery.tsx";
 import { roleToneIndex } from "../role-tone.ts";
 
 function HandoffIcon() {
@@ -108,6 +111,7 @@ export interface TimelineMessage {
 
 export interface PendingTimelineMessage {
   tempId: string;
+  savedId?: string;
   conversationId: string;
   body: string;
   createdAt: string;
@@ -124,8 +128,6 @@ type TimelineEntry =
   | { kind: "round"; id: string; sortKey: string; order: number; data: DevelopmentRoundSummary }
   | { kind: "direct_build"; id: string; sortKey: string; order: number; data: DirectBuildItem };
 
-const HANDOFF_HEADER_RE = /^【来自「([^」]+)」的会话流转】\s*(?:\r?\n)*([\s\S]*)$/;
-
 function formatMessageTime(iso?: string): string {
   if (!iso) return "";
   const date = new Date(iso);
@@ -133,15 +135,6 @@ function formatMessageTime(iso?: string): string {
   const hh = String(date.getHours()).padStart(2, "0");
   const mm = String(date.getMinutes()).padStart(2, "0");
   return `${hh}:${mm}`;
-}
-
-function parseHandoffMessage(body: string): { sourceTitle: string; content: string } | null {
-  const match = body.match(HANDOFF_HEADER_RE);
-  if (!match) return null;
-  return {
-    sourceTitle: match[1],
-    content: match[2] ?? "",
-  };
 }
 
 function AgentReply({ body, submission = isFileSubmission(body) }: { body: string; submission?: boolean }) {
@@ -195,11 +188,13 @@ export function ChatTimeline({
   conversationId = null,
   conversationTitle,
   conversationHistory,
+  handoffLinks,
   folioNumber = "P.01",
   workMode = "plan",
   conversationSwitching = false,
   messages,
   messageTotal,
+  unreadFrom,
   paging,
   onFollowingChange,
   pendingMessages = [],
@@ -234,6 +229,9 @@ export function ChatTimeline({
   onOpenTaskFlow,
   onStartDiscussion,
   onResumeDiscussion,
+  onRecoverQueueJob,
+  onAcknowledgeQueueJob,
+  queueBusy,
   onCancelDiscussion,
   onReviewPlan,
   planReadiness,
@@ -258,11 +256,13 @@ export function ChatTimeline({
   conversationId?: string | null;
   conversationTitle?: string;
   conversationHistory?: ReactNode;
+  handoffLinks?: HandoffLinks;
   folioNumber?: string;
   workMode?: "plan" | "build";
   conversationSwitching?: boolean;
   messages: TimelineMessage[];
   messageTotal?: number;
+  unreadFrom?: number;
   paging?: TimelinePaging;
   onFollowingChange: (following: boolean) => void;
   pendingMessages?: PendingTimelineMessage[];
@@ -297,6 +297,9 @@ export function ChatTimeline({
   onOpenTaskFlow: (opener: HTMLElement | null, binding: { taskId: string; roundId?: string }) => void;
   onStartDiscussion: (disc: DiscussionSummary) => Promise<void>;
   onResumeDiscussion: (disc: DiscussionSummary, rebuildSession: boolean) => Promise<void>;
+  onRecoverQueueJob: (id: string) => Promise<void>;
+  onAcknowledgeQueueJob: (id: string) => Promise<void>;
+  queueBusy: boolean;
   onCancelDiscussion: (disc: DiscussionSummary) => Promise<void>;
   onReviewPlan: (plan: PlanSummary) => Promise<void>;
   planReadiness: PlanReadiness;
@@ -333,17 +336,17 @@ export function ChatTimeline({
     return () => clearTimeout(timer);
   }, [copyResult]);
 
-  function copyAction(message: TimelineMessage) {
+  function copyAction(message: Pick<TimelineMessage, "id" | "body">, pending = false) {
     const result = copyResult?.id === message.id ? copyResult : null;
     return (
-      <button type="button" className="msg-action-btn" title="复制消息" onClick={async () => {
+      <button type="button" className="msg-action-btn" title={pending ? "仅复制正文，不包括附件" : "复制消息"} onClick={async () => {
         const request = ++copyRequest.current;
         const ok = await copyText(message.body);
         if (copyRequest.current === request) setCopyResult({ id: message.id, ok });
       }}>
         {result?.ok ? <CheckIcon size={15} /> : <CopyIcon size={15} />}
         <span className={result ? undefined : "msg-action-label"} aria-live="polite">
-          {!result ? "复制" : result.ok ? "已复制" : "复制失败，请手动复制"}
+          {result ? (result.ok ? "已复制" : "复制失败，请手动复制") : (pending ? "复制正文" : "复制")}
         </span>
       </button>
     );
@@ -358,7 +361,9 @@ export function ChatTimeline({
     const list: TimelineEntry[] = [];
     const reviewMessages = new Set(plans.flatMap(p => p.reviewResultMessageId ? [p.reviewResultMessageId] : []));
     const reviewSessions = new Set(developmentRounds.flatMap(r => r.reviewSessionId ? [r.reviewSessionId] : []));
+    const waiting = new Set(pendingMessages.flatMap(pm => pm.savedId ? [pm.savedId] : []));
     messages.forEach((m, idx) => {
+      if (waiting.has(m.id)) return;
       const body = reviewMessageText(m, reviewMessages, reviewSessions);
       list.push({
         kind: "message",
@@ -371,7 +376,7 @@ export function ChatTimeline({
     pendingMessages.forEach((pm) => {
       list.push({
         kind: "pending_message",
-        id: `pending:${pm.tempId}`,
+        id: pm.savedId ? "msg:" + pm.savedId : "pending:" + pm.tempId,
         sortKey: pm.createdAt,
         order: 1,
         data: pm,
@@ -422,16 +427,47 @@ export function ChatTimeline({
     return list;
   }, [messages, pendingMessages, discussions, plans, developmentRounds, directBuilds]);
 
+  const navigation = useHandoffNavigation(handoffLinks, JSON.stringify([workspaceKey, viewer]),
+    conversationId, conversationSwitching, visible, paging);
+  const readerScope = JSON.stringify([workspaceKey, viewer, conversationId]);
+  const unread = useUnreadBoundary(readerScope,
+    visible && !conversationSwitching && !navigation.seeking && !paging?.seeking ? unreadFrom : undefined,
+    messageTotal ?? messages.length, messages, paging);
+  // Sending -> failed adds a row without changing the timeline entry count.
+  const failures = pendingMessages.filter(item => item.status === "failed")
+    .map(item => item.tempId + ":" + (item.savedId ?? "")).join(",");
   const { scrollRef, handleScroll, scrollToBottom, jump } = useReadingPosition(
-    JSON.stringify([workspaceKey, viewer, conversationId]),
+    readerScope,
     visible && !conversationSwitching,
     entries.length,
     messages.length,
     messages.at(-1)?.id,
     messages[0]?.id,
-    paging,
+    paging && navigation.seeking ? { ...paging, seeking: true } : paging,
     onFollowingChange,
+    unread.entry,
+    failures,
   );
+
+  // Returning to a thread should preserve its reading position. Offer a jump
+  // only while the recovery controls are outside the visible message stream.
+  const [unseenFailure, setUnseenFailure] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    const stream = scrollRef.current;
+    setUnseenFailure(null);
+    if (!stream || !failures || !visible || conversationSwitching) return;
+    const hidden = new Set<HTMLElement>();
+    const observer = new IntersectionObserver(records => {
+      for (const record of records) {
+        const controls = record.target as HTMLElement;
+        if (record.intersectionRatio < 0.9) hidden.add(controls);
+        else hidden.delete(controls);
+      }
+      setUnseenFailure(hidden.values().next().value ?? null);
+    }, { root: stream, threshold: 0.9 });
+    stream.querySelectorAll(".msg-pending-error-row").forEach(row => observer.observe(row));
+    return () => observer.disconnect();
+  }, [failures, readerScope, visible, conversationSwitching, scrollRef]);
 
   const latestMessageTime = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -513,6 +549,14 @@ export function ChatTimeline({
               </p>
             </div>
             <div className="masthead-right-col">
+              {failures && unseenFailure?.isConnected && !conversationSwitching && (
+                <button type="button" className="proofing-toggle-chip pending-locate"
+                  title="定位未确认的消息" onClick={() => {
+                    unseenFailure.focus({ preventScroll: true });
+                    unseenFailure.scrollIntoView({ block: "center" });
+                  }}>未确认的消息</button>
+              )}
+              {unread.jump}
               {focus && focusLabel ? (
                 <button type="button" className="proofing-toggle-chip stamp stamp-plan"
                   title="定位到当前任务" onClick={() => {
@@ -529,6 +573,7 @@ export function ChatTimeline({
               </button>}
             </div>
           </header>
+          {navigation.trail}
         </div>
       </div>
 
@@ -655,7 +700,7 @@ export function ChatTimeline({
             const pm = entry.data;
             const timeLabel = formatMessageTime(pm.createdAt);
             return (
-              <div key={entry.id} data-entry-id={entry.id} className="proof-entry">
+              <div key={"pending:" + pm.tempId} data-entry-id={entry.id} className="proof-entry">
                 <div className="folio-num proof-folio" aria-hidden="true">
                   {folioText}
                 </div>
@@ -666,7 +711,7 @@ export function ChatTimeline({
                   <div className="msg-user-block">
                     <div className="msg-user-meta">
                       {pm.status === "sending" && (
-                        <span className="msg-pending-status" role="status">发送中…</span>
+                        <span className="msg-pending-status" role="status">{pm.savedId ? "已保存，正在确认投递…" : "发送中…"}</span>
                       )}
                       <span className="msg-user-byline">我</span>
                       {timeLabel && (
@@ -690,12 +735,16 @@ export function ChatTimeline({
                       </div>
                     )}
                     {pm.status === "failed" && (
-                      <div className="msg-pending-error-row" role="alert">
-                        <span className="msg-pending-error-text">{pm.error || "发送失败"}</span>
+                      <div className="msg-pending-error-row" role="group" aria-label="未确认的消息" tabIndex={-1}>
+                        <span className="msg-pending-error-text" role="alert">
+                          {pm.savedId ? "消息已保存，投递结果未确认" : pm.error || "未能确认消息已保存"}
+                        </span>
+                        {pm.body.trim() && copyAction({ id: entry.id, body: pm.body }, true)}
                         {onRetryPendingMessage && (
                           <button
                             type="button"
                             className="msg-action-btn msg-pending-retry-btn"
+                            title="按原来的内容、成员和附件重试"
                             onClick={() => onRetryPendingMessage(pm.tempId)}
                           >
                             重试
@@ -705,9 +754,10 @@ export function ChatTimeline({
                           <button
                             type="button"
                             className="msg-action-btn msg-pending-dismiss-btn"
+                            title="仅移除本地记录，不会撤回可能已送达的消息"
                             onClick={() => onDismissPendingMessage(pm.tempId)}
                           >
-                            删除
+                            移除
                           </button>
                         )}
                       </div>
@@ -754,7 +804,7 @@ export function ChatTimeline({
                   </div>
                 );
               }
-              const handoff = parseHandoffMessage(message.body);
+              const handoff = navigation.incoming.get(message.id);
               const displayBody = handoff ? handoff.content : message.body;
               const canQuote = allowQuote && !!displayBody.trim();
               return (
@@ -765,12 +815,7 @@ export function ChatTimeline({
                   <article className="message right msg-user-right">
                     <div className="msg-user-block">
                       <div className="msg-user-meta">
-                        {handoff && (
-                          <span className="msg-handoff-tag">
-                            <span className="msg-handoff-dot" aria-hidden="true" />
-                            <span>会话流转 · 来自「{handoff.sourceTitle}」</span>
-                          </span>
-                        )}
+                        {handoff && navigation.origin(handoff)}
                         <span className="msg-user-byline">我</span>
                         {timeLabel && (
                           <time className="msg-time" dateTime={message.createdAt}>
@@ -789,7 +834,7 @@ export function ChatTimeline({
                         </div>
                       )}
                       <div className={`msg-action-bar right${copyResult?.id === message.id ? " is-visible" : ""}`}>
-                        {messageActions(message, canQuote ? displayBody : undefined, true)}
+                        {messageActions(handoff ? { ...message, body: displayBody } : message, canQuote ? displayBody : undefined, true)}
                         {binding && (
                           <button
                             type="button"
@@ -1073,11 +1118,10 @@ export function ChatTimeline({
 
             if (dismissedDiscussionIds[d.id]) return null;
             const isErrorTone = d.state === "failed" || d.state === "unknown" || d.state === "budget_exhausted";
-            const canResume = d.state === "paused" || d.state === "blocked" || d.state === "unknown";
             const canCancelOnBackend = d.state === "paused" || d.state === "blocked";
             const rawDetail = d.lastError || d.blockedReason || null;
-            const friendlyDetail = formatDiscussionError(rawDetail);
-            const isConfigIssue = isBackendConfigError(rawDetail || friendlyDetail);
+            const friendlyDetail = recoveryDetail(d) ?? formatDiscussionError(rawDetail);
+            const isConfigIssue = !d.recovery && isBackendConfigError(rawDetail || friendlyDetail);
             const showErrorTone = isErrorTone && !isConfigIssue;
             const statusText = isConfigIssue ? "配置未就绪" : discussionStateLabel(d.state);
             const handleDismissOrCancel = () => {
@@ -1114,7 +1158,7 @@ export function ChatTimeline({
                     <span className="disc-inline-msg">{friendlyDetail}</span>
                   </div>
                   <div className="disc-inline-actions">
-                    {onOpenMembersSettings && isBackendConfigError(rawDetail || friendlyDetail) && (
+                    {onOpenMembersSettings && isConfigIssue && (
                       <button
                         type="button"
                         className="disc-inline-btn primary"
@@ -1123,16 +1167,9 @@ export function ChatTimeline({
                         去配置
                       </button>
                     )}
-                    {canResume && (
-                      <button
-                        type="button"
-                        className="disc-inline-btn primary"
-                        disabled={readOnly || busy}
-                        onClick={() => void onResumeDiscussion(d, d.state === "unknown")}
-                      >
-                        重试
-                      </button>
-                    )}
+                    {viewer === "owner" && <DiscussionRecovery discussion={d} inline
+                      disabled={readOnly || busy || queueBusy} resume={onResumeDiscussion}
+                      verify={onRecoverQueueJob} acknowledge={onAcknowledgeQueueJob} />}
                     <button
                       type="button"
                       className="disc-inline-btn"
@@ -1238,7 +1275,7 @@ export function ChatTimeline({
               />
             </div>
           );
-        })}
+        }).flatMap((node, i) => entries[i].id === unread.entry ? [unread.marker, node] : node)}
         {showTechnicalDetails && finishedDiscussions > 0 && (
           <div className="proof-entry proof-entry-meta">
             <div className="folio-num proof-folio" aria-hidden="true" />

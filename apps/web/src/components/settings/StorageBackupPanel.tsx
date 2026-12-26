@@ -11,15 +11,7 @@ import type {
 } from "../GroupSettings.tsx";
 import { FolderIcon, RefreshIcon } from "../Icons.tsx";
 import type { TaskFlowGraph } from "../TaskFlow.tsx";
-
-function formatReadableBytes(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return "未测量";
-  if (bytes === 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
+import { formatReadableBytes, spaceCandidates, summarizeSpace } from "./spaceSummary.ts";
 
 function resourcePresenceLabel(presence: string): string {
   switch (presence) {
@@ -132,8 +124,8 @@ export function StorageBackupPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [devMode]);
 
-  const cleanableEntries = (spaceSnapshot?.entries ?? []).filter((entry) => entry.presence !== "cleaned");
-  const registeredBytes = spaceSnapshot?.totals.registeredPathBytes ?? 0;
+  const cleanableCount = spaceSnapshot ? spaceCandidates(spaceSnapshot).length : 0;
+  const canResume = !!spaceRecovery.activeLocator && !spaceRecovery.malformedError && !spaceRecovery.requiresSelection;
 
   const handleCreateBackupClick = (isNew: boolean) => {
     const explicit = locator.backupDestination.trim();
@@ -179,18 +171,16 @@ export function StorageBackupPanel({
           <div className="space-simple-row">
             <span className="space-simple-summary">
               {!spaceSnapshot
-                ? (spaceBusy ? "正在统计空间占用…" : "点击右侧按钮可一键清理缓存")
-                : cleanableEntries.length > 0
-                  ? `当前占用 ${formatReadableBytes(registeredBytes)} · 可清理 ${cleanableEntries.length} 项`
-                  : "空间状态良好，暂无可清理缓存"}
+                ? (spaceBusy ? "正在统计空间占用…" : "请刷新空间统计")
+                : summarizeSpace(spaceSnapshot, cleanableCount)}
             </span>
             <button
               type="button"
               className="btn btn-soft btn-xs"
-              disabled={isRestoredReadOnly || spaceBusy}
-              onClick={() => void onOneClickSpaceCleanup?.()}
+              disabled={isRestoredReadOnly || spaceBusy || (!canResume && !cleanableCount)}
+              onClick={() => canResume ? void onRecoverSpaceCleanup() : void onOneClickSpaceCleanup?.()}
             >
-              {spaceBusy ? "清理中…" : "一键清理缓存"}
+              {canResume ? "继续清理" : "一键清理缓存"}
             </button>
           </div>
           {spaceStatus && (

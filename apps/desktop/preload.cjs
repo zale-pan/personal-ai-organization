@@ -43,6 +43,7 @@ const desktopAPI = Object.freeze({
   bootstrap: () => ipcRenderer.invoke("desktop:bootstrap"),
   ...(process.platform === "win32" && typeof webUtils?.getPathForFile === "function" ? { onProjectDrop } : {}),
   saveAppearance: (appearance) => ipcRenderer.invoke("desktop:appearance:save", appearance),
+  reviewProgress: (params) => ipcRenderer.invoke("desktop:review:progress", params),
 
   pickDirectory: (purpose) => {
     if (!ALLOWED_PURPOSES.has(purpose)) {
@@ -99,6 +100,7 @@ const desktopAPI = Object.freeze({
   recent: Object.freeze({
     list: () => ipcRenderer.invoke("desktop:recent:list"),
     resume: () => ipcRenderer.invoke("desktop:recent:resume"),
+    remove: (params) => ipcRenderer.invoke("desktop:recent:remove", params),
     marks: (params) => ipcRenderer.invoke("desktop:recent:marks", params),
     record: (params) => ipcRenderer.invoke("desktop:recent:record", params),
   }),

@@ -148,12 +148,21 @@ test("backup and restore HTTP endpoints enforce auth, workspaceBinding, and READ
     const stateStillOrig = await reqJson(server.url, "/api/state", { token });
     assert.deepEqual(stateStillOrig.data.workspaceBinding, binding1);
 
+    // The restored copy has the same id, but must not stand in for the writable original.
+    for (const expectedWorkspaceMode of [undefined, "read-write"]) {
+      const mismatch = await reqJson(server.url, "/api/workspace", {
+        method: "POST", token, origin: server.url,
+        body: { path: restoreTarget, expectedProjectId: store.projectId, expectedWorkspaceMode },
+      });
+      assert.equal(mismatch.status, 409);
+      assert.deepEqual((await reqJson(server.url, "/api/state", { token })).data.workspaceBinding, binding1);
+    }
     // Switch host to restored copy
     const switchRes = await reqJson(server.url, "/api/workspace", {
       method: "POST",
       token,
       origin: server.url,
-      body: { path: restoreTarget },
+      body: { path: restoreTarget, expectedProjectId: store.projectId, expectedWorkspaceMode: "restored-read-only" },
     });
     assert.equal(switchRes.status, 201);
     assert.equal(switchRes.data.workspaceMode, "restored-read-only");
@@ -228,7 +237,7 @@ test("backup and restore HTTP endpoints enforce auth, workspaceBinding, and READ
       method: "POST",
       token,
       origin: server.url,
-      body: { path: srcRoot },
+      body: { path: srcRoot, expectedProjectId: store.projectId, expectedWorkspaceMode: "read-write" },
     });
     assert.equal(switchBack.status, 201);
     assert.equal(switchBack.data.workspaceMode, "read-write");
