@@ -1,0 +1,17 @@
+.recent-project-row { position: relative; min-width: 0; }
+.recent-project-row:has(.recent-project-remove) > :first-child { padding-right: 34px; }
+.recent-project-remove {
+  position: absolute; z-index: 1; inset-inline-end: 3px; top: 50%; transform: translateY(-50%);
+  display: grid; place-items: center; width: 28px; height: 28px; padding: 0;
+  color: var(--ink-secondary); background: transparent; border: none; border-radius: var(--radius-ctrl);
+}
+.recent-project-remove:is(:hover, :focus-visible) { background: var(--bg-pane-hover); color: var(--ink-primary); }
+@media (hover: hover) and (pointer: fine) {
+  .recent-project-row:not(:hover, :focus-within) .recent-project-remove { opacity: 0; }
+}
+@media (any-pointer: coarse) {
+  .recent-project-row:not(:hover, :focus-within) .recent-project-remove { opacity: 1; }
+  .recent-project-remove { width: 34px; height: 34px; }
+  .recent-project-row:has(.recent-project-remove) > :first-child { padding-right: 40px; }
+}
+.recent-project-row:last-child .nav-recent-item { border-bottom: 0; }

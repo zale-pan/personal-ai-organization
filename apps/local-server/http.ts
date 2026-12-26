@@ -29,6 +29,7 @@ import { delegationRoute } from "./routes/delegations.ts";
 import {
   applyDirectBuild,
   discardDirectBuild,
+  directHistoryBudget,
   effectiveRoleBackend,
   isDirectBuildCandidate,
   listDirectBuilds,
@@ -63,6 +64,7 @@ import {
 } from "../../packages/execution/role-backends.ts";
 import {
   buildOrReuseContextSnapshot,
+  contextMessageBody,
   confirmKnowledge,
   createKnowledge,
   getContextDelivery,
@@ -72,6 +74,7 @@ import {
   normalizeContextCursorQuery,
 } from "../../packages/memory/context.ts";
 import { postMessage } from "../../packages/memory/messages.ts";
+import { recentChatText } from "../../packages/memory/chat-history.ts";
 import { readAllStoredResources } from "../../packages/memory/resource-store.ts";
 import { SpaceManager, type LifecycleProvider } from "../../packages/memory/space-manager.ts";
 import { DEFAULT_CONVERSATION_ID, WorkspaceStore } from "../../packages/workspace/project-store.ts";
@@ -93,7 +96,7 @@ import { RunStore } from "../../packages/execution/run-store.ts";
 import { LocalRunner } from "../../packages/execution/local-runner.ts";
 import { QueueError, RunQueue, createLocalDiagnosticBackend } from "../../packages/execution/run-queue.ts";
 import { CODEX_BACKEND_ID } from "../../packages/execution/codex-protocol.ts";
-import { ProviderStore } from "../../packages/execution/provider-store.ts";
+import { MAX_AGENT_PROMPT_UTF8_BYTES, ProviderStore } from "../../packages/execution/provider-store.ts";
 import { SseHub, type SseStateSnapshot } from "./sse.ts";
 import {
   assertExactRequestFields,
@@ -201,8 +204,10 @@ function getWorkspaceBinding(host: WorkspaceHost): WorkspaceBinding | null {
 
 export function configureHostBackends(host: WorkspaceHost): void {
   if (!host.store) return;
-  new CollaborationStore(host.store).reconcileOnOpen();
-  recoverInterruptedDirectBuilds(host.store);
+  if (host.orchestrator?.store !== host.store) {
+    new CollaborationStore(host.store).reconcileOnOpen();
+    recoverInterruptedDirectBuilds(host.store);
+  }
   try {
     ensureRuns(host);
     ensureQueue(host);
@@ -726,7 +731,7 @@ async function handleCollaborationPost(
       orchestrator.resumeDiscussion(id, {
         expectedRevision: body.expectedRevision as number,
         requestId: body.requestId as string,
-        rebuildSession: Boolean(body.rebuildSession),
+        rebuildSession: body.rebuildSession as boolean | undefined,
       }),
     );
     return true;
@@ -1286,11 +1291,15 @@ function deriveRolesWithProviderStatus(host: WorkspaceHost) {
 
 async function dispatchChatMentions(
   host: WorkspaceHost,
-  message: { id: string; conversationId?: string; audience?: string[]; mentions: string[]; requestId?: string | null },
+  message: { id: string; body: string; conversationId?: string; audience?: string[]; mentions: string[]; requestId?: string | null },
 ): Promise<Record<string, unknown>> {
   if (!host.store) {
     return { status: "blocked", code: "UNBOUND_WORKSPACE", reason: "bind a workspace first" };
   }
+  // Even a copy of the same project can have the same IDs. Pin the actual
+  // open store across backend discovery, context preparation and dispatch.
+  const dispatchStore = host.store;
+  const switched = { status: "blocked", code: "STALE_WORKSPACE", reason: "当前项目已切换，请回到原项目核对消息和任务后再继续。" };
   const persisted = host.store.db
     .prepare("SELECT * FROM message_dispatches WHERE message_id = ? AND project_id = ?")
     .get(message.id, host.store.projectId) as Record<string, unknown> | undefined;
@@ -1318,6 +1327,10 @@ async function dispatchChatMentions(
   if (uniqueMentions.some(id => !canReceiveChat(host.store!, message.id, id))) {
     return { status: "blocked", code: "SCOPE_MISMATCH", reason: "所选成员无法查看这条消息或关联任务" };
   }
+  const visibility = Array.from(new Set([...uniqueMentions, ...(message.audience ?? [])]));
+  if (Buffer.byteLength(message.body) > MAX_AGENT_PROMPT_UTF8_BYTES) {
+    return { status: "blocked", code: "PROMPT_TOO_LONG", reason: "本轮消息过长，无法完整发送。请拆成多条消息后重试。" };
+  }
   const rolesById = new Map(host.store.listRoles().map((r) => [r.id, r]));
   const targetBackends = uniqueMentions
     .map((rid) => rolesById.get(rid))
@@ -1326,8 +1339,11 @@ async function dispatchChatMentions(
   const groupIssue = discussionGroupIssue(targetBackends);
   if (groupIssue) return { status: "blocked", code: "MIXED_DISCUSSION_BACKENDS", reason: groupIssue };
   await ensureBackendsReadyForIds(host, targetBackends);
+  if (host.store !== dispatchStore) return switched;
   await ensureCodexCapabilitiesDiscovered(host);
+  if (host.store !== dispatchStore) return switched;
   await ensureAgyCapabilitiesDiscovered(host);
+  if (host.store !== dispatchStore) return switched;
   const capabilities = hostCapabilities(host);
   const codexStatus = deriveCodexStatus(host);
   const dshStatus = ensureDsh(host).getStatus();
@@ -1410,6 +1426,7 @@ async function dispatchChatMentions(
   );
   if (isModelApiTarget) {
     const candidate = getActiveProjectDiscussionScope(host.store) ?? (await ensureProjectDiscussionScope(host.store));
+    if (host.store !== dispatchStore) return switched;
     for (const target of targets) {
       if (target.backend === OPENAI_API_BACKEND_ID || target.backend === DEEPSEEK_API_BACKEND_ID) {
         const cfg = target.backend === OPENAI_API_BACKEND_ID ? host.openAiApiConfig : host.deepSeekApiConfig;
@@ -1425,10 +1442,9 @@ async function dispatchChatMentions(
     const queue = ensureQueue(host);
     const providerStore = new ProviderStore(host.store);
     const trigger = host.store.getMessage(message.id);
-    const history = chatHistory(host.store, trigger, uniqueMentions)
-      .map(m => `[${m.author}] ${m.body.slice(0, 800)}`).join("\n");
-    const contextual = history ? `相关对话记录\n${history}\n\n当前消息\n${trigger.body}` : trigger.body;
-    const promptBody = Buffer.byteLength(contextual, "utf8") > 65_536 ? trigger.body : contextual;
+    const instruction = contextMessageBody(host.store, trigger.id, trigger.body, uniqueMentions[0], visibility);
+    const history = chatHistory(host.store, trigger, visibility);
+    const promptBody = recentChatText(history, MAX_AGENT_PROMPT_UTF8_BYTES - Buffer.byteLength(instruction), "discussion") + instruction;
     const jobs: string[] = [];
     const messageId = message.id;
     for (const target of targets) {
@@ -1448,8 +1464,9 @@ async function dispatchChatMentions(
         memberConfigVersion: target.configVersion,
         memberConfigFingerprint: target.memberConfigFingerprint,
         purpose: "planning",
-        visibility: Array.from(new Set([...uniqueMentions, ...(message.audience ?? [])])),
+        visibility,
       });
+      if (host.store !== dispatchStore) return switched;
       const job = queue.submitModelChat({
         taskId: candidate.taskId,
         roundId: candidate.roundId,
@@ -1493,6 +1510,7 @@ async function dispatchChatMentions(
   // instead of implicitly picking the last ready development candidate.
   const discussionScope =
     getActiveProjectDiscussionScope(host.store) ?? (await ensureProjectDiscussionScope(host.store));
+  if (host.store !== dispatchStore) return switched;
   const candidate = {
     taskId: discussionScope.taskId,
     roundId: discussionScope.roundId,
@@ -1509,9 +1527,10 @@ async function dispatchChatMentions(
       candidateId: candidate.candidateId,
       participantRoleIds: uniqueMentions,
       participantConfigs: targets,
-      visibility: Array.from(new Set([...uniqueMentions, ...(message.audience ?? [])])),
+      visibility,
       maxTurns: uniqueMentions.length,
     });
+    if (host.store !== dispatchStore) return switched;
 
     if (discussion.state === "prepared") {
       orch.startDiscussion(discussion.id, {
@@ -1729,6 +1748,7 @@ async function handleQueuePost(
   if (recoverMatch) {
     assertExactRequestFields(data, [], "queue recover request");
     const job = await queue.recover(decodePathParam(recoverMatch[1], "job id"));
+    new CollaborationStore(queue.workspace).reconcileRecoveredJobs(job.id);
     json(response, 200, job);
     return true;
   }
@@ -2034,6 +2054,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
   };
   let pendingProjectWrites = 0;
   let changingProject = 0;
+  let bindingRequest: IncomingMessage | undefined;
   const requestListener = async (request: IncomingMessage, response: ServerResponse) => {
     let projectWrite = false;
     let switching = false;
@@ -2171,14 +2192,23 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         json(response, 503, { error: "service is shutting down", code: "SERVICE_STOPPING" });
         return;
       }
-      if (request.method !== "GET" &&
-          /^\/api\/(?:workspace|queue|runs|development|collaboration|direct-builds|conversations|backups|storage|candidates|restores?|agent-requests|agent-sessions|agent-approvals|reviews)(?:\/|$)/.test(url.pathname)) {
+      const delegationSensitive = /^\/api\/(?:workspace|queue|runs|development|collaboration|direct-builds|conversations|backups|storage|candidates|restores?|agent-requests|agent-sessions|agent-approvals|reviews)(?:\/|$)/.test(url.pathname);
+      if (request.method !== "GET" && (delegationSensitive ||
+          /^\/api\/(?:messages|roles|tasks|rounds|execution)(?:\/|$)/.test(url.pathname))) {
         const switchingWorkspace = /^\/api\/(workspace|backups|storage|restores?)(?:\/|$)/.test(url.pathname);
-        if (switchingWorkspace ? host.delegations?.busy : host.delegations?.exclusive &&
-            !url.pathname.startsWith("/api/agent-approvals/") && !url.pathname.endsWith("/cancel")) {
+        // A binding is exclusive in both directions, even while waiting for the body,
+        // backend discovery, or the old host's shutdown.
+        const binding = url.pathname === "/api/workspace";
+        if (bindingRequest || (binding && pendingProjectWrites > 0)) {
+          json(response, 409, { code: "RESOURCE_BUSY", error: "正在切换项目或处理项目数据，请稍后重试。" });
+          return;
+        }
+        if (delegationSensitive && (switchingWorkspace ? host.delegations?.busy : host.delegations?.exclusive &&
+            !url.pathname.startsWith("/api/agent-approvals/") && !url.pathname.endsWith("/cancel"))) {
           json(response, 409, { code: "ACTIVE_RUN", error: "助手正在工作，请先暂停或取消托管再切换或执行其他任务。" });
           return;
         }
+        if (binding) bindingRequest = request;
         if (switchingWorkspace) { switching = true; changingProject++; }
         // Keep the gap between request validation, asynchronous project
         // switching or backend discovery, and durable queue admission closed.
@@ -2549,8 +2579,6 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           json(response, 409, { code: "ACTIVE_RUN", error: "托管进行中，请等本次任务结束后再派发。" });
           return;
         }
-        pendingProjectWrites++;
-        projectWrite = true;
       }
       if (url.pathname === "/api/remote/tailscale/enable") {
         const result = await remoteRuntime.enableTailscale({
@@ -2629,11 +2657,40 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
         }
         const name = typeof data.name === "string" && data.name ? data.name : "Personal Agent 工作区";
         const prevStore = host.store;
-        const nextStore = prevStore && resolve(prevStore.root) === resolve(root)
-          ? prevStore
-          : existsSync(join(resolve(root), ".personal-agent"))
-            ? WorkspaceStore.open(root)
-            : WorkspaceStore.initialize(root, name, []);
+        const current = prevStore && resolve(prevStore.root) === resolve(root);
+        let nextStore: WorkspaceStore;
+        if ("expectedProjectId" in data || "expectedWorkspaceMode" in data) {
+          const expectedProjectId = data.expectedProjectId;
+          const expectedWorkspaceMode = "expectedWorkspaceMode" in data ? data.expectedWorkspaceMode : "read-write";
+          if (expectedWorkspaceMode !== "read-write" && expectedWorkspaceMode !== "restored-read-only") {
+            json(response, 409, { code: "WORKSPACE_MODE_INVALID", error: "无法确认要打开的项目类型，请重新选择。" });
+            return;
+          }
+          if (typeof expectedProjectId !== "string" || !expectedProjectId.trim()) {
+            json(response, 409, { code: "RECENT_UNVERIFIED", error: "最近记录缺少项目身份，请手动选择原目录。" });
+            return;
+          }
+          try {
+            if (current && (prevStore.projectId !== expectedProjectId || prevStore.workspaceMode !== expectedWorkspaceMode)) {
+              throw new Error("workspace identity or mode mismatch");
+            }
+            nextStore = current ? prevStore : WorkspaceStore.open(root, { expectedProjectId, expectedWorkspaceMode });
+          } catch {
+            const kind = expectedWorkspaceMode === "restored-read-only" ? "恢复副本" :
+              "expectedWorkspaceMode" in data ? "原项目" : "最近项目";
+            json(response, 409, { code: "RECENT_UNAVAILABLE", error: `无法核实${kind}。若移动了目录，请恢复到原路径，或选择其他项目。` });
+            return;
+          }
+        } else {
+          try {
+            nextStore = current ? prevStore : existsSync(join(resolve(root), ".personal-agent"))
+              ? WorkspaceStore.open(root) : WorkspaceStore.initialize(root, name, []);
+          } catch (error) {
+            if (!(error instanceof Error) || error.message !== "workspace ownership does not match its root") throw error;
+            json(response, 409, { code: "WORKSPACE_MOVED", error: "项目记录的目录与当前位置不符。请恢复到原路径，或选择其他项目。" });
+            return;
+          }
+        }
         if (prevStore && prevStore !== nextStore) {
           host.queue?.stopAutomaticChats();
           host.delegations?.close();
@@ -2909,6 +2966,11 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
             return;
           }
           const effBackend = effectiveRoleBackend(role);
+          if (directHistoryBudget(message.body, effBackend === DSH_BACKEND_ID) < 0) {
+            json(response, 201, { ...message, dispatch: { status: "blocked", mode: "direct_build",
+              code: "PROMPT_TOO_LONG", reason: "快速修改指令过长，无法完整发送。请拆分后重试。" } });
+            return;
+          }
           const reason = unsupportedReason(role, "direct");
           if (reason) {
             json(response, 201, { ...message, dispatch: { status: "blocked", mode: "direct_build",
@@ -3092,6 +3154,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
     } catch (error) {
       sendDomainError(response, error);
     } finally {
+      if (bindingRequest === request) bindingRequest = undefined;
       if (projectWrite) pendingProjectWrites--;
       if (switching) changingProject--;
     }

@@ -415,7 +415,9 @@ export class WorkspaceStore {
     return WorkspaceStore.open(projectRoot);
   }
 
-  static open(root: string, options?: { readOnly?: boolean }): WorkspaceStore {
+  static open(root: string, options?: {
+    readOnly?: boolean; expectedProjectId?: string; expectedWorkspaceMode?: WorkspaceMode;
+  }): WorkspaceStore {
     const projectRoot = realpathSync.native(resolve(root));
     const dataPath = join(projectRoot, ".personal-agent");
     assertContained(projectRoot, dataPath);
@@ -437,6 +439,23 @@ export class WorkspaceStore {
     const projectId = meta.projectId;
     if (typeof projectId !== "string" || !projectId) throw new Error("workspace identity missing");
     const restoreReceipt = parseRestoreReceipt(projectRoot, dataPath, meta);
+    if (options?.expectedWorkspaceMode && options.expectedWorkspaceMode !== (restoreReceipt ? "restored-read-only" : "read-write")) {
+      throw new Error("workspace mode mismatch");
+    }
+    if (options?.expectedProjectId !== undefined) {
+      // A recent path may have been recycled. Verify identity without creating a database or
+      // invoking writable schema migration on the replacement.
+      const file = join(dataPath, "state.sqlite");
+      if (options.expectedProjectId !== projectId || !lstatSync(file).isFile()) {
+        throw new Error("recent workspace identity mismatch");
+      }
+      const check = openDatabase(file, false, true);
+      try {
+        if (check.prepare("SELECT id FROM workspace LIMIT 1").get()?.id !== projectId) {
+          throw new Error("recent workspace database identity mismatch");
+        }
+      } finally { check.close(); }
+    }
     const readOnly = Boolean(options?.readOnly) || restoreReceipt !== null;
     const db = openDatabase(join(dataPath, "state.sqlite"), false, readOnly);
     db.exec("PRAGMA busy_timeout = 5000");
@@ -1086,15 +1105,16 @@ export class WorkspaceStore {
     });
   }
 
-  private handoffVisibility(roleId: string): HandoffVisibility {
+  private handoffVisibility(roleId?: string): HandoffVisibility {
     const key = this.hasMessageConversationIdColumn() ? "COALESCE(conversation_id, 'default')" : "'default'";
     const hidden = this.db.prepare(
       "SELECT " + key + " AS conversation, body, " +
       "EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_handoffs') AS has_handoffs, " +
       "EXISTS(SELECT 1 FROM pragma_table_info('conversation_handoffs') WHERE name='target_message_id') AS has_target " +
       "FROM messages WHERE rowid IN (SELECT MIN(rowid) FROM messages " +
-      "WHERE LOWER(TRIM(author)) IN ('owner','user') GROUP BY " + key + ") AND NOT " + VISIBLE_MESSAGE,
-    ).all(roleId);
+      "WHERE LOWER(TRIM(author)) IN ('owner','user') GROUP BY " + key + ") AND NOT " +
+      (roleId ? VISIBLE_MESSAGE : "(audience = '')"),
+    ).all(...(roleId ? [roleId] : []));
     const roots = new Map<string, string>();
     for (const row of hidden) {
       const title = automaticTitle(String(row.body));
@@ -1104,9 +1124,11 @@ export class WorkspaceStore {
       !!hidden[0]?.has_handoffs && this.hasMessageConversationIdColumn(), !!hidden[0]?.has_target);
   }
 
-  protectHandoffHeaders(messages: Message[], roles: string[]): Message[] {
-    if (!roles.length || !messages.some(m => m.body.includes("【来自「"))) return messages;
-    const filters = roles.map(role => this.handoffVisibility(role));
+  // An empty target audience means a public result. Such a result must not
+  // carry a private automatic title, even if every current member can see it.
+  protectHandoffHeaders<T extends Pick<Message, "id" | "body">>(messages: T[], roles: readonly string[]): T[] {
+    if (!messages.some(m => m.body.includes("【来自「"))) return messages;
+    const filters = roles.length ? [...new Set(roles)].map(role => this.handoffVisibility(role)) : [this.handoffVisibility()];
     return messages.map(message => ({
       ...message,
       body: filters.reduce((body, filter) => filter.body(message.id, body), message.body),
@@ -1650,6 +1672,39 @@ export class WorkspaceStore {
     const { clauses, params } = this.messageScope(roleId, conversationId);
     const messages = this.readMessages(clauses.length ? " WHERE " + clauses.join(" AND ") : "", params);
     return roleId ? this.protectHandoffHeaders(messages, [roleId]) : messages;
+  }
+
+  // Seek within the eligible history before loading any message bodies or
+  // attachments. A run of hidden or unrelated rows must not starve the page.
+  priorChatMessages(trigger: Message, recipients: string[], scope: { ids: string[]; exclude: boolean }): Message[] {
+    const { clauses, params } = this.messageScope(undefined, trigger.conversationId);
+    clauses.push(recipients.length
+      ? "(audience = '' OR NOT EXISTS (SELECT 1 FROM json_each(?) WHERE instr(','||audience||',', ','||value||',') = 0))"
+      : "audience = ''");
+    if (recipients.length) params.push(JSON.stringify(recipients));
+    const anchor = this.db.prepare("SELECT created_at FROM messages WHERE id = ? AND " + clauses.join(" AND "))
+      .get(trigger.id, ...params);
+    if (!anchor) return [];
+    clauses.push("(created_at, id) < (?, ?)");
+    params.push(String(anchor.created_at), trigger.id);
+    if (this.hasTable("context_deliveries")) {
+      // An old reply can quote a title or message whose permission was
+      // withdrawn. Do not feed it back into a fresh chat or quick change.
+      clauses.push("id NOT IN (SELECT a.result_message_id FROM context_deliveries d " +
+        "JOIN agent_attempts a ON a.project_id = d.project_id AND a.session_id = d.session_id " +
+        "WHERE d.project_id = ? AND d.state = 'rebuild_required' AND d.rebuild_reason = 'visibility_revoked' " +
+        "AND a.result_message_id IS NOT NULL)");
+      params.push(this.projectId);
+    }
+    if (scope.ids.length || !scope.exclude) {
+      clauses.push("id " + (scope.exclude ? "NOT " : "") + "IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(scope.ids));
+    }
+    const messages = this.readMessages(
+      " WHERE id IN (SELECT id FROM messages WHERE " + clauses.join(" AND ") + " ORDER BY created_at DESC, id DESC LIMIT 12)",
+      params,
+    );
+    return this.protectHandoffHeaders(messages, recipients);
   }
 
   // Group only matching metadata before the join. Even an old read-only

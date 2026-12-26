@@ -35,6 +35,7 @@ import {
 import type { DiscussionSummary } from "./GroupSettings.tsx";
 import { providerStatusLabel } from "./settings/providerStatus.ts";
 import { discussionStateLabel, formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
+import { DiscussionRecovery, recoveryDetail } from "./DiscussionRecovery.tsx";
 import { roleToneIndex } from "../role-tone.ts";
 
 function HandoffIcon() {
@@ -228,6 +229,9 @@ export function ChatTimeline({
   onOpenTaskFlow,
   onStartDiscussion,
   onResumeDiscussion,
+  onRecoverQueueJob,
+  onAcknowledgeQueueJob,
+  queueBusy,
   onCancelDiscussion,
   onReviewPlan,
   planReadiness,
@@ -293,6 +297,9 @@ export function ChatTimeline({
   onOpenTaskFlow: (opener: HTMLElement | null, binding: { taskId: string; roundId?: string }) => void;
   onStartDiscussion: (disc: DiscussionSummary) => Promise<void>;
   onResumeDiscussion: (disc: DiscussionSummary, rebuildSession: boolean) => Promise<void>;
+  onRecoverQueueJob: (id: string) => Promise<void>;
+  onAcknowledgeQueueJob: (id: string) => Promise<void>;
+  queueBusy: boolean;
   onCancelDiscussion: (disc: DiscussionSummary) => Promise<void>;
   onReviewPlan: (plan: PlanSummary) => Promise<void>;
   planReadiness: PlanReadiness;
@@ -1111,11 +1118,10 @@ export function ChatTimeline({
 
             if (dismissedDiscussionIds[d.id]) return null;
             const isErrorTone = d.state === "failed" || d.state === "unknown" || d.state === "budget_exhausted";
-            const canResume = d.state === "paused" || d.state === "blocked" || d.state === "unknown";
             const canCancelOnBackend = d.state === "paused" || d.state === "blocked";
             const rawDetail = d.lastError || d.blockedReason || null;
-            const friendlyDetail = formatDiscussionError(rawDetail);
-            const isConfigIssue = isBackendConfigError(rawDetail || friendlyDetail);
+            const friendlyDetail = recoveryDetail(d) ?? formatDiscussionError(rawDetail);
+            const isConfigIssue = !d.recovery && isBackendConfigError(rawDetail || friendlyDetail);
             const showErrorTone = isErrorTone && !isConfigIssue;
             const statusText = isConfigIssue ? "配置未就绪" : discussionStateLabel(d.state);
             const handleDismissOrCancel = () => {
@@ -1152,7 +1158,7 @@ export function ChatTimeline({
                     <span className="disc-inline-msg">{friendlyDetail}</span>
                   </div>
                   <div className="disc-inline-actions">
-                    {onOpenMembersSettings && isBackendConfigError(rawDetail || friendlyDetail) && (
+                    {onOpenMembersSettings && isConfigIssue && (
                       <button
                         type="button"
                         className="disc-inline-btn primary"
@@ -1161,16 +1167,9 @@ export function ChatTimeline({
                         去配置
                       </button>
                     )}
-                    {canResume && (
-                      <button
-                        type="button"
-                        className="disc-inline-btn primary"
-                        disabled={readOnly || busy}
-                        onClick={() => void onResumeDiscussion(d, d.state === "unknown")}
-                      >
-                        重试
-                      </button>
-                    )}
+                    {viewer === "owner" && <DiscussionRecovery discussion={d} inline
+                      disabled={readOnly || busy || queueBusy} resume={onResumeDiscussion}
+                      verify={onRecoverQueueJob} acknowledge={onAcknowledgeQueueJob} />}
                     <button
                       type="button"
                       className="disc-inline-btn"

@@ -558,6 +558,36 @@ test("Desktop navigation persists only the matching project selection and owner 
   }
 });
 
+test("removing a recent project checks its saved identity without clearing local drafts, marks or files", () => {
+  const tmp = makeTempDir("pa-remove-recent-");
+  try {
+    const root = path.join(tmp, "中文目录");
+    fs.mkdirSync(root);
+    const file = path.join(root, "source.txt");
+    fs.writeFileSync(file, "unchanged");
+    const store = new DesktopStateStore(tmp);
+    const old = { path: root, projectId: "old" };
+    const current = { path: root, projectId: "current" };
+    const scope = { workspaceRoot: root, projectId: current.projectId, viewer: "owner" };
+    assert.ok(store.recordRecentProject(old).ok);
+    assert.ok(store.recordRecentProject(current).ok);
+    assert.equal(store.removeRecentProject(old).ok, false);
+    assert.equal(store.removeRecentProject({ path: root, projectId: null }).ok, false);
+    assert.equal(store.listRecentProjects().data[0].projectId, current.projectId);
+    assert.ok(store.writeDraft({ ...scope, expectedRevision: 0, body: "private" }).ok);
+    const marks = { pins: ["default"], seen: [["default", 1]] };
+    assert.ok(store.conversationMarks({ ...scope, marks }).ok);
+    assert.ok(store.removeRecentProject(current).ok);
+    const reopened = new DesktopStateStore(tmp);
+    assert.equal(reopened.listRecentProjects().data.length, 0);
+    assert.deepEqual(reopened.conversationMarks(scope).marks, marks);
+    assert.deepEqual(reopened.readNavigation({ root, projectId: current.projectId }).draftIds, ["default"]);
+    assert.equal(fs.readFileSync(file, "utf8"), "unchanged");
+    assert.ok(reopened.recordRecentProject({ path: root }).ok);
+    assert.ok(reopened.removeRecentProject({ path: root, projectId: null }).ok);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test("DESK-F02: DesktopStateStore binds drafts to canonical workspaceRoot, rejects invalid expectedRevision, and preserves legacy v1 & corrupt files", () => {
   const tmp = makeTempDir("pa-desktop-state-");
   const rootA = path.join(tmp, "WorkspaceA");

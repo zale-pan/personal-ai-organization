@@ -165,6 +165,7 @@ export interface DesktopBridge {
       data?: RecentProjectItem[];
     }>;
     record: (params: DesktopRecentRecord) => Promise<{ ok: boolean; code?: string; message?: string }>;
+    remove?: (params: Pick<RecentProjectItem, "path" | "projectId">) => Promise<{ ok: boolean; message?: string }>;
     resume?: () => Promise<DesktopNavigation>;
     marks?: (params: { workspaceRoot: string; projectId: string; viewer: string; marks?: ConversationMarks }) =>
       Promise<{ ok: boolean; marks?: ConversationMarks }>;

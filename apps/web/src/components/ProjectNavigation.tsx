@@ -11,6 +11,7 @@ import type { createApiClient } from "../api.ts";
 import { formatShortcut, isDesktopPlatform, pickNativeDirectory, type RecentProjectItem } from "../platform.ts";
 import type { ConversationItem, State, WorkspaceBinding } from "../types.ts";
 import "./ProjectNavigation.css";
+import { RecentProjectRow, recentKey } from "./RecentProjectRow.tsx";
 
 const TASK_PAGE = 12;
 
@@ -54,6 +55,7 @@ export function ProjectNavigation({
   currentRoot,
   currentMode,
   recentProjects,
+  onRemoveRecent,
   corruptWarning,
   viewer,
   roles,
@@ -92,6 +94,7 @@ export function ProjectNavigation({
   currentRoot: string;
   currentMode: "read-write" | "restored-read-only" | null;
   recentProjects: RecentProjectItem[];
+  onRemoveRecent?: (item: RecentProjectItem) => Promise<void>;
   corruptWarning: string | null;
   viewer: string;
   roles: RoleSummary[];
@@ -99,7 +102,7 @@ export function ProjectNavigation({
   conversations?: ConversationItem[];
   activeConversationId?: string | null;
   onClose: () => void;
-  onSwitchProject: (projectPath: string, name?: string) => Promise<void>;
+  onSwitchProject: (projectPath: string, name?: string, expectedProjectId?: string | null) => Promise<void>;
   onViewerChange: (viewer: string) => void;
   onOpenSettingsTab: (tab: "members" | "tasks" | "queue" | "storage") => void;
   onSelectConversation?: (conversationId: string, fromKeyboard?: boolean) => void;
@@ -233,9 +236,9 @@ export function ProjectNavigation({
   const position = Math.min(selection, totalSelectable - 1);
   // Only an explicit arrow-key selection can switch projects. An empty search
   // response or a disappearing task must never promote a recent project.
-  const kbdIndex = position >= projectStart && projects[position - projectStart]?.path !== selectedProject ? -1 : position;
+  const kbdIndex = position >= projectStart && recentKey(projects[position - projectStart]) !== selectedProject ? -1 : position;
   const moveSelection = (index: number) => {
-    setSelectedProject(projects[index - projectStart]?.path);
+    setSelectedProject(recentKey(projects[index - projectStart]));
     setKbdIndex(index);
   };
   const showMoreTasks = () => {
@@ -409,7 +412,7 @@ export function ProjectNavigation({
     }
   };
 
-  const handleOpenPath = async (targetPath: string, name?: string) => {
+  const handleOpenPath = async (targetPath: string, name?: string, expectedProjectId?: string | null) => {
     const trimmed = targetPath.trim();
     if (!trimmed) {
       setNavError("请输入或选择有效的项目目录路径");
@@ -422,7 +425,7 @@ export function ProjectNavigation({
     setNavError("");
     setSwitching(true);
     try {
-      await onSwitchProject(trimmed, name?.trim() || undefined);
+      await onSwitchProject(trimmed, name?.trim() || undefined, expectedProjectId);
       setManualPath("");
       setManualName("");
       setManualOpen(false);
@@ -494,8 +497,8 @@ export function ProjectNavigation({
         if (body.more && kbdIndex === earlierIndex) { messagePage(true); return; }
         if (cursors.length && kbdIndex === newerIndex) { messagePage(false); return; }
         const proj = projects[kbdIndex - projectStart];
-        if (proj && proj.path === selectedProject) {
-          void handleOpenPath(proj.path, proj.name);
+        if (proj && recentKey(proj) === selectedProject) {
+          void handleOpenPath(proj.path, proj.name, proj.projectId ?? null);
         }
       }
     }
@@ -617,25 +620,10 @@ export function ProjectNavigation({
               <p className="meta nav-recent-empty">{normalizedQuery ? "无匹配项目" : "暂无最近项目"}</p>
             ) : (
               <div className="nav-recent-list" aria-label="最近项目列表">
-                {filteredRecent.map((item, idx) => {
-                  const isKbdActive = projectStart + idx === kbdIndex;
-                  const displayName = item.name?.trim() || item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path;
-                  return (
-                    <button
-                      key={item.path}
-                      type="button"
-                      className={`nav-recent-item ${isKbdActive ? "kbd-active" : ""}`}
-                      disabled={switching}
-                      onClick={() => void handleOpenPath(item.path, item.name)}
-                    >
-                      <FolderIcon size={14} className="nav-recent-icon" />
-                      <span className="nav-recent-text">
-                        <span className="nav-recent-name">{displayName}</span>
-                        <span className="nav-recent-path" title={item.path}>{item.path}</span>
-                      </span>
-                    </button>
-                  );
-                })}
+                {filteredRecent.map((item, idx) => <RecentProjectRow key={recentKey(item)} item={item} recent={recentProjects}
+                  active={projectStart + idx === kbdIndex} busy={switching}
+                  open={() => void handleOpenPath(item.path, item.name, item.projectId ?? null)}
+                  remove={onRemoveRecent && (() => { setNavError(""); return onRemoveRecent(item); })} />)}
               </div>
             )}
           </div>

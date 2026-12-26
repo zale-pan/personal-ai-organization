@@ -2,7 +2,7 @@
 
 const crypto = require("node:crypto");
 const fs = require("node:fs");
-const { execFile } = require("node:child_process");
+const childProcess = require("node:child_process");
 const path = require("node:path");
 const { DesktopServiceHost } = require("./service-host.cjs");
 const { DesktopStateStore, canonicalizePath, isValidExpectedRevision } = require("./state-store.cjs");
@@ -54,14 +54,17 @@ function validatePickDirectoryRequest(payload) {
 // probing the path. Only a validated drive root reaches the fixed command.
 function localDrive(root) {
   const windows = process.env.SystemRoot;
-  if (process.platform !== "win32" || !/^[a-z]:\\$/i.test(root) || !windows) return false;
+  if (process.platform !== "win32" || !/^[a-z]:\\$/i.test(root) || !windows) return "unknown";
   const program = path.join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   return new Promise(resolve => {
-    execFile(program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+    childProcess.execFile(program, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
       "[System.IO.DriveInfo]::new($env:PA_DROP_DRIVE).DriveType.ToString()"], {
-      shell: false, windowsHide: true, timeout: 1800, maxBuffer: 4096,
+      shell: false, windowsHide: true, timeout: 10000, maxBuffer: 4096,
       env: { SystemRoot: windows, WINDIR: windows, PA_DROP_DRIVE: root },
-    }, (error, output) => resolve(!error && ["Fixed", "Removable"].includes(output.trim())));
+    }, (error, output) => {
+      if (error) return resolve(error.killed || error.code === "ETIMEDOUT" ? "timeout" : "unknown");
+      resolve(["Fixed", "Removable"].includes(output.trim()) ? "local" : "unsupported");
+    });
   });
 }
 
@@ -72,7 +75,11 @@ async function resolveDroppedProject(raw, serviceHost) {
   const parts = raw.slice(3).split("\\");
   if (parts.some(p => !p || p !== p.trim() || /[\x00-\x1f<>:"/|?*]|\.$/.test(p))) return invalid;
   try {
-    if (!await localDrive(drive)) return invalid;
+    const driveStatus = await localDrive(drive);
+    if (driveStatus === "timeout") {
+      return { ok: false, code: "DESKTOP_DRIVE_TIMEOUT", message: "系统检查本地磁盘超时，请稍后重试或点击“打开项目目录”选择。" };
+    }
+    if (driveStatus !== "local") return invalid;
     const binding = await serviceHost.queryWorkspaceBinding();
     if (!binding.ok || binding.bound !== false) return invalid;
     // Refuse junctions and symlinks, including those above the dropped folder.
@@ -622,6 +629,7 @@ function startDesktopApp() {
     });
 
     handleGuarded("desktop:recent:list", async () => stateStore.listRecentProjects());
+    handleGuarded("desktop:recent:remove", payload => stateStore.removeRecentProject(payload));
 
     // Serialize binding checks as well as writes. A slower check from an older
     // selection must never overwrite a later pin or acknowledgement.

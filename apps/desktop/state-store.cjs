@@ -59,7 +59,7 @@ function defaultState() {
   };
 }
 
-function canonicalizePath(inputPath) {
+function canonicalizePath(inputPath, resolveLinks = true) {
   if (typeof inputPath !== "string") return "";
   const trimmed = inputPath.trim();
   if (!trimmed || trimmed.includes("\0") || !path.isAbsolute(trimmed)) {
@@ -67,7 +67,7 @@ function canonicalizePath(inputPath) {
   }
   let resolved = path.resolve(trimmed);
   try {
-    if (fs.existsSync(resolved)) {
+    if (resolveLinks && fs.existsSync(resolved)) {
       resolved = fs.realpathSync.native ? fs.realpathSync.native(resolved) : fs.realpathSync(resolved);
     }
   } catch {
@@ -406,6 +406,26 @@ class DesktopStateStore {
     return saved;
   }
 
+  removeRecentProject(input) {
+    const canonical = canonicalizePath(input?.path, false);
+    const id = input?.projectId;
+    if (!canonical || (id !== null && (typeof id !== "string" || !id.trim()))) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT" };
+    }
+    const previous = this.state.recentProjects;
+    const index = previous.findIndex(item => item && (item.projectId ?? null) === id &&
+      canonicalizePath(item.path, false) === canonical);
+    if (index < 0) return { ok: false, code: "DESKTOP_RECENT_CHANGED", message: "最近项目已变化，请重新选择。" };
+    // Never touch the workspace or its per-identity drafts, marks, or review checkpoints.
+    this.state.recentProjects = previous.filter((_, i) => i !== index);
+    const saved = this.persistAtomic();
+    if (!saved.ok) {
+      this.state.recentProjects = previous;
+      return saved;
+    }
+    return { ok: true };
+  }
+
   recordRecentProject(input) {
     if (!input || typeof input.path !== "string" || !input.path.trim()) {
       return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "project path is required" };
@@ -418,7 +438,8 @@ class DesktopStateStore {
     const name = typeof input.name === "string" && input.name.trim() ? input.name.trim() : path.basename(normalized);
     const projectId = typeof input.projectId === "string" && input.projectId.trim() ? input.projectId.trim() : null;
     const previous = this.state.recentProjects;
-    const filtered = previous.filter((item) => item.canonicalPath !== canonical);
+    const filtered = previous.filter((item) => item.canonicalPath !== canonical &&
+      canonicalizePath(item.path, false) !== canonicalizePath(normalized, false));
     const conversationId = input.conversationId ??
       previous.find(item => item.canonicalPath === canonical && item.projectId === projectId)?.conversationId;
     if (conversationId !== undefined &&

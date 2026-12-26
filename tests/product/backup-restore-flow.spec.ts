@@ -106,7 +106,12 @@ test("browser backup, verify, restore, open read-only copy, and return across vi
     await page.getByRole("button", { name: "恢复到新目录", exact: true }).click();
     await expect(page.getByText(/恢复完成（只读副本）/)).toBeVisible();
 
+    const expectedProjectId = JSON.parse(readFileSync(join(srcRoot, ".personal-agent", "metadata.json"), "utf8")).projectId;
+    const openCopy = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/api/workspace"));
     await page.getByRole("button", { name: "打开恢复副本", exact: true }).click();
+    expect((await openCopy).postDataJSON()).toMatchObject({
+      path: restoreTarget, expectedProjectId, expectedWorkspaceMode: "restored-read-only",
+    });
     await expect(page.getByText(/当前为恢复副本（只读模式）/).first()).toBeVisible();
     await expect(page.getByRole("button", { name: "创建备份", exact: true })).toBeDisabled();
     await expect(page.getByRole("button", { name: "恢复到新目录", exact: true })).toBeDisabled();
@@ -125,7 +130,11 @@ test("browser backup, verify, restore, open read-only copy, and return across vi
     await expect(page.getByRole("button", { name: "应用设置", exact: true })).toBeFocused();
 
     await showStorage(page);
+    const openOriginal = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/api/workspace"));
     await page.getByRole("button", { name: "返回原工作区", exact: true }).click();
+    expect((await openOriginal).postDataJSON()).toMatchObject({
+      path: srcRoot, expectedProjectId, expectedWorkspaceMode: "read-write",
+    });
     await expect(page.getByText(/当前为恢复副本（只读模式）/)).toHaveCount(0);
     await expect(page.getByRole("button", { name: "创建备份", exact: true })).toBeEnabled();
     await page.getByRole("button", { name: "关闭 (Esc)", exact: true }).click();

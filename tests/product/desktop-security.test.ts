@@ -78,6 +78,29 @@ test("desktop accepts a verified local project folder only while unbound and nev
     assert.equal(fs.existsSync(path.join(base, "missing")), false);
   });
 
+test("Windows drive checks reject timeouts and recheck even previously accepted drives",
+  { skip: process.platform !== "win32" }, async t => {
+    const folder = createTempTestDir("drive-probe-");
+    t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+    const unbound = { queryWorkspaceBinding: async () => ({ ok: true, bound: false }) };
+    const answers = ["Fixed", "Network", "timeout", "Unknown"];
+    t.mock.method(require("node:child_process"), "execFile",
+      (_program: string, _args: string[], _options: unknown, complete: (error: unknown, output: string) => void) => {
+        const result = answers.shift();
+        if (result === "timeout") complete({ killed: true }, "Fixed");
+        else complete(null, result ?? "");
+      });
+    assert.equal((await resolveDroppedProject(folder, unbound)).ok, true);
+    const network = await resolveDroppedProject(folder, unbound);
+    assert.equal(network.ok, false);
+    const timeout = await resolveDroppedProject(folder, unbound);
+    assert.equal(timeout.ok, false);
+    assert.equal(timeout.code, "DESKTOP_DRIVE_TIMEOUT");
+    assert.notEqual(timeout.message, network.message);
+    assert.equal((await resolveDroppedProject(folder, unbound)).ok, false);
+    assert.deepEqual(answers, []);
+  });
+
 test("desktop reload binds encrypted key to the saved endpoint, never falls back on address change or clear", async t => {
   const root = createTempTestDir("desktop-paired-key-");
   const backend = "deepseek-api";

@@ -99,6 +99,19 @@ export function getActiveProjectDiscussionScope(store: WorkspaceStore): ProjectD
   };
 }
 
+// A request to continue a stopped discussion is a new authorization. Never
+// silently send its saved prompt to a replacement model or a reset member.
+export function currentDiscussionMember(store: WorkspaceStore, participant: {
+  roleId: string; configVersion: number; memberConfigFingerprint: string; memberGeneration?: number | null;
+}) {
+  const role = store.getRole(participant.roleId);
+  if (!role || participant.configVersion !== (role.configVersion ?? 1) ||
+      participant.memberConfigFingerprint !== computeRoleFingerprint(role)) return false;
+  const binding = store.db.prepare("SELECT generation FROM member_bindings WHERE project_id=? AND role_id=?")
+    .get(store.projectId, role.id);
+  return participant.memberGeneration === (binding?.generation ?? 1);
+}
+
 function retainDiscussionCandidateForConsumer(
   store: WorkspaceStore,
   candidateId: string,

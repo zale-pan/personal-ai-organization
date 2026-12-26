@@ -1,7 +1,9 @@
 import { chatHistory, sameChatSession } from "../graph/conversation-links.ts";
+import { currentMemberChat, isMemberChat } from "./discussion-recovery.ts";
 import { randomUUID } from "node:crypto";
 import {
   buildOrReuseContextSnapshot,
+  contextMessageBody,
   prepareContextDelivery,
   reconcilePendingContextDeliveries,
   truncateUtf8Safe,
@@ -36,6 +38,7 @@ import {
   type Discussion,
   type DiscussionState,
   isVisibleToRole,
+  MAX_CONTEXT_UTF8_BYTES,
   MAX_TOTAL_TIME_MS,
   MAX_TURN_TIMEOUT_MS,
   type PlanVersion,
@@ -193,12 +196,14 @@ export class CollaborationOrchestrator {
 
   resumeDiscussion(discussionId: string, input: ResumeDiscussionInput): Discussion {
     this.assertOpenAndWritable("CollaborationOrchestrator.resumeDiscussion");
-    this.collabStore.reconcileOnOpen();
 
     const targetId = requireNonEmptyString(discussionId, "discussionId");
     const requestId = requireNonEmptyString(input.requestId, "requestId");
     const expectedRevision = validatePositiveInt(input.expectedRevision, "expectedRevision", 1, Number.MAX_SAFE_INTEGER);
-    const rebuildSession = Boolean(input.rebuildSession);
+    if (input.rebuildSession !== undefined && typeof input.rebuildSession !== "boolean") {
+      throw new CollaborationError("invalid_input", "rebuildSession must be a boolean");
+    }
+    const rebuildSession = input.rebuildSession === true;
 
     const print = sha256Hex(
       canonicalJson({
@@ -223,9 +228,11 @@ export class CollaborationOrchestrator {
           `discussion revision conflict: expected ${expectedRevision}, actual ${current.revision}`,
         );
       }
+      const rejected = current.state === "failed" && rebuildSession && current.recovery?.action === "rebuild"
+        ? current.steps?.at(-1) : undefined;
       if (
         current.state === "completed" ||
-        current.state === "failed" ||
+        (current.state === "failed" && !rejected) ||
         current.state === "cancelled" ||
         current.state === "budget_exhausted"
       ) {
@@ -233,6 +240,12 @@ export class CollaborationOrchestrator {
       }
       if (current.state === "running" || this.inFlight.has(targetId)) {
         throw new CollaborationError("busy", "discussion is already running");
+      }
+      if (isMemberChat(current) && !currentMemberChat(this.store, current)) {
+        throw new CollaborationError("conflict", "成员或对话已变更，请重新发起讨论。");
+      }
+      if (current.state === "unknown" && isMemberChat(current) && current.recovery?.action !== "continue") {
+        throw new CollaborationError("conflict", "请先核对中断结果，无法重发执行状态不明的消息。");
       }
 
       if (current.state === "unknown") {
@@ -280,7 +293,7 @@ export class CollaborationOrchestrator {
         return exhausted;
       }
 
-      if (!activeResumableStep && current.reservedTurns >= current.maxTurns) {
+      if (!rejected && !activeResumableStep && current.reservedTurns >= current.maxTurns) {
         const ts = nowIso();
         this.store.db.prepare(
           "UPDATE collaboration_discussions SET state = 'budget_exhausted', revision = revision + 1, updated_at = ?, last_error = ? " +
@@ -295,10 +308,20 @@ export class CollaborationOrchestrator {
       }
 
       const ts = nowIso();
+      if (rejected) {
+        // No turn was sent. Retain the failed job and its request as evidence,
+        // and reserve the same speaker's existing slot, not another budget unit.
+        const reset = this.store.db.prepare(`UPDATE collaboration_steps
+          SET mode='start', state='reserved', request_id=?, agent_request_id=NULL, job_id=NULL,
+            session_id=NULL, context_snapshot_id=NULL, context_delivery_id=NULL, error_message=NULL, updated_at=?
+          WHERE id=? AND project_id=? AND discussion_id=? AND state='failed' AND job_id=? AND result_message_id IS NULL`)
+          .run("disc-rebuild-" + randomUUID(), ts, rejected.id, this.store.projectId, current.id, rejected.jobId);
+        if (reset.changes !== 1) throw new CollaborationError("stale_revision", "这条发言已经更新。");
+      }
       const res = this.store.db.prepare(
-        "UPDATE collaboration_discussions SET state = 'running', blocked_reason = NULL, revision = revision + 1, updated_at = ? " +
+        "UPDATE collaboration_discussions SET state = 'running', active_step_id = ?, last_error=NULL, blocked_reason = NULL, revision = revision + 1, updated_at = ? " +
         "WHERE id = ? AND project_id = ? AND revision = ?",
-      ).run(ts, targetId, this.store.projectId, expectedRevision);
+      ).run(rejected?.id ?? current.activeStepId, ts, targetId, this.store.projectId, expectedRevision);
       if (Number(res.changes ?? 0) !== 1) {
         throw new CollaborationError("stale_revision", "discussion resume lost concurrent CAS race");
       }
@@ -306,12 +329,13 @@ export class CollaborationOrchestrator {
       this.collabStore.writeRequestRecord("collab-resume", requestId, print, {
         discussionId: saved.id,
         revision: saved.revision,
+        ...(rejected ? { previousJobId: rejected.jobId, previousRequestId: rejected.requestId, stepId: rejected.id } : {}),
       });
       return saved;
     });
 
     if (updated.state === "running") {
-      this.launchLoop(targetId, { rebuildSession });
+      this.launchLoop(targetId, { rebuildSession, resumed: true });
     }
     return updated;
   }
@@ -537,7 +561,7 @@ export class CollaborationOrchestrator {
     return this.collabStore.getPlan(targetPlanId, version);
   }
 
-  private launchLoop(discussionId: string, opts: { rebuildSession: boolean }): void {
+  private launchLoop(discussionId: string, opts: { rebuildSession: boolean; resumed?: boolean }): void {
     const existing = this.inFlight.get(discussionId);
     if (existing) return;
     const promise = this.runDiscussionLoop(discussionId, opts)
@@ -599,7 +623,7 @@ export class CollaborationOrchestrator {
     }
   }
 
-  private async runDiscussionLoop(discussionId: string, opts: { rebuildSession: boolean }): Promise<void> {
+  private async runDiscussionLoop(discussionId: string, opts: { rebuildSession: boolean; resumed?: boolean }): Promise<void> {
     const skipReuseForRole = new Set<string>();
     const initDisc = this.collabStore.getDiscussion(discussionId);
     if (opts.rebuildSession) {
@@ -709,6 +733,9 @@ export class CollaborationOrchestrator {
           if (disc.state !== "running") break;
         }
 
+        if (opts.resumed && isMemberChat(disc) && !currentMemberChat(this.store, disc)) {
+          throw new CollaborationError("conflict", "成员或对话已变更，请重新发起讨论。");
+        }
         let step = disc.activeStepId
           ? disc.steps?.find(
               (s) => s.id === disc.activeStepId && (s.state === "queued" || s.state === "blocked") && s.jobId !== null,
@@ -826,7 +853,8 @@ export class CollaborationOrchestrator {
 
           const triggerMsg = this.store.getMessage(disc.triggerMessageId);
           const memberDir = getMemberDiscussionSessionDirective(this.store, roleId, disc.candidateId);
-          const shouldSkipReuse = skipReuseForRole.delete(roleId) || memberDir.forceFreshSession;
+          const rebuilding = skipReuseForRole.delete(roleId) || !!reservedUnqueuedStep?.requestId.startsWith("disc-rebuild-");
+          const shouldSkipReuse = rebuilding || memberDir.forceFreshSession;
           const reusableSession = shouldSkipReuse
             ? null
             : this.providerStore.findReusablePlanningSession({
@@ -887,7 +915,7 @@ export class CollaborationOrchestrator {
             });
           }
 
-          const sourceIds = memberDir.isProjectDiscussion
+          const projectSources = () => memberDir.isProjectDiscussion
             ? [
                 ...chatHistory(this.store, triggerMsg, disc.visibility).map(m => m.id),
                 triggerMsg.id,
@@ -895,6 +923,7 @@ export class CollaborationOrchestrator {
                   ? [step.resultMessageId] : []),
               ]
             : undefined;
+          const sourceIds = projectSources();
           const reviewingPlan = this.store.db.prepare(
             "SELECT 1 FROM collaboration_plans WHERE project_id = ? AND review_discussion_id = ? AND state = 'review_pending'",
           ).get(this.store.projectId, disc.id);
@@ -908,7 +937,10 @@ export class CollaborationOrchestrator {
               "在交接末尾另写两行，第一行仅写 USER CONFIRMATION: NONE，最后一行仅写 PLAN REVIEW APPROVED。" +
               "其他情况说明问题，并以 USER CONFIRMATION: REQUIRED 和 PLAN REVIEW BLOCKED 两行结束。正文不要重复这些标识。\n" : "");
           const baseHeaderBytes = Buffer.byteLength(`${basePromptHeader}\n`, "utf8");
-          const availableContextBytes = Math.min(40_000, MAX_AGENT_PROMPT_UTF8_BYTES - baseHeaderBytes - 64);
+          const chatTurn = sourceIds
+            ? { triggerId: triggerMsg.id, availableBytes: MAX_AGENT_PROMPT_UTF8_BYTES - baseHeaderBytes }
+            : undefined;
+          const availableContextBytes = Math.min(40_000, chatTurn?.availableBytes ?? MAX_AGENT_PROMPT_UTF8_BYTES - baseHeaderBytes - 64);
           if (availableContextBytes < 256) {
             const blockReason = "prompt header exceeded byte budget; insufficient space for required context delivery";
             const ts = nowIso();
@@ -923,17 +955,10 @@ export class CollaborationOrchestrator {
             break;
           }
 
-          const snapshot = buildOrReuseContextSnapshot(this.store, {
-            sourceIds,
-            roleId: role.id,
-            taskId: disc.taskId,
-            roundId: disc.roundId,
-            targetVisibility: disc.visibility,
-            maxBytes: availableContextBytes,
-          });
           let effectiveSession = reusableSession;
           let delivery = prepareContextDelivery(this.store, {
             sourceIds,
+            chatTurn,
             roleId: role.id,
             taskId: disc.taskId,
             roundId: disc.roundId,
@@ -946,13 +971,15 @@ export class CollaborationOrchestrator {
             memberConfigFingerprint,
             targetVisibility: disc.visibility,
             maxBytes: availableContextBytes,
-            rebuild: shouldSkipReuse && Boolean(memberDir.rebuildReason || !memberDir.isProjectDiscussion),
+            rebuild: rebuilding || (shouldSkipReuse && Boolean(memberDir.rebuildReason || !memberDir.isProjectDiscussion)),
             rebuildReason: memberDir.rebuildReason ?? (shouldSkipReuse ? "explicit_rebuild" : null),
           });
           if (delivery.state === "rebuild_required") {
             effectiveSession = null;
             delivery = prepareContextDelivery(this.store, {
-              sourceIds,
+              // A revoked session's own replies may also quote the source.
+              sourceIds: projectSources(),
+              chatTurn,
               roleId: role.id,
               taskId: disc.taskId,
               roundId: disc.roundId,
@@ -970,17 +997,31 @@ export class CollaborationOrchestrator {
             });
           }
 
+          // Project snapshots describe the selected messages, not older
+          // history omitted to make room for this turn. The audit snapshot
+          // stays bounded even when an instruction needs a larger delivery.
+          const snapshot = buildOrReuseContextSnapshot(this.store, {
+            sourceIds: chatTurn ? [...new Set([triggerMsg.id, ...delivery.sources
+              .filter(s => s.kind === "message" && s.effectiveStatus === "active").map(s => s.id)])] : sourceIds,
+            roleId: role.id,
+            taskId: disc.taskId,
+            roundId: disc.roundId,
+            targetVisibility: disc.visibility,
+            maxBytes: chatTurn ? Math.min(MAX_CONTEXT_UTF8_BYTES, Math.max(availableContextBytes, delivery.contextBytes))
+              : availableContextBytes,
+          });
           const triggerDeliveredInContext =
             delivery.sources.some((s) => s.kind === "message" && s.id === disc.triggerMessageId && s.complete) ||
             (delivery.mode === "delta" &&
               snapshot.sources.some((s) => s.kind === "message" && s.id === disc.triggerMessageId) &&
               !delivery.omissions.some((o) => o.kind === "message" && o.id === disc.triggerMessageId));
-          const promptHeader = triggerDeliveredInContext
+          const promptHeader = triggerDeliveredInContext || chatTurn
             ? `${basePromptHeader}\n`
-            : `${basePromptHeader}Trigger (${triggerMsg.author}): ${triggerMsg.body}\n\n`;
+            : `${basePromptHeader}Trigger (${triggerMsg.author}): ${contextMessageBody(this.store, triggerMsg.id, triggerMsg.body, role.id, disc.visibility)}\n\n`;
           const fullPrompt = promptHeader + delivery.contextText;
-          if (Buffer.byteLength(fullPrompt, "utf8") > MAX_AGENT_PROMPT_UTF8_BYTES) {
-            const blockReason = "assembled prompt exceeded MAX_AGENT_PROMPT_UTF8_BYTES without truncation";
+          if ((chatTurn && !triggerDeliveredInContext) || Buffer.byteLength(fullPrompt, "utf8") > MAX_AGENT_PROMPT_UTF8_BYTES) {
+            const blockReason = chatTurn ? "本轮消息过长，无法完整发送。请拆成多条消息后重试。"
+              : "assembled prompt exceeded MAX_AGENT_PROMPT_UTF8_BYTES without truncation";
             const ts = nowIso();
             this.collabStore.withTx(() => {
               this.store.db.prepare(
@@ -1043,6 +1084,10 @@ export class CollaborationOrchestrator {
           break;
         }
 
+        if (opts.resumed && isMemberChat(disc) && !currentMemberChat(this.store, disc)) {
+          await this.queue.cancel(step.jobId);
+          throw new CollaborationError("conflict", "成员或对话已变更，请重新发起讨论。");
+        }
         const stepStartedAt = Date.now();
         this.store.db.prepare(
           "UPDATE collaboration_steps SET state = 'running', updated_at = ? WHERE id = ?",

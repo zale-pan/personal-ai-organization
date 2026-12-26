@@ -52,6 +52,32 @@ async function withTimeline(page: Page, run: (store: WorkspaceStore, otherId: st
   }
 }
 
+test("manual chat recovery preserves the original message and draft", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { recoveryFixture } = await import(pathToFileURL(resolve("tests/product/fixtures/discussion-recovery.ts")).href);
+  const f = await recoveryFixture({ web: resolve(process.env.PA_BUILD_DIR!) });
+  try {
+    await f.wait(await f.send("之前谈到的青梅"));
+    const id = await f.send("接着上次继续");
+    await f.wait(id);
+    await page.addInitScript((value: string) => localStorage.setItem("pa_token", value), f.token);
+    await page.goto(f.server.url);
+    const rebuild = page.getByRole("button", { name: "换新会话继续" });
+    await expect(rebuild).toBeInViewport();
+    const draft = page.getByTestId("message-body");
+    await draft.fill("仍在编辑的下一条");
+    expect(f.requests()).toHaveLength(1);
+    await rebuild.click();
+    await expect.poll(() => f.collab.getDiscussion(id).state, { timeout: 20000 }).toBe("completed");
+    await expect(rebuild).toHaveCount(0);
+    await expect(page.getByText("接着上次继续", { exact: true })).toHaveCount(1);
+    await expect(draft).toHaveValue("仍在编辑的下一条");
+    expect(f.requests()).toHaveLength(2);
+  } finally {
+    await f.close();
+  }
+});
+
 test("recent window, anchored history, cross-page find, handoff and return to latest", async ({ page }) => {
   const urls: URL[] = [];
   page.on("request", req => urls.push(new URL(req.url())));

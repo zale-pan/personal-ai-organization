@@ -421,6 +421,16 @@ function collectTaskBoundMessageIds(store: WorkspaceStore, taskId: string, round
   return bound;
 }
 
+// Project history is selected by ID. Never put the raw stored handoff label
+// back into the snapshot, prompt or source hash after the reader filtered it.
+export function contextMessageBody(
+  store: WorkspaceStore, id: string, body: string, roleId: string, targetVisibility?: readonly string[],
+): string {
+  if (!body.includes("【来自「")) return body;
+  const readers = targetVisibility?.length === 0 ? [] : [roleId, ...(targetVisibility ?? [])];
+  return store.protectHandoffHeaders([{ id, body }], readers)[0].body;
+}
+
 function resolveExplicitSource(
   store: WorkspaceStore,
   sourceId: string,
@@ -440,7 +450,7 @@ function resolveExplicitSource(
     }
     const id = String(msgRow.id);
     const createdAt = String(msgRow.created_at);
-    const body = String(msgRow.body);
+    const body = contextMessageBody(store, id, String(msgRow.body), roleId, targetVisibility);
     const author = String(msgRow.author);
     return {
       sortCreatedAt: createdAt,
@@ -588,17 +598,16 @@ export function buildOrReuseContextSnapshot(
     if (boundMsgIds.size > 0) {
       const msgRows = store.db.prepare(
         "SELECT id, author, body, audience, created_at FROM messages " +
-        "WHERE audience = '' OR instr(','||audience||',', ','||?||',') > 0 " +
+        "WHERE id IN (SELECT value FROM json_each(?)) AND (audience = '' OR instr(','||audience||',', ','||?||',') > 0) " +
         "ORDER BY created_at ASC, id ASC",
-      ).all(roleId) as Array<Record<string, unknown>>;
+      ).all(JSON.stringify([...boundMsgIds]), roleId) as Array<Record<string, unknown>>;
       for (const row of msgRows) {
         const id = String(row.id);
-        if (!boundMsgIds.has(id)) continue;
         const audienceRaw = typeof row.audience === "string" ? row.audience.trim() : "";
         const audience = audienceRaw.length === 0 ? [] : audienceRaw.split(",").filter(Boolean);
         if (!isSourceVisibleToTargetScope(audience, targetVisibility, roleId)) continue;
         const createdAt = String(row.created_at);
-        const body = String(row.body);
+        const body = contextMessageBody(store, id, String(row.body), roleId, targetVisibility);
         const author = String(row.author);
         candidates.push({
           sortCreatedAt: createdAt,
@@ -786,6 +795,9 @@ export interface PrepareContextDeliveryInput {
   memberConfigVersion?: number;
   memberConfigFingerprint?: string | null;
   sourceIds?: string[];
+  /** Project chat only. A complete current turn may use spare prompt space,
+   * never extra space for history, plans or independent review evidence. */
+  chatTurn?: { triggerId: string; availableBytes: number };
   targetVisibility?: string[];
   maxBytes?: number;
   rebuild?: boolean;
@@ -944,7 +956,7 @@ function collectDeliveryCandidates(
           throw new CollaborationError("forbidden", "requested context source is not visible to this role");
         }
         const id = String(msgRow.id);
-        const body = String(msgRow.body);
+        const body = contextMessageBody(store, id, String(msgRow.body), roleId, targetVisibility);
         const author = String(msgRow.author);
         candidates.push({
           kind: "message",
@@ -1086,17 +1098,16 @@ function collectDeliveryCandidates(
       const msgRows = store.db
         .prepare(
           "SELECT id, author, body, audience, created_at FROM messages " +
-            "WHERE audience = '' OR instr(','||audience||',', ','||?||',') > 0 " +
+            "WHERE id IN (SELECT value FROM json_each(?)) AND (audience = '' OR instr(','||audience||',', ','||?||',') > 0) " +
             "ORDER BY created_at ASC, id ASC",
         )
-        .all(roleId) as Array<Record<string, unknown>>;
+        .all(JSON.stringify([...boundMsgIds]), roleId) as Array<Record<string, unknown>>;
       for (const row of msgRows) {
         const id = String(row.id);
-        if (!boundMsgIds.has(id)) continue;
         const audienceRaw = typeof row.audience === "string" ? row.audience.trim() : "";
         const audience = audienceRaw.length === 0 ? [] : audienceRaw.split(",").filter(Boolean);
         if (!isSourceVisibleToTargetScope(audience, targetVisibility, roleId)) continue;
-        const body = String(row.body);
+        const body = contextMessageBody(store, id, String(row.body), roleId, targetVisibility);
         const author = String(row.author);
         candidates.push({
           kind: "message",
@@ -1126,7 +1137,7 @@ function checkCurrentSourceVisibilityAndValidity(
   sourceId: string,
   roleId: string,
   targetVisibility: readonly string[] | undefined,
-): { visible: boolean; valid: boolean; currentVersion: number; currentHash?: string; reason?: string } {
+): { visible: boolean; valid: boolean; currentVersion: number; currentHash?: string; redacted?: boolean; reason?: string } {
   if (kind === "message") {
     const audience = store.getMessageAudience(sourceId);
     if (audience === null) return { visible: true, valid: false, currentVersion: 1, reason: "message_removed" };
@@ -1134,11 +1145,14 @@ function checkCurrentSourceVisibilityAndValidity(
       .prepare("SELECT body FROM messages WHERE id = ?")
       .get(sourceId) as { body?: string } | undefined;
     const visible = isSourceVisibleToTargetScope(audience, targetVisibility, roleId);
+    const raw = String(msgRow?.body ?? "");
+    const body = contextMessageBody(store, sourceId, raw, roleId, targetVisibility);
     return {
       visible,
       valid: Boolean(msgRow),
       currentVersion: 1,
-      currentHash: msgRow ? sha256Hex(String(msgRow.body ?? "")) : undefined,
+      currentHash: msgRow ? sha256Hex(body) : undefined,
+      redacted: raw !== body,
     };
   }
   if (kind === "plan") {
@@ -1208,10 +1222,9 @@ function verifyPreparedDeliveryStillValid(
   }
 
   const targetVisibility = parseJsonArray(row.visibility_json);
-  const effectiveTarget = targetVisibility.length > 0 ? targetVisibility : undefined;
   for (const item of items) {
     if (item.effectiveStatus === "invalidated") continue;
-    const check = checkCurrentSourceVisibilityAndValidity(store, item.kind, item.sourceId, roleId, effectiveTarget);
+    const check = checkCurrentSourceVisibilityAndValidity(store, item.kind, item.sourceId, roleId, targetVisibility);
     if (!check.visible) {
       return { ok: false, reason: "visibility_revoked" };
     }
@@ -1742,6 +1755,7 @@ export function prepareContextDelivery(
       memberConfigVersion,
       memberConfigFingerprint,
       explicitSourceIds,
+      ...(input.chatTurn ? { chatTurn: input.chatTurn } : {}),
       targetVisibility: targetVisibility ?? null,
       maxBytes,
       rebuild: Boolean(input.rebuild),
@@ -1802,14 +1816,18 @@ export function prepareContextDelivery(
   const threadId = sessionRow && sessionRow.thread_id != null ? String(sessionRow.thread_id) : null;
 
   const priorAckItemsByKey = new Map<string, ContextDeliveryItem>();
+  const priorReplies = new Set<string>();
+  const priorOmissions = new Set<string>();
 
   if (sessionId !== null) {
     const priorAckDeliveries = store.db
       .prepare(
-        "SELECT id, generation_id, backend, member_config_version, member_config_fingerprint " +
-          "FROM context_deliveries " +
-          "WHERE project_id = ? AND session_id = ? AND purpose = ? AND state = 'acknowledged' " +
-          "ORDER BY acknowledged_at ASC, rowid ASC",
+        "SELECT d.id, d.generation_id, d.backend, d.member_config_version, d.member_config_fingerprint, " +
+          "d.omissions_json, a.result_message_id FROM context_deliveries d " +
+          "LEFT JOIN agent_attempts a ON a.id = d.attempt_id AND a.agent_request_id = d.agent_request_id " +
+          "AND a.session_id = d.session_id AND a.state = 'succeeded' " +
+          "WHERE d.project_id = ? AND d.session_id = ? AND d.purpose = ? AND d.state = 'acknowledged' " +
+          "ORDER BY d.acknowledged_at ASC, d.rowid ASC",
       )
       .all(store.projectId, sessionId, purpose) as Array<Record<string, unknown>>;
 
@@ -1855,7 +1873,9 @@ export function prepareContextDelivery(
           roleId,
           targetVisibility,
         );
-        if (!check.visible) {
+        // The source remains public when only its inherited title becomes
+        // private. A native session that saw that title must also be retired.
+        if (!check.visible || (check.redacted && prevItem.hash !== check.currentHash)) {
           visibilityRevoked = true;
           break;
         }
@@ -1874,6 +1894,17 @@ export function prepareContextDelivery(
       } else {
         mode = "delta";
         generationId = latestGenId;
+        if (input.chatTurn) {
+          // Native sessions already know their own successful replies. Identity
+          // comes from the acknowledged attempt, never from author or text.
+          for (const d of priorAckDeliveries) {
+            if (d.generation_id === latestGenId && d.result_message_id) priorReplies.add(String(d.result_message_id));
+          }
+          for (const entry of JSON.parse(String(latestAck.omissions_json)) as ContextDeliveryOmission[]) {
+            if (entry.kind === "message" && entry.id && !entry.deliveredBytes &&
+              (entry.reason === "budget_exceeded" || entry.reason === "prior_budget_exceeded")) priorOmissions.add(entry.id);
+          }
+        }
       }
     }
   }
@@ -1918,7 +1949,7 @@ export function prepareContextDelivery(
         inputHash,
         notice,
         contextBytes,
-        JSON.stringify(targetVisibility ?? []),
+        JSON.stringify(targetVisibility ?? [roleId]),
         JSON.stringify(omissions),
         ts,
         ts,
@@ -1953,6 +1984,7 @@ export function prepareContextDelivery(
   for (const cand of candidates) {
     const key = `${cand.kind}:${cand.id}`;
     currentKeys.add(key);
+    if (cand.kind === "message" && priorReplies.has(cand.id) && cand.id !== input.chatTurn?.triggerId) continue;
     const prev = mode === "delta" ? priorAckItemsByKey.get(key) : undefined;
     if (!prev) {
       plannedQueue.push({
@@ -2023,6 +2055,34 @@ export function prepareContextDelivery(
   let contextText = header;
   const deliveredItems: ContextDeliveryItem[] = [];
   const omissions: ContextDeliveryOmission[] = [];
+  let deliveryLimit = maxBytes;
+  if (input.chatTurn) {
+    const { triggerId, availableBytes } = input.chatTurn;
+    if (!explicitSourceIds?.includes(triggerId) || purpose !== "planning" || candidates.some(c => c.kind !== "message")) {
+      throw new CollaborationError("invalid_input", "chat turn requires explicit discussion messages");
+    }
+    const trigger = plannedQueue.find(item => item.sourceId === triggerId);
+    const size = (item: PlannedSourceChunk) => 2 + item.fullBuf.length - item.segmentStart;
+    const mandatory = Buffer.byteLength(header) + (trigger ? size(trigger) : 0);
+    deliveryLimit = Math.min(availableBytes, Math.max(maxBytes, mandatory));
+    // Reserve complete instructions before allocating space to the newest
+    // eligible messages. Keep chronological order and never mark a skipped
+    // source as delivered. Other workflows retain their cursor/chunk policy.
+    let remaining = deliveryLimit - mandatory;
+    for (let idx = plannedQueue.length - 1; idx >= 0; idx--) {
+      const item = plannedQueue[idx];
+      if (item === trigger) continue;
+      const stale = item.changeType === "new" && priorOmissions.has(item.sourceId);
+      if (!stale && size(item) <= remaining) {
+        remaining -= size(item);
+      } else {
+        omissions.push({ kind: item.kind, id: item.sourceId, version: item.version,
+          reason: stale ? "prior_budget_exceeded" : "budget_exceeded",
+          totalBytes: item.fullBuf.length, deliveredBytes: item.segmentStart });
+        plannedQueue.splice(idx, 1);
+      }
+    }
+  }
 
   for (let idx = 0; idx < plannedQueue.length; idx += 1) {
     const item = plannedQueue[idx];
@@ -2033,7 +2093,7 @@ export function prepareContextDelivery(
     const currentBytes = Buffer.byteLength(contextText, "utf8");
     const sep = "\n\n";
     const sepBytes = Buffer.byteLength(sep, "utf8");
-    const availForContent = maxBytes - currentBytes - sepBytes;
+    const availForContent = deliveryLimit - currentBytes - sepBytes;
 
     if (availForContent <= 0) {
       omissions.push({
@@ -2124,8 +2184,8 @@ export function prepareContextDelivery(
     }
   }
 
-  if (Buffer.byteLength(contextText, "utf8") > maxBytes) {
-    contextText = truncateUtf8Safe(contextText, maxBytes);
+  if (Buffer.byteLength(contextText, "utf8") > deliveryLimit) {
+    contextText = truncateUtf8Safe(contextText, deliveryLimit);
   }
   const contextBytes = Buffer.byteLength(contextText, "utf8");
 
@@ -2175,7 +2235,7 @@ export function prepareContextDelivery(
         inputHash,
         contextText,
         contextBytes,
-        JSON.stringify(targetVisibility ?? []),
+        JSON.stringify(targetVisibility ?? [roleId]),
         JSON.stringify(sourcesSummary),
         JSON.stringify(omissions),
         ts,

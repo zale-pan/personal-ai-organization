@@ -100,6 +100,7 @@ const desktopAPI = Object.freeze({
   recent: Object.freeze({
     list: () => ipcRenderer.invoke("desktop:recent:list"),
     resume: () => ipcRenderer.invoke("desktop:recent:resume"),
+    remove: (params) => ipcRenderer.invoke("desktop:recent:remove", params),
     marks: (params) => ipcRenderer.invoke("desktop:recent:marks", params),
     record: (params) => ipcRenderer.invoke("desktop:recent:record", params),
   }),

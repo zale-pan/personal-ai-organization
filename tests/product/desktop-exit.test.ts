@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -80,6 +81,7 @@ function desktopFixture(tmp: string) {
       env: { ...env, PA_DESKTOP_DATA_ROOT: dataRoot },
     });
     const child = app.process();
+    const exited = new Promise<number | null>(done => child.once("exit", done));
     try {
       const actual = await app.evaluate(({ app, dialog }, folder) => {
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
@@ -91,7 +93,6 @@ function desktopFixture(tmp: string) {
       await run(app, page);
       // Install both listeners before asking the real native window to close.
       const closed = app.waitForEvent("close", { timeout: 12_000 });
-      const exited = new Promise<number | null>(done => child.once("exit", done));
       await app.evaluate(({ app, BrowserWindow }, quit) => {
         if (quit) app.quit();
         else BrowserWindow.getAllWindows()[0].close();
@@ -99,13 +100,163 @@ function desktopFixture(tmp: string) {
       await closed;
       assert.equal(await exited, 0);
     } finally {
-      if (child.exitCode === null) await app.evaluate(({ app }) => app.exit(1)).catch(() => {});
+      if (child.exitCode === null && child.signalCode === null) {
+        // After an assertion failure app.exit() can disconnect Playwright before
+        // Chromium has released the profile. Wait for our own process to exit.
+        await app.evaluate(({ app }) => app.exit(1)).catch(() => {});
+        await exited;
+      }
     }
   }
 
   const open = (page: Page) => page.getByRole("button", { name: "打开项目目录", exact: true });
   return { profile, project, launch, open };
 }
+
+test("desktop keeps conversations with their projects and never recreates a moved recent folder",
+    { skip: process.platform !== "win32", timeout: 105_000 }, async t => {
+  const tmp = createTempTestDir("atelier-projects-");
+  t.after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }));
+  const { profile, project: a, launch, open } = desktopFixture(tmp);
+  const b = join(tmp, "其他目录", "测试项目");
+  const moved = join(tmp, "已移动");
+  const prepare = (path: string, label: string) => {
+    const store = WorkspaceStore.initialize(path, "同名项目", []);
+    try {
+      const thread = store.createConversation({ title: label });
+      store.sendMessage({ author: "owner", conversationId: thread.id, body: "消息 " + label });
+      store.renameConversation("default", label + " · 首页");
+      store.db.prepare("UPDATE conversations SET updated_at=? WHERE id='default'")
+        .run(new Date(Date.parse(store.listConversations()[0].updatedAt) + 1).toISOString());
+      return thread.id;
+    } finally { store.close(); }
+  };
+  const threadA = prepare(a, "甲");
+  prepare(b, "乙");
+  const current = (page: Page) => page.locator(".masthead-title");
+  const draft = (page: Page) => page.getByTestId("message-body");
+  const choose = async (page: Page, name: string) => {
+    await page.getByText(name, { exact: true }).and(page.locator(".nav-conv-title")).click({ timeout: 5_000 });
+    await expect(current(page)).toHaveText(name);
+    await expect(draft(page)).toBeEnabled();
+  };
+  const openList = async (page: Page) => {
+    if (!await page.locator(".toc-switcher-fold").evaluate(el => (el as HTMLDetailsElement).open)) {
+      await page.locator(".toc-switcher-summary").click();
+    }
+  };
+  const recent = async (page: Page, path: string) => {
+    await openList(page);
+    await page.locator(".nav-recent-item").and(page.getByTitle(path, { exact: true })).click({ timeout: 6_000 });
+    await expect(page.locator(".toc-switcher-summary")).toHaveAttribute("title", path);
+  };
+  await launch(async (_, page) => {
+    await open(page).click();
+    await expect(current(page)).toHaveText("甲 · 首页", { timeout: 15_000 });
+    await choose(page, "甲");
+    await draft(page).fill("甲的草稿");
+    await openList(page);
+    await page.getByRole("button", { name: "输入路径" }).click();
+    await page.getByLabel("switch-project-path").fill(b);
+    let changed = false, posts = 0, dropped = false;
+    page.on("response", response => {
+      if (new URL(response.url()).pathname === "/api/workspace" && response.request().method() === "POST") {
+        posts++;
+        changed = response.ok();
+      }
+    });
+    await page.route("**/api/state?*", async route => {
+      if (!changed || dropped) return route.continue();
+      dropped = true;
+      await route.fulfill({ status: 503, json: { error: "临时读取失败" } });
+    });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/workspace", async route => {
+      await gate;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await page.getByRole("button", { name: "打开目录", exact: true }).click();
+      await expect(page.getByText("正在打开项目…", { exact: true })).toBeVisible();
+      await expect(page.locator(".project-transition .atelier-topbar")).toHaveCSS("-webkit-app-region", "drag");
+      await expect(page.locator(".project-transition button")).toHaveCount(0);
+      await expect(draft(page)).toBeHidden();
+      assert.equal(await page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "n", ctrlKey: true, bubbles: true, cancelable: true,
+      }))), false);
+    } finally { release(); }
+    await expect(page.getByRole("alert")).toContainText("临时读取失败");
+    await expect(page.locator(".project-transition .atelier-topbar")).toHaveCSS("-webkit-app-region", "drag");
+    await expect(page.locator(".project-transition button")).toHaveCount(1);
+    await expect(page.locator("body")).not.toContainText("消息 甲");
+    await page.getByRole("button", { name: "重新加载项目" }).evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await expect(current(page)).toHaveText("乙 · 首页");
+    assert.equal(posts, 1);
+    await choose(page, "乙");
+    await draft(page).fill("乙的草稿");
+    await recent(page, a);
+    await expect(current(page)).toHaveText("甲");
+    await expect(draft(page)).toHaveValue("甲的草稿");
+  });
+  await launch(async (_, page) => {
+    await expect(draft(page)).toHaveValue("甲的草稿", { timeout: 12_000 });
+    await recent(page, b);
+    await expect(current(page)).toHaveText("乙");
+    await expect(draft(page)).toHaveValue("乙的草稿");
+  });
+  renameSync(b, moved);
+  const store = WorkspaceStore.open(a);
+  try { store.deleteConversation(threadA); } finally { store.close(); }
+  await launch(async (_, page) => {
+    await expect(open(page)).toBeVisible({ timeout: 12_000 });
+    assert.equal(existsSync(b), false);
+    const stale = page.locator(".unbound-recent-card").and(page.getByTitle(b, { exact: true }));
+    await expect(stale).toContainText("其他目录");
+    await page.mouse.move(0, 0);
+    await page.getByRole("button", { name: "从最近移除 " + b, exact: true }).click();
+    await expect(stale).toHaveCount(0);
+    await page.locator(".unbound-recent-card").and(page.getByTitle(a, { exact: true })).click();
+    await expect(current(page)).toHaveText("甲 · 首页");
+    await expect(draft(page)).toHaveValue("");
+    assert.equal(existsSync(b), false);
+    assert.ok(existsSync(join(moved, ".personal-agent", "state.sqlite")));
+    await draft(page).fill("打开失败也保留");
+    await openList(page);
+    const pathInput = page.getByLabel("switch-project-path");
+    await page.getByRole("button", { name: "输入路径" }).click();
+    await pathInput.fill(moved);
+    await pathInput.press("Enter");
+    await expect(page.getByText(/项目记录的目录与当前位置不符/).first()).toBeVisible();
+    await expect(draft(page)).toHaveValue("打开失败也保留");
+    await pathInput.fill(a);
+    await pathInput.press("Enter");
+    await expect(pathInput).toBeHidden();
+    await expect(draft(page)).toHaveValue("打开失败也保留");
+    const other = join(tmp, "其他项目");
+    prepare(other, "丙");
+    await openList(page);
+    await page.getByRole("button", { name: "输入路径" }).click();
+    await pathInput.fill(other);
+    await pathInput.press("Enter");
+    await expect(current(page)).toHaveText("丙 · 首页");
+    await recent(page, a);
+    await expect(draft(page)).toHaveValue("打开失败也保留");
+    await openList(page);
+    const remove = page.getByRole("button", { name: "从最近移除 " + other, exact: true });
+    await remove.focus();
+    await expect(remove).toHaveCSS("opacity", "1");
+    await remove.press("Enter");
+    await expect(remove).toHaveCount(0);
+    assert.ok(existsSync(join(other, ".personal-agent", "state.sqlite")));
+  });
+  const saved = JSON.parse(readFileSync(join(profile, "desktop-state.v2.json"), "utf8"));
+  assert.deepEqual(saved.recentProjects.map((item: { path: string }) => item.path), [a]);
+  assert.equal(saved.recentProjects[0].conversationId, "default");
+});
 
 test("desktop resumes an encrypted review after immediate exit without losing the composer draft",
     { skip: process.platform !== "win32", timeout: 65_000 }, async t => {
@@ -181,8 +332,10 @@ test("desktop resumes an encrypted review after immediate exit without losing th
 });
 
 test("desktop distinguishes watch minimize and exit, protects drafts and pending sends, and restores appearance and navigation",
-    { skip: process.platform !== "win32", timeout: 100_000 }, async () => {
+    { skip: process.platform !== "win32", timeout: 100_000 }, async t => {
   const tmp = createTempTestDir("atelier-quit-");
+  // An independent cleanup hook must not replace the original assertion with an EPERM.
+  t.after(() => rm(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }));
   const { project, launch, open } = desktopFixture(tmp);
   let mockCalls = 0;
   const model = createServer((req, res) => {
@@ -245,6 +398,13 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
       assert.equal((await watchStatus(page, endpoint)).status, "watching");
       await expect.poll(async () => (await watchStatus(page)).lastCheckedAt).toBeTruthy();
       const minimized = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMinimized());
+      // A Windows test session can launch Electron minimized. Establish a visible
+      // starting state before checking that cancellation leaves the window alone.
+      if (await minimized()) {
+        t.diagnostic("Restoring the already minimized test window before exercising Cancel");
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].restore());
+        await expect.poll(minimized).toBe(false);
+      }
       assert.deepEqual(await closeWhileWatching(app, "cancel"), ["助手正在跟进"]);
       assert.equal(await minimized(), false);
       assert.deepEqual(await closeWhileWatching(app, "minimize"), ["助手正在跟进"]);
@@ -394,7 +554,6 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
     }, false, join(tmp, "drop-profile"));
   } finally {
     model.closeAllConnections();
-    model.close();
-    rmSync(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+    await new Promise<void>(resolve => model.close(() => resolve()));
   }
 });

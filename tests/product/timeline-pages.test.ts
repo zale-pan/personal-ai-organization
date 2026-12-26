@@ -101,6 +101,15 @@ test("100 x 100 timeline reads one visible window, batches attachments and seeks
   const expected = store.listMessages("two", cid);
   assert.equal(expected.length, 91);
   const before = t.mock.method(store, "listMessages");
+  const historyQueries = t.mock.method(db, "prepare");
+  assert.deepEqual(chatHistory(store, withFile, ["one", "two"]), expected.slice(-13, -1));
+  const reads = historyQueries.mock.calls.map(call => call.arguments[0]);
+  historyQueries.mock.restore();
+  assert.equal(before.mock.callCount(), 0);
+  assert.ok(reads.some(sql => sql.includes("FROM messages WHERE id IN (SELECT id FROM messages WHERE") &&
+    sql.includes("ORDER BY created_at DESC, id DESC LIMIT 12")));
+  // Imported messages with identical timestamps still use the ID tie break.
+  assert.deepEqual(chatHistory(store, expected[25], ["two"]), expected.slice(13, 25));
   const state = await get("/api/state?conversationId=" + cid + "&messages=active&limit=50&roleId=two");
   assert.equal(before.mock.callCount(), 0);
   assert.deepEqual(state.messages, expected.slice(-50));

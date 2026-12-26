@@ -412,6 +412,10 @@ export interface DiscussionStep {
 }
 
 export interface Discussion {
+  recovery?: {
+    action: "rebuild" | "verify" | "acknowledge" | "continue" | "settled" | "changed" | "unavailable" | "busy";
+    jobId?: string;
+  };
   id: string;
   projectId: string;
   revision: number;

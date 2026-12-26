@@ -60,6 +60,7 @@ import {
   type AgentSessionRecord,
 } from "./provider-store.ts";
 import { DEFAULT_CODEX_MODEL } from "./role-backends.ts";
+import { recordRejectedResume } from "./resume-receipt.ts";
 import { codexSelectionIssue } from "./execution-preview.ts";
 
 const execFileAsync = promisify(execFile);
@@ -901,6 +902,7 @@ export function createCodexBackend(
       } catch (err) {
         if (existingSession) {
           providerStore.markSessionUnavailable(existingSession.id);
+          if (request.purpose === "planning") recordRejectedResume(workspace, context);
         }
         return await failPreTurn(
           existingSession

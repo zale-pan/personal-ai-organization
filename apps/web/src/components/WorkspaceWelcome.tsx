@@ -2,14 +2,16 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import type { RecentProjectItem } from "../platform.ts";
 import { AtelierLogo, FolderIcon } from "./Icons.tsx";
 import "./WorkspaceWelcome.css";
+import { RecentProjectRow, recentKey } from "./RecentProjectRow.tsx";
 
-export function WorkspaceWelcome({ desktop, busy, overlayOpen, recent, onChoose, onBind, onAssistant, children }: {
+export function WorkspaceWelcome({ desktop, busy, overlayOpen, recent, onChoose, onBind, onAssistant, onRemoveRecent, children }: {
   desktop: boolean;
   busy: boolean;
   overlayOpen: boolean;
   recent: RecentProjectItem[];
+  onRemoveRecent?: (item: RecentProjectItem) => Promise<void>;
   onChoose: () => void;
-  onBind: (path: string, name?: string) => Promise<void>;
+  onBind: (path: string, name?: string, expectedProjectId?: string | null) => Promise<void>;
   onAssistant: () => void;
   children: ReactNode;
 }) {
@@ -81,17 +83,9 @@ export function WorkspaceWelcome({ desktop, busy, overlayOpen, recent, onChoose,
       {recent.length > 0 && <div className="unbound-recent" aria-label="最近项目">
         <span className="unbound-recent-label">最近打开</span>
         <div className="unbound-recent-grid">
-          {recent.slice(0, 4).map(item => {
-            const name = item.name?.trim() || item.path.split(/[\\/]/).filter(Boolean).pop() || item.path;
-            return <button key={item.path} type="button" className="unbound-recent-card" disabled={disabled}
-              title={item.path} onClick={() => { setIssue(""); void onBind(item.path, item.name).catch(() => undefined); }}>
-              <FolderIcon size={15} className="unbound-recent-icon" />
-              <span className="unbound-recent-text">
-                <span className="unbound-recent-name">{name}</span>
-                <span className="unbound-recent-path mono">{item.path}</span>
-              </span>
-            </button>;
-          })}
+          {recent.slice(0, 4).map(item => <RecentProjectRow key={recentKey(item)} item={item} recent={recent}
+            welcome busy={disabled} remove={onRemoveRecent && (() => onRemoveRecent(item))}
+            open={() => { setIssue(""); void onBind(item.path, item.name, item.projectId ?? null).catch(() => undefined); }} />)}
         </div>
       </div>}
     </div>
