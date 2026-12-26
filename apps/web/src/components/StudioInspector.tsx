@@ -9,6 +9,8 @@ import type { PlanSummary } from "./PlanCard.tsx";
 
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
 import { workProgressText } from "./reviewMessage.ts";
+import { groupCriteria } from "./reviewCriteria.ts";
+import { activeRoundLabel, checkSummary, roundRejection } from "./roundProgress.ts";
 import "./StudioInspector.css";
 
 export interface StudioInspectorProps {
@@ -73,13 +75,17 @@ function isMemberReady(role: Role): boolean {
 function memberStatusDotClass(role: Role): "ready" | "warn" | "muted" {
   if (role.configValid === false) return "warn";
   if (role.providerStatus === "ready" || role.providerStatus === "running") return "ready";
-  if (role.providerStatus === "configured") return "muted";
+  if (["configured", "checking", "unchecked"].includes(role.providerStatus)) return "muted";
   return "warn";
 }
 
 function memberStatusTooltip(role: Role): string {
   if (role.configValid === false) return "未就绪";
   switch (role.providerStatus) {
+    case "checking":
+      return "检测中";
+    case "unchecked":
+      return "待检测";
     case "configured":
       return "已配置";
     case "ready":
@@ -115,9 +121,12 @@ export function StudioInspector({
   const direct = focus?.kind==="direct" ? directBuilds.find(b=>b.id===focus.id) : undefined;
   const round = focus?.kind==="round" ? developmentRounds.find(r=>r.id===focus.id) : undefined;
   const progress = focus && workProgressText(focus, round);
+  const rejection = round && roundRejection(round, outline?.messages ?? []);
+  const activity = round && activeRoundLabel(round, roles);
   const plan = round ? plans.find(p => p.planId === round.planId && p.version === round.planVersion)
     : focus?.kind === "plan" ? plans.filter(p => p.planId === focus.id).sort((a, b) => b.version - a.version)[0] : undefined;
   const conflicts = new Set(round?.conflicts?.map(file => file.path));
+  const { manual, commands } = groupCriteria(plan?.acceptance ?? []);
   const files = direct?.files ?? round?.submission?.files ?? [];
   const paths = [...new Set([...conflicts, ...files.map(file => file.path)])];
   const stats = new Map(direct?.files.map(file => [file.path, file]));
@@ -145,14 +154,18 @@ export function StudioInspector({
           <button type="button" className="inspector-link-btn" onClick={e=>onOpenTasks(e.currentTarget)}>全部任务</button>
         </header>
         <div className="at-line">
-          <i className={"at-signal "+focus.group}/><strong>{progress.label}</strong>
+          <i className={"at-signal "+focus.group}/><strong>{rejection ? "独立验收 · 未通过" : activity || progress.label}</strong>
           {canLocate && <button type="button" className="inspector-link-btn inspector-locate"
             onClick={() => onWork({ ...focus, review: false })}>
             {focus.kind === "task" || focus.kind === "job" ? "查看任务关系" : "定位当前进度"}
           </button>}
         </div>
         <p>{focus.title}</p>
-        {showDetail && progress.detail && <p className="meta">{progress.detail}</p>}
+        {rejection ? <>
+          {rejection.reason && <p className="round-reason">{rejection.reason}</p>}
+          {rejection.id && outline && <button type="button" className="inspector-link-btn inspector-opinion"
+            onClick={() => outline.jump(rejection.id)}>查看验收原文</button>}
+        </> : showDetail && progress.detail && <p className="meta">{progress.detail}</p>}
         {partial && <p className="at-warning">仅部分文件写入成功，请核对写入记录。</p>}
         {paths.length>0 && <div className="at-files">
           <strong>文件改动 · {paths.length}</strong>
@@ -162,10 +175,14 @@ export function StudioInspector({
             {paths.slice(5).map(fileRow)}
           </details>}
         </div>}
-        {!!plan?.acceptance.length && <div className="at-criteria">
-          <strong>验收条件 · {plan.acceptance.length}</strong>
-          {plan.acceptance.map((c,index)=><p key={c.id}>{index + 1}. {c.assertion.replace(/^\[独立审查\]\s*/, "")}</p>)}
-          {!!round?.checks?.length && <p>自动检查通过 {round.checks.filter(c=>c.exitCode===0).length} / {round.checks.length}</p>}
+        {!!manual.length && <div className="at-criteria">
+          <strong>验收条件 · {manual.length}</strong>
+          {manual.map((c,index)=><p key={c.id}>{index + 1}. {c.text}</p>)}
+        </div>}
+        {(!!commands.length || !!round?.checks?.length) && <div className="at-criteria">
+          <strong>自动化检查 · {commands.length || round?.checks?.length}</strong>
+          {commands.map(c => <p key={c.id}><code>{c.text}</code></p>)}
+          {!!round?.checks?.length && <p>{checkSummary(round.checks)}</p>}
         </div>}
       </section>}
       {outline && <ConversationOutline key={outline.scope} {...outline} />}

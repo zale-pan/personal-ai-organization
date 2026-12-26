@@ -7,11 +7,12 @@ import { BuildIcon, ChevronDownIcon, CloseIcon, FolderIcon, PlusIcon, RadioIcon,
 import { avatarInitial, roleToneIndex } from "../role-tone.ts";
 import { formatDiscussionError } from "../discussion-status.ts";
 import { DiscussionRecovery, recoveryDetail } from "./DiscussionRecovery.tsx";
+import { planAccessIssue } from "../features/workbench/ExecutionPreview.tsx";
 import type { Discussion } from "../../../../packages/collaboration/contracts.ts";
 import { useFocusTrap } from "../hooks/useFocusTrap.ts";
 import { TaskFlow, type LoadedRoundSummary, type TaskFlowGraph } from "./TaskFlow.tsx";
 import { MemberForm } from "./settings/MemberForm.tsx";
-import { providerName } from "./settings/providerStatus.ts";
+import { providerName, providerStatusLabel } from "./settings/providerStatus.ts";
 import { CredentialsProbePanel } from "./settings/CredentialsProbePanel.tsx";
 import { TaskDraftTools } from "../features/tasks/TaskDraftTools.tsx";
 import { ExecutionPanel } from "./settings/ExecutionPanel.tsx";
@@ -757,6 +758,10 @@ export function GroupSettings({
   const density = useDensity();
   const appearanceWarning = useAppearanceWarning();
   const roles = state.roles ?? [];
+  const planPair = {
+    impl: roles.find(role => role.id === state.collaboration?.config.implementationRoleId),
+    review: roles.find(role => role.id === state.collaboration?.config.reviewRoleId),
+  };
   const roleCount = roles.length;
   const [addMemberOpen, setAddMemberOpen] = useState(() => !roleCount);
   const [savedMember, setSavedMember] = useState(false);
@@ -1119,8 +1124,10 @@ export function GroupSettings({
                     const backendLabel = backendId === "none" ? "未连接模型" : capability ? providerName(capability) : backendId;
                     const rt = memberRuntime?.members.find((m) => m.roleId === role.id) ?? null;
                     const hasConfigError = role.configValid === false;
-                    const rtLabel = hasConfigError ? "配置失效" : backendId === "none" ? "未连接模型" : memberRuntimeStatusLabel(rt);
-                    const statusTone = hasConfigError
+                    const pendingProbe = role.providerStatus === "checking" || role.providerStatus === "unchecked";
+                    const rtLabel = pendingProbe ? providerStatusLabel(role.providerStatus)
+                      : hasConfigError ? "配置失效" : backendId === "none" ? "未连接模型" : memberRuntimeStatusLabel(rt);
+                    const statusTone = pendingProbe ? "muted" : hasConfigError
                       ? "warn"
                       : rt?.status === "connected" || rt?.status === "ready_without_session"
                         ? "ok"
@@ -1573,7 +1580,7 @@ export function GroupSettings({
                   {(state.collaboration?.plans ?? []).map((p) => (
                     <div key={`${p.planId}:${p.version}`} className="space-resource-item">
                       <div><strong>{p.title}</strong> v{p.version} · {p.state}</div>
-                      {p.state === "draft" && (
+                      {p.state === "draft" && (viewer === "owner" && planAccessIssue(p.visibility, planPair) ||
                         <button type="button" className="btn btn-soft" disabled={isRestoredReadOnly || collabBusy || viewer !== "owner"} onClick={() => void onReviewPlan(p)}>提交独立审核</button>
                       )}
                     </div>

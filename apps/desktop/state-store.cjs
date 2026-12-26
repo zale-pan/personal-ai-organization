@@ -19,6 +19,9 @@ function validReviewProgress(value) {
     Array.isArray(value.seen) && value.seen.every(p => typeof p === "string") &&
     Array.isArray(value.positions) && value.positions.every(entry => Array.isArray(entry) &&
       typeof entry[0] === "string" && Number.isFinite(entry[1]) && entry[1] >= 0) &&
+    (value.cursors === undefined || (Array.isArray(value.cursors) && value.cursors.every(entry =>
+      Array.isArray(entry) && typeof entry[0] === "string" && Number.isSafeInteger(entry[1]?.change) &&
+      entry[1].change >= 0 && typeof entry[1].anchor === "string" && /^(?:(?:old|new)[1-9]\d{0,9})?$/.test(entry[1].anchor)))) &&
     Array.isArray(value.comments) && value.comments.length <= 50 &&
     value.comments.every(c => typeof c?.path === "string" && ["old", "new"].includes(c.side) &&
       Number.isSafeInteger(c.line) && c.line > 0 && typeof c.text === "string" && c.text.length <= 1000 &&

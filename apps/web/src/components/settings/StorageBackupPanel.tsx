@@ -10,6 +10,7 @@ import type {
   SpaceSnapshot,
 } from "../GroupSettings.tsx";
 import { FolderIcon, RefreshIcon } from "../Icons.tsx";
+import { canArchiveRetry, retryChildren } from "../roundProgress.ts";
 import type { TaskFlowGraph } from "../TaskFlow.tsx";
 import { formatReadableBytes, spaceCandidates, summarizeSpace } from "./spaceSummary.ts";
 
@@ -125,6 +126,7 @@ export function StorageBackupPanel({
   }, [devMode]);
 
   const cleanableCount = spaceSnapshot ? spaceCandidates(spaceSnapshot).length : 0;
+  const children = retryChildren(developmentRounds);
   const canResume = !!spaceRecovery.activeLocator && !spaceRecovery.malformedError && !spaceRecovery.requiresSelection;
 
   const handleCreateBackupClick = (isNew: boolean) => {
@@ -203,12 +205,14 @@ export function StorageBackupPanel({
                     const detail = graph?.roundDetails?.[dr.id] ?? graph?.roundDetails?.[dr.roundId];
                     const cleanupState = (detail as { cleanupStatus?: string } | undefined)?.cleanupStatus ?? "none";
                     const closure = dr.closure;
+                    const historical = children.has(dr.id) || !!dr.supersededByPlanId;
+                    const closable = !children.has(dr.id) || canArchiveRetry(dr.id, children);
                     const canClose =
-                      Boolean(onCloseDevelopmentRound) &&
+                      closable && !closure?.operationId && Boolean(onCloseDevelopmentRound) &&
                       ["applied", "failed", "unknown", "verified", "apply_conflict"].includes(dr.state) &&
                       closure?.status !== "complete";
                     const canRecover =
-                      Boolean(onRecoverDevelopmentRoundClosure) &&
+                      closable && Boolean(onRecoverDevelopmentRoundClosure) &&
                       Boolean(closure?.operationId) &&
                       closure?.status !== "complete";
                     return (
@@ -238,7 +242,7 @@ export function StorageBackupPanel({
                               disabled={isRestoredReadOnly || collabBusy || viewer !== "owner"}
                               onClick={() => void onCloseDevelopmentRound!(dr)}
                             >
-                              收尾关轮 {dr.id.slice(0, 8)}
+                              {historical ? "归档历史记录" : "收尾关轮"} {dr.id.slice(0, 8)}
                             </button>
                           )}
                           {canRecover && (
@@ -248,7 +252,7 @@ export function StorageBackupPanel({
                               disabled={isRestoredReadOnly || collabBusy || viewer !== "owner"}
                               onClick={() => void onRecoverDevelopmentRoundClosure!(dr)}
                             >
-                              恢复收尾 {dr.id.slice(0, 8)}
+                              {historical ? "继续归档" : "恢复收尾"} {dr.id.slice(0, 8)}
                             </button>
                           )}
                         </div>

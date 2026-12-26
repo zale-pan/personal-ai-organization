@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import type { ReviewSnapshot } from "../../../../../packages/contracts/review.ts";
 import type { TimelineMessage } from "../../components/ChatTimeline.tsx";
+import { MessageBody } from "../../components/MessageBody.tsx";
 import { reviewMessageText } from "../../components/reviewMessage.ts";
+import { verificationAttempts } from "../../components/roundProgress.ts";
 import type { State, WorkspaceBinding } from "../../types.ts";
 import type { ReviewPageProps } from "./ReviewPage.tsx";
 
@@ -43,6 +45,17 @@ function useLinkedMessage(conversationId: string, id: string | null | undefined,
   return local ?? (result?.key === key ? result.message : undefined);
 }
 
+function ConversationEntry({ label, body }: { label: string; body: string }) {
+  const [expanded, setExpanded] = useState(false);
+  if (body.length <= 90 && body.split("\n").length <= 3) {
+    return <div><strong className="rv-author">{label}</strong><MessageBody body={body} /></div>;
+  }
+  return <details onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary>{label}</summary>
+    {expanded && <MessageBody body={body} />}
+  </details>;
+}
+
 export function ReviewConversation({ context, binding, review, fetchJson }: {
   context: ReviewContext; binding: WorkspaceBinding; review: ReviewSnapshot; fetchJson: ReadMessage;
 }) {
@@ -66,21 +79,22 @@ export function ReviewConversation({ context, binding, review, fetchJson }: {
     const session = message.source?.sessionId;
     return session && (sessions.has(session) || session === round?.implementationSessionId);
   });
-  const messages = [source, reply, ...updates].filter((m): m is TimelineMessage => !!m?.body.trim());
+  const final = updates.find(m => m.id === round?.reviewResultMessageId);
+  const messages = [final, source, reply, ...updates.filter(m => m !== final)].filter((m): m is TimelineMessage => !!m?.body.trim());
   if (!messages.length) return null;
   const reviews = new Set(plan?.reviewResultMessageId ? [plan.reviewResultMessageId] : []);
+  const verificationReplies = new Set(round?.reviewResultMessageId ? [round.reviewResultMessageId] : []);
+  const attempts = verificationAttempts(context.rounds ?? []);
   return <section aria-label="相关对话" className="rv-conversation">
     <h3>相关对话</h3>
     {messages.map(message => {
       const author = /^(user|owner)$/i.test(message.author) ? "我"
         : context.roles?.find(role => role.id === message.roleId)?.name ?? message.author;
-      const body = reviewMessageText(message, reviews, sessions);
-      return <div key={message.id}>
-        <strong>{author}</strong>
-        {body.length > 180 ? <details><summary><span>{body.slice(0, 180)}…</span>
-          <span>收起正文</span></summary><p>{body}</p></details>
-          : <p>{body}</p>}
-      </div>;
+      const body = reviewMessageText(message, reviews, verificationReplies, attempts.get(message.id));
+      const kind = message === source ? "原始需求" : message === final ? "验收答复" :
+        message === reply ? direct ? "修改说明" : "方案审核" :
+        message.source?.sessionId === round?.reviewSessionId ? "审核过程" : "实施记录";
+      return <ConversationEntry key={message.id} label={kind + " · " + author} body={body} />;
     })}
   </section>;
 }

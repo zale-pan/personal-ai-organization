@@ -131,6 +131,202 @@ async function openPlan(page: Page) {
   return editor;
 }
 
+test("private source warns before writing and only a visible pair can submit the plan", async ({ page }) => {
+  test.setTimeout(60_000);
+  await withPlan(page, async (_file, calls, store) => {
+    const messages = [["impl"], ["review"], ["impl", "review"]].map((audience, i) =>
+      store.sendMessage({ roleId: audience[0], author: "同事", body: "讨论记录 " + i, audience }));
+    await page.reload();
+    const writes: string[] = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "POST" && /^\/api\/(tasks|rounds|candidates|messages|collaboration\/plans)/.test(path)) writes.push(path);
+    });
+    const editor = page.getByRole("dialog", { name: "整理为方案" });
+    const submit = editor.getByRole("button", { name: "保存并送审" });
+    const cards = page.getByTestId("plan-card");
+    for (const [i, message] of messages.entries()) {
+      const source = page.locator('[data-entry-id="msg:' + message.id + '"]');
+      await source.getByRole("button", { name: "整理为方案" }).click();
+      if (i < 2) {
+        await expect(editor.getByRole("status")).toContainText((i === 0 ? "江潮" : "阿青") + " 无法查看");
+        await expect(editor.getByRole("status")).toContainText("公开的原消息");
+        await expect(submit).toBeDisabled();
+        if (i === 0) expect(writes).toHaveLength(0);
+        if (i === 1) {
+          await page.keyboard.press("Escape");
+          continue;
+        }
+      }
+      await editor.getByLabel("文件路径 1").fill("input.txt");
+      await editor.getByLabel("验收条件").fill(criteria);
+      if (i === 0) {
+        await editor.getByRole("button", { name: "保存方案", exact: true }).click();
+        await expect(cards).toContainText("江潮 无法查看");
+        await expect(cards.getByRole("button", { name: "提交独立审核" })).toHaveCount(0);
+        const headers = { "x-pa-token": "test-plan-owner", origin: new URL(page.url()).origin };
+        const state = await (await page.request.get(new URL("/api/state", page.url()).href, { headers })).json();
+        const [plan] = state.collaboration.plans;
+        expect(plan.visibility).toEqual(["impl"]);
+        const response = await page.request.post(new URL("/api/collaboration/plans/"+plan.planId+"/review", page.url()).href, {
+          headers, data: { workspaceBinding: state.workspaceBinding, version: plan.version,
+            fingerprint: plan.fingerprint, requestId: "private-rejection", maxTurns: 1 },
+        });
+        expect(response.status()).toBe(403);
+        expect((await response.json()).error).toContain("江潮 无法查看");
+        expect(writes.some(url => url.endsWith("/review"))).toBe(false);
+        // Public text can start a new task, but must not silently add people
+        // to the existing restricted task via an extra round.
+        const original = store.listMessages().find(item => item.body === body)!;
+        const before = writes.length;
+        await page.locator('[data-entry-id="msg:' + original.id + '"]').getByRole("button", { name: "整理为方案" }).click();
+        const task = editor.getByLabel("归属任务");
+        await task.selectOption(plan.taskId);
+        await expect(editor.getByRole("alert")).toContainText("江潮 无法查看所选任务");
+        await expect(submit).toBeDisabled();
+        await expect(editor.getByRole("button", { name: "保存方案", exact: true })).toBeDisabled();
+        expect(writes).toHaveLength(before);
+        const wider = await page.request.post(new URL("/api/collaboration/plans", page.url()).href, {
+          headers, data: { workspaceBinding: state.workspaceBinding, requestId: "wider-private-round",
+            title, body, taskId: plan.taskId, roundId: plan.roundId, candidateId: plan.candidateId,
+            sourceMessageId: original.id, visibility: [], paths: plan.paths, inputs: plan.inputs, acceptance: plan.acceptance },
+        });
+        expect(wider.status()).toBe(403);
+        await task.selectOption("");
+        await expect(editor.getByRole("alert")).toHaveCount(0);
+        await expect(submit).toBeEnabled();
+        await page.keyboard.press("Escape");
+      } else {
+        await expect(submit).toBeEnabled();
+        await submit.click();
+        await expect(cards.last()).toContainText("审核人建议批准方案。", { timeout: 25_000 });
+        expect(writes.filter(url => url.endsWith("/review"))).toHaveLength(1);
+      }
+    }
+    expect(calls).toHaveLength(0);
+  });
+});
+
+test("plan edits survive Escape and closing, isolated by source and conversation until explicitly discarded", async ({ page }) => {
+  test.setTimeout(60_000);
+  await withPlan(page, async (_file, calls, store) => {
+    const other = store.createConversation({ title: "同一项目的另一间讨论" });
+    store.sendMessage({ conversationId: other.id, author: "owner", body });
+    await page.reload();
+    const editor = await openPlan(page);
+    const original = store.listConversations().find(c => c.id !== other.id)!;
+    const select = (name: string) => page.getByText(name, { exact: true }).first().click();
+    const source = page.locator(".msg-action-bar").getByRole("button", { name: "整理为方案", exact: true });
+    const composer = page.locator(".composer");
+    const more = composer.getByRole("button", { name: "更多操作", exact: true });
+    const edit = editor.getByLabel("目标", { exact: true });
+    await edit.fill("还在整理的标题");
+    await editor.getByLabel("方案内容").fill("仅供原对话");
+    await editor.getByRole("button", { name: "添加文件" }).click();
+    await editor.getByLabel("文件操作 2").selectOption("add");
+    await editor.getByLabel("文件路径 2").fill("new.txt");
+    await editor.getByRole("button", { name: "添加参考文件" }).click();
+    await editor.getByPlaceholder("每行一个已有文件或目录").fill("ref.txt");
+    await editor.getByRole("button", { name: "添加自动化检查" }).click();
+    await editor.getByLabel("可执行程序").fill("node");
+    await editor.getByLabel("参数（每行一个）").fill("--test\npath with spaces");
+    await page.keyboard.press("Escape");
+    await expect(editor).toHaveCount(0);
+    await page.getByTestId("message-body").fill(body);
+    await more.click();
+    await composer.getByRole("button", { name: "整理为方案" }).click();
+    await expect(edit).toHaveValue(title);
+    await page.keyboard.press("Escape");
+    const current = await page.getByRole("heading", { name: other.title, exact: true }).count() ? other : original;
+    await select(current.id === other.id ? original.title : other.title);
+    await source.click();
+    await expect(edit).toHaveValue(title);
+    await expect(editor.getByLabel("文件路径 2")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await select(current.title);
+    await source.click();
+    await expect(edit).toHaveValue("还在整理的标题");
+    await expect(editor.getByLabel("文件操作 2")).toHaveValue("add");
+    await expect(editor.getByLabel("文件路径 2")).toHaveValue("new.txt");
+    await expect(editor.getByPlaceholder("每行一个已有文件或目录")).toHaveValue("ref.txt");
+    await expect(editor.getByLabel("验收条件")).toHaveValue(criteria);
+    await expect(editor.getByLabel("参数（每行一个）")).toHaveValue("--test\npath with spaces");
+    await editor.getByRole("button", { name: "关闭", exact: true }).click();
+    await source.click();
+    await expect(editor.getByLabel("方案内容")).toHaveValue("仅供原对话");
+    await editor.getByRole("button", { name: "放弃编辑" }).click();
+    await source.click();
+    await expect(edit).toHaveValue(title);
+    await expect(editor.getByLabel("文件路径 1")).toHaveValue("");
+    expect(calls).toHaveLength(0);
+  });
+});
+
+test("composer save retries retain task and round, post once and reconcile a lost plan response without auto review", async ({ page }) => {
+  test.setTimeout(60_000);
+  await withPlan(page, async (_file, calls, store) => {
+    const writes: string[] = [];
+    const requests: string[] = [];
+    page.on("request", req => {
+      if (req.method() === "POST") writes.push(new URL(req.url()).pathname);
+    });
+    await page.route("**/api/collaboration/plans", async route => {
+      requests.push(route.request().postDataJSON().requestId);
+      if (requests.length === 1) {
+        await route.fulfill({ status: 409, json: { error: "验收条件需要调整" } });
+      } else if (requests.length === 2) {
+        const committed = await route.fetch();
+        expect(committed.ok()).toBe(true);
+        await route.abort();
+      } else await route.continue();
+    });
+    const draft = page.getByTestId("message-body");
+    await draft.fill("整理日常修改");
+    const editor = page.getByRole("dialog", { name: "整理为方案" });
+    const reopen = async () => {
+      const composer = page.locator(".composer");
+      await composer.getByRole("button", { name: "更多操作", exact: true }).click();
+      await composer.getByRole("button", { name: "整理为方案", exact: true }).click();
+    };
+    const save = editor.getByRole("button", { name: "保存方案", exact: true });
+    const path = editor.getByLabel("文件路径 1");
+    const acceptance = editor.getByLabel("验收条件");
+    await reopen();
+    await path.fill("missing.txt");
+    await acceptance.fill(criteria);
+    await save.click();
+    await expect(editor.locator(".plan-dialog-error")).toContainText("找不到项目内的「missing.txt」");
+    expect(writes).not.toContain("/api/messages");
+    await page.keyboard.press("Escape");
+    await reopen();
+    await expect(path).toHaveValue("missing.txt");
+    await path.fill("input.txt");
+    await save.click();
+    await expect(editor.locator(".plan-dialog-error")).toContainText("验收条件需要调整");
+    await acceptance.fill("更新后的验收");
+    await editor.getByLabel("方案内容").fill("以这次编辑的方案为准");
+    await editor.getByRole("button", { name: "保存并送审" }).click();
+    await expect(editor.locator(".plan-dialog-error")).toContainText("不会自动送审");
+    await page.keyboard.press("Escape");
+    await reopen();
+    await expect(acceptance).toBeDisabled();
+    await expect(editor.getByRole("button", { name: "保存并送审" })).toHaveCount(0);
+    await editor.getByRole("button", { name: "重试保存" }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(page.getByTestId("plan-card")).toContainText("以这次编辑的方案为准");
+    for (const path of ["/api/tasks", "/api/rounds", "/api/messages"]) {
+      expect(writes.filter(url => url === path)).toHaveLength(1);
+    }
+    expect(requests).toHaveLength(3);
+    expect(requests[1]).toBe(requests[2]);
+    expect(writes.some(url => url.endsWith("/review"))).toBe(false);
+    expect(calls).toHaveLength(0);
+    expect(store.db.prepare("SELECT COUNT(*) AS n FROM collaboration_plans").get()?.n).toBe(1);
+    await reopen();
+    await expect(path).toHaveValue("");
+  });
+});
+
 test("an unavailable reviewer model blocks both submission paths and keeps the plan editable through settings", async ({page}) => {
   await withPlan(page, async (file,calls) => {
     let invalid = true;
@@ -168,6 +364,99 @@ test("an unavailable reviewer model blocks both submission paths and keeps the p
     expect(writes).toEqual([]);
     expect(calls).toEqual([]);
     expect(readFileSync(file,"utf8")).toBe("alpha\n");
+  });
+});
+
+test("long plan opinions retain the source for copy and search, opening on unresolved risks", async ({ page }, info) => {
+  test.setTimeout(80_000);
+  await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: {
+    writeText: async (text:string) => { document.documentElement.dataset.copied = text; },
+  }}));
+  await withPlan(page, async (_file, _calls, store) => {
+    const editor = await openPlan(page);
+    await editor.getByRole("button", { name: "添加自动化检查" }).click();
+    await editor.getByLabel("可执行程序").fill("node");
+    await editor.getByLabel("参数（每行一个）").fill("check.cjs");
+    await editor.getByRole("button", { name: "保存并送审" }).click();
+    await expect(page.getByTestId("plan-card")).toContainText("审核人建议批准方案。", { timeout: 25_000 });
+    const id = String(store.db.prepare("SELECT review_result_message_id FROM collaboration_plans").get()!.review_result_message_id);
+    const row = page.locator('[data-entry-id="msg:' + id + '"]');
+    const fold = row.locator(".timeline-plan-review");
+    const intro = [
+      "**目标**", "阅读列表在未读数为 0 时显示「已读完」，为正整数时显示「未读 N 篇」，其中 N 使用十进制数字。",
+      "", "### 逐文件修改范围", "- `labels.cjs` 仅修改 `unreadLabel(count)` 的函数体，其他内容保留。",
+      "- `check.cjs` 和其他文件保持不变。", "", "**验收交接**",
+      "- **A1** 核对 `unreadLabel(0)`、`unreadLabel(1)`、`unreadLabel(12)` 的返回值分别为「已读完」「未读 1 篇」「未读 12 篇」。",
+      "- **A2** 检查变更差异，确认只有函数体发生变化。", "- **A3** 在工作区根目录执行 `node check.cjs` 并记录退出状态。",
+      "", "**评审意见**",
+    ].join("\n");
+    const footer = "\nUSER CONFIRMATION: NONE  \nPLAN REVIEW APPROVED  ";
+    const opinion = "方案明确了输入、输出、逐文件边界和验收命令，无缺失条件、越界风险或待确认问题。";
+    const raw = intro + "\n建议批准。" + opinion + footer;
+    const setReview = async (text:string) => {
+      store.db.prepare("UPDATE messages SET body=? WHERE id=?").run(text,id);
+      await page.reload();
+      await expect(fold).toBeVisible();
+    };
+    await setReview(raw);
+    await expect(fold.locator("summary")).toContainText("方案审核 · 建议批准");
+    await expect(fold.locator("summary")).toContainText(opinion);
+    await expect(fold).not.toHaveAttribute("open", "");
+    const card = page.getByTestId("plan-card");
+    const duplicate = card.locator(".plan-review-opinion");
+    await expect(duplicate).not.toHaveAttribute("open", "");
+    await expect(duplicate.locator("summary")).toContainText("审核人建议批准方案。");
+    await expect(card.getByText("node check.cjs · 项目根目录", { exact: true })).toBeVisible();
+    await expect(card.locator(".plan-supervision")).toHaveCount(0);
+    let confirmation = "";
+    page.once("dialog", async dialog => {
+      confirmation = dialog.message();
+      await dialog.dismiss();
+    });
+    await card.getByRole("button", { name: "批准并开始实施" }).click();
+    expect(confirmation).toContain("node check.cjs · 项目根目录");
+    expect(store.db.prepare("SELECT state FROM collaboration_plans").get()?.state).toBe("awaiting_user");
+    await row.getByRole("button", { name: "复制", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.copied)).toBe(raw);
+    await page.keyboard.press("Control+f");
+    const search = page.getByRole("searchbox", { name: "消息关键词" });
+    await search.fill("十进制数字");
+    await expect(row).toHaveClass(/at-found/);
+    await expect(fold.locator(".message-rich-text")).toBeInViewport();
+    await search.press("Escape");
+    await expect(fold).not.toHaveAttribute("open", "");
+    for (const width of [1366, 960]) {
+      await page.setViewportSize({ width, height: 820 });
+      await row.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath("compact-" + width + ".png") });
+      await fold.locator("summary").press("Enter");
+      await expect(fold.locator("code").first()).toBeVisible();
+      const typography = await fold.locator("code").first().evaluate(el => {
+        const text = getComputedStyle(el.closest("li")!);
+        return { weight: getComputedStyle(el).fontWeight, line: parseFloat(text.lineHeight) / parseFloat(text.fontSize) };
+      });
+      expect(typography.weight).toBe("400");
+      expect(typography.line).toBeGreaterThan(1.6);
+      await fold.evaluate(el => el.scrollIntoView({ block: "center" }));
+      await page.screenshot({ path: info.outputPath("expanded-" + width + ".png") });
+      expect(await fold.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      await fold.locator("summary").press("Enter");
+    }
+    const ordinary = store.sendMessage({ roleId: "review", author: "江潮", body: raw });
+    await setReview(intro + "\n仍需确认：旧数据是否保留？" + footer);
+    await expect(fold.getByText(/旧数据是否保留/)).toBeVisible();
+    await expect(duplicate.getByText(/旧数据是否保留/)).toBeVisible();
+    const unbound = page.locator('[data-entry-id="msg:' + ordinary.id + '"]');
+    await expect(unbound.locator(".timeline-plan-review")).toHaveCount(0);
+    await expect(unbound).toContainText("PLAN REVIEW APPROVED");
+    await setReview(intro + "\n请先确认迁移方案。\nUSER CONFIRMATION: REQUIRED\nPLAN REVIEW BLOCKED");
+    await expect(fold.locator("summary")).toContainText("方案审核 · 请先确认");
+    await expect(fold.getByText(/请先确认迁移方案/)).toBeVisible();
+    await expect(duplicate.getByText(/请先确认迁移方案/)).toBeVisible();
+    await setReview(intro + "\n暂时没有结论。");
+    await expect(fold.locator("summary")).toContainText("方案审核 · 待核对");
+    await expect(fold).toHaveAttribute("open", "");
+    await expect(duplicate).toHaveAttribute("open", "");
   });
 });
 

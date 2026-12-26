@@ -101,6 +101,7 @@
 .at-files span {white-space:nowrap;color:var(--ink-muted)}
 .at-files code {text-overflow:ellipsis;overflow:hidden;white-space:nowrap;font:12px var(--font-mono)}
 .at-criteria p {font-size:12px;padding-top:6px;color:var(--ink-secondary)}
+.at-criteria code, .plan-card .sub-fold code {white-space:pre-wrap;overflow-wrap:anywhere}
 .at-preflight {background:var(--paper-ground);border-radius:6px;font-size:13px;padding:12px;margin-bottom:16px}
 .at-preflight>div {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:8px;overflow-wrap:anywhere}
 .at-preflight b {font-weight:500}

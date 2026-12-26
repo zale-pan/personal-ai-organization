@@ -8,6 +8,7 @@ import { locationLabel, SplitBlock } from "./SplitBlock.tsx";
 import "./split.css";
 
 type Side = ReviewComment["side"];
+export interface ReviewCursor { change: number; anchor: string }
 
 // Keep long diffs a single Tab stop. Arrow keys move between visible anchors.
 function moveAnchor(event: KeyboardEvent<HTMLDivElement>) {
@@ -125,7 +126,7 @@ function CommentEditor({ comment, lines, acceptance, disabled, onChange, onClose
   );
 }
 
-export function ReviewDiff({ file, lines, comments, onComments, acceptance, enabled, locked, positions, onProgress, previous,
+export function ReviewDiff({ file, lines, comments, onComments, acceptance, enabled, locked, positions, cursors, onProgress, previous,
   controls, choosing, onChoice, full = false, split = false, revision = false }: {
   file: ReviewFile;
   lines: ReviewDiffLine[];
@@ -135,6 +136,7 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
   enabled: boolean;
   locked: boolean;
   positions: Map<string, number>;
+  cursors?: Map<string, ReviewCursor>;
   onProgress?: () => void;
   previous?: ReviewFollowUpComment;
   controls: ReactNode;
@@ -147,12 +149,20 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
   const container = useRef<HTMLDivElement>(null);
   const previousPanel = useRef<HTMLDetailsElement>(null);
   const [editing, setEditing] = useState("");
-  const [active, setActive] = useState("");
   const [wrap, setWrap] = useState(true);
-  const [change, setChange] = useState(0);
   const layout = useMemo(() => reviewRows(lines, split, full), [lines, split, full]);
   const { changes } = layout;
   const positionKey = full ? file.path + "\0full" : file.path;
+  const [selection, setSelection] = useState<{ key: string; cursor: ReviewCursor }>();
+  const cursor = selection?.key === positionKey ? selection.cursor : cursors?.get(positionKey);
+  const change = cursor && changes[cursor.change] !== undefined ? cursor.change : 0;
+  const active = cursor?.anchor ?? "";
+  function remember(change: number, anchor: string) {
+    const cursor = { change, anchor };
+    setSelection({ key: positionKey, cursor });
+    cursors?.set(positionKey, cursor);
+    onProgress?.();
+  }
   const byAnchor = useMemo(() => new Map(comments
     .filter(comment => comment.path === file.path)
     .map(comment => [comment.side + comment.line, comment])), [comments, file.path]);
@@ -205,8 +215,7 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
 
   function moveChange(delta: number) {
     const next = (change + delta + changes.length) % changes.length;
-    setActive("");
-    setChange(next);
+    remember(next, "");
     if (container.current) showChange(container.current, changes[next]);
   }
 
@@ -271,7 +280,15 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
           <div className={"rv-lines" + (split ? " rv-split" : "") + (wrap ? "" : " rv-nowrap") + (choosing ? " rv-picking" : "")}
             onKeyDown={moveAnchor}
             onFocus={event => {
-              if (event.target.matches(".rv-anchor")) setActive(event.target.dataset.anchor!);
+              if (!event.target.matches(".rv-anchor")) return;
+              const index = Number(event.target.closest<HTMLElement>(".rv-line")?.dataset.diffIndex);
+              let low = 0, high = changes.length;
+              while (low < high) {
+                const mid = (low + high) >>> 1;
+                if (changes[mid] <= index) low = mid + 1;
+                else high = mid;
+              }
+              remember(Math.max(0, low - 1), event.target.dataset.anchor!);
             }}
             onClick={event => {
               if (locked || !enabled || !(event.target instanceof Element)) return;

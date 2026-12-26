@@ -2,6 +2,7 @@ import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef
 import { AtIcon, CloseIcon, PaperclipIcon, PencilIcon, SendIcon, TasksIcon } from "./Icons.tsx";
 import { formatShortcut } from "../platform.ts";
 import { discussionGroupIssue } from "../../../../packages/contracts/review.ts";
+import { labelFor, mentionPattern } from "../../../../packages/contracts/mentions.ts";
 import { draftText, emptyContent, type DraftContent } from "./composer-draft.ts";
 import { useComposerDraft } from "./useComposerDraft.ts";
 import type { WorkspaceBinding } from "../types.ts";
@@ -35,21 +36,6 @@ export interface ComposerMessage {
 export function messageRequest(message: ComposerMessage, requestId: string, mode: "plan" | "build",
     conversationId: string, workspaceBinding?: WorkspaceBinding | null) {
   return { ...message, requestId, mode, conversationId, workspaceBinding, author: "user", autoDispatch: true };
-}
-
-function labelFor(role: ComposerRole, roles: ComposerRole[]): string {
-  const same = roles.filter(item => item.name === role.name);
-  if (same.length === 1) return role.name;
-  for (let length = 4; length <= role.id.length; length += 1) {
-    const prefix = role.id.slice(0, length);
-    if (same.filter(item => item.id.startsWith(prefix)).length === 1) return role.name + "#" + prefix;
-  }
-  return role.name + "#" + role.id;
-}
-
-function mentionPattern(label: string) {
-  const escaped = label.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
-  return new RegExp("(^|\\s)@" + escaped + "(?=\\s|$|[，。；！？、：,.!?;:])", "g");
 }
 
 interface MentionRange { start: number; end: number; query: string }

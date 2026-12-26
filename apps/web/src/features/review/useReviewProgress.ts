@@ -41,6 +41,7 @@ export async function restoreReview(review: ReviewSnapshot, props: ReviewPagePro
     seen: new Set(progress.seen.filter(name => paths.has(name))),
     positions: new Map(progress.positions.filter(([name, top]) =>
       paths.has(name.replace(/\0full$/, "")) && Number.isFinite(top) && top >= 0)),
+    cursors: new Map(progress.cursors?.filter(([name]) => paths.has(name.replace(/\0full$/, "")))),
     comments: review.canFeedback ? progress.comments.filter(note => paths.has(note.path) && note.text.trim()) : [],
     requestId: progress.requestId,
   };
@@ -67,7 +68,8 @@ function desktopSaver(review: ReviewSnapshot, props: ReviewPageProps, memory: Re
     if (!dirty || memory.cleared) return saving ?? Promise.resolve({ ok: true, saved: false, dirty: false });
     dirty = false;
     const { path, seen, positions, comments, requestId } = memory;
-    const progress = { path, seen: [...seen ?? []], positions: [...positions], comments, requestId };
+    const progress = { path, seen: [...seen ?? []], positions: [...positions],
+      cursors: [...memory.cursors ?? []], comments, requestId };
     const current = checkpoint({ ...target!, progress }).then(({ ok }) => {
       if (saving === current) {
         saving = undefined;
@@ -105,6 +107,7 @@ function savedProgress(key: string, version: string, paths: string[]) {
 }
 
 export function useReviewProgress(review: ReviewSnapshot, props: ReviewPageProps, memory: ReviewSession) {
+  memory.cursors ??= new Map();
   const { instanceId, epoch, projectId } = props.workspaceBinding;
   const key = "atelier:review:" + JSON.stringify([instanceId, epoch, projectId, props.viewerRoleId, review.kind, review.id]);
   const version = review.digest && JSON.stringify([review.candidateId, review.digest]);

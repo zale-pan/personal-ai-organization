@@ -9,6 +9,8 @@ import { copyText, MessageBody } from "./MessageBody.tsx";
 import { QuoteAction, QuoteSelection } from "./MessageQuote.tsx";
 import { isFileSubmission } from "../../../../packages/contracts/handoff.ts";
 import { reviewMessageText } from "./reviewMessage.ts";
+import { activeRoundLabel, isVerificationReply, roundRejection, verificationAttempts } from "./roundProgress.ts";
+import { PlanReviewReply } from "./PlanReviewReply.tsx";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   BugIcon,
@@ -121,7 +123,7 @@ export interface PendingTimelineMessage {
 }
 
 type TimelineEntry =
-  | { kind: "message"; id: string; sortKey: string; order: number; data: TimelineMessage }
+  | { kind: "message"; id: string; sortKey: string; order: number; data: TimelineMessage; planReview?: TimelineMessage }
   | { kind: "pending_message"; id: string; sortKey: string; order: number; data: PendingTimelineMessage }
   | { kind: "discussion"; id: string; sortKey: string; order: number; data: DiscussionSummary }
   | { kind: "plan"; id: string; sortKey: string; order: number; data: PlanSummary }
@@ -200,6 +202,7 @@ export function ChatTimeline({
   pendingMessages = [],
   discussions,
   reviewRequests,
+  onReviewMessage,
   plans,
   developmentRounds,
   directBuilds = [],
@@ -268,6 +271,7 @@ export function ChatTimeline({
   pendingMessages?: PendingTimelineMessage[];
   discussions: DiscussionSummary[];
   reviewRequests: ReadonlyMap<string, { version: number; state: string }>;
+  onReviewMessage?: (id: string) => void;
   plans: PlanSummary[];
   developmentRounds: DevelopmentRoundSummary[];
   directBuilds?: DirectBuildItem[];
@@ -357,20 +361,27 @@ export function ChatTimeline({
     [developmentRounds],
   );
 
-  const entries = useMemo<TimelineEntry[]>(() => {
+  const { entries, newestFirst } = useMemo(() => {
     const list: TimelineEntry[] = [];
     const reviewMessages = new Set(plans.flatMap(p => p.reviewResultMessageId ? [p.reviewResultMessageId] : []));
-    const reviewSessions = new Set(developmentRounds.flatMap(r => r.reviewSessionId ? [r.reviewSessionId] : []));
+    const verificationReplies = new Set(developmentRounds.flatMap(r => r.reviewResultMessageId ? [r.reviewResultMessageId] : []));
+    const attempts = verificationAttempts(developmentRounds);
+    const loadedReplies = new Map<string, TimelineMessage>();
     const waiting = new Set(pendingMessages.flatMap(pm => pm.savedId ? [pm.savedId] : []));
     messages.forEach((m, idx) => {
       if (waiting.has(m.id)) return;
-      const body = reviewMessageText(m, reviewMessages, reviewSessions);
+      if (verificationReplies.has(m.id) && (m.conversationId ?? "default") === (conversationId ?? "default")) {
+        loadedReplies.set(m.id, m);
+      }
+      const body = reviewMessageText(m, reviewMessages, verificationReplies, attempts.get(m.id));
       list.push({
         kind: "message",
         id: `msg:${m.id}`,
         sortKey: m.createdAt ?? `0000-00-00T00:00:00.${String(idx).padStart(6, "0")}Z`,
         order: 1,
         data: m.body === body ? m : { ...m, body },
+        planReview: reviewMessages.has(m.id) && !verificationReplies.has(m.id) &&
+          !/^(owner|user|system)$/i.test(m.author) ? m : undefined,
       });
     });
     pendingMessages.forEach((pm) => {
@@ -419,13 +430,22 @@ export function ChatTimeline({
         data: db,
       });
     });
-    list.sort((a, b) => {
-      if (a.sortKey !== b.sortKey) return a.sortKey.localeCompare(b.sortKey);
-      if (a.order !== b.order) return a.order - b.order;
-      return a.id.localeCompare(b.id);
-    });
-    return list;
-  }, [messages, pendingMessages, discussions, plans, developmentRounds, directBuilds]);
+    const chronological = (a: TimelineEntry, b: TimelineEntry) =>
+      a.sortKey.localeCompare(b.sortKey) || a.order - b.order || a.id.localeCompare(b.id);
+    // Focus follows the newest task's creation time, independent of paging.
+    const newestFirst = list.filter(e => e.kind === "round" || e.kind === "plan" || e.kind === "direct_build")
+      .sort(chronological).reverse();
+    // A result card follows its own final answer only when we can see and
+    // verify it in this page. Do not disturb the order of the messages.
+    for (const entry of newestFirst) {
+      if (entry.kind !== "round" || !["verified", "failed", "applying", "apply_conflict", "applied"].includes(entry.data.state)) continue;
+      const reply = loadedReplies.get(entry.data.reviewResultMessageId ?? "");
+      if (reply?.createdAt && reply.createdAt >= entry.sortKey && isVerificationReply(entry.data, reply)) {
+        entry.sortKey = reply.createdAt;
+      }
+    }
+    return { entries: list.sort(chronological), newestFirst };
+  }, [messages, pendingMessages, discussions, plans, developmentRounds, directBuilds, conversationId]);
 
   const navigation = useHandoffNavigation(handoffLinks, JSON.stringify([workspaceKey, viewer]),
     conversationId, conversationSwitching, visible, paging);
@@ -479,9 +499,9 @@ export function ChatTimeline({
 
   const mastheadTitle = conversationTitle?.trim() || workspaceName;
   const quote = visible && viewer === "owner" && !readOnly && !conversationSwitching ? onQuote : undefined;
-  function messageActions(message: TimelineMessage, quoteText: string | undefined, mine = false) {
+  function messageActions(message: TimelineMessage, quoteText: string | undefined, mine = false, original = message) {
     return <>
-      {copyAction(message)}
+      {copyAction(original)}
       {viewer === "owner" && !readOnly && onDraftPlan && (
         <button type="button" className="msg-action-btn message-plan-action" disabled={busy}
           title="整理为方案" onClick={() => onDraftPlan(message)}>
@@ -511,8 +531,7 @@ export function ChatTimeline({
   const pairLabel = implementation && reviewer && implementation.id !== reviewer.id
     ? `实施 · ${implementation.name}　独立审核 · ${reviewer.name}` : null;
   // Focus the newest unresolved work item. Never let a past approval act on a later plan.
-  const newestFirst = [...entries].reverse();
-  const latestWork = newestFirst.find(e => e.kind === "plan" || e.kind === "round" || e.kind === "direct_build");
+  const latestWork = newestFirst[0];
   const focus = newestFirst.find(e => {
     if (e.kind === "plan") return e.data.state !== "rejected" &&
       !plans.some(p => p.planId === e.data.planId && p.version > e.data.version) &&
@@ -547,6 +566,12 @@ export function ChatTimeline({
                 {workspaceName} · {messageTotal ?? messages.length} 条 · {roles.length} 人
                 {latestMessageTime ? ` · ${latestMessageTime}` : ""}
               </p>
+              {visible && !conversationSwitching && (jump || paging?.after) && (
+                <button type="button" className="new-msg-pill" aria-live="polite"
+                  title="跳转到最新消息" onClick={paging?.after ? paging.latestPage : scrollToBottom}>
+                  <span aria-hidden="true">↓</span>{paging?.after ? "回到最新" : jump}
+                </button>
+              )}
             </div>
             <div className="masthead-right-col">
               {failures && unseenFailure?.isConnected && !conversationSwitching && (
@@ -978,7 +1003,9 @@ export function ChatTimeline({
                     </div>
                   )}
                   <div className="bubble msg-agent-card msg-agent-body" data-can-quote={canQuote || undefined}>
-                    <AgentReply body={message.body} submission={submission} />
+                    {entry.planReview && !submission
+                      ? <PlanReviewReply raw={entry.planReview.body} canQuote={!!canQuote} />
+                      : <AgentReply body={message.body} submission={submission} />}
                     {message.attachments.length > 0 && (
                       <div className="attach-row">
                         <Attachments key={JSON.stringify([workspaceKey, viewer, conversationId, message.id])}
@@ -987,7 +1014,7 @@ export function ChatTimeline({
                     )}
                   </div>
                   <div className={`msg-action-bar left${copyResult?.id === message.id ? " is-visible" : ""}`}>
-                    {messageActions(message, canQuote ? message.body : undefined)}
+                    {messageActions(message, canQuote ? (entry.planReview ?? message).body : undefined, false, entry.planReview)}
                     {binding && (
                       <button
                         type="button"
@@ -1204,9 +1231,10 @@ export function ChatTimeline({
                 </div>
                 <PlanCard
                   plan={plan}
-                  reviewShownInChat={!!plan.reviewResultMessageId && messages.some(m =>
-                    m.id === plan.reviewResultMessageId && m.body === plan.reviewBrief &&
-                    (m.conversationId ?? "default") === (conversationId ?? "default") && !/^(user|owner)$/i.test(m.author))}
+                  reviewShownInChat={!!plan.reviewResultMessageId && entries.some(item =>
+                    item.kind === "message" && item.planReview?.id === plan.reviewResultMessageId &&
+                    item.planReview.body === plan.reviewBrief &&
+                    (item.planReview.conversationId ?? "default") === (conversationId ?? "default"))}
                   pairLabel={pairLabel}
                   onConfigurePair={onOpenMembersSettings}
                   superseded={plans.some(p => p.planId === plan.planId && p.version > plan.version)}
@@ -1255,7 +1283,10 @@ export function ChatTimeline({
                 {folioText}
               </div>
               <DevelopmentRound
-                planTitle={plans.find(p => p.planId === round.planId)?.title}
+                planTitle={plans.find(p => p.planId === round.planId && p.version === round.planVersion)?.title}
+                activity={activeRoundLabel(round, roles)}
+                rejection={roundRejection(round, messages)}
+                onReviewMessage={onReviewMessage}
                 round={round}
                 queueJobs={queueJobs}
                 viewer={viewer}
@@ -1297,12 +1328,6 @@ export function ChatTimeline({
         </div>
       </div>
       {quote && <QuoteSelection key={JSON.stringify([workspaceKey, conversationId])} stream={scrollRef} onQuote={quote} />}
-      {visible && !conversationSwitching && (jump || paging?.after) && (
-        <button type="button" className="new-msg-pill" aria-live="polite"
-          title="跳转到最新消息" onClick={paging?.after ? paging.latestPage : scrollToBottom}>
-          ↓ {paging?.after ? "回到最新" : jump}
-        </button>
-      )}
     </div>
   );
 }

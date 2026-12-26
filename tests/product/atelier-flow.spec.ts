@@ -408,28 +408,109 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     await expect(round.getByRole("button", { name: "审查改动" })).toBeVisible();
     expect(await round.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await round.screenshot({ path: test.info().outputPath("verified-narrow.png") });
+    await page.setViewportSize({ width: 390, height: 540 });
+    await page.locator(".messages.stream-scroll").evaluate(el => { el.scrollTop = 0; });
+    const header = page.locator(".proofing-masthead");
+    await expect(header.locator(".new-msg-pill")).toBeInViewport({ ratio: 1 });
+    await expect(header.locator(".masthead-title")).toBeInViewport({ ratio: 1 });
+    await expect(header.getByRole("button", { name: /待采纳改动/ })).toBeInViewport({ ratio: 1 });
+    await expect(header.getByRole("button", { name: "会话流转" })).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: test.info().outputPath("jump-task.png") });
+    await header.locator(".new-msg-pill").press("Enter");
+    await expect(header.locator(".new-msg-pill")).toHaveCount(0);
     await page.setViewportSize(viewport);
 
-    // Show synthetic failure states on the same timeline without changing
+    // Show synthetic running, retry and failure states without changing
     // the verified round or sending another operation to the server.
     const stateRoute = "**/api/state?*";
+    const rejected = "independent review explicitly rejected candidate (REVIEW REJECTED)";
     let phase: object = {};
     await page.route(stateRoute, async route => {
       const response = await route.fetch();
       const json = await response.json();
-      const current = (json.developmentRounds ?? json.collaboration.developmentRounds)[0];
+      const rounds = json.developmentRounds ?? json.collaboration.developmentRounds;
+      const current = rounds[0];
       Object.assign(current, phase);
+      if (current.reviewResultMessageId === "old-approval") current.reviewResultMessageId = current.manifest.reviewResultMessageId;
+      if (current.parentRoundId === "parent-rejected") {
+        const started = Date.parse(current.createdAt);
+        rounds.push({ ...current, id: "parent-rejected", parentRoundId: null, state: "failed", failureReason: rejected,
+          reviewSessionId: "parent-session", reviewJobId: "parent-job", reviewResultMessageId: "parent-answer",
+          createdAt: new Date(started - 2000).toISOString(), updatedAt: new Date(started - 500).toISOString() });
+        json.messages?.push({ id: "parent-answer", author: "审核人", roleId: current.manifest.reviewRoleId,
+          audience: [], attachments: [], conversationId: json.activeConversationId, createdAt: new Date(started - 1000).toISOString(),
+          body: "REVIEW REJECTED: 先核对文件内容。", source: { sessionId: "parent-session" } });
+      }
+      if (current.reviewResultMessageId === "review-final" && json.messages) {
+        json.messages.push(...["review-draft", "review-final"].map(id => ({
+          id, author: "审核人", roleId: current.manifest.reviewRoleId, audience: [], attachments: [],
+          conversationId: json.activeConversationId, createdAt: current.updatedAt,
+          body: "REVIEW REJECTED: " + (id === "review-draft" ? "这是过程消息" : "没有覆盖空列表。"),
+          source: { sessionId: current.reviewSessionId },
+        })));
+      }
       const progress = json.workSummary.find((w: { id: string }) => w.id === current.id);
-      Object.assign(progress, { label: current.state === "unknown" ? "待核实" : "待修正", detail: current.failureReason });
+      if (current.state === "unknown" || current.state === "failed") {
+        Object.assign(progress, { label: current.state === "unknown" ? "待核实" : "待修正", detail: current.failureReason });
+      }
       await route.fulfill({ response, json });
     });
     const outcome = round.locator(".round-outcome");
     const inspector = page.locator(".studio-inspector .at-summary");
+    phase = { state: "running", jobId: "active-job", jobState: "running", writePermission: true,
+      submission: null, reviewSessionId: null, reviewJobId: null, reviewResultMessageId: null };
+    await page.reload();
+    await expect(outcome).toContainText("实施人正在按方案修改副本");
+    await expect(inspector).toContainText("实施人正在按方案修改副本");
+    await expect(round.getByRole("button", { name: "停止实施" })).toBeEnabled();
+    await disclosure.press("Enter");
+    await expect(round.locator(".round-path [aria-current]")).toHaveText("实施");
+    await expect(round).not.toContainText("实施中");
+    await round.screenshot({ path: test.info().outputPath("running.png") });
+    phase = { state: "failed", failureReason: rejected, reviewResultMessageId: "old-approval" };
+    await page.reload();
+    await expect(round).toContainText("未找到本轮验收原文");
+    await expect(round.getByRole("button", { name: "查看验收原文" })).toHaveCount(0);
+    await expect(inspector.getByRole("button", { name: "查看验收原文" })).toHaveCount(0);
+    phase = { parentRoundId: "parent-rejected" };
+    await page.reload();
+    const parent = page.locator('[data-entry-id="round:parent-rejected"]');
+    const current = round.filter({ hasText: "独立验收通过" });
+    await expect(parent).toContainText("上次验收未通过 · 已重试");
+    await expect(current.getByRole("button", { name: "审查改动" })).toBeEnabled();
+    await expect(page.locator('[data-entry-id="msg:parent-answer"]')).toContainText("第 1 次验收未通过。");
+    await expect(page.getByText("第 2 次验收通过。", { exact: true })).toBeVisible();
+    await expect(page.locator('[data-entry-id="msg:parent-answer"] ~ [data-entry-id="round:parent-rejected"]')).toHaveCount(1);
+    await expect(page.locator('[data-entry-id^="msg:"]:has-text("第 2 次验收通过。") ~ [data-current-work="true"]')).toHaveCount(1);
+    await expect(parent).toHaveAttribute("data-current-work", "false");
+    await parent.locator("summary").first().press("Enter");
+    await expect(parent).toContainText("先核对文件内容。");
+    await expect(parent.getByRole("button")).toHaveCount(1);
+    await parent.getByRole("button", { name: "查看验收原文" }).press("Enter");
+    await expect(page.locator('[data-entry-id="msg:parent-answer"]')).toBeInViewport();
+    await page.screenshot({ path: test.info().outputPath("retry.png") });
+    const openArchive = async () => {
+      await button("应用设置").click();
+      const developer = page.getByRole("switch", { name: "开发者模式" });
+      if (await developer.getAttribute("aria-checked") !== "true") await developer.click();
+      await page.getByRole("tab", { name: "数据与备份", exact: true }).click();
+      await page.locator("summary", { hasText: "存储空间与清理" }).click();
+      return page.getByTestId("settings-round-closure-parent-rejected");
+    };
+    const prior = await openArchive();
+    await expect(prior).toBeVisible();
+    await expect(prior.getByRole("button")).toHaveCount(0);
+    phase = { parentRoundId: "parent-rejected", state: "applied" };
+    await page.reload();
+    await expect((await openArchive()).getByRole("button", { name: /归档历史记录/ })).toBeEnabled();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
     for (const [patch, expected] of [
       [{ state: "failed", failureReason: "account/read timeout" }, "独立验收未完成"],
       [{ state: "failed", failureReason: "independent review turn ended with state 'failed'" }, "独立验收未完成"],
       [{ state: "failed", failureReason: "request failed while parsing REVIEW REJECTED" }, "独立验收未完成"],
-      [{ state: "failed", failureReason: "independent review explicitly rejected candidate (REVIEW REJECTED)" }, "审核人拒绝"],
+      [{ state: "failed", failureReason: rejected,
+        reviewResultMessageId: "review-final", checks: [{ id: "A2", argv: ["node", "check.cjs"], cwd: ".", exitCode: 0 }] },
+      "独立验收 · 未通过"],
       [{ state: "unknown", failureReason: "interrupted" }, "验收中断"],
       [{ state: "failed", reviewJobId: null, reviewSessionId: null, submission: null, failureReason: "connection lost" }, "实施未完成"],
     ] as const) {
@@ -445,9 +526,29 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
         await inspector.screenshot({ path: test.info().outputPath("review-interrupted.png") });
       }
       await expect(round).not.toContainText("实施已提交");
+      if (expected === "独立验收 · 未通过") {
+        await expect(inspector).toContainText("没有覆盖空列表。");
+        await expect(round).toContainText("没有覆盖空列表。");
+        await expect(round).not.toContainText("这是过程消息");
+        await expect(round).toContainText("自动检查 1/1 通过");
+        await expect(inspector).toContainText("自动检查 1/1 通过");
+        await round.getByRole("button", { name: "查看验收原文" }).press("Enter");
+        await expect(page.locator('[data-entry-id="msg:review-final"]')).toBeInViewport();
+        await page.setViewportSize({ width: 390, height: 675 });
+        await disclosure.press("Enter");
+        await expect(round.locator(".round-path")).toBeVisible();
+        await expect(round.locator(".round-path [aria-current]")).toHaveText("独立验收");
+        await expect(round.getByRole("button", { name: "审查改动" })).toBeEnabled();
+        await expect(round.getByRole("button", { name: "修正并重验" })).toBeEnabled();
+        expect(await round.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+        await round.screenshot({ path: test.info().outputPath("rejected-narrow.png") });
+        await disclosure.press("Enter");
+        await page.setViewportSize(viewport);
+        continue;
+      }
       await disclosure.click();
       await expect(round.getByText("失败原因", { exact: false })).toBeVisible();
-      await expect(round).toContainText(expected === "审核人拒绝" ? "这次修改未通过审核。" : patch.failureReason);
+      await expect(round).toContainText(patch.failureReason);
       await disclosure.click();
       if (patch.failureReason === "account/read timeout") {
         await round.screenshot({ path: test.info().outputPath("interrupted.png") });
@@ -567,9 +668,25 @@ test("Atelier unread boundary survives opening the latest page and seeks older p
     await expect(row("设计")).not.toHaveAttribute("data-unread", "76");
     await expect(marker).toHaveCount(0);
     expect(seeks).toEqual([]);
-    await page.setViewportSize({ width: 320, height: 700 });
-    await expect(jump).toBeInViewport({ ratio: 1 });
-    await expect(page.locator(".conversation-handoff-btn")).toBeInViewport({ ratio: 1 });
+    const stream = page.locator(".messages.stream-scroll");
+    const latest = page.getByRole("button", { name: "回到最新", exact: true });
+    const bounds = () => stream.evaluate(el => [el.getBoundingClientRect().top, el.clientHeight]);
+    for (const width of [1220, 390, 320]) {
+      await page.setViewportSize({ width, height: 700 });
+      await expect(jump).toBeInViewport({ ratio: 1 });
+      await expect(page.locator(".conversation-handoff-btn")).toBeInViewport({ ratio: 1 });
+      const before = await bounds();
+      await stream.evaluate(el => { el.scrollTop = 100; });
+      await expect(latest).toBeInViewport({ ratio: 1 });
+      await expect(jump).toHaveText("76 条新消息");
+      await expect(page.locator(".masthead-title")).toBeInViewport({ ratio: 1 });
+      expect(await latest.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(before[0]);
+      expect(await bounds()).toEqual(before);
+      await page.screenshot({ path: test.info().outputPath("jump-" + width + ".png") });
+      await latest.press("Enter");
+      await expect(latest).toHaveCount(0);
+      expect(await bounds()).toEqual(before);
+    }
     await page.setViewportSize({ width: 1220, height: 740 });
     await jump.focus();
     await page.keyboard.press("Enter");

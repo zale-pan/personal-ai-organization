@@ -125,6 +125,7 @@ export interface DesktopReviewProgress {
   path: string;
   seen: string[];
   positions: [string, number][];
+  cursors?: [string, { change: number; anchor: string }][];
   comments: ReviewComment[];
   requestId?: string;
 }

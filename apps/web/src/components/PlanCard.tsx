@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { MessageBody } from "./MessageBody.tsx";
+import { groupCriteria } from "./reviewCriteria.ts";
 import { planReviewDetails } from "./reviewMessage.ts";
-import type { PlanReadiness } from "../features/workbench/ExecutionPreview.tsx";
+import { reviewExcerpt } from "./PlanReviewReply.tsx";
+import { planAccessIssue, type PlanReadiness } from "../features/workbench/ExecutionPreview.tsx";
 import { PlanSupervision, samePlan, type PlanSession } from "../features/delegation/PlanSupervision.tsx";
 
 export interface PlanPathItem {
@@ -73,29 +75,6 @@ export function planStateLabel(state: PlanSummary["state"]): string {
   }
 }
 
-const reviewPrefix = "[独立审查] ";
-
-function readCriterion({ id, assertion }: PlanAcceptanceItem) {
-  if (assertion.startsWith(reviewPrefix)) {
-    const text = assertion.slice(reviewPrefix.length).trim();
-    return { id, text, kind: text ? "review" : "invalid" };
-  }
-  if (assertion.trim().startsWith("{")) {
-    try {
-      const spec = JSON.parse(assertion);
-      if (spec && typeof spec === "object" && "argv" in spec) {
-        if (!Array.isArray(spec.argv) || !spec.argv.length ||
-          spec.argv.some((v: unknown) => typeof v !== "string" || !v || v.includes("\0"))) {
-          return { id, text: assertion, kind: "invalid" };
-        }
-        const command = spec.argv.map((arg: string) => JSON.stringify(arg)).join(" ");
-        return { id, text: command + " · 目录 " + JSON.stringify(spec.cwd ?? "."), kind: "command" };
-      }
-    } catch { /* Historical prose may include object literals. */ }
-  }
-  return { id, text: assertion, kind: "legacy" };
-}
-
 export function PlanCard({
   plan,
   pairLabel, onConfigurePair, superseded, readiness, session,
@@ -132,8 +111,8 @@ export function PlanCard({
   const [submitting, setSubmitting] = useState(false);
   const busy = workspaceBusy || submitting;
   const isOwner = viewer === "owner";
-  const criteria = plan.acceptance.map(readCriterion);
-  const commands = criteria.filter(c => c.kind === "command");
+  const accessIssue = planAccessIssue(plan.visibility, readiness);
+  const { manual: criteria, commands } = groupCriteria(plan.acceptance);
   const unsupported = plan.paths.some(p => p.operation === "delete")
     ? "暂不支持删除文件，请重新整理方案。"
     : criteria.some(c => c.kind === "invalid") || (!commands.length && (!criteria.length || criteria.some(c => c.kind !== "review")))
@@ -142,12 +121,12 @@ export function PlanCard({
   const attached = samePlan(session?.watch, plan) && session?.watch &&
     !["stopped","done"].includes(session.watch.status);
   const review = plan.reviewBrief ? planReviewDetails(plan.reviewBrief) : undefined;
-  const compactReview = reviewShownInChat && review?.approved && !unsupported && !commands.length;
+  const compactReview = reviewShownInChat && review?.approved && !unsupported && !reviewExcerpt(review.content).expand;
   const managed = attached && session?.watch?.status === "watching";
   const eligible = pairLabel && !unsupported && !commands.length && !hasDevelopmentRound &&
     (plan.state === "review_pending" || plan.state === "awaiting_user");
   const approve = () => {
-    if (unsupported) return;
+    if (unsupported || accessIssue) return;
     const commandList = commands.map(c => c.text).join("\n");
     if (commands.length && !window.confirm("允许在本机项目副本中运行以下检查吗？\n\n" + commandList)) return;
     void onDecide(plan, "approve");
@@ -176,7 +155,8 @@ export function PlanCard({
         <div>
           <strong className="flow-title">{plan.title}</strong>
           <div className="flow-sub">
-            {plan.paths.length} 个文件 · {plan.acceptance.length} 项验收条件
+            {plan.paths.length} 个文件{criteria.length > 0 && " · " + criteria.length + " 项验收条件"}
+            {commands.length > 0 && " · " + commands.length + " 项自动化检查"}
           </div>
         </div>
         <span className={stampClass}>{plan.state === "rejected" && !plan.reviewResultMessageId ? "已放弃" : planStateLabel(plan.state)}</span>
@@ -187,9 +167,10 @@ export function PlanCard({
       <details className="sub-fold" open={!superseded && plan.state === "awaiting_user"}>
         <summary>修改范围与验收条件</summary>
         <ul>{plan.paths.map(p => <li key={p.path}>{({add:"新增",delete:"删除",modify:"修改"})[p.operation]} <code>{p.path}</code></li>)}</ul>
-        <ol>{criteria.map(c => <li key={c.id}>
-          {c.kind === "command" ? <>自动化检查 · <code>{c.text}</code></> : c.text}
-        </li>)}</ol>
+        {!!criteria.length && <ol>{criteria.map(c => <li key={c.id}>{c.text}</li>)}</ol>}
+        {!!commands.length && <><strong>自动化检查</strong>
+          <ul>{commands.map(c => <li key={c.id}><code>{c.text}</code></li>)}</ul>
+        </>}
         {!commands.length && !unsupported && <p className="meta">由审核人验收，不运行自动化检查。</p>}
         {showTechnicalDetails && <div className="meta mono">v{plan.version} · {plan.fingerprint}</div>}
       </details>
@@ -197,10 +178,12 @@ export function PlanCard({
       {superseded ? <div className="meta">已有更新版本</div> : <>
       {unsupported && plan.state !== "rejected" && !hasDevelopmentRound &&
         <p className="status-box" role="status">{unsupported}</p>}
+      {isOwner && accessIssue && !hasDevelopmentRound && plan.state !== "rejected" &&
+        <p className="at-warning" role="status">{accessIssue}</p>}
       {plan.state === "draft" && (
         <>
           {pairLabel && <p className="meta">{pairLabel}</p>}
-          {isOwner && !readOnly && pairLabel && readiness.error &&
+          {isOwner && !readOnly && pairLabel && !accessIssue && readiness.error &&
             <p className="at-warning" role="status">{readiness.error}</p>}
           <div className="button-row btn-row">
             {discarding ? <>
@@ -210,10 +193,10 @@ export function PlanCard({
             </> : <>
               <button type="button" className="btn btn-primary" disabled={readOnly || busy || !isOwner || !!unsupported || readiness.checking}
                 data-settings-section={!pairLabel ? "assignments" : undefined}
-                onClick={e => pairLabel && readiness.ready ? void onReview(plan) : onConfigurePair?.(e.currentTarget)}>
-                {!pairLabel ? "设置实施人与审核人" : readiness.checking ? "正在核对成员…" : readiness.ready ? "提交独立审核" : "检查成员设置"}
+                onClick={e => pairLabel && readiness.ready && !accessIssue ? void onReview(plan) : onConfigurePair?.(e.currentTarget)}>
+                {!pairLabel ? "设置实施人与审核人" : accessIssue ? "检查成员设置" : readiness.checking ? "正在核对成员…" : readiness.ready ? "提交独立审核" : "检查成员设置"}
               </button>
-              {isOwner && !readOnly && readiness.error && <button type="button" className="btn btn-ghost"
+              {isOwner && !readOnly && !accessIssue && readiness.error && <button type="button" className="btn btn-ghost"
                 disabled={busy} onClick={readiness.refresh}>重新检查</button>}
               <button type="button" className="btn btn-ghost" disabled={readOnly || busy || !isOwner} onClick={() => setDiscarding(true)}>放弃草稿</button>
             </>}
@@ -236,7 +219,7 @@ export function PlanCard({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={readOnly || busy || !isOwner || !!unsupported}
+              disabled={readOnly || busy || !isOwner || !!unsupported || !!accessIssue}
               onClick={approve}
             >
               批准并开始实施
@@ -273,7 +256,7 @@ export function PlanCard({
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={readOnly || busy || !isOwner || !!unsupported}
+                disabled={readOnly || busy || !isOwner || !!unsupported || !!accessIssue}
                 onClick={() => void onFreezeAndDispatch(plan)}
               >
                 开始实施

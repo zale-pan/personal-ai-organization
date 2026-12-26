@@ -506,6 +506,17 @@ test("formal feedback preserves automated checks, hides private successors and a
     await page.getByLabel("可执行程序").fill(process.execPath);
     await page.getByLabel("参数（每行一个）").fill(args);
     await button("保存并送审").click();
+    const plan = page.getByTestId("plan-card");
+    await expect(plan).toContainText("1 项自动化检查");
+    await expect(plan).not.toContainText("1 项验收条件");
+    await expect(plan).toContainText("项目根目录");
+    await page.setViewportSize({ width: 1550, height: 860 });
+    const summary = page.locator(".studio-inspector .at-summary");
+    if (!await summary.isVisible() && await button("显示右侧栏").isVisible()) await button("显示右侧栏").click();
+    await expect(summary).toContainText("自动化检查 · 1");
+    await expect(summary).toContainText("项目根目录");
+    await expect(summary).not.toContainText('"argv"');
+    await expect(summary).not.toContainText("验收条件 · 1");
     page.once("dialog", dialog => {
       expect(dialog.message()).toContain("允许在本机项目副本中运行以下检查吗？");
       expect(dialog.message()).toContain("alpha-verified");
@@ -517,6 +528,8 @@ test("formal feedback preserves automated checks, hides private successors and a
     const before = await state();
     const round = before.developmentRounds![0];
     expect(round.checks[0].exitCode).toBe(0);
+    await expect(page.locator(".rv-check")).toContainText("项目根目录");
+    await expect(page.locator(".rv-criterion")).toHaveCount(0);
     expect(before.workSummary?.filter(row => row.group === "attention")).toMatchObject([{ kind: "round", id: round.id }]);
     await button("批注新文件第 1 行").click();
     await page.getByLabel("行批注").fill("保留文件末尾换行。");

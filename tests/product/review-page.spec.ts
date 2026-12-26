@@ -126,6 +126,54 @@ test("complete review loads one file, preserves notes and search across views, a
     nodes.filter(n => n.scrollWidth > n.clientWidth + 1).length)).toBe(0);
 });
 
+test("loaded review files restore change and line, defer focus and respect a new keyboard target", async ({ page }) => {
+  const data = snapshot();
+  data.fullFileAvailable = true;
+  data.files = Array.from({ length: 6 }, (_, i) => {
+    const path = "src/section-" + i + ".ts";
+    const lines = Array.from({ length: 162 }, (_, n) => n === 15 || n === 119 ? ["-old", "+new"] : [" context " + n]).flat();
+    return { ...data.files[0], path, diff: ["--- a/" + path, "+++ b/" + path, "@@ -1,162 +1,162 @@", ...lines].join("\n") };
+  });
+  let gate = Promise.resolve(), release = () => {};
+  const pause = () => { gate = new Promise<void>(done => { release = done; }); };
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const area = page.getByRole("region", { name: "文件差异" });
+  await page.setViewportSize({ width: 1450, height: 840 });
+  await open(page, data, "", async (route, path) => {
+    const { id, kind, digest, candidateId } = data;
+    await gate;
+    await route.fulfill({ json: { id, kind, digest, candidateId, file: data.files.find(f => f.path === path) } });
+  });
+  await button("下一处改动").click();
+  await button("批注新文件第 120 行").focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(button("批注新文件第 121 行")).toBeFocused();
+  const top = await area.evaluate(el => el.scrollTop);
+  pause();
+  await button("下一未看 →").press("Enter");
+  await expect(page.locator(".rv-loading")).toBeVisible();
+  release();
+  await expect(area).toBeFocused();
+  const filter = page.getByLabel("筛选文件路径");
+  await filter.fill("section-0");
+  await filter.press("Enter");
+  await expect(area).toBeFocused();
+  await expect(page.locator(".rv-changes span")).toHaveText("2 / 2");
+  await expect.poll(() => area.evaluate(el => el.scrollTop)).toBe(top);
+  await page.keyboard.press("Tab");
+  await expect(button("批注新文件第 121 行")).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 675 });
+  pause();
+  await button("下一未看 →").press("Enter");
+  await expect(page.locator(".rv-loading")).toBeVisible();
+  await button("专注审查").focus();
+  release();
+  await expect(area).toBeVisible();
+  await expect(button("专注审查")).toBeFocused();
+  await button("下一未看 →").press("Enter");
+  await expect(area).toBeFocused();
+});
+
 test("complete review defers Ctrl+F until the full file is mounted in a narrow window", async ({ page }) => {
   const data = snapshot();
   data.fullFileAvailable = true;
@@ -220,6 +268,34 @@ test("parallel review preserves code space and jumps to this version's pending a
   await expect(button("提交返修 · 1")).toBeVisible();
   await expect(button("采纳改动")).toBeDisabled();
   await page.screenshot({ path: test.info().outputPath("review-parallel.png") });
+});
+
+test("review puts verdict and checks before linked conversation and expands long Markdown safely", async ({ page }) => {
+  const data = snapshot();
+  const body = "**目标**\n\n" + "展示未读数字。".repeat(45) + "\n\n<script>alert('unsafe')</script>";
+  const context = {
+    id: "default", roles: [{ id: "r", name: "明鉴" }],
+    messages: [
+      { id: "p", author: "明鉴", roleId: "r", body },
+      { id: "r", author: "明鉴", roleId: "r", body: "REVIEW APPROVED", source: { sessionId: "review" } },
+    ],
+    rounds: [{ id: data.id, candidateId: data.candidateId, projectId: "demo", planId: "p", planVersion: 2,
+      reviewSessionId: "review", reviewResultMessageId: "r" }],
+    plans: [{ projectId: "demo", planId: "p", version: 2, reviewResultMessageId: "p" }],
+  };
+  await open(page, data, "?conversation=" + encodeURIComponent(JSON.stringify(context)));
+  const chat = page.getByRole("region", { name: "相关对话" });
+  await expect(chat).toContainText("这次修改已通过审核。");
+  await expect(chat).not.toContainText("展示未读数字");
+  expect(await chat.evaluate(el => {
+    const check = el.parentElement?.querySelector(".rv-check");
+    return !!check && Boolean(check.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+  })).toBe(true);
+  await chat.locator("summary", { hasText: "方案审核" }).press("Enter");
+  await expect(chat.locator(".message-rich-text strong")).toHaveText("目标");
+  await expect(chat.locator("script")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(chat).not.toContainText("展示未读数字");
 });
 
 test("direct review outside the active chat resolves the snapshot source without a local build card", async ({ page }) => {
@@ -620,6 +696,27 @@ test("focus mode keeps the action bar visible, supports row and keyboard comment
   await expect(button("提交返修 · 1")).toBeVisible();
 });
 
+test("review separates manual requirements from automation and shows only actual check results", async ({ page }) => {
+  const data = snapshot();
+  const prose = '{"argv":["original example"]}';
+  data.acceptance.push(
+    { id: "A3", assertion: "[独立审查] " + prose },
+    { id: "A4", assertion: JSON.stringify({ argv: ["node", "run check.cjs"], cwd: "apps/web" }) },
+    { id: "A5", assertion: '{"usage":"JSON example","argv":["literal"]}' },
+  );
+  await open(page, data);
+  const evidence = page.getByRole("complementary", { name: "验收详情" });
+  await expect(evidence).toContainText("验收条件 · 3");
+  await expect(evidence).toContainText(prose);
+  await expect(evidence).toContainText(data.acceptance[4].assertion);
+  await expect(evidence).toContainText("自动化检查 · 2");
+  await expect(evidence.locator(".rv-check")).toHaveCount(1);
+  await expect(evidence.locator(".rv-check")).toContainText("npm test · 项目根目录");
+  await expect(evidence).toContainText('无执行记录 · node "run check.cjs" · 目录 apps/web');
+  await expect(evidence).toContainText("有 1 项自动化检查没有执行记录");
+  await expect(evidence).not.toContainText(data.acceptance[3].assertion);
+});
+
 test("Atelier groups line feedback from two files, links evidence and preserves drafts by candidate", async ({ page }) => {
   const data = snapshot();
   const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -814,6 +911,54 @@ test("a revision keeps previous feedback read-only, links by path and never clai
   const overflow = await page.locator(".rv-page,.rv-grid,.rv-evidence").evaluateAll(nodes =>
     nodes.filter(n => n.scrollWidth > n.clientWidth + 1).map(n => n.className));
   expect(overflow).toEqual([]);
+});
+
+test("a confirmed adoption stays confirmed through failed reads, and an unknown rollback is never resent", async ({ page }) => {
+  const data = snapshot();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const status = page.locator(".rv-status");
+  await page.setViewportSize({ width: 390, height: 675 });
+  await open(page, data);
+  let writes = 0, failReads = true;
+  await page.route("**/api/reviews/round/round-1?*", route => failReads ?
+    route.fulfill({ status: 503, json: { error: "暂时无法查看记录" } }) : route.fallback());
+  let finish!: () => void;
+  const gate = new Promise<void>(done => { finish = done; });
+  await page.route("**/api/development/rounds/round-1/apply", async route => {
+    writes++;
+    await gate;
+    await route.fulfill({ json: { id: data.id, state: "applied", candidateId: data.candidateId } });
+  });
+  await button("采纳改动").click();
+  await button("确认采纳").click();
+  await expect(status).toHaveText("采纳中");
+  await expect(button("刷新审查")).toBeDisabled();
+  finish();
+  await expect(page.getByRole("alert")).toContainText("暂时无法查看记录");
+  await expect(status).toHaveText("已采纳");
+  await expect(button("采纳改动")).toHaveCount(0);
+  failReads = false;
+  await button("刷新审查").click();
+  await expect(page.getByRole("alert")).toContainText("尚未更新");
+  await expect(button("采纳改动")).toHaveCount(0);
+  data.applyHistory = { paths: data.files.map(f => f.path), status: "available" };
+  data.canApply = data.canFeedback = false;
+  data.state = "applied";
+  await button("刷新审查").click();
+  await button("回退本次采纳").click();
+  expect(writes).toBe(1);
+  failReads = true;
+  await page.route("**/api/development/rounds/round-1/rollback", async route => { writes++; await route.abort(); });
+  await button("确认回退").click();
+  await expect(status).toHaveText("结果待核对");
+  await expect(button("回退本次采纳")).toHaveCount(0);
+  await expect(button("刷新审查")).toBeInViewport();
+  failReads = false;
+  data.applyHistory.status = "reverted";
+  await button("刷新审查").click();
+  await expect(status).toHaveText("已回退");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(writes).toBe(2);
 });
 
 test("Atelier adoption asks for confirmation and surfaces stale versions and baseline conflicts", async ({ page }) => {
