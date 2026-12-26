@@ -125,8 +125,8 @@ function CommentEditor({ comment, lines, acceptance, disabled, onChange, onClose
   );
 }
 
-export function ReviewDiff({ file, lines, comments, onComments, acceptance, enabled, locked, positions, previous,
-  controls, choosing, onChoice, full = false, split = false }: {
+export function ReviewDiff({ file, lines, comments, onComments, acceptance, enabled, locked, positions, onProgress, previous,
+  controls, choosing, onChoice, full = false, split = false, revision = false }: {
   file: ReviewFile;
   lines: ReviewDiffLine[];
   comments: ReviewComment[];
@@ -135,12 +135,14 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
   enabled: boolean;
   locked: boolean;
   positions: Map<string, number>;
+  onProgress?: () => void;
   previous?: ReviewFollowUpComment;
   controls: ReactNode;
   choosing: boolean;
   onChoice: () => void;
   full?: boolean;
   split?: boolean;
+  revision?: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const previousPanel = useRef<HTMLDetailsElement>(null);
@@ -256,9 +258,13 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
         <PreviousComment note={previous} />
       </details>}
       {split && available && <div className="rv-split-head">
-        <span>原文件</span><span>修改后</span>
+        <span>{revision ? "返修前" : "原文件"}</span><span>{revision ? "返修后" : "修改后"}</span>
       </div>}
-      <div className="rv-scroll" ref={container} aria-label="文件差异" role="region" tabIndex={0}>
+      <div className="rv-scroll" ref={container} aria-label="文件差异" role="region" tabIndex={0}
+        onScroll={event => {
+          positions.set(positionKey, event.currentTarget.scrollTop);
+          onProgress?.();
+        }}>
         {file.unavailableReason ? <p className="rv-hint">{file.unavailableReason}</p>
           : file.binary ? <p className="rv-hint">二进制文件，无法预览文本差异。</p>
           : !firstLine ? <p className="rv-hint">没有可预览的文本行。</p> : (

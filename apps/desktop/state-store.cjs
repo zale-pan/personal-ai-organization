@@ -10,6 +10,21 @@ const LEGACY_STATE_FILENAME = "desktop-state.v1.json";
 const MAX_RECENT_PROJECTS = 20;
 const MAX_DRAFT_BODY_BYTES = 512 * 1024;
 const MAX_MARK_SCOPES = 128;
+const MAX_REVIEW_DRAFTS = 24;
+const MAX_REVIEW_BYTES = 256 * 1024;
+
+function validReviewProgress(value) {
+  return typeof value?.path === "string" &&
+    (value.requestId === undefined || typeof value.requestId === "string") &&
+    Array.isArray(value.seen) && value.seen.every(p => typeof p === "string") &&
+    Array.isArray(value.positions) && value.positions.every(entry => Array.isArray(entry) &&
+      typeof entry[0] === "string" && Number.isFinite(entry[1]) && entry[1] >= 0) &&
+    Array.isArray(value.comments) && value.comments.length <= 50 &&
+    value.comments.every(c => typeof c?.path === "string" && ["old", "new"].includes(c.side) &&
+      Number.isSafeInteger(c.line) && c.line > 0 && typeof c.text === "string" && c.text.length <= 1000 &&
+      (c.endLine === undefined || Number.isSafeInteger(c.endLine) && c.endLine >= c.line) &&
+      (c.acceptanceId === undefined || typeof c.acceptanceId === "string"));
+}
 
 function validMarks(value) {
   if (!value || typeof value !== "object" || Object.keys(value).length !== 2 ||
@@ -178,6 +193,9 @@ class DesktopStateStore {
               ? parsed.windowBounds
               : { width: 1440, height: 900 },
           drafts: { ...parsed.drafts },
+          reviews: Object.fromEntries(Object.entries(parsed.reviews ?? {}).filter(([key, value]) =>
+            /^[a-f0-9]{64}$/.test(key) && typeof value === "string" && value.length <= MAX_REVIEW_BYTES * 2
+          ).slice(0, MAX_REVIEW_DRAFTS)),
           marks: Object.fromEntries(Object.entries(parsed.marks ?? {}).filter(([, value]) => validMarks(value)).slice(0, MAX_MARK_SCOPES)),
           appearance: validAppearance(parsed.appearance) ? parsed.appearance : DEFAULT_APPEARANCE,
         };
@@ -351,6 +369,40 @@ class DesktopStateStore {
     ].slice(0, MAX_MARK_SCOPES));
     const saved = this.persistAtomic();
     if (!saved.ok) this.state.marks = previous;
+    return saved;
+  }
+
+  // A revision is readable only in its original project. Keep both file
+  // paths and unsent comments out of the plaintext preference file.
+  reviewProgress(input, safeStorage) {
+    const { workspaceRoot, projectId, viewer, kind, id, candidateId, digest, progress } = input;
+    const scope = makeDraftKey(workspaceRoot, projectId, viewer);
+    if (this.corrupted || !scope || viewer !== "owner" || !["direct", "round"].includes(kind) ||
+        ![id, candidateId].every(s => typeof s === "string" && s.length > 0 && s.length <= 256) ||
+        typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) return { ok: false };
+    const key = crypto.createHash("sha256").update(JSON.stringify([scope, kind, id, candidateId, digest])).digest("hex");
+    const previous = this.state.reviews ?? {};
+    if (!previous[key] && progress == null) return { ok: true };
+    const entries = Object.entries(previous).filter(([name]) => key !== name);
+    if (progress !== null) {
+      try {
+        if (!safeStorage?.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === "basic_text") {
+          return { ok: false };
+        }
+        if (progress === undefined) {
+          const saved = JSON.parse(safeStorage.decryptString(Buffer.from(previous[key], "base64")));
+          return saved.key === key && validReviewProgress(saved.progress)
+            ? { ok: true, progress: saved.progress } : { ok: false };
+        }
+        if (!validReviewProgress(progress)) return { ok: false };
+        const data = JSON.stringify({ key, progress });
+        if (Buffer.byteLength(data) > MAX_REVIEW_BYTES) return { ok: false };
+        entries.unshift([key, safeStorage.encryptString(data).toString("base64")]);
+      } catch { return { ok: false }; }
+    }
+    this.state.reviews = Object.fromEntries(entries.slice(0, MAX_REVIEW_DRAFTS));
+    const saved = this.persistAtomic();
+    if (!saved.ok) this.state.reviews = previous;
     return saved;
   }
 

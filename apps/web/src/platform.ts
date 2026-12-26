@@ -1,3 +1,5 @@
+import type { ReviewComment, ReviewKind } from "../../../packages/contracts/review.ts";
+
 interface DesktopNavigation {
   ok: boolean;
   root?: string;
@@ -119,7 +121,20 @@ export interface DesktopCredentialsStatusResult {
   credentials?: Record<ModelApiCredentialBackend, DesktopCredentialEntryStatus>;
 }
 
+export interface DesktopReviewProgress {
+  path: string;
+  seen: string[];
+  positions: [string, number][];
+  comments: ReviewComment[];
+  requestId?: string;
+}
+
 export interface DesktopBridge {
+  reviewProgress?: (params: {
+    workspaceRoot: string; projectId: string; viewer: string;
+    kind: ReviewKind; id: string; candidateId: string; digest: string;
+    progress?: DesktopReviewProgress | null;
+  }) => Promise<{ ok: boolean; progress?: DesktopReviewProgress }>;
   initialTheme?: DesktopAppearance["theme"];
   onProjectDrop?: (listener: (event: DirectoryPickResult | { checking: true }) => void) => () => void;
   saveAppearance?: (appearance: DesktopAppearance) => Promise<{ ok: boolean; code?: string; message?: string }>;
@@ -179,15 +194,13 @@ declare global {
 }
 
 type DraftFlushHandler = () => Promise<DraftFlushResult> | DraftFlushResult;
-let activeDraftFlushHandler: DraftFlushHandler | null = null;
+// The composer stays mounted behind the review sheet. Exit and project
+// changes must wait for both drafts, including an open inline editor.
+const activeDrafts = new Set<DraftFlushHandler>();
 
 export function registerDraftFlushHandler(handler: DraftFlushHandler): () => void {
-  activeDraftFlushHandler = handler;
-  return () => {
-    if (activeDraftFlushHandler === handler) {
-      activeDraftFlushHandler = null;
-    }
-  };
+  activeDrafts.add(handler);
+  return () => { activeDrafts.delete(handler); };
 }
 
 // Delivery receipts are separate from the editable draft. Keep the retry
@@ -204,7 +217,10 @@ export function pendingWarning(count: number) {
 }
 
 export async function flushActiveDrafts(options?: { confirmPendingSeparately: true }): Promise<DraftFlushResult> {
-  const result = activeDraftFlushHandler ? await activeDraftFlushHandler() : { ok: true, dirty: false, saved: false };
+  const results = await Promise.all([...activeDrafts].map(flush => flush()));
+  const result = results.find(r => !r.ok) ?? {
+    ok: true, dirty: results.some(r => r.dirty), saved: results.some(r => r.saved),
+  };
   const count = pendingCount?.() ?? 0;
   if (!count || options?.confirmPendingSeparately) return result;
   return {

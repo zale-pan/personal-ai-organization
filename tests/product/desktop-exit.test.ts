@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -7,6 +7,7 @@ import { expect } from "@playwright/test";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import { createTempTestDir } from "./test-root.ts";
 import { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { createSnapshotCandidate } from "../../packages/workspace/candidates.ts";
 
 async function watchStatus(page: Page, endpoint?: string, resume?: { id: string; revision: number }) {
   return page.evaluate(async ({ baseUrl, resume }) => {
@@ -52,14 +53,12 @@ async function closeWhileWatching(app: ElectronApplication, response: "cancel" |
 
 // Windows smoke for both the built renderer + dev shell and an unpacked release.
 // All launches share only this test's temporary desktop profile and sample project.
-test("desktop distinguishes watch minimize and exit, protects drafts and pending sends, and restores appearance and navigation",
-    { skip: process.platform !== "win32", timeout: 100_000 }, async () => {
+function desktopFixture(tmp: string) {
   const packaged = process.env.PA_ELECTRON_PATH;
   const executablePath = resolve(packaged || "node_modules/electron/dist/electron.exe");
   assert.ok(statSync(executablePath, { throwIfNoEntry: false })?.isFile(),
     packaged ? "PA_ELECTRON_PATH must point to a packaged executable: " + executablePath
       : "Missing Electron executable at " + executablePath + ". Run node node_modules/electron/install.js before desktop smoke.");
-  const tmp = createTempTestDir("atelier-quit-");
   const profile = join(tmp, "profile");
   const project = join(tmp, "测试项目");
   mkdirSync(project);
@@ -105,6 +104,86 @@ test("desktop distinguishes watch minimize and exit, protects drafts and pending
   }
 
   const open = (page: Page) => page.getByRole("button", { name: "打开项目目录", exact: true });
+  return { profile, project, launch, open };
+}
+
+test("desktop resumes an encrypted review after immediate exit without losing the composer draft",
+    { skip: process.platform !== "win32", timeout: 65_000 }, async t => {
+  const tmp = createTempTestDir("atelier-review-");
+  t.after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }));
+  const { profile, project, launch, open } = desktopFixture(tmp);
+  const paths = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"];
+  const original = Array.from({ length: 125 }, (_, i) => "const item" + i + " = " + i + ";").join("\n") + "\n";
+  for (const path of paths) writeFileSync(join(project, path), original);
+  const store = WorkspaceStore.initialize(project, "恢复批注", [
+    { id: "impl", name: "明川", kind: "implementation", backend: "none" },
+  ]);
+  const projectId = store.projectId;
+  try {
+    const task = store.createDraftTask("保留记录");
+    const round = store.createDraftRound(task.id, "调整记录");
+    const message = store.sendMessage({ author: "owner", body: "保留记录", conversationId: "default" });
+    const candidate = await createSnapshotCandidate(store, {
+      projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: "review",
+      inputs: paths, exclusions: [],
+    });
+    const now = new Date().toISOString();
+    store.db.prepare("INSERT INTO direct_builds " +
+      "(id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at) " +
+      "VALUES ('review',?,'default',?,'impl',?,?,?,'ready',?,?)")
+      .run(store.projectId, message.id, candidate.candidateId, task.id, round.id, now, now);
+    for (const path of paths) writeFileSync(join(candidate.sourcePath, path),
+      original.replace("item3 = 3", "item3 = 9").replace("item73 = 73", "item73 = 74"));
+  } finally { store.close(); }
+  const note = "未提交的第七十四行批注";
+  const state = () => readFileSync(join(profile, "desktop-state.v2.json"), "utf8");
+  const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+  let top = 0;
+  await launch(async (_, page) => {
+    await open(page).click({ timeout: 15_000 });
+    await page.getByTestId("message-body").fill("会话中的输入");
+    await button(page, "审查改动").click();
+    for (let i = 0; i < 3; i++) {
+      await button(page, "标为已看").click();
+      await button(page, "下一未看 →").click();
+    }
+    await button(page, "批注新文件第 74 行").click();
+    // Leave the editor open and close before the autosave debounce.
+    await page.getByLabel("行批注").fill(note);
+    top = await page.locator(".rv-scroll").evaluate(el => el.scrollTop);
+    assert(top > 0);
+    assert(!(await page.evaluate(() => JSON.stringify([sessionStorage, localStorage, location.href]))).includes(note));
+  });
+  assert.equal(Object.keys(JSON.parse(state()).reviews).length, 1);
+  assert(!state().includes(note));
+  await launch(async (_, page) => {
+    await expect(page.getByTestId("message-body")).toHaveValue("会话中的输入", { timeout: 15_000 });
+    const response = page.waitForResponse(r => r.url().includes("/api/reviews/direct/review?"));
+    await button(page, "审查改动").click();
+    await expect(page.getByText("我已看 3 / 5")).toBeVisible();
+    await expect(page.locator('.rv-files [aria-current="true"]')).toContainText("d.ts");
+    await expect(page.locator(".rv-annotation")).toContainText(note);
+    await expect.poll(() => page.locator(".rv-scroll").evaluate(el => el.scrollTop)).toBeCloseTo(top, 0);
+    const { candidateId, digest, targetRoot } = await (await response).json();
+    const results = await page.evaluate(async scope => {
+      const read = window.desktopAPI!.reviewProgress!;
+      return Promise.all([read(scope), read({ ...scope, viewer: "impl" }), read({ ...scope, projectId: "elsewhere" }),
+        read({ ...scope, candidateId: "changed" }), read({ ...scope, digest: "f".repeat(64) })]);
+    }, { workspaceRoot: targetRoot, projectId, viewer: "owner", kind: "direct" as const, id: "review", candidateId, digest });
+    assert.equal(results[0].progress?.comments[0].text, note);
+    assert(results.slice(1).every(result => !result.progress));
+    assert(!results[1].ok && !results[2].ok);
+    await button(page, "提交返修 · 1").click();
+    await expect(page.getByRole("dialog", { name: "确认返修方案" })).toBeVisible();
+    assert.deepEqual(JSON.parse(state()).reviews, {});
+  });
+  assert.equal(readFileSync(join(project, "d.ts"), "utf8"), original);
+});
+
+test("desktop distinguishes watch minimize and exit, protects drafts and pending sends, and restores appearance and navigation",
+    { skip: process.platform !== "win32", timeout: 100_000 }, async () => {
+  const tmp = createTempTestDir("atelier-quit-");
+  const { project, launch, open } = desktopFixture(tmp);
   let mockCalls = 0;
   const model = createServer((req, res) => {
     mockCalls++;

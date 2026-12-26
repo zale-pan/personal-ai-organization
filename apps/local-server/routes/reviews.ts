@@ -2,7 +2,7 @@ import type { ServerResponse } from "node:http";
 import { validateAllowedJsonBody } from "../../../packages/collaboration/collaboration-store.ts";
 import { CollaborationError, requireNonEmptyString, validateRelativeFilePath } from "../../../packages/collaboration/contracts.ts";
 import type { DevelopmentLoopController } from "../../../packages/collaboration/development-loop.ts";
-import { readReview, saveFeedback } from "../../../packages/collaboration/review-workflow.ts";
+import { readReview, readReviewRevision, saveFeedback } from "../../../packages/collaboration/review-workflow.ts";
 import { discardDirectBuild, selectDirectBuildRole } from "../../../packages/collaboration/direct-build.ts";
 import { requireCurrentReview } from "../../../packages/memory/review-links.ts";
 import { scanCandidateDirectoryFiles } from "../../../packages/workspace/apply-verified.ts";
@@ -28,13 +28,31 @@ export async function reviewGet(loop: DevelopmentLoopController, url: URL, respo
   const kind = match[1] === "round" ? "round" : "direct";
   const id = decodePathParam(match[2], "id");
   const query = url.searchParams;
-  if (query.has("file") || query.has("digest")) {
+  const compare = query.has("previousDigest") || query.has("feedbackId");
+  if (compare || query.has("file") || query.has("digest")) {
     const path = query.get("file"), digest = query.get("digest");
     if (!path || !digest || query.getAll("file").length !== 1 || query.getAll("digest").length !== 1) {
       throw new CollaborationError("invalid_input", "请指定一个变更文件和审查版本。");
     }
     try { validateRelativeFilePath(path, "变更文件"); }
     catch { throw new CollaborationError("invalid_input", "文件路径无效。"); }
+    if (compare) {
+      const previousDigest = query.get("previousDigest"), feedbackId = query.get("feedbackId");
+      if (kind !== "round" || !previousDigest || !feedbackId ||
+          query.getAll("previousDigest").length !== 1 || query.getAll("feedbackId").length !== 1) {
+        throw new CollaborationError("invalid_input", "请指定上轮审查版本和批注批次。");
+      }
+      const comparison = await readReviewRevision(loop, id, path, digest, previousDigest, feedbackId).catch(error => {
+        if (error instanceof CollaborationError && error.code === "forbidden") {
+          throw new CollaborationError("forbidden", "无权查看该文件。");
+        }
+        if (error instanceof CollaborationError && error.code === "not_found") {
+          throw new CollaborationError("not_found", "未找到对应的返修文件。");
+        }
+        throw new CollaborationError("stale_version", "文件已清理或版本已变化，无法对比。请刷新审查。");
+      });
+      return json(response, 200, comparison);
+    }
     const { snapshot } = await readReview(loop, kind, id, { paths: new Set([path]), digest, only: true })
       .catch(error => {
         if (error instanceof CollaborationError && error.code === "forbidden") {

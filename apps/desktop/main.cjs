@@ -562,6 +562,15 @@ function startDesktopApp() {
     });
     handleGuarded("desktop:project:drop", raw => resolveDroppedProject(raw, serviceHost));
 
+    handleGuarded("desktop:review:progress", async payload => {
+      const binding = await serviceHost.queryWorkspaceBinding();
+      const valid = validateDraftScope(payload, binding);
+      if (!valid.ok || payload.viewer !== "owner" || binding.workspaceMode !== "read-write" || binding.readOnly) {
+        return { ok: false };
+      }
+      return stateStore.reviewProgress(payload, safeStorage);
+    });
+
     handleGuarded("desktop:draft:read", async (payload) => {
       const binding = await serviceHost.queryWorkspaceBinding();
       const valid = validateDraftScope(payload, binding, { write: false });

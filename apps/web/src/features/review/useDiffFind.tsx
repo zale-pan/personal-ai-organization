@@ -106,8 +106,9 @@ export function useDiffFind(scroll: RefObject<HTMLDivElement | null>, lines: Rev
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const find = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f";
       if (!find && !(visible && event.key === "Escape")) return;
-      const page = scroll.current?.closest(".rv-page");
-      if (!page || !scroll.current?.offsetWidth || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') ||
+      const page = scroll.current?.closest(".rv-page, .rv-revision");
+      const modal = document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]');
+      if (!page || !scroll.current?.offsetWidth || (modal && modal !== page) ||
           (event.target !== document.body && !page.contains(event.target as Node))) return;
       if (find) show();
       else {

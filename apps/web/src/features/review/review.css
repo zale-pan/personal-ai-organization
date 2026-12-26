@@ -310,6 +310,8 @@
 .rv-follow-up { padding-block: 6px; }
 .rv-follow-up + .rv-follow-up { border-top: 1px solid var(--rule-hair); padding-top: 12px; }
 .rv-follow-up .rv-past-comment p { margin-block: 4px; }
+.rv-follow-up-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.rv-follow-up-actions .btn { font-size: 13px; padding: 5px 8px; }
 .rv-unmatched { color: var(--warn); }
 .rv-previous-mobile {
   display: none;
@@ -356,6 +358,20 @@
 .rv-dialog li > span { color: var(--ink-muted); margin-inline-end: 6px; font-size: 12px; }
 .rv-dialog li strong { color: var(--warn); font-size: 12px; }
 .rv-dialog .rv-actions { margin-top: 20px; }
+.rv-dialog.rv-revision[open] {
+  display: flex; flex-direction: column; width: min(1440px, 96vw);
+  padding: clamp(8px, 1.5vw, 20px); overflow-wrap: anywhere;
+}
+.rv-revision .rv-past-comment {
+  flex: none; max-height: 18dvh; overflow: auto; padding: 8px 12px;
+  background: var(--paper-ground); border-inline-start: 2px solid var(--rule-strong);
+}
+.rv-revision .rv-past-comment p { margin: 3px 0; white-space: pre-wrap; }
+.rv-revision .rv-diff { --rv-pad: 0px; max-height: 74dvh; }
+.rv-revision .rv-diff .rv-file-head > code { display: block; }
+.rv-revision .rv-diff .rv-scroll { flex: 0 1 auto; }
+.rv-revision-message { padding: 18px 0; color: var(--ink-secondary); }
+.rv-revision-message p { margin-top: 5px; }
 .rv-picker-dialog { padding: 12px; }
 .rv-picker-dialog[open] {
   display: flex; flex-direction: column;
