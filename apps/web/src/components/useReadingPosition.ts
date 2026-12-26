@@ -4,6 +4,10 @@ import { useDensity } from "../theme.ts";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 
 type Jump = "有新消息" | "有新动态" | "回到最新" | null;
+type ReadingOrigin = {
+  scope: string; anchor: string; offset: number; jump: Jump;
+  state: "saved" | "returning" | "failed";
+};
 type Bookmark = {
   density: ReturnType<typeof useDensity>;
   top: number;
@@ -55,6 +59,7 @@ export function useReadingPosition(
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const current = useRef<string | null>(null);
   const [jump, setJump] = useState<Jump>(null);
+  const [origin, setOrigin] = useState<ReadingOrigin>();
   const pageRevision = paging?.pageRevision ?? 0;
   const latestRequest = paging?.goLatest ?? 0;
   const lastRequest = useRef(latestRequest);
@@ -87,8 +92,9 @@ export function useReadingPosition(
     // A scroll queued by the previous resize may arrive after another reflow.
     // The reader hasn't left the end if the position we set is unchanged.
     const viewport = scrollRef.current;
-    if (!active || !viewport || (watchSize && saved?.following &&
-      (Math.abs(saved.top - viewport.scrollTop) <= 1 || resized(viewport)))) return;
+    if (!active || !viewport || (watchSize && saved &&
+      (saved.following ? Math.abs(saved.top - viewport.scrollTop) <= 1 || resized(viewport)
+        : size.current.width !== viewport.clientWidth))) return;
     remember(saved?.jump ?? null);
   }
 
@@ -158,17 +164,30 @@ export function useReadingPosition(
   // (composer growth, sidebar toggles, wrapping or a member status update).
   // Only continue an existing bottom follow. A scroll may already have moved
   // the reader even if its event has not reached React yet.
-  const watchSize = active && entries > 0 && !paging?.after && !paging?.seeking;
+  const watchSize = active && entries > 0 && !paging?.seeking;
   useLayoutEffect(() => {
     const viewport = scrollRef.current;
     const content = viewport?.firstElementChild;
     if (!watchSize || !viewport || !content) return;
     const observer = new ResizeObserver(() => {
       const saved = bookmarks.current.get(scope);
-      if (!saved?.following || current.current !== scope || !viewport.clientHeight) return;
+      if (!saved || current.current !== scope || !viewport.clientHeight) return;
       const end = viewport.scrollHeight - viewport.clientHeight;
       const layoutChanged = resized(viewport);
+      const rewrapped = size.current.width !== viewport.clientWidth;
       size.current = { width: viewport.clientWidth, height: viewport.clientHeight };
+      if (!saved.following) {
+        // Reflow can shorten everything above the reader. Preserve the old
+        // offset even if Chromium has already clamped scrollTop to the end.
+        if (rewrapped && saved.anchor && saved.offset !== undefined) {
+          const row = locate(saved.anchor);
+          if (row) {
+            viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - saved.offset;
+            saved.top = viewport.scrollTop;
+          }
+        }
+        return;
+      }
       if (!layoutChanged && Math.abs(viewport.scrollTop - Math.min(saved.top, end)) > 1) return;
       // An expanded preview positions its own toggle and first changed line.
       const focused = document.activeElement;
@@ -181,5 +200,61 @@ export function useReadingPosition(
     return () => observer.disconnect();
   }, [scope, watchSize]);
 
-  return { scrollRef, handleScroll, scrollToBottom, jump };
+  // A single one-shot return point, independent of conversation history and
+  // ordinary per-thread scroll restoration. Never retain a detached DOM node.
+  const reader = paging?.originReader;
+  const hasNewer = !!paging?.after;
+  useLayoutEffect(() => {
+    setOrigin(undefined);
+  }, [scope, active, latestRequest]);
+  useLayoutEffect(() => {
+    if (!reader || !active) return;
+    reader.current = () => {
+      const viewport = scrollRef.current;
+      if (!viewport?.clientHeight || scope !== current.current) return;
+      // If already following the end, the existing latest action is enough.
+      if (!hasNewer && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 12) return;
+      const entry = firstVisibleEntry(viewport);
+      if (!entry?.anchor) return;
+      const { anchor, offset } = entry;
+      const label = bookmarks.current.get(scope)?.jump ?? null;
+      setOrigin(saved => saved ?? { scope, anchor, offset, jump: label, state: "saved" });
+    };
+    return () => { reader.current = null; };
+  }, [reader, scope, active, hasNewer]);
+
+  const point = active && origin?.scope === scope ? origin : undefined;
+  const locate = (anchor: string) => scrollRef.current?.querySelector<HTMLElement>(
+    '[data-entry-id="' + CSS.escape(anchor) + '"]',
+  );
+  function returnToOrigin() {
+    if (!point || !paging || paging.busy || point.state === "returning") return;
+    paging.finishReturn();
+    setOrigin({ ...point, state: "returning" });
+    if (!locate(point.anchor) && point.anchor.startsWith("msg:")) {
+      void paging.reveal(point.anchor.slice(4));
+    }
+  }
+  // Run after the around-page has rendered and ordinary paging has restored
+  // its anchor. A failed or revoked cursor must not jump to an unrelated row.
+  useLayoutEffect(() => {
+    if (point?.state !== "returning" || paging?.busy) return;
+    const viewport = scrollRef.current;
+    const row = locate(point.anchor);
+    if (!viewport || !row) {
+      setOrigin({ ...point, state: "failed" });
+      return;
+    }
+    viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - point.offset;
+    row.tabIndex = -1;
+    row.focus({ preventScroll: true });
+    remember(jump === "有新消息" ? jump : point.jump);
+    setOrigin(undefined);
+  }, [point, paging?.busy]);
+  function latestPage() {
+    setOrigin(undefined);
+    if (paging?.after) paging.latestPage();
+    else scrollToBottom();
+  }
+  return { scrollRef, handleScroll, latestPage, jump, origin: point?.state, returnToOrigin };
 }

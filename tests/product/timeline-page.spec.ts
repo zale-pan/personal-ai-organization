@@ -230,7 +230,9 @@ test("project message search opens the selected page, respects IME, and keeps Ct
     await expect(found).toBeInViewport();
     await expect(page.getByRole("search")).toContainText("2/2");
     await local.press("Escape");
-    await expect(threads.getByRole("button", { name: "正文 草稿", exact: true })).toHaveAttribute("aria-current", "true");
+    const activeThread = threads.getByRole("button", { name: "正文", exact: true });
+    await expect(activeThread).toHaveAttribute("aria-current", "true");
+    await expect(activeThread).toHaveAccessibleDescription(/有未发送的草稿/);
     await page.keyboard.press("Control+k");
     await search.fill("跨越");
     await expect(results.getByRole("button", { name: "更早的消息" })).toBeVisible();
@@ -395,6 +397,209 @@ test("conversation outline jumps outside the loaded window, tracks reading and p
     await expect(scroll.locator('[data-entry-id="msg:item-338"]')).toBeInViewport();
     await expect(field).toHaveValue("留下这一份草稿");
     await expect(page.getByRole("button", { name: "会话流转", exact: true })).toBeVisible();
+  });
+});
+
+test("reading return restores the exact row after several find jumps, even when the original page was evicted", async ({ page }, info) => {
+  await withTimeline(page, async store => {
+    const stream = page.locator(".messages.stream-scroll");
+    const row = stream.locator('[data-entry-id="msg:item-335"]');
+    const field = page.getByTestId("message-body");
+    const back = page.getByRole("button", { name: "返回原处", exact: true });
+    const offset = () => row.evaluate(el => el.getBoundingClientRect().top -
+      el.closest(".stream-scroll")!.getBoundingClientRect().top);
+    await field.fill("我的草稿");
+    await row.evaluate(el => {
+      el.scrollIntoView({ block: "start" });
+      el.closest(".stream-scroll")!.scrollTop += 18;
+    });
+    await expect(page.locator(".new-msg-pill")).toBeVisible();
+    const start = await offset();
+    const current = page.getByRole("region", { name: "对话目录" }).locator('[aria-current]');
+    await expect(current).toContainText(/第33[56]页/);
+    const initialQuestion = await current.textContent();
+    await page.keyboard.press("Control+f");
+    const input = page.getByRole("searchbox", { name: "消息关键词" });
+    await input.fill("蓝印");
+    const found = stream.locator(".at-found");
+    await expect(found).toContainText("第5页");
+    await expect(found).toBeInViewport();
+    await expect(current).toContainText("第5页");
+    await expect(row).toHaveCount(0);
+    await input.press("Enter");
+    await expect(found).toContainText("第328页");
+    await expect(current).toContainText("第328页");
+    await input.press("Enter");
+    await expect(found).toContainText("第5页");
+    await expect(back).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath("reading-return.png") });
+    await back.click();
+    await expect(input).toHaveCount(0);
+    await expect(back).toHaveCount(0);
+    await expect(row).toBeInViewport();
+    await expect.poll(async () => Math.abs(start - await offset())).toBeLessThan(2);
+    await expect(current).toHaveText(initialQuestion!);
+    await expect(field).toHaveValue("我的草稿");
+    await expect(page.locator(".new-msg-pill")).toBeVisible();
+    store.sendMessage({ author: "owner", body: "刚刚到达的消息" });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(page.locator(".nav-conv-row").filter({ hasText: "正文" })).toHaveAttribute("data-unread", "1");
+    await expect.poll(async () => Math.abs(start - await offset())).toBeLessThan(2);
+  });
+});
+
+test("reading return handles outline jumps, failed reload and a conversation switch without leaking an origin", async ({ page }, info) => {
+  await withTimeline(page, async () => {
+    const stream = page.locator(".messages.stream-scroll");
+    const row = stream.locator('[data-entry-id="msg:item-333"]');
+    const index = page.getByRole("region", { name: "对话目录" });
+    const back = page.getByRole("button", { name: "返回原处", exact: true });
+    const jump = async () => {
+      await index.getByRole("button", { name: "查看更早的提问" }).click();
+      await index.getByRole("button", { name: /定位提问 第290页/ }).click();
+      await expect(stream.locator('[data-entry-id="msg:item-290"]')).toBeInViewport();
+      await expect(back).toBeEnabled();
+    };
+    await row.evaluate(el => el.scrollIntoView({ block: "start" }));
+    await expect(page.locator(".new-msg-pill")).toBeVisible();
+    await jump();
+    await page.route("**/messages?around=item-333*", route => route.abort(), { times: 1 });
+    await back.click();
+    const retry = page.getByRole("button", { name: "重试返回原处" });
+    await expect(retry).toBeVisible();
+    await expect(stream.locator('[data-entry-id="msg:item-290"]')).toBeInViewport();
+    await retry.click();
+    await expect(row).toBeInViewport();
+    await expect(back).toHaveCount(0);
+    await jump();
+    await page.setViewportSize({ width: 320, height: 690 });
+    await expect(back).toBeInViewport({ ratio: 1 });
+    await expect(page.locator(".new-msg-pill")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "会话流转", exact: true })).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath("reading-return-narrow.png") });
+    await back.press("Enter");
+    await expect(row).toBeInViewport();
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await expect(row).toBeInViewport();
+    await jump();
+    const threads = page.getByLabel("对话列表", { exact: true });
+    await threads.getByText("附录", { exact: true }).click();
+    await expect(stream).toContainText("参考书目");
+    await expect(back).toHaveCount(0);
+    await threads.getByText("正文", { exact: true }).click();
+    await expect(stream.locator('[data-entry-id="msg:item-290"]')).toBeInViewport();
+    await expect(back).toHaveCount(0);
+  });
+});
+
+test("question filter reaches unloaded questions, pages matches and returns to reading", async ({ page }, info) => {
+  const queries: URL[] = [];
+  page.on("request", req => { const url = new URL(req.url()); if (url.searchParams.has("question")) queries.push(url); });
+  await withTimeline(page, async () => {
+    const index = page.getByRole("region", { name: "对话目录" });
+    const open = index.getByRole("button", { name: "查找提问" });
+    const field = index.getByRole("searchbox", { name: "查找提问" });
+    const matches = index.getByRole("button", { name: /^定位提问/ });
+    const row = page.locator('[data-entry-id="msg:item-330"]');
+    const offset = () => row.evaluate(el => el.getBoundingClientRect().top);
+    await row.evaluate(el => el.scrollIntoView({ block: "start" }));
+    await expect(page.locator(".new-msg-pill")).toBeVisible();
+    const start = await offset();
+    await index.getByRole("button", { name: "查看更早的提问" }).click();
+    await expect(index).toContainText("第291页");
+    // An empty subsequent page must preserve both the current rows and
+    // the route back to the latest outline.
+    await page.route("**/messages?outline=1&before=*", async route => {
+      const response = await route.fetch();
+      await route.fulfill({ json: { ...await response.json(), questions: [], more: false } });
+    }, { times: 1 });
+    await index.getByRole("button", { name: "查看更早的提问" }).click();
+    await expect(index.getByRole("button", { name: "查看更早的提问" })).toHaveCount(0);
+    await expect(index.getByRole("button", { name: "返回较新的提问" })).toBeEnabled();
+    await expect(index).toContainText("第291页");
+    await open.click();
+    await expect(field).toBeFocused();
+    await field.fill("无匹配提问");
+    await expect(index.getByRole("status")).toContainText("未找到相关提问");
+    await field.clear();
+    await expect(index).toContainText("第291页");
+    await field.pressSequentially("跨越山口");
+    await expect(matches).toHaveCount(24);
+    expect(queries).toHaveLength(2);
+    await index.getByRole("button", { name: "查看更早的匹配提问" }).click();
+    await expect(index).toContainText("第326页");
+    await expect(index).not.toContainText("第327页");
+    await page.screenshot({ path: info.outputPath("question-filter.png") });
+    await index.getByRole("button", { name: "返回较新的匹配提问" }).click();
+    await expect(index).toContainText("第327页");
+    await field.press("Escape");
+    await expect(open).toBeFocused();
+    await expect(index).toContainText("第291页");
+    await open.click();
+    await field.fill("蓝印");
+    await expect(matches).toHaveCount(2);
+    await expect(index.locator("mark")).toHaveText(["蓝印", "蓝印"]);
+    await index.getByRole("button", { name: /定位提问 第5页/ }).click();
+    await expect(page.locator('[data-entry-id="msg:item-5"]')).toBeInViewport();
+    await expect(index.locator("[aria-current]")).toContainText("第5页");
+    await page.getByRole("button", { name: "返回原处" }).click();
+    await expect.poll(async () => Math.abs(await offset() - start)).toBeLessThan(2);
+    await expect(field).toHaveCount(0);
+    await expect(open).toBeVisible();
+    expect(queries.every(url => url.searchParams.get("outline") === "1" && !url.searchParams.has("q"))).toBe(true);
+  });
+});
+
+test("question filter dismisses before the drawer and ignores delayed matches after edits or a switch", async ({ page }, info) => {
+  await withTimeline(page, async () => {
+    const index = page.getByRole("region", { name: "对话目录" });
+    const open = index.getByRole("button", { name: "查找提问" });
+    const field = index.getByRole("searchbox", { name: "查找提问" });
+    let release!: () => void;
+    const wait = new Promise<void>(done => { release = done; });
+    let started = false;
+    let returned = false;
+    await page.route("**/messages?outline=1*question=123", async route => {
+      const response = await route.fetch();
+      started = true;
+      await wait;
+      await route.fulfill({ response }).catch(() => {});
+      returned = true;
+    });
+    try {
+      await open.click();
+      await field.fill("123");
+      await field.press("Enter");
+      await expect.poll(() => started).toBe(true);
+      await field.press("Escape");
+      await open.click();
+      await field.fill("蓝印");
+      await expect(index).toContainText("第5页");
+    } finally { release(); }
+    await expect.poll(() => returned).toBe(true);
+    await expect(index).toContainText("第5页");
+    await expect(page.locator('[data-entry-id="msg:item-123"]')).toHaveCount(0);
+    await page.getByLabel("对话列表", { exact: true }).getByText("附录", { exact: true }).click();
+    await expect(index).toContainText("参考书目");
+    await expect(field).toHaveCount(0);
+    await page.getByLabel("对话列表", { exact: true }).getByText("正文", { exact: true }).click();
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.getByRole("button", { name: "显示右侧栏" }).click();
+    await open.click();
+    await field.fill("蓝印");
+    await expect(index).toContainText("第5页");
+    await field.press("Escape");
+    await expect(open).toBeFocused();
+    await open.click();
+    await field.fill("山口");
+    await index.getByRole("button", { name: "查看更早的匹配提问" }).click();
+    await expect(index).toContainText("第326页");
+    await expect(field).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath("question-filter-narrow.png") });
+    await field.fill("蓝印");
+    await field.press("Enter");
+    await expect(page.getByRole("dialog", { name: "右侧栏" })).toHaveCount(0);
+    await expect(page.locator('[data-entry-id="msg:item-328"]')).toBeInViewport();
   });
 });
 

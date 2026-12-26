@@ -4,6 +4,9 @@ import { CloseIcon, PlusIcon } from "./Icons.tsx";
 
 import type { ReviewDraft } from "../../../../packages/contracts/review.ts";
 import { pastedPaths, projectFile, projectFiles } from "../features/workbench/projectFiles.ts";
+import { planErrorMessage, type ChatPlanDraft, type PlanEdit, type PlanFields } from "../features/workbench/planEditing.ts";
+import type { WorkspaceBinding } from "../types.ts";
+import type { PreviewPost } from "../features/workbench/ExecutionPreview.tsx";
 
 function restoreCriteria(draft?: ReviewDraft) {
   const manual: string[] = [];
@@ -21,18 +24,6 @@ function restoreCriteria(draft?: ReviewDraft) {
     manual.push(assertion.replace(/^\[独立审查\]\s*/, ""));
   }
   return { manual:manual.join("\n"), checks };
-}
-
-export interface ChatPlanDraft {
-  taskId?: string;
-  reviewNow?: boolean;
-  requestId: string;
-  title: string;
-  body: string;
-  paths: Array<{ path: string; operation: "add" | "modify" | "delete" }>;
-  references: string[];
-  acceptance: string[];
-  visibility: string[];
 }
 
 // The title is an editable suggestion. Keep the full instruction, including
@@ -53,7 +44,10 @@ function suggestTitle(body: string) {
   return (title.trim() || Array.from(text).slice(0, 40).join("")) + "…";
 }
 
-export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTaskId, suspended, configured, canReview, projectRoot, onClose, onSave }: {
+export function PlanDraftDialog({ edit, message, revision, preview, tasks, suggestedTaskId, suspended, configured, canReview, projectRoot, onClose, onSave, binding, post }: {
+  edit: PlanEdit;
+  binding?: WorkspaceBinding | null;
+  post: PreviewPost;
   projectRoot: string;
   suspended: boolean;
   configured: boolean;
@@ -63,30 +57,59 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
   tasks: {id: string; label: string}[];
   suggestedTaskId?: string;
   message: TimelineMessage;
-  onClose: () => void;
+  onClose: (fields?: PlanFields, error?: string) => void;
   onSave: (draft: ChatPlanDraft) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const submitted = useRef<ChatPlanDraft | null>(null);
-  const [taskId, setTaskId] = useState(() => revision?.taskId ?? tasks.find(t => t.id === suggestedTaskId)?.id ?? "");
-  const [title, setTitle] = useState(() => revision?.title ?? suggestTitle(message.body));
-  const [body, setBody] = useState(message.body);
-  const [paths, setPaths] = useState<ChatPlanDraft["paths"]>(revision?.paths ?? [{ path: "", operation: "modify" }]);
-  const [references, setReferences] = useState(revision?.references.join("\n") ?? "");
-  const [addingReferences, setAddingReferences] = useState(!!revision?.references.length);
+  const restored = edit.fields;
+  const [taskId, setTaskId] = useState(() => restored?.taskId ?? revision?.taskId ?? tasks.find(t => t.id === suggestedTaskId)?.id ?? "");
+  const [taskResult, setTaskResult] = useState<{ key: string; issue: string; failed?: boolean }>();
+  const [retry, setRetry] = useState(0);
+  // New drafts can be retargeted. A retry with an existing submission must
+  // preserve its original identity and use the server's reconciliation path.
+  const taskMissing = !!taskId && !edit.progress && !tasks.some(task => task.id === taskId);
+  const accessInput = taskId && !taskMissing && !edit.progress?.unconfirmed ? JSON.stringify({
+    workspaceBinding: binding, taskId, sourceMessageId: message.id || undefined, visibility: message.audience ?? [],
+  }) : "";
+  useEffect(() => {
+    if (!accessInput) return;
+    let active = true;
+    setTaskResult(undefined);
+    void post<{issue: string}>("/api/collaboration/plan-access", JSON.parse(accessInput))
+      .then(result => {
+        if (active) setTaskResult({ key: accessInput, issue: result.issue });
+      }, () => {
+        if (active) setTaskResult({ key: accessInput, issue: "暂时无法核对任务的可见范围。", failed: true });
+      });
+    return () => { active = false; };
+  }, [post, accessInput, retry]);
+  const taskCheck = accessInput && taskResult?.key === accessInput ? taskResult : undefined;
+  const [title, setTitle] = useState(() => restored?.title ?? revision?.title ?? suggestTitle(message.body));
+  const [body, setBody] = useState(restored?.body ?? message.body);
+  const [paths, setPaths] = useState<ChatPlanDraft["paths"]>(restored?.paths ?? revision?.paths ?? [{ path: "", operation: "modify" }]);
+  const [references, setReferences] = useState(restored?.references ?? revision?.references.join("\n") ?? "");
+  const [addingReferences, setAddingReferences] = useState(restored?.addingReferences ?? !!revision?.references.length);
   const needsReferences = paths.every(p => p.operation === "add");
   const showReferences = addingReferences || needsReferences || !!references.trim();
   const files = paths.map(file => projectFile(projectRoot, file.path));
   const inputs = projectFiles(projectRoot, references);
-  const invalid = files.some(file => file.error) || !!inputs.error;
+  const invalid = taskMissing || files.some(file => file.error) || !!inputs.error || (!!accessInput && (!taskCheck || !!taskCheck.issue));
   const editFile = (index:number, path:string) => setPaths(old => old.map((entry,i) => index === i ? {...entry,path} : entry));
-  const [acceptance, setAcceptance] = useState(()=>restoreCriteria(revision).manual);
-  const [checks, setChecks] = useState<Array<{ executable: string; args: string; cwd: string }>>(()=>restoreCriteria(revision).checks);
+  const [acceptance, setAcceptance] = useState(()=>restored?.acceptance ?? restoreCriteria(revision).manual);
+  const [checks, setChecks] = useState<PlanFields["checks"]>(()=>restored?.checks ?? restoreCriteria(revision).checks);
   const editCheck = (index: number, field: "executable" | "args" | "cwd", value: string) => {
     setChecks(checks.map((check, i) => i === index ? { ...check, [field]: value } : check));
   };
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(edit.error ?? "");
+  const [dirty, setDirty] = useState(!!restored);
+  const pending = !!edit.progress?.unconfirmed;
+  const close = () => {
+    if (busy) return;
+    if (dirty || edit.progress) {
+      onClose({ taskId, title, body, paths, references, addingReferences, checks, acceptance }, error);
+    } else onClose();
+  };
   // Keep this editor mounted while member settings temporarily has focus.
   useLayoutEffect(() => {
     const panel = dialog.current!;
@@ -125,19 +148,15 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
       automation.push(JSON.stringify({ argv: [executable, ...check.args.split(/\r?\n/).filter(arg => arg.length > 0)], cwd }));
     }
     const next: ChatPlanDraft = {
-      taskId: taskId || undefined, requestId: crypto.randomUUID(), title: title.trim(), body: body.trim(),
+      taskId: taskId || undefined, reviewNow: reviewNow && !pending, title: title.trim(), body: body.trim(),
       paths: paths.map((p,i) => ({ ...p, path: files[i].path })),
       references: inputs.paths,
       acceptance: [...criteria.map(text => "[独立审查] " + text), ...automation],
       visibility: message.audience ?? [],
     };
-    if (submitted.current && JSON.stringify({ ...submitted.current, requestId: "" }) === JSON.stringify({ ...next, requestId: "" })) {
-      next.requestId = submitted.current.requestId;
-    }
-    submitted.current = next;
     setBusy(true); setError("");
-    try { await onSave({ ...submitted.current, reviewNow }); onClose(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "方案保存失败"); }
+    try { await onSave(next); onClose(); }
+    catch (reason) { setError(planErrorMessage(reason)); }
     finally { setBusy(false); }
   };
   return (
@@ -145,10 +164,10 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
       ref={dialog}
       className="plan-draft-dialog plan-editor"
       aria-labelledby="plan-draft-title"
-      onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
+      onCancel={event => { event.preventDefault(); close(); }}
       onClick={event => {
         if (event.target === dialog.current && !busy) {
-          onClose();
+          close();
         }
       }}
     >
@@ -166,7 +185,7 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
             type="button"
             className="btn btn-ghost plan-dialog-close"
             disabled={busy}
-            onClick={onClose}
+            onClick={close}
             aria-label="关闭"
             title="关闭 (Esc)"
           >
@@ -175,7 +194,7 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
         </header>
 
         <div className="plan-dialog-body">
-          <fieldset className="plan-dialog-fieldset" disabled={busy}>
+          <fieldset className="plan-dialog-fieldset" disabled={busy || pending} onChange={() => { setDirty(true); setError(""); }}>
             <section className="plan-dialog-section">
               <div className="plan-target">
               <label className="plan-field-label">
@@ -183,14 +202,30 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
                 <input autoFocus required className="ctrl" value={title}
                   onChange={e => setTitle(e.target.value)} placeholder="这次要完成什么？" />
               </label>
-              {tasks.length > 0 && <label className="plan-field-label">
+              {(tasks.length > 0 || taskMissing) && <label className="plan-field-label">
                 <span>归属任务</span>
-                <select className="ctrl" value={taskId} disabled={!!revision?.taskId} onChange={e => setTaskId(e.target.value)}>
-                  {!revision?.taskId && <option value="">新建任务</option>}
+                <select className="ctrl" value={taskId} disabled={!!revision?.taskId || !!edit.progress} onChange={e => setTaskId(e.target.value)}>
+                  {taskMissing && <option value={taskId} disabled>原任务不可用</option>}
+                  {!revision?.taskId && <option value="">{edit.progress?.taskId && !taskId ? "已关联 · " + edit.progress.title : "新建任务"}</option>}
                   {tasks.map(t => <option key={t.id} value={t.id}>追加轮次 · {t.label}</option>)}
                 </select>
               </label>}
               </div>
+              {taskMissing && <div className="at-warning" role="alert">
+                {revision?.taskId
+                  ? "原任务已不可用，无法提交返修。请先复制要保留的内容，关闭后从项目任务检查原改动。"
+                  : "这个任务已不可用，请重新选择归属任务。"}
+              </div>}
+              {taskCheck?.issue && <div className="at-warning" role="alert">
+                {taskCheck.issue}
+                {taskCheck.failed && <button type="button" className="btn btn-ghost btn-xs"
+                  onClick={() => setRetry(n => n + 1)}>重新核对</button>}
+              </div>}
+              {edit.progress && !pending && !busy && <span className="muted">
+                {edit.progress.source?.id ? "已关联原消息，修改方案不会重发正文。" :
+                  edit.progress.source ? "原消息尚未确认，重试将核对首次提交的正文。" :
+                  "重试将沿用原任务。更换归属请放弃编辑后重新整理。"}
+              </span>}
               <label className="plan-field-label">
                 <textarea
                   aria-label="方案内容"
@@ -211,7 +246,7 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
                   <button
                     type="button"
                     className="btn btn-soft btn-xs"
-                    onClick={() => setPaths([...paths, { path: "", operation: "modify" }])}
+                    onClick={() => { setDirty(true); setPaths([...paths, { path: "", operation: "modify" }]); }}
                   >
                     <PlusIcon size={13} />
                     <span>添加文件</span>
@@ -265,7 +300,7 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
                         disabled={paths.length === 1}
                         aria-label={`移除文件 ${index + 1}`}
                         title={`移除文件 ${index + 1}`}
-                        onClick={() => setPaths(paths.filter((_, i) => i !== index))}
+                        onClick={() => { setDirty(true); setPaths(paths.filter((_, i) => i !== index)); }}
                       >
                         <CloseIcon size={14} />
                       </button>
@@ -291,9 +326,9 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
               </label>
               <div className="plan-extra">
                 {!showReferences && <button type="button" className="btn btn-ghost"
-                  onClick={() => setAddingReferences(true)}>添加参考文件</button>}
+                  onClick={() => { setDirty(true); setAddingReferences(true); }}>添加参考文件</button>}
                 <button type="button" className="btn btn-ghost"
-                  onClick={() => setChecks([...checks, { executable: "", args: "", cwd: "" }])}>
+                  onClick={() => { setDirty(true); setChecks([...checks, { executable: "", args: "", cwd: "" }]); }}>
                   添加自动化检查
                 </button>
               </div>
@@ -329,7 +364,7 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
                       onChange={e => editCheck(index, "cwd", e.target.value)} />
                   </label>
                   <button type="button" className="btn btn-ghost"
-                    onClick={() => setChecks(checks.filter((_, i) => i !== index))}>移除检查</button>
+                    onClick={() => { setDirty(true); setChecks(checks.filter((_, i) => i !== index)); }}>移除检查</button>
                 </fieldset>
               ))}
             </section>
@@ -339,7 +374,7 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
           {error && (
             <div role="alert" className="error plan-dialog-error">
               {error}
-              {submitted.current && <p>已完成的步骤会保留，重试不会重复创建任务。</p>}
+              {pending && <p>暂未收到保存确认。重试将核对原方案，不会自动送审。</p>}
             </div>
           )}
         </div>
@@ -347,13 +382,13 @@ export function PlanDraftDialog({ message, revision, preview, tasks, suggestedTa
         <footer className="plan-dialog-footer">
           {message.audience?.length ? <span className="muted">保留原消息的可见范围</span> : null}
           <div className="btn-row">
-            <button type="button" className="btn btn-soft" disabled={busy} onClick={onClose}>
-              取消
+            <button type="button" className="btn btn-soft" disabled={busy} onClick={() => pending ? close() : onClose()}>
+              {pending ? "稍后处理" : dirty || edit.progress ? "放弃编辑" : "取消"}
             </button>
             <button type="submit" className={canReview ? "btn btn-soft" : "btn btn-primary"} disabled={busy || invalid}>
               {busy ? "保存中…" : error ? "重试保存" : "保存方案"}
             </button>
-            {configured && <button type="submit" value="review" className="btn btn-primary" disabled={busy || invalid || !canReview}>
+            {configured && !pending && <button type="submit" value="review" className="btn btn-primary" disabled={busy || invalid || !canReview}>
               保存并送审
             </button>}
           </div>

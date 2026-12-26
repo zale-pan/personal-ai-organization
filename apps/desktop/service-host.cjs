@@ -204,6 +204,9 @@ class DesktopServiceHost {
     });
     this.child = child;
     this.childPid = child.pid ?? null;
+    // An exited service may still have buffered IPC as the next one starts.
+    const pendingRequests = new Map();
+    this.pendingRequests = pendingRequests;
 
     child.stderr?.on("data", (chunk) => {
       const text = this.redactText(chunk.toString("utf8"));
@@ -237,8 +240,15 @@ class DesktopServiceHost {
 
       child.on("message", (msg) => {
         if (!msg || typeof msg !== "object") return;
+        if (msg.requestId && pendingRequests.has(msg.requestId)) {
+          const resolver = pendingRequests.get(msg.requestId);
+          pendingRequests.delete(msg.requestId);
+          resolver(msg);
+          return;
+        }
+        if (this.child !== child) return;
         if (msg.type === "watch-attention") {
-          if (this.child === child && this.status === "ready" && msg.protocolVersion === 1 &&
+          if (this.status === "ready" && msg.protocolVersion === 1 &&
               msg.pid === child.pid && typeof msg.active === "boolean") {
             this.onWatchAttention?.(msg.active);
           }
@@ -251,7 +261,8 @@ class DesktopServiceHost {
           credentials = null;
           return;
         }
-        if (msg.type === "ready" && msg.protocolVersion === 1 && msg.pid === child.pid && typeof msg.url === "string") {
+        if (!settled && this.status === "starting" && msg.type === "ready" && msg.protocolVersion === 1 &&
+            msg.pid === child.pid && typeof msg.url === "string") {
           if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(msg.url)) {
             this.status = "failed";
             this.lastError = "本地服务返回非法回环地址";
@@ -263,14 +274,10 @@ class DesktopServiceHost {
           finish({ ok: true, localUrl: this.localUrl, sessionToken: this.sessionToken, pid: this.childPid });
           return;
         }
-        if (msg.requestId && this.pendingRequests.has(msg.requestId)) {
-          const resolver = this.pendingRequests.get(msg.requestId);
-          this.pendingRequests.delete(msg.requestId);
-          resolver(msg);
-        }
       });
 
       child.on("error", (err) => {
+        if (this.child !== child) return;
         this.status = "failed";
         this.lastError = err.message;
         finish({ ok: false, code: "DESKTOP_SERVICE_UNAVAILABLE", message: this.lastError });
@@ -278,7 +285,7 @@ class DesktopServiceHost {
 
       child.on("exit", (code, signal) => {
         const wasStopping = this.status === "stopping" || this.status === "stopped";
-        if (!wasStopping) {
+        if (this.child === child && !wasStopping) {
           this.status = "failed";
           this.lastError = `本地服务异常退出（code=${code ?? "null"}, signal=${signal ?? "null"}）`;
           this.lastStopResult = {
@@ -291,17 +298,6 @@ class DesktopServiceHost {
             message: this.lastError,
           };
         }
-        for (const [, resolver] of this.pendingRequests) {
-          resolver({
-            ok: false,
-            type: "exit-without-reply",
-            exitedWithoutReply: true,
-            code: "DESKTOP_SHUTDOWN_NO_RESULT",
-            exitCode: code,
-            signal,
-          });
-        }
-        this.pendingRequests.clear();
         if (this.child === child) {
           this.onWatchAttention?.(false);
           this.child = null;
@@ -311,6 +307,22 @@ class DesktopServiceHost {
           finish({ ok: false, code: "DESKTOP_SERVICE_UNAVAILABLE", message: this.lastError || "service exited early" });
         }
       });
+
+      // On Windows the OS can report exit before Node dispatches the last
+      // IPC message. Only close (or the request deadline) proves no reply.
+      child.once("close", (code, signal) => {
+        for (const [, resolver] of pendingRequests) {
+          resolver({
+            ok: false,
+            type: "exit-without-reply",
+            exitedWithoutReply: true,
+            code: "DESKTOP_SHUTDOWN_NO_RESULT",
+            exitCode: code,
+            signal,
+          });
+        }
+        pendingRequests.clear();
+      });
     });
   }
 
@@ -319,12 +331,13 @@ class DesktopServiceHost {
       return Promise.resolve({ ok: false, code: "DESKTOP_SERVICE_UNAVAILABLE", message: "service channel closed" });
     }
     const requestId = crypto.randomUUID();
+    const pendingRequests = this.pendingRequests;
     return new Promise((resolveReq) => {
       const timer = setTimeout(() => {
-        this.pendingRequests.delete(requestId);
+        pendingRequests.delete(requestId);
         resolveReq({ ok: false, timedOut: true, code: "DESKTOP_EXIT_BLOCKED", message: `IPC request timed out (${timeoutMs}ms)` });
       }, timeoutMs);
-      this.pendingRequests.set(requestId, (msg) => {
+      pendingRequests.set(requestId, (msg) => {
         clearTimeout(timer);
         resolveReq(msg);
       });
@@ -332,7 +345,7 @@ class DesktopServiceHost {
         this.child.send({ ...payload, requestId });
       } catch (err) {
         clearTimeout(timer);
-        this.pendingRequests.delete(requestId);
+        pendingRequests.delete(requestId);
         resolveReq({ ok: false, code: "DESKTOP_SERVICE_UNAVAILABLE", message: err instanceof Error ? err.message : String(err) });
       }
     });

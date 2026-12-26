@@ -111,7 +111,7 @@ function validateSafeRelativePath(relPath: string): string[] {
   return segments;
 }
 
-function readSafeWorkspaceFile(
+export function readSafeWorkspaceFile(
   rootDir: string,
   relPath: string,
   maxInputFileBytes: number,
@@ -168,7 +168,8 @@ function readSafeWorkspaceFile(
       const toRead = Math.min(totalSize, maxInputFileBytes);
       const fd = fs.openSync(current, "r");
       try {
-        const probeSize = Math.min(totalSize, BINARY_PROBE_BYTES);
+        // A complete read below already checks the same bytes for NULs.
+        const probeSize = totalSize > maxInputFileBytes ? Math.min(totalSize, BINARY_PROBE_BYTES) : 0;
         if (probeSize > 0) {
           const probeBuf = Buffer.allocUnsafe(probeSize);
           const probeRead = fs.readSync(fd, probeBuf, 0, probeSize, 0);
@@ -457,6 +458,17 @@ function formatUnifiedDiff(
   }
 
   return out;
+}
+
+// Preserve CR/LF differences, missing final newlines and whitespace exactly.
+// The display diff normally normalizes these. Review evidence cannot do so.
+export function completeReviewDiff(path: string, before: string, after: string): string | null {
+  const lines = (text: string) => text.split("\n");
+  const oldLines = lines(before);
+  const newLines = lines(after);
+  if (oldLines.length > FULL_CONTEXT_LINES || newLines.length > FULL_CONTEXT_LINES) return null;
+  const encode = (values: string[]) => values.map(line => JSON.stringify(line)).join("\n");
+  return formatUnifiedDiff(path, "modified", encode(oldLines), encode(newLines), 3).join("\n");
 }
 
 function truncateDiffLines(

@@ -91,16 +91,18 @@
 .at-line span,.at-info p {font-size:13px;color:var(--ink-secondary)}
 .at-info p {margin:5px 0;overflow-wrap:anywhere;line-height:1.6}
 .at-references button {font-size:12px;color:var(--ink-secondary);padding:4px 6px;min-height:26px;max-width:320px}
-.at-workspace .studio-inspector {background:var(--paper-surface);font-size:13px;overflow-wrap:anywhere;overflow-y:auto}
-.at-workspace .inspector-card {padding:18px 20px}
-.at-workspace .at-summary {display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+.at-workspace .studio-inspector {font-size:13px;overflow-wrap:anywhere;overflow-y:auto}
+.at-workspace .at-summary {display:grid;gap:5px;grid-template-columns:minmax(0,1fr)}
 .at-summary p {margin:0;line-height:1.6}
 .at-full {width:100%}
-.at-files,.at-criteria {border-top:1px solid var(--rule-hair);padding:14px 0 4px;margin-top:6px}
-.at-files button {width:100%;justify-content:space-between;padding:5px 0;border-radius:2px;min-height:32px}
-.at-files span {white-space:nowrap;color:var(--ink-muted)}
-.at-files code {text-overflow:ellipsis;overflow:hidden;white-space:nowrap;font:12px var(--font-mono)}
-.at-criteria p {font-size:12px;padding-top:6px;color:var(--ink-secondary)}
+.at-files button {width:100%;justify-content:space-between;padding:5px 0;border-radius:2px;min-height:30px}
+.at-files span {white-space:nowrap;color:var(--ink-secondary)}
+.at-files code {display:flex;min-width:0;font:12px var(--font-mono)}
+.at-files bdi {text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.at-files bdi:first-child:not(:last-child) {color:var(--ink-secondary)}
+.at-files bdi:last-child {flex:none;max-width:100%}
+.at-criteria p {padding:4px 0 4px 15px;color:var(--ink-secondary)}
+.at-criteria code, .plan-card .sub-fold code {white-space:pre-wrap;overflow-wrap:anywhere}
 .at-preflight {background:var(--paper-ground);border-radius:6px;font-size:13px;padding:12px;margin-bottom:16px}
 .at-preflight>div {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:8px;overflow-wrap:anywhere}
 .at-preflight b {font-weight:500}

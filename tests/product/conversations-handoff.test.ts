@@ -133,7 +133,35 @@ test("conversations CRUD, fallback on deleting last conversation, and title vali
   }
 });
 
-test("conversation PATCH and DELETE recheck bindings after reading the body, including default in another project", async () => {
+// Wait for the server to admit the write, not just for the client to flush
+// bytes. A workspace switch must be rejected while the body is outstanding.
+async function writeDuringSwitch(
+  url: string, headers: Record<string, string>, method: string, data: object, target: string,
+) {
+  const body = JSON.stringify(data);
+  const pending = request(url, {
+    method, headers: { ...headers, expect: "100-continue", "content-length": Buffer.byteLength(body) },
+  });
+  try {
+    const ready = once(pending, "continue");
+    pending.flushHeaders();
+    await ready;
+    const blocked = await fetch(headers.origin + "/api/workspace", {
+      method: "POST", headers, body: JSON.stringify({ path: target }),
+    });
+    const done = once(pending, "response");
+    pending.end(body);
+    const [reply] = await done as [IncomingMessage];
+    let raw = "";
+    reply.setEncoding("utf8");
+    for await (const chunk of reply) raw += chunk;
+    assert.equal(blocked.status, 409);
+    assert.equal((await blocked.json()).code, "RESOURCE_BUSY");
+    assert.equal(reply.statusCode, method === "POST" ? 201 : 200, raw);
+  } finally { pending.destroy(); }
+}
+
+test("conversation PATCH and DELETE exclude switches and reject stale bindings for the same default ID", async () => {
   const base = root();
   const host: WorkspaceHost = { store: null, autoDiscoverEnabled: false };
   const server = await startServer(host, { token: "conv-changing" });
@@ -149,27 +177,18 @@ test("conversation PATCH and DELETE recheck bindings after reading the body, inc
   try {
     for (const method of ["PATCH", "DELETE"]) {
       const original = await bind("A");
-      // A legacy request without an explicit binding is already being read
-      // when another client changes the active workspace.
-      const body = JSON.stringify({ title: "wrong project", mode: "build" });
-      const delayed = request(url, { method, headers: { ...headers, "content-length": Buffer.byteLength(body) } });
-      const result = once(delayed, "response");
-      try {
-        await new Promise<void>(resolve => delayed.write(body.slice(0, -1), () => resolve()));
-        await bind("B");
-        delayed.end("}");
-        const [reply] = await result as [IncomingMessage];
-        let raw = "";
-        reply.setEncoding("utf8");
-        for await (const chunk of reply) raw += chunk;
-        assert.equal(reply.statusCode, 409);
-        assert.equal(JSON.parse(raw).code, "WORKSPACE_CHANGED");
-        assert.equal(host.store!.getConversation("default")?.title, "默认对话");
-        assert.equal(host.store!.getConversation("default")?.mode, "plan");
-      } finally { delayed.destroy(); }
+      const writer = await bind("B");
+      // Even a legacy request without a binding can change only B's default.
+      await writeDuringSwitch(url, headers, method, { title: "only B", mode: "build" }, join(base, "A"));
+      const written = host.store!.getConversation("default");
+      if (method === "PATCH") {
+        assert.equal(written?.title, "only B");
+        assert.equal(written?.mode, "build");
+      } else assert.equal(written, null);
       const current = await bind("A");
       assert.equal(current.projectId, original.projectId);
-      for (const workspaceBinding of [original, { ...current, root: base }, null]) {
+      assert.notEqual(current.instanceId, original.instanceId);
+      for (const workspaceBinding of [writer, original, { ...current, root: base }, null]) {
         const stale = await fetch(url, {
           method, headers, body: JSON.stringify({ title: "wrong project", mode: "build", workspaceBinding }),
         });
@@ -177,6 +196,9 @@ test("conversation PATCH and DELETE recheck bindings after reading the body, inc
         assert.equal((await stale.json()).code, "WORKSPACE_CHANGED");
       }
       assert.equal(host.store!.getConversation("default")?.title, "默认对话");
+      assert.equal(host.store!.getConversation("default")?.mode, "plan");
+      await bind("B");
+      assert.deepEqual(host.store!.getConversation("default"), written);
     }
     const workspaceBinding = await bind("A");
     const edited = await fetch(url, { method: "PATCH", headers, body: JSON.stringify({ workspaceBinding, mode: "build", title: "修改" }) });
@@ -208,23 +230,14 @@ test("delayed conversation creation cannot cross projects or reuse a binding aft
   const titles = () => host.store!.listConversations().map(c => c.title).sort();
   try {
     const original = await bind("A");
-    const body = JSON.stringify({ title: "delayed", workspaceBinding: original });
-    const delayed = request(server.url + "/api/conversations", { method: "POST", headers });
-    const result = once(delayed, "response");
-    try {
-      await new Promise<void>(resolve => delayed.write(body.slice(0, -1), () => resolve()));
-      await bind("B");
-      delayed.end("}");
-      const [reply] = await result as [IncomingMessage];
-      let raw = "";
-      reply.setEncoding("utf8");
-      for await (const chunk of reply) raw += chunk;
-      assert.equal(reply.statusCode, 409);
-      assert.equal(JSON.parse(raw).code, "WORKSPACE_CHANGED");
-      assert.deepEqual(titles(), ["默认对话"]);
-    } finally {
-      delayed.destroy();
-    }
+    const payload = { title: "delayed", workspaceBinding: original };
+    await writeDuringSwitch(server.url + "/api/conversations", headers, "POST", payload, join(base, "B"));
+    assert.deepEqual(titles(), ["delayed", "默认对话"]);
+    await bind("B");
+    const replay = await post("/api/conversations", payload);
+    assert.equal(replay.status, 409);
+    assert.equal((await replay.json()).code, "WORKSPACE_CHANGED");
+    assert.deepEqual(titles(), ["默认对话"]);
     const current = await bind("A");
     assert.equal(current.projectId, original.projectId);
     assert.notEqual(current.instanceId, original.instanceId);
@@ -233,14 +246,81 @@ test("delayed conversation creation cannot cross projects or reuse a binding aft
       assert.equal(stale.status, 409);
       assert.equal((await stale.json()).code, "WORKSPACE_CHANGED");
     }
-    assert.deepEqual(titles(), ["默认对话"]);
+    assert.deepEqual(titles(), ["delayed", "默认对话"]);
     assert.equal((await post("/api/conversations", { title: "current", workspaceBinding: current })).status, 201);
     assert.equal((await post("/api/conversations", { title: "legacy" })).status, 201);
-    assert.deepEqual(titles(), ["current", "legacy", "默认对话"]);
+    assert.deepEqual(titles(), ["current", "delayed", "legacy", "默认对话"]);
+    await bind("B");
+    assert.deepEqual(titles(), ["默认对话"]);
   } finally {
     await server.close();
     host.store?.close();
     cleanup(base);
+  }
+});
+
+test("auto-titles use the first sentence and only leading mentions selected in the composer", () => {
+  const path = root();
+  const store = WorkspaceStore.initialize(path, "Titles", [
+    { id: "impl", name: "知行", kind: "implementation" },
+    { id: "audit1", name: "审阅", kind: "review" },
+    { id: "audit2", name: "审阅", kind: "review" },
+  ]);
+  try {
+    const title = (body: string, mentions: string[] = [], original = "新对话") => {
+      const { id } = store.createConversation({ title: original });
+      store.sendMessage({ author: "user", body, mentions, conversationId: id });
+      return store.getConversation(id)?.title;
+    };
+    const request = "@知行 给阅读列表增加未读计数。只改 labels.cjs";
+    assert.equal(title(request, ["impl"]), "给阅读列表增加未读计数");
+    assert.equal(title(request), "@知行 给阅读列表增加未读计数");
+    assert.equal(title("@知行同学 请联系 @知行。", ["impl"]), "@知行同学 请联系 @知行");
+    assert.equal(title("@知行 @审阅#audit1：\n改 labels.cjs！然后检查", ["audit1", "impl"]), "改 labels.cjs");
+    assert.equal(title("@审阅 读一下", ["audit1"]), "@审阅 读一下");
+    assert.equal(title("@知行 .env 有问题吗？再看日志", ["impl"]), ".env 有问题吗");
+    assert.equal(title("Fix labels.cjs in v1.0. Then test."), "Fix labels.cjs in v1.0");
+    assert.equal(title("检查应用侧栏交互和消息的恢复能力与 labels.cjs 文件"), "检查应用侧栏交互和消息的恢复能力与…");
+    assert.equal(title("测".repeat(26) + "👩‍💻测试"), "测".repeat(26) + "👩‍💻…");
+    assert.equal(title(request, ["impl"], "我的标题。保留 @知行"), "我的标题。保留 @知行");
+  } finally {
+    store.close();
+    cleanup(path);
+  }
+});
+
+test("auto-titles from private mentions and legacy first lines stay hidden after renaming and transfer", () => {
+  const path = root();
+  const store = WorkspaceStore.initialize(path, "Private titles", [
+    { id: "impl", name: "知 行", kind: "implementation" },
+    { id: "review", name: "审核", kind: "review" },
+  ]);
+  try {
+    const secret = "私密内容不应进入新的公开会话流转记录和标题";
+    const body = "@知 行 " + secret + "。只改 labels.cjs";
+    const send = (conversationId: string) => store.sendMessage({
+      author: "owner", body, audience: ["impl"], mentions: ["impl"], conversationId,
+    });
+    send("default");
+    assert.equal(store.getConversation("default")?.title, secret);
+    const legacy = store.createConversation({ title: "新对话" });
+    send(legacy.id);
+    store.db.prepare("UPDATE conversations SET title=? WHERE id=?").run(body.slice(0, 28), legacy.id);
+    const publicMessage = store.sendMessage({ author: "owner", conversationId: "default", body: "公开摘要" });
+    const blank = store.createConversation({ title: "新对话" });
+    store.handoffConversation({ fromConversationId: "default", toConversationId: blank.id,
+      content: publicMessage.body, sourceMessageIds: [publicMessage.id] });
+    store.db.prepare("UPDATE roles SET name=? WHERE id=?").run("新名字", "impl");
+    assert.doesNotMatch(JSON.stringify(store.listConversations("review")), /私密内容/);
+    assert.match(JSON.stringify(store.listConversations("impl")), /私密内容/);
+    assert.equal(store.getConversation(legacy.id)?.title, body.slice(0, 28));
+    store.renameConversation("default", "公开名称");
+    assert.doesNotMatch(JSON.stringify(store.listMessages("review", blank.id)), /私密内容/);
+    assert.match(JSON.stringify(store.listConversations("review")), /公开名称/);
+    assert.match(JSON.stringify(store.listMessages("impl", blank.id)), /私密内容/);
+  } finally {
+    store.close();
+    cleanup(path);
   }
 });
 
@@ -284,7 +364,8 @@ test("message isolation between conversations and auto-titling from first owner 
     assert.equal(m1.conversationId, DEFAULT_CONVERSATION_ID);
 
     const defaultConvAfter1 = store.getConversation(DEFAULT_CONVERSATION_ID);
-    assert.equal(defaultConvAfter1?.title, longFirstLine.slice(0, 28));
+    const expectedTitle = "实现多会话隔离与会话流转功能需求梳理以及边界条件分析…";
+    assert.equal(defaultConvAfter1?.title, expectedTitle);
     assert.equal(defaultConvAfter1?.messageCount, 1);
 
     // Second owner message must NOT overwrite the title
@@ -299,7 +380,7 @@ test("message isolation between conversations and auto-titling from first owner 
       }),
     });
     assert.equal(m2Res.status, 201);
-    assert.equal(store.getConversation(DEFAULT_CONVERSATION_ID)?.title, longFirstLine.slice(0, 28));
+    assert.equal(store.getConversation(DEFAULT_CONVERSATION_ID)?.title, expectedTitle);
 
     // Send a message to convB
     const mBRes = await fetch(`${server.url}/api/messages`, {

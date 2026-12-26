@@ -1,0 +1,139 @@
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CheckIcon, CloseIcon, SearchIcon, TasksIcon } from "./Icons.tsx";
+import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
+
+type Item = { id: string; label: string; status?: string };
+const plain: Item = { id: "", label: "普通对话" };
+
+// The task graph disambiguates project-wide names. Only collisions inside
+// this conversation should need a suffix in the composer and plan dialog.
+export function conversationTaskChoices(tasks: Item[], work: WorkSummary[]): Item[] {
+  const status = new Map<string, string>();
+  for (const item of work) {
+    if (!status.has(item.taskId)) status.set(item.taskId, item.label);
+  }
+  const statuses = new Set(tasks.map(task => status.get(task.id)));
+  const groups = new Map<string, string[]>();
+  for (const row of [plain, ...tasks]) {
+    const ids = groups.get(row.label) ?? [];
+    ids.push(row.id);
+    groups.set(row.label, ids);
+  }
+  return tasks.map(row => {
+    const ids = groups.get(row.label)!;
+    let label = row.label;
+    if (ids.length > 1) {
+      let size = 4;
+      while (size < row.id.length && ids.some(id => id !== row.id && id.startsWith(row.id.slice(0, size)))) size++;
+      label += " · " + row.id.slice(0, size);
+    }
+    return { id: row.id, label, status: statuses.size > 1 ? status.get(row.id) : undefined };
+  });
+}
+
+export function TaskChoice({ tasks, value, unavailable, disabled, overlayOpen, onChoose, focusComposer }: {
+  tasks: Item[]; value: string; unavailable: boolean; disabled: boolean; overlayOpen: boolean;
+  onChoose: (id: string) => void; focusComposer: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const options = useMemo(() => [plain, ...tasks], [tasks]);
+  const current = unavailable ? undefined : options.find(task => task.id === value);
+  const enabled = !disabled && !overlayOpen;
+  useEffect(() => {
+    if (!enabled) { setOpen(false); return; }
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || !event.altKey ||
+          event.ctrlKey || event.metaKey || event.shiftKey || event.key.toLowerCase() !== "j" ||
+          document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
+      if (event.target instanceof HTMLElement && !event.target.closest(".composer") &&
+          event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      event.preventDefault();
+      setOpen(true);
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [enabled]);
+
+  return <>
+    <div className="composer-task-choice">
+      <TasksIcon size={14} /><span>当前任务</span>
+      <select aria-label="当前任务" value={current?.id ?? "unavailable"} disabled={disabled}
+        title={current?.label ?? "请选择草稿的发送位置"}
+        onChange={event => onChoose(event.target.value)}>
+        {unavailable && <option value="unavailable" disabled>请重新选择</option>}
+        {options.map(task => <option key={task.id} value={task.id}>{task.label}</option>)}
+      </select>
+      {tasks.length > 1 && <button type="button" className="composer-tool-btn task-lookup" disabled={disabled}
+        title="搜索并切换任务 (Alt+J)" aria-label="搜索并切换任务" aria-keyshortcuts="Alt+J"
+        aria-haspopup="dialog" onClick={() => setOpen(true)}><SearchIcon size={15} /></button>}
+    </div>
+    {unavailable && <p role="alert" className="at-warning">
+      草稿原来的任务已不可用，请重新选择任务或普通对话。
+    </p>}
+    {open && enabled && <TaskSearch options={options} value={current?.id}
+      onClose={() => setOpen(false)} onChoose={id => { onChoose(id); focusComposer(); }} />}
+  </>;
+}
+
+function TaskSearch({ options, value, onClose, onChoose }: {
+  options: Item[]; value?: string; onClose: () => void; onChoose: (id: string) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const listId = useId();
+  const [query, setQuery] = useState("");
+  const [cursor, setCursor] = useState(value);
+  const results = options.filter(task => task.label.toLowerCase().includes(query.trim().toLowerCase()));
+  const index = cursor === undefined ? -1 : results.findIndex(task => task.id === cursor);
+  const row = (i: number) => listId + "-" + i;
+  const close = () => { dialog.current?.close(); onClose(); };
+  const choose = (id: string) => { close(); onChoose(id); };
+
+  useLayoutEffect(() => {
+    const modal = dialog.current!;
+    modal.showModal();
+    modal.querySelector("input")?.focus();
+    return () => modal.close();
+  }, []);
+  useLayoutEffect(() => {
+    if (index >= 0) document.getElementById(row(index))?.scrollIntoView({ block: "nearest" });
+  }, [index, query]);
+
+  return <dialog ref={dialog} className="task-chooser" aria-label="切换当前任务"
+    onCancel={event => { event.preventDefault(); close(); }}
+    onClick={event => { if (event.target === event.currentTarget) close(); }}>
+    <div className="task-chooser-query">
+      <SearchIcon size={16} />
+      <input aria-label="搜索当前对话的任务" role="combobox" aria-expanded="true" aria-controls={listId}
+        aria-activedescendant={index >= 0 ? row(index) : undefined}
+        placeholder="搜索当前对话的任务" value={query}
+        onChange={event => {
+          const next = event.target.value;
+          setQuery(next);
+          setCursor(options.find(task => task.label.toLowerCase().includes(next.trim().toLowerCase()))?.id);
+        }}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.metaKey || event.ctrlKey) return;
+          if (event.key === "Enter") {
+            event.preventDefault();
+            if (!event.repeat && index >= 0) choose(results[index].id);
+          } else if (results.length && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+            event.preventDefault();
+            const i = event.key === "ArrowDown" ? index + 1 : (index <= 0 ? results.length : index) - 1;
+            setCursor(results[i % results.length].id);
+          }
+        }} />
+      <button type="button" className="header-action-btn icon-only" aria-label="关闭任务搜索"
+        onClick={close}><CloseIcon /></button>
+    </div>
+    <div role="listbox" aria-label="可选任务" id={listId}>
+      {results.map((task, i) => <div key={task.id} id={row(i)} role="option" aria-selected={task.id === value}
+        data-cursor={index === i || undefined} onMouseDown={event => event.preventDefault()}
+        onClick={() => choose(task.id)}>
+        <span>{task.label}</span>
+        {task.id === value && <CheckIcon size={16} />}
+        {task.status && <span className="task-chooser-status">{task.status}</span>}
+      </div>)}
+    </div>
+    {!results.length && <p role="status">没有匹配的任务</p>}
+  </dialog>;
+}

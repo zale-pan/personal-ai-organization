@@ -786,6 +786,8 @@ function buildWin32MonitorHelpers(minMs: number): string[] {
   ];
 }
 
+const PRE_START_READY_TIMEOUT_MS = 15_000;
+
 function launchHiddenMonitorPs1(monPs1Path: string): Promise<{ pid: number | null; error?: string }> {
   const launchScript = [
     "$ProgressPreference = 'SilentlyContinue'",
@@ -803,7 +805,7 @@ function launchHiddenMonitorPs1(monPs1Path: string): Promise<{ pid: number | nul
     execFile(
       "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", launchEnc],
-      { windowsHide: true, encoding: "utf8", timeout: 15_000 },
+      { windowsHide: true, encoding: "utf8", timeout: PRE_START_READY_TIMEOUT_MS },
       (err, stdout) => {
         const pidNum = Number(String(stdout ?? "").trim());
         const pid = Number.isInteger(pidNum) && pidNum > 0 ? pidNum : null;
@@ -940,9 +942,20 @@ export async function beginWindowsPreStartJobMonitor(input: {
     "  }",
     "  $script:lastSnapPids = $curSnap",
     "}",
-    "$pipe = New-Object System.IO.Pipes.NamedPipeServerStream($pipeName, [System.IO.Pipes.PipeDirection]::InOut, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::None)",
-    "Write-Atomic $readyTmpPath $readyPath ('{\"status\":\"READY\",\"pinPid\":' + $PID + '}')",
-    "$pipe.WaitForConnection()",
+    // A detached helper can finish starting after Node has given up. Limit
+    // only the unconnected handshake. A committed job may outlive its owner.
+    "$pipe = New-Object System.IO.Pipes.NamedPipeServerStream($pipeName, [System.IO.Pipes.PipeDirection]::InOut, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous)",
+    "try {",
+    "  $connection = $pipe.BeginWaitForConnection($null, $null)",
+    "  Write-Atomic $readyTmpPath $readyPath ('{\"status\":\"READY\",\"pinPid\":' + $PID + '}')",
+    "  $timer = [Diagnostics.Stopwatch]::StartNew()",
+    "  while (-not $connection.AsyncWaitHandle.WaitOne(200)) {",
+    `    if (-not [IO.File]::Exists($readyPath) -or $timer.ElapsedMilliseconds -ge ${PRE_START_READY_TIMEOUT_MS}) {`,
+    "      $pipe.Dispose(); exit 1",
+    "    }",
+    "  }",
+    "  $pipe.EndWaitForConnection($connection)",
+    "} catch { $pipe.Dispose(); exit 1 }",
     "$sr = New-Object System.IO.StreamReader($pipe)",
     "$sw = New-Object System.IO.StreamWriter($pipe); $sw.AutoFlush = $true",
     "$commitParts = $null",
@@ -950,10 +963,10 @@ export async function beginWindowsPreStartJobMonitor(input: {
     "  $readTask = $sr.ReadLineAsync()",
     "  while (-not $readTask.IsCompleted) {",
     "    Record-SnapshotEdges",
-    "    [void]$readTask.AsyncWaitHandle.WaitOne(2)",
+    "    [void]([IAsyncResult]$readTask).AsyncWaitHandle.WaitOne(2)",
     "  }",
     "  Record-SnapshotEdges",
-    "  $line = $readTask.Result",
+    "  $line = if ($readTask.IsFaulted -or $readTask.IsCanceled) { $null } else { $readTask.Result }",
     "  if ($null -eq $line -or $line -eq 'ABORT') {",
     "    try { $sw.WriteLine('ABORTED') } catch {}",
     "    foreach ($kv in $candJobs.Values) { $K::CloseHandle($kv) | Out-Null }",
@@ -1180,7 +1193,7 @@ export async function beginWindowsPreStartJobMonitor(input: {
     if (res.error && !existsSync(readyPath)) startupError = res.error;
   });
 
-  const readyDeadline = Date.now() + 15_000;
+  const readyDeadline = Date.now() + PRE_START_READY_TIMEOUT_MS;
   while (Date.now() < readyDeadline) {
     if (existsSync(readyPath)) {
       try {

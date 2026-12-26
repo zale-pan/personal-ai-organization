@@ -1,25 +1,26 @@
 import type { ReviewComment, ReviewFollowUpComment, ReviewSnapshot } from "../../../../../packages/contracts/review.ts";
 import { CheckIcon, CloseIcon, ShieldIcon } from "../../components/Icons.tsx";
+import { commandLabel, groupCriteria, readCriterion } from "../../components/reviewCriteria.ts";
 
 type Criterion = ReviewSnapshot["acceptance"][number];
 
-export function criterionLabel({ assertion }: Criterion) {
-  if (assertion.trim().startsWith("{")) {
-    try {
-      const command = JSON.parse(assertion);
-      if (Array.isArray(command?.argv) && command.argv.every((arg: unknown) => typeof arg === "string")) {
-        return command.argv.join(" ");
-      }
-    } catch { /* Preserve the original text of older criteria. */ }
-  }
-  return assertion.replace(/^\[独立审查\]\s*/, "");
+export function criterionLabel(criterion: Criterion) {
+  const { kind, text } = readCriterion(criterion);
+  return kind === "command" ? "自动化检查 · " + text : text;
 }
 
-export function evidenceLimit(review: ReviewSnapshot): string {
+function reviewCriteria({ acceptance, checks }: ReviewSnapshot) {
+  const { manual, commands } = groupCriteria(acceptance);
+  const results = new Map(checks.map(check => [check.id, commandLabel(check)]));
+  return { manual, outstanding: commands.filter(command => results.get(command.id) !== command.text) };
+}
+
+export function evidenceLimit(review: ReviewSnapshot, missing = reviewCriteria(review).outstanding): string {
   if (review.kind === "direct") return "快速修改未经独立验收，请自行检查效果。";
   if (!review.checks.length) return "未运行自动化检查，也没有界面实测记录。";
   if (review.checks.some(check => check.exitCode !== 0)) return "有自动化检查未通过。";
-  return "仅列出实际执行的检查。界面效果请另行确认。";
+  if (missing.length > 0) return `有 ${missing.length} 项自动化检查没有执行记录，请核对。`;
+  return "自动化检查已通过，界面效果请另行确认。";
 }
 
 function CheckResult({ check }: { check: ReviewSnapshot["checks"][number] }) {
@@ -30,9 +31,8 @@ function CheckResult({ check }: { check: ReviewSnapshot["checks"][number] }) {
         <span className={ok ? "rv-positive" : "rv-negative"}>
           {ok ? <CheckIcon /> : <CloseIcon />} {ok ? "通过" : "未通过"}
         </span>{" "}
-        <code>{check.argv.join(" ")}</code>
+        <code>{commandLabel(check)}</code>
       </summary>
-      <div>工作目录 <code>{check.cwd}</code></div>
       <div>退出码 <code>{check.exitCode}</code></div>
       <time dateTime={check.completedAt}>{new Date(check.completedAt).toLocaleString("zh-CN")}</time>
     </details>
@@ -95,11 +95,11 @@ export function ReviewEvidence({ review, notes, onLocate, onRevise, onInspect, o
   onLocate: (note: ReviewComment) => void;
   onRevise?: (draft: ReviewSnapshot["feedback"][number]["draft"]) => void;
 }) {
-  const { acceptance, checks, reviewVerdict, feedback } = review;
+  const { checks, reviewVerdict, feedback } = review;
   const verdictLabel = reviewVerdict === "approved" ? "独立审查通过"
     : reviewVerdict === "rejected" ? "独立审查未通过"
     : reviewVerdict === "ambiguous" ? "独立审查结论不明确" : "暂无独立审查结论";
-  const extraChecks = checks.filter(check => !acceptance.some(entry => entry.id === check.id));
+  const { manual, outstanding } = reviewCriteria(review);
   const reference = (note: ReviewComment) => <button type="button" className="rv-reference"
     title={note.text} onClick={() => onLocate(note)}>
     <code>{note.path}</code>
@@ -122,28 +122,22 @@ export function ReviewEvidence({ review, notes, onLocate, onRevise, onInspect, o
             {reviewVerdict === "approved" && <CheckIcon />} {verdictLabel}
           </strong>
         )}
-        {review.kind === "round" && <p className="rv-muted">{evidenceLimit(review)}</p>}
+        {review.kind === "round" && <p className="rv-muted">{evidenceLimit(review, outstanding)}</p>}
       </section>
-      <FollowUp review={review} onInspect={onInspect} onCompare={onCompare} />
-      {acceptance.length > 0 && (
+      {manual.length > 0 && (
         <section>
-          <h3>验收条件 · {acceptance.length}</h3>
-          {acceptance.map(entry => {
-            const check = checks.find(item => item.id === entry.id);
-            return <div className="rv-criterion" key={entry.id}>
-              <code>{entry.id}</code>
-              {check ? <CheckResult check={check} /> : <div>{criterionLabel(entry)}
-                <p className="rv-muted">{entry.assertion.startsWith("[独立审查] ")
-                  ? "依据整体验收结论" : "没有单独的检查记录"}</p>
-              </div>}
-            </div>;
-          })}
+          <h3>验收条件 · {manual.length}</h3>
+          {manual.map(entry => <div className="rv-criterion" key={entry.id}>
+            <code>{entry.id}</code><div>{entry.text}</div>
+          </div>)}
         </section>
       )}
-      {extraChecks.length > 0 && <section>
-        <h3>自动化检查</h3>
-        {extraChecks.map(check => <CheckResult key={check.id} check={check} />)}
+      {(checks.length > 0 || outstanding.length > 0) && <section>
+        <h3>自动化检查 · {checks.length + outstanding.length}</h3>
+        {checks.map(check => <CheckResult key={check.id} check={check} />)}
+        {outstanding.map(command => <div key={command.id}>无执行记录 · <code>{command.text}</code></div>)}
       </section>}
+      <FollowUp review={review} onInspect={onInspect} onCompare={onCompare} />
       {feedback.length > 0 && <section>
         <h3>返修记录 · {feedback.length}</h3>
         {feedback.map(item => (

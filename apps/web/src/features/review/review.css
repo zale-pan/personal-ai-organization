@@ -274,11 +274,9 @@
   font-size: 13px;
 }
 .rv-evidence section { display: grid; gap: 9px; }
-.rv-conversation strong { color: var(--seal-text); font-size: 13px; }
-.rv-conversation p, .rv-conversation summary { font-size: 14px; line-height: 1.7; white-space: pre-wrap; }
-.rv-conversation details[open] summary span:first-child,
-.rv-conversation details:not([open]) summary span:last-child { display: none; }
-.rv-conversation summary span:last-child { font-size: 13px; color: var(--ink-secondary); }
+.rv-conversation :is(.rv-author, summary) { color: var(--seal-text); font: 550 13px/1.6 var(--font-sans); }
+.rv-evidence .rv-conversation { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.rv-conversation .message-rich-text { margin-top: 4px; font-size: 14px; min-width: 0; }
 .rv-reference {
   display: flex;
   flex-wrap: wrap;

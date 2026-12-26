@@ -87,27 +87,32 @@ if (typeof process.send === "function") {
 
 let exitTriggered = false;
 const executeShutdown = async (options?: { timeoutMs?: number; cancelActive?: boolean; requestId?: string }) => {
+  if (exitTriggered) return;
+  exitTriggered = true;
+  const deadline = Date.now() + (options?.timeoutMs ?? 10_000);
   const result = await hostLifecycle.shutdown({
     timeoutMs: options?.timeoutMs,
     cancelActive: options?.cancelActive,
   });
-  if (typeof process.send === "function" && options?.requestId) {
-    try {
-      process.send({
-        type: "shutdown-result",
-        requestId: options.requestId,
-        ...result,
-      });
-    } catch {
-      // parent channel may already be closed
-    }
+  if (process.connected && typeof process.send === "function" && options?.requestId) {
+    // Let the IPC write complete before process.exit truncates pending I/O.
+    // The desktop still checks the matching reply and the exit status.
+    await new Promise<void>(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        process.off("disconnect", finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, Math.max(1, deadline - Date.now()));
+      process.once("disconnect", finish);
+      try {
+        process.send!({ type: "shutdown-result", requestId: options.requestId, ...result }, finish);
+      } catch {
+        finish(); // The parent may already have closed the channel.
+      }
+    });
   }
-  if (!exitTriggered) {
-    exitTriggered = true;
-    setTimeout(() => {
-      process.exit(result.ok ? 0 : 1);
-    }, 20).unref?.();
-  }
+  process.exit(result.ok ? 0 : 1);
 };
 
 process.on("message", (raw: unknown) => {

@@ -1097,22 +1097,6 @@ button.attach-pill:hover:not(:disabled) {
 }
 .task-flow-shortcut { display: inline-flex; align-items: center; gap: 5px; background: var(--bg-surface); color: var(--ink-primary); border: 1px solid var(--line-soft); border-radius: var(--radius-pill); padding: 3px 10px; font-size: 12px; }
 
-.new-msg-pill {
-  position: sticky;
-  bottom: 12px;
-  display: block;
-  width: fit-content;
-  margin: 12px auto 0;
-  z-index: 23;
-  border: 1px solid var(--line-soft);
-  background: var(--ink-primary);
-  color: var(--btn-primary-ink);
-  padding: 6px 14px;
-  border-radius: var(--radius-pill);
-  font-size: 12px;
-  box-shadow: var(--shadow-float);
-}
-
 /* Flow Cards inside Timeline */
 .flow-focus {
   background: var(--bg-surface);

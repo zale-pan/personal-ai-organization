@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { avatarInitial, roleToneIndex } from "../role-tone.ts";
-import { CloseIcon } from "./Icons.tsx";
-import { ConversationOutline, type OutlineProps } from "./ConversationOutline.tsx";
+import { ChevronDownIcon, CloseIcon } from "./Icons.tsx";
+import { ConversationOutline, prompts, type OutlineProps } from "./ConversationOutline.tsx";
 import type { Role } from "../types.ts";
 import type { DirectBuildItem } from "./DirectBuildCard.tsx";
 import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
@@ -9,9 +9,12 @@ import type { PlanSummary } from "./PlanCard.tsx";
 
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
 import { workProgressText } from "./reviewMessage.ts";
+import { commandLabel, groupCriteria } from "./reviewCriteria.ts";
+import { activeRoundLabel, checkSummary, roundRejection } from "./roundProgress.ts";
 import "./StudioInspector.css";
 
 export interface StudioInspectorProps {
+  scope: string;
   work: WorkSummary[];
   canReview: boolean;
   onWork: (item:WorkSummary)=>void;
@@ -73,13 +76,17 @@ function isMemberReady(role: Role): boolean {
 function memberStatusDotClass(role: Role): "ready" | "warn" | "muted" {
   if (role.configValid === false) return "warn";
   if (role.providerStatus === "ready" || role.providerStatus === "running") return "ready";
-  if (role.providerStatus === "configured") return "muted";
+  if (["configured", "checking", "unchecked"].includes(role.providerStatus)) return "muted";
   return "warn";
 }
 
 function memberStatusTooltip(role: Role): string {
   if (role.configValid === false) return "未就绪";
   switch (role.providerStatus) {
+    case "checking":
+      return "检测中";
+    case "unchecked":
+      return "待检测";
     case "configured":
       return "已配置";
     case "ready":
@@ -97,8 +104,39 @@ function memberStatusTooltip(role: Role): string {
   }
 }
 
+function InspectorChecks({ plan, round }: { plan?: PlanSummary; round?: DevelopmentRoundSummary }) {
+  const { manual, commands } = groupCriteria(plan?.acceptance ?? []);
+  const checks = round?.checks ?? [];
+  if (!manual.length && !commands.length && !checks.length) return null;
+
+  // A check for a different command cannot stand in for a planned one, even
+  // if the ID matches. Keep the result and the missing record distinguishable.
+  const ran = new Map(checks.map(check => [check.id, commandLabel(check)]));
+  const missing = commands.filter(c => ran.get(c.id) !== c.text);
+  const count = checks.length + missing.length;
+  const failed = checks.filter(check => check.exitCode !== 0).length;
+  const incomplete = missing.length > 0 && (checks.length > 0 || !!round &&
+    ["verified", "failed", "unknown", "applying", "applied", "apply_conflict"].includes(round.state));
+  const result = failed ? `${failed} 项检查未通过` : incomplete ? `${missing.length} 项检查无记录`
+    : checks.length ? checkSummary(checks) : `自动化检查 · ${count}`;
+  return (
+    <details className="at-criteria">
+      <summary>
+        <ChevronDownIcon size={14} aria-hidden="true" />
+        {manual.length > 0 && <span>验收条件 · {manual.length}</span>}
+        {count > 0 && <span className={failed || incomplete ? "at-warning" : undefined}>{result}</span>}
+      </summary>
+      {manual.map((c, index) => <p key={"manual:" + c.id}>{index + 1}. {c.text}</p>)}
+      {checks.map(c => <p key={"check:" + c.id} className={c.exitCode === 0 ? undefined : "at-warning"}>
+        {c.exitCode === 0 ? "通过" : "未通过"} · <code>{commandLabel(c)}</code>
+      </p>)}
+      {missing.map(c => <p key={"planned:" + c.id}>{incomplete && "无执行记录 · "}<code>{c.text}</code></p>)}
+    </details>
+  );
+}
+
 export function StudioInspector({
-  work, onWork, openReview, canReview,
+  scope, work, onWork, openReview, canReview,
   roles,
   workMode,
   outline, drawer,
@@ -111,27 +149,40 @@ export function StudioInspector({
   onOpenTasks,
   onHandoff,
 }: StudioInspectorProps) {
+  const titleId = useId();
   const focus = work[0];
+  // Only replace the index when the entire conversation is loaded and
+  // the one public prompt would just repeat the task title.
+  const samePrompt = useMemo(() => {
+    if (!focus?.title || !outline || outline.history || outline.newer) return;
+    const questions = prompts(outline.messages);
+    if (questions.length === 1 && !questions[0].private && questions[0].label === focus.title) return questions[0];
+  }, [focus?.title, outline?.history, outline?.newer, outline?.messages]);
   const direct = focus?.kind==="direct" ? directBuilds.find(b=>b.id===focus.id) : undefined;
   const round = focus?.kind==="round" ? developmentRounds.find(r=>r.id===focus.id) : undefined;
   const progress = focus && workProgressText(focus, round);
+  const rejection = round && focus.group === "attention" && roundRejection(round, outline?.messages ?? []);
+  const activity = round && focus.group === "running" && activeRoundLabel(round, roles);
   const plan = round ? plans.find(p => p.planId === round.planId && p.version === round.planVersion)
     : focus?.kind === "plan" ? plans.filter(p => p.planId === focus.id).sort((a, b) => b.version - a.version)[0] : undefined;
-  const conflicts = new Set(round?.conflicts?.map(file => file.path));
+  const conflicts = new Set(round?.applyHistory?.status === "reverted" ? [] : round?.conflicts?.map(file => file.path));
   const files = direct?.files ?? round?.submission?.files ?? [];
-  const paths = [...new Set([...conflicts, ...files.map(file => file.path)])];
+  const unavailable = new Set(direct?.files.filter(f => f.unavailableReason).map(f => f.path));
+  const paths = [...new Set([...conflicts, ...unavailable, ...files.map(file => file.path)])];
+  const overflow = paths.slice(2);
   const stats = new Map(direct?.files.map(file => [file.path, file]));
   const partial = (round?.applyHistory ?? direct?.applyHistory)?.status === "partial";
-  const showDetail = focus?.group === "queued" || direct?.errorMessage || round?.failureReason || (!plan && !direct && !round);
+  const showDetail = focus?.group === "queued" || direct?.errorMessage || round?.failureReason || focus?.kind === "discussion";
   const canLocate = !direct || (direct.state !== "discarded" && (direct.state !== "ready" || direct.changedFilesCount > 0));
   const fileRow = (path: string) => {
     const file = stats.get(path);
+    const split = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
     return (
       <button key={path} type="button" disabled={!canReview || !focus.review}
         onClick={() => openReview(direct ? "direct" : "round", focus.id, path)} title={path}>
-        <code>{path}</code>
+        <code>{split > 0 && <bdi>{path.slice(0, split)}</bdi>}<bdi>{path.slice(split)}</bdi></code>
         {conflicts.has(path) ? <span className="inspector-conflict">有冲突</span>
-          : file?.unavailableReason ? <span>无法核对</span>
+          : file?.unavailableReason ? <span className="inspector-conflict">无法核对</span>
           : file ? <span>+{file.additions} −{file.deletions}</span>
           : canReview && focus.review ? <span aria-hidden="true">→</span> : null}
       </button>
@@ -139,36 +190,43 @@ export function StudioInspector({
   };
   return (
     <aside className="studio-inspector" aria-label="会话详情">
-      {focus && <section className="inspector-card at-summary">
+      {focus && <section key={JSON.stringify([scope, focus.taskId, focus.kind, focus.id, plan?.version])}
+        className="inspector-card at-summary">
         <header className="inspector-card-head">
           <h2 className="inspector-card-title">当前进度</h2>
+          {samePrompt && outline && <button type="button" className="inspector-link-btn" disabled={outline.busy}
+            aria-label={"定位提问 " + samePrompt.label} onClick={() => outline.jump(samePrompt.id)}>原提问</button>}
           <button type="button" className="inspector-link-btn" onClick={e=>onOpenTasks(e.currentTarget)}>全部任务</button>
         </header>
-        <div className="at-line">
-          <i className={"at-signal "+focus.group}/><strong>{progress.label}</strong>
-          {canLocate && <button type="button" className="inspector-link-btn inspector-locate"
-            onClick={() => onWork({ ...focus, review: false })}>
-            {focus.kind === "task" || focus.kind === "job" ? "查看任务关系" : "定位当前进度"}
-          </button>}
+        <div className="inspector-status">
+          <i className={"at-signal "+focus.group} aria-hidden="true" />
+          <strong>{rejection ? "独立验收 · 未通过" : activity || progress.label}</strong>
         </div>
-        <p>{focus.title}</p>
-        {showDetail && progress.detail && <p className="meta">{progress.detail}</p>}
+        {canLocate ? <button type="button" className="inspector-locate" aria-describedby={titleId}
+            aria-label={focus.kind === "task" || focus.kind === "job" ? "查看任务关系" : "定位当前进度"}
+            onClick={() => onWork({ ...focus, review: false })}>
+            <span id={titleId} title={focus.title}>{focus.title}</span>
+            <span>{focus.kind === "task" || focus.kind === "job" ? "任务关系" : "定位"}</span>
+          </button> : <p>{focus.title}</p>}
+        {rejection ? <>
+          {rejection.reason && <p className="round-reason">{rejection.reason}</p>}
+          {rejection.id && outline && <button type="button" className="inspector-link-btn inspector-opinion"
+            onClick={() => outline.jump(rejection.id)}>查看验收原文</button>}
+        </> : showDetail && progress.detail && <p className="meta">{progress.detail}</p>}
         {partial && <p className="at-warning">仅部分文件写入成功，请核对写入记录。</p>}
-        {paths.length>0 && <div className="at-files">
-          <strong>文件改动 · {paths.length}</strong>
-          {paths.slice(0, 5).map(fileRow)}
-          {paths.length > 5 && <details key={focus.id}>
-            <summary>其余 {paths.length - 5} 个文件</summary>
-            {paths.slice(5).map(fileRow)}
+        {paths.length>0 && <div className="at-files" role="group" aria-label={"文件改动 · " + paths.length}>
+          {paths.slice(0, 2).map(fileRow)}
+          {overflow.length > 0 && <details>
+            <summary>其余 {overflow.length} 个文件
+              {conflicts.size > 2 && <span className="inspector-conflict"> · {conflicts.size - 2} 个冲突</span>}
+              {unavailable.size > 2 && <span className="inspector-conflict"> · {unavailable.size - 2} 个无法核对</span>}
+            </summary>
+            {overflow.map(fileRow)}
           </details>}
         </div>}
-        {!!plan?.acceptance.length && <div className="at-criteria">
-          <strong>验收条件 · {plan.acceptance.length}</strong>
-          {plan.acceptance.map((c,index)=><p key={c.id}>{index + 1}. {c.assertion.replace(/^\[独立审查\]\s*/, "")}</p>)}
-          {!!round?.checks?.length && <p>自动检查通过 {round.checks.filter(c=>c.exitCode===0).length} / {round.checks.length}</p>}
-        </div>}
+        <InspectorChecks plan={plan} round={round}/>
       </section>}
-      {outline && <ConversationOutline key={outline.scope} {...outline} />}
+      {outline && !samePrompt && <ConversationOutline key={outline.scope} {...outline} />}
       <section className="inspector-card" aria-label="团队成员">
         <header className="inspector-card-head">
           <div className="inspector-card-title-row">

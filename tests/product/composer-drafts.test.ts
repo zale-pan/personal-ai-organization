@@ -100,13 +100,13 @@ test("concurrent desktop saves stay bound to each conversation, coalesce, and ne
     restored.update({ ...emptyContent(), body: "no write" });
     await restored.flush();
     assert.equal(writes.length, 0);
-    a.update({ ...emptyContent(), body: "A0" });
+    a.update({ ...emptyContent(), body: "A0", workTaskId: "draft-task" });
     const first = a.flush();
     a.update({ ...emptyContent(), body: "A1" });
     const second = a.flush();
-    a.update({ ...emptyContent(), body: "A2", files: [new File(["file-bytes"], "notes.txt")] });
+    a.update({ ...emptyContent(), body: "A2", workTaskId: "chosen-task", files: [new File(["file-bytes"], "notes.txt")] });
     const last = a.flush();
-    b.update({ ...emptyContent(), body: "B" });
+    b.update({ ...emptyContent(), body: "B", workTaskId: "" });
     await b.flush();
     release();
     await Promise.all([first, second, last]);
@@ -115,9 +115,14 @@ test("concurrent desktop saves stay bound to each conversation, coalesce, and ne
     assert.equal(JSON.stringify(writes).includes("file-bytes"), false);
     const reloaded = make("default");
     await reloaded.load();
+    assert.equal(reloaded.getSnapshot().content.workTaskId, "chosen-task");
+    assert.equal(store.readDraft({ workspaceRoot: root, projectId: "p", viewer: "owner", conversationId: "b" }).data.workTaskId, "");
     assert.equal(reloaded.getSnapshot().content.missing?.[0].name, "notes.txt");
     assert.equal(reloaded.getSnapshot().content.files.length, 0);
     assert.equal(b.getSnapshot().content.body, "B");
+    reloaded.update(emptyContent());
+    await reloaded.flush();
+    assert.equal(store.readDraft({ workspaceRoot: root, projectId: "p", viewer: "owner" }).data.workTaskId, undefined);
   } finally {
     release();
     Reflect.deleteProperty(globalThis, "window");

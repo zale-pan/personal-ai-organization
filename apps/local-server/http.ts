@@ -1,5 +1,5 @@
 import { getApplyHistory, rollbackAppliedChanges } from "../../packages/workspace/apply-history.ts";
-import { canReceiveChat, chatHistory } from "../../packages/graph/conversation-links.ts";
+import { canReceiveChat, chatHistory, conversationTaskLinks, workTaskForMessage } from "../../packages/graph/conversation-links.ts";
 import {
   createServer as createHttpServer,
   type IncomingMessage,
@@ -152,6 +152,7 @@ import {
   handleCodexPost,
   handleUnboundBackendsPost,
   hostCapabilities,
+  isCheckingCodex,
   syncHostBackendsToRuntime,
 } from "./routes/backends.ts";
 
@@ -489,6 +490,33 @@ async function handleCollaborationGet(
   return false;
 }
 
+// A new round must not make a restricted task (or the chat bound to it)
+// accessible via a broader plan. A brand new task has no inherited scope.
+function planTaskAccess(store: WorkspaceStore, body: Record<string, unknown>) {
+  const { taskId, sourceMessageId, visibility } = body;
+  if (typeof taskId !== "string" || !taskId.trim()) throw new CollaborationError("invalid_input", "请选择归属任务。");
+  if (visibility !== undefined && (!Array.isArray(visibility) || visibility.some(id => typeof id !== "string"))) {
+    throw new CollaborationError("invalid_input", "请检查方案的可见范围。");
+  }
+  const source = typeof sourceMessageId === "string" && sourceMessageId ? sourceMessageId : undefined;
+  const scopedSource = source && workTaskForMessage(store, source);
+  const direct = store.hasTable("direct_builds") && store.db.prepare(
+    "SELECT round_id FROM direct_builds WHERE project_id=? AND task_id=?",
+  ).get(store.projectId, taskId);
+  const links = conversationTaskLinks(store).filter(link => link.taskId === taskId);
+  if (!links.length && !direct && !scopedSource) return "";
+  const members = store.listRoles().filter(role => !visibility?.length || visibility.includes(role.id));
+  const inaccessible = members.filter(role => {
+    if (direct && !isRoundVisibleToViewer(store, String(direct.round_id), role.id)) return true;
+    if (scopedSource && source && !canReceiveChat(store, source, role.id)) return true;
+    return links.length && !conversationTaskLinks(store, role.id).some(link => link.taskId === taskId);
+  });
+  if (!inaccessible.length) return "";
+  return inaccessible.map(role => role.name).join("、") +
+    (scopedSource ? " 无法查看原消息关联的任务。请从公开对话中的消息整理方案。" :
+      " 无法查看所选任务。请选择其他任务或新建任务。");
+}
+
 async function handleCollaborationPost(
   host: WorkspaceHost,
   pathname: string,
@@ -504,6 +532,7 @@ async function handleCollaborationPost(
   const bindingRequired =
     pathname === "/api/collaboration/config" ||
     pathname === "/api/collaboration/discussions" ||
+    pathname === "/api/collaboration/plan-access" ||
     pathname === "/api/collaboration/plans" ||
     pathname.endsWith("/versions") ||
     pathname.endsWith("/review") ||
@@ -753,6 +782,13 @@ async function handleCollaborationPost(
     return true;
   }
 
+  if (pathname === "/api/collaboration/plan-access") {
+    const body = validateAllowedJsonBody(data,
+      ["workspaceBinding", "taskId", "sourceMessageId", "visibility"], "plan access");
+    json(response, 200, { issue: planTaskAccess(host.store, body) });
+    return true;
+  }
+
   if (pathname === "/api/collaboration/plans") {
     const body = validateAllowedJsonBody(
       data,
@@ -775,6 +811,8 @@ async function handleCollaborationPost(
       "create plan",
     );
     const reviewSource = body.reviewSource === undefined ? undefined : await checkFeedbackSource(ensureDevelopmentLoop(host), body);
+    const taskIssue = planTaskAccess(host.store, body);
+    if (taskIssue) throw new CollaborationError("forbidden", taskIssue);
     const created = await collabStore.createPlan({
       sourceMessageId: body.sourceMessageId as string | undefined,
       requestId: body.requestId as string,
@@ -841,7 +879,22 @@ async function handleCollaborationPost(
       ["workspaceBinding", "requestId", "version", "fingerprint", "maxTurns", "timeoutMs", "totalTimeMs"],
       "review plan",
     );
-    const reviewerId = collabStore.getConfig().reviewRoleId;
+    const { implementationRoleId, reviewRoleId: reviewerId } = collabStore.getConfig();
+    if (typeof body.version === "number" && Number.isInteger(body.version) && body.version > 0) {
+      const plan = collabStore.getPlan(planId, body.version);
+      // A replay of an accepted request still goes to the orchestrator's
+      // idempotency check. Check a new submission before probing either CLI.
+      if (plan.state === "draft" && plan.fingerprint === body.fingerprint) {
+        const missing = [implementationRoleId, reviewerId].filter((id): id is string => !!id &&
+          ((plan.visibility.length > 0 && !plan.visibility.includes(id)) ||
+            !isRoundVisibleToViewer(host.store!, plan.roundId, id) ||
+            (!!plan.sourceMessageId && !canReceiveChat(host.store!, plan.sourceMessageId, id))));
+        if (missing.length) {
+          const names = missing.map(id => host.store!.getRole(id)?.name ?? "所选成员").join("、");
+          throw new CollaborationError("forbidden", names + " 无法查看这份方案或关联任务。请从公开的原消息整理方案，或选择可见范围内的成员。");
+        }
+      }
+    }
     if (reviewerId && host.store.getRole(reviewerId)?.backend === CODEX_BACKEND_ID) {
       await ensureCodexCapabilitiesDiscovered(host);
       if (!bindingsEqual(getWorkspaceBinding(host), data.workspaceBinding)) {
@@ -1247,6 +1300,13 @@ function deriveRolesWithProviderStatus(host: WorkspaceHost) {
   }
   const capabilities = hostCapabilities(host);
   return roles.map((role) => {
+    // An empty catalog before the first probe is not a model mismatch.
+    // Keep the role unavailable until the regular preflight has succeeded.
+    if ((role.backend === CODEX_BACKEND_ID || role.agentConfig === CODEX_BACKEND_ID || role.agentConfig === "codex") &&
+        codexStatus.executableConfigured && !codexStatus.checkedAt && !activeRoleIds.has(role.id)) {
+      return { ...role, configValid: undefined, configReason: null,
+        providerStatus: isCheckingCodex(host) ? "checking" : "unchecked" };
+    }
     const mismatch = codexStatus.status === "ready" && codexSelectionIssue(role, codexStatus.discoveredModels);
     const configCheck = mismatch ? { valid: false, reason: mismatch } : isRoleBackendConfigValid(role, capabilities);
     const configFields = {

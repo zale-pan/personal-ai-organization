@@ -1,6 +1,7 @@
 import { conversationTaskLinks } from "../graph/conversation-links.ts";
 import { HandoffVisibility } from "./handoff-visibility.ts";
-import { questionLabel, type Question } from "../contracts/question.ts";
+import { automaticTitle, hiddenTitles } from "./conversation-title.ts";
+import { questionLabel, questionText, type Question } from "../contracts/question.ts";
 import { isHandoffText } from "../contracts/handoff.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -192,11 +193,6 @@ function attachmentName(value: string): string {
   return name.replace(/^[A-Za-z]:/, "").replace(/[\u0000-\u001f\u007f]/g, "");
 }
 
-function automaticTitle(body: string): string | null {
-  const first = body.split(/\r?\n/).map(line => line.trim()).find(Boolean);
-  return first?.slice(0, 28) ?? null;
-}
-
 function messageAudience(raw: unknown): string[] {
   return typeof raw === "string" ? raw.trim().split(",").filter(Boolean) : [];
 }
@@ -312,6 +308,29 @@ export function assertContained(root: string, path: string): void {
   if (existsSync(path) && lstatSync(path).isSymbolicLink()) {
     throw new Error("workspace path uses a link or reparse");
   }
+}
+
+// Match only viewer-safe text. Some characters expand on case conversion.
+// Convert the hit back to the original offset and don't split emoji at the edges.
+function searchSnippet(text: string, needle: string, keepShort = false) {
+  const folded = text.toLocaleLowerCase();
+  const index = folded.indexOf(needle);
+  if (index < 0) return "";
+  if (keepShort && text.length <= 40) return text;
+  let offset = index;
+  if (folded.length !== text.length) {
+    let consumed = 0;
+    offset = 0;
+    for (const char of text) {
+      consumed += char.toLocaleLowerCase().length;
+      if (consumed > index) break;
+      offset += char.length;
+    }
+  }
+  const left = offset <= 8 ? text.slice(0, offset) :
+    Array.from(text.slice(Math.max(0, offset - 10), offset)).slice(-5).join("");
+  const right = Array.from(text.slice(offset, offset + 120)).slice(0, 60).join("");
+  return (offset > left.length ? "…" : "") + left + right + (offset + right.length < text.length ? "…" : "");
 }
 
 export class WorkspaceStore {
@@ -932,7 +951,7 @@ export class WorkspaceStore {
                   .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE LOWER(TRIM(author)) IN ('owner', 'user')")
                   .get() as { cnt?: number } | undefined);
             if (Number(countRow?.cnt ?? 0) === 1) {
-              nextTitle = automaticTitle(input.body);
+              nextTitle = automaticTitle(input.body, mentions, mentions.length ? this.listRoles() : []);
             }
           }
           if (nextTitle !== null) {
@@ -1109,16 +1128,17 @@ export class WorkspaceStore {
     const key = this.hasMessageConversationIdColumn() ? "COALESCE(conversation_id, 'default')" : "'default'";
     const hidden = this.db.prepare(
       "SELECT " + key + " AS conversation, body, " +
+      (this.hasMessageMentionsColumn() ? "mentions, " : "") +
       "EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_handoffs') AS has_handoffs, " +
       "EXISTS(SELECT 1 FROM pragma_table_info('conversation_handoffs') WHERE name='target_message_id') AS has_target " +
       "FROM messages WHERE rowid IN (SELECT MIN(rowid) FROM messages " +
       "WHERE LOWER(TRIM(author)) IN ('owner','user') GROUP BY " + key + ") AND NOT " +
       (roleId ? VISIBLE_MESSAGE : "(audience = '')"),
     ).all(...(roleId ? [roleId] : []));
-    const roots = new Map<string, string>();
+    const roots = new Map<string, Set<string>>();
     for (const row of hidden) {
-      const title = automaticTitle(String(row.body));
-      if (title) roots.set(String(row.conversation), title);
+      const titles = hiddenTitles(String(row.body), !!row.mentions && row.mentions !== "[]");
+      if (titles.size) roots.set(String(row.conversation), titles);
     }
     return new HandoffVisibility(this.db, this.projectId, roots,
       !!hidden[0]?.has_handoffs && this.hasMessageConversationIdColumn(), !!hidden[0]?.has_target);
@@ -1687,6 +1707,13 @@ export class WorkspaceStore {
     if (!anchor) return [];
     clauses.push("(created_at, id) < (?, ?)");
     params.push(String(anchor.created_at), trigger.id);
+    if (this.hasTable("agent_attempts") && this.sourceColumns().includes("agent_session_id")) {
+      // The timeline keeps progress and interrupted replies for inspection.
+      // They have no terminal task binding and must not become chat context.
+      clauses.push("(agent_session_id IS NULL OR id IN (SELECT result_message_id FROM agent_attempts " +
+        "WHERE project_id = ? AND state = 'succeeded' AND result_message_id IS NOT NULL))");
+      params.push(this.projectId);
+    }
     if (this.hasTable("context_deliveries")) {
       // An old reply can quote a title or message whose permission was
       // withdrawn. Do not feed it back into a fresh chat or quick change.
@@ -1740,20 +1767,32 @@ export class WorkspaceStore {
       .map(row => String(row.id));
   }
 
-  // Only used on demand for prompts preceding the current timeline window.
+  // On demand only. Start a filtered outline from the newest visible prompt.
   // A cursor may be any visible message, including a reply before the first
   // prompt in the loaded window. Never expose attachment or session details.
-  earlierQuestions(conversationId: string, before: string, roleId?: string) {
+  earlierQuestions(conversationId: string, before: string | undefined, roleId?: string, question?: string) {
+    if (!before && !question) return null;
     const { clauses, params } = this.messageScope(roleId, conversationId);
     const scope = " FROM messages WHERE " + (clauses.join(" AND ") || "1");
-    const anchor = this.db.prepare("SELECT id, created_at" + scope + " AND id = ?").get(...params, before);
-    if (!anchor) return null;
+    let filters = "";
+    if (before) {
+      const anchor = this.db.prepare("SELECT id, created_at" + scope + " AND id = ?").get(...params, before);
+      if (!anchor) return null;
+      filters += " AND (created_at, id) < (?, ?)";
+      params.push(String(anchor.created_at), String(anchor.id));
+    }
+    const needle = question?.toLocaleLowerCase();
+    if (needle) {
+      filters += " AND instr(" + (needle === needle.toLocaleUpperCase() ? "body" : "pa_fold(body)") + ", ?) > 0";
+      params.push(needle);
+    }
     const rows = this.db.prepare(
-      "SELECT id, body, audience" + scope + " AND (created_at, id) < (?, ?)" +
+      "SELECT id, body, audience" + scope +
       " AND role_id IS NULL AND lower(trim(author)) IN ('owner', 'user')" +
       (this.sourceColumns().includes("agent_session_id") ? " AND agent_session_id IS NULL" : "") +
+      filters +
       " ORDER BY created_at DESC, id DESC",
-    ).iterate(...params, String(anchor.created_at), String(anchor.id));
+    ).iterate(...params);
     let visibility: HandoffVisibility | undefined;
     const questions: Question[] = [];
     for (const row of rows) {
@@ -1762,7 +1801,9 @@ export class WorkspaceStore {
         visibility ??= this.handoffVisibility(roleId);
         body = visibility.body(String(row.id), body);
       }
-      const label = questionLabel(body);
+      // Filter again after excluding generated prompts, quoted material and
+      // masked sources. A hit (including the more flag) is itself information.
+      const label = needle ? searchSnippet(questionText(body), needle, true).replace(/\s+/g, " ") : questionLabel(body);
       if (!label) continue;
       if (questions.length === 24) return { questions: questions.reverse(), more: true };
       questions.push({ id: String(row.id), label, private: !!row.audience });
@@ -1807,32 +1848,11 @@ export class WorkspaceStore {
         visibility ??= this.handoffVisibility(roleId);
         text = visibility.body(id, text);
       }
-      let folded = text.toLocaleLowerCase();
-      let index = folded.indexOf(needle);
-      const byFile = index < 0 && row.attachment != null;
-      if (byFile) {
-        text = String(row.attachment);
-        folded = text.toLocaleLowerCase();
-        index = folded.indexOf(needle);
-      }
-      if (index < 0) continue;
+      let snippet = searchSnippet(text, needle);
+      const byFile = !snippet && row.attachment != null;
+      if (byFile) snippet = searchSnippet(String(row.attachment), needle);
+      if (!snippet) continue;
       if (hits.length === 8) return { hits, more: true };
-      // Some characters expand on case conversion. Convert the hit offset
-      // back to the original text and don't split emoji at the edges.
-      let offset = index;
-      if (folded.length !== text.length) {
-        let consumed = 0;
-        offset = 0;
-        for (const char of text) {
-          consumed += char.toLocaleLowerCase().length;
-          if (consumed > index) break;
-          offset += char.length;
-        }
-      }
-      const left = offset <= 8 ? text.slice(0, offset) :
-        Array.from(text.slice(Math.max(0, offset - 10), offset)).slice(-5).join("");
-      const right = Array.from(text.slice(offset, offset + 120)).slice(0, 60).join("");
-      const snippet = (offset > left.length ? "…" : "") + left + right + (offset + right.length < text.length ? "…" : "");
       hits.push({ id, conversationId: String(row.conversation), snippet: byFile ? "附件 · " + snippet : snippet });
     }
     return { hits, more: false };

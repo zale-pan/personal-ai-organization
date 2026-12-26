@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { WorkspaceHost } from "../../apps/local-server/http.ts";
@@ -41,6 +41,251 @@ async function withWorkspace(page: Page, run: () => Promise<void>, mixedMembers 
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   }
 }
+
+function seedTaskChat(store: WorkspaceStore) {
+  writeFileSync(join(store.root, "index.ts"), "const x = 1;");
+  store.renameConversation("default", "阅读列表");
+  store.sendMessage({ conversationId: "default", author: "owner", body: "检查可用性" });
+}
+
+async function addTask(page: Page, title: string) {
+  const cards = page.getByTestId("plan-card");
+  const count = await cards.count();
+  await page.locator(".msg-action-bar").getByRole("button", { name: "整理为方案", exact: true }).first().click();
+  const editor = page.getByRole("dialog", { name: "整理为方案" });
+  if (count) await editor.getByLabel("归属任务").selectOption("");
+  await editor.getByLabel("目标", { exact: true }).fill(title);
+  await editor.getByLabel("文件路径 1").fill("index.ts");
+  await editor.getByLabel("验收条件", { exact: true }).fill("保留已有内容");
+  await editor.getByRole("button", { name: "保存方案", exact: true }).click();
+  await expect(cards).toHaveCount(count + 1);
+  const choice = page.getByLabel("当前任务", { exact: true });
+  return (await choice.locator("option").filter({ hasText: title }).getAttribute("value"))!;
+}
+
+test("composer task targets stay pinned as links change, and missing targets block send and plan", async ({ page }) => {
+  test.setTimeout(60_000);
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const picker = page.getByLabel("当前任务", { exact: true });
+    const send = page.getByRole("button", { name: "发送", exact: true });
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const nav = page.getByLabel("对话列表", { exact: true });
+    await nav.getByText("阅读列表", { exact: true }).click();
+    await field.fill("没有归属的原稿");
+    const first = await addTask(page, "主屏排版");
+    await expect(picker).toHaveValue("");
+    await picker.selectOption(first);
+    await picker.selectOption("");
+    await field.fill("继续作为普通消息");
+    await field.blur();
+    await expect.poll(async () => page.evaluate(() => Object.keys(localStorage)
+      .filter(key => key.startsWith("pa_composer_draft:"))
+      .some(key => JSON.parse(localStorage.getItem(key)!).workTaskId === ""))).toBeTruthy();
+    await page.reload();
+    await nav.getByText("阅读列表", { exact: true }).click();
+    await expect(field).toHaveValue("继续作为普通消息");
+    await expect(picker).toHaveValue("");
+    await field.fill("");
+    await expect(picker).toHaveValue("");
+    await field.blur();
+    await expect.poll(async () => page.evaluate(() => Object.keys(localStorage)
+      .filter(key => key.startsWith("pa_composer_draft:")).length)).toBe(0);
+    await page.reload();
+    await nav.getByText("阅读列表", { exact: true }).click();
+    await expect(picker).toHaveValue(first);
+    await field.fill("这条只发给主屏排版");
+    const second = await addTask(page, "无障碍设计");
+    await expect(picker).toHaveValue(first);
+    await expect(page.locator(".studio-inspector .at-summary")).toContainText("主屏排版");
+    await expect(page.locator('[data-current-work="true"]')).toContainText("主屏排版");
+    await page.reload();
+    await nav.getByText("阅读列表", { exact: true }).click();
+    await expect(picker).toHaveValue(first);
+    await expect(field).toHaveValue("这条只发给主屏排版");
+    await field.fill("");
+    await expect(picker).toHaveValue(first);
+    await field.fill("这条只发给主屏排版");
+    await button("更多操作").click();
+    await page.locator(".composer-plan").click();
+    const plan = page.getByRole("dialog", { name: "整理为方案" });
+    await expect(plan.getByLabel("归属任务")).toHaveValue(first);
+    await page.route("**/api/state*", async route => {
+      const response = await route.fetch();
+      const state = await response.json();
+      if (state.graph?.taskConversations) delete state.graph.taskConversations[first];
+      await route.fulfill({ response, json: state });
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(plan.getByRole("alert")).toContainText("这个任务已不可用");
+    await expect(plan.getByRole("button", { name: "保存方案" })).toBeDisabled();
+    await plan.getByLabel("归属任务").selectOption(second);
+    await expect(plan.getByRole("button", { name: "保存方案" })).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(field).toHaveValue("这条只发给主屏排版");
+    await expect(page.getByRole("alert").filter({ hasText: "草稿原来的任务已不可用" })).toBeVisible();
+    await expect(send).toBeDisabled();
+    await expect(button("更多操作")).toHaveCount(0);
+    const calls: string[] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith("/api/messages")) calls.push(request.postDataJSON().workTaskId);
+    });
+    await field.press("Enter");
+    await picker.selectOption(second);
+    await expect(field).toHaveValue("这条只发给主屏排版");
+    // The post-send refresh should reach the actual server. Do not leave a
+    // route.fetch in flight while this isolated workspace is closing.
+    await page.unrouteAll({ behavior: "wait" });
+    const saved = page.waitForResponse(response => response.url().endsWith("/api/messages") && response.request().method() === "POST");
+    await send.click();
+    expect((await saved).ok()).toBeTruthy();
+    await expect.poll(() => calls).toEqual([second]);
+  }, false, seedTaskChat);
+});
+
+test("task search switches only on confirmation and cancels stale attachment reads", async ({ page }, info) => {
+  test.setTimeout(60_000);
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const picker = page.getByLabel("当前任务", { exact: true });
+    const search = page.getByRole("combobox", { name: "搜索当前对话的任务" });
+    const nav = page.getByLabel("对话列表", { exact: true });
+    await nav.getByText("阅读列表", { exact: true }).click();
+    const first = await addTask(page, "主屏排版");
+    const second = await addTask(page, "无障碍设计");
+    const third = await addTask(page, "书签同步");
+    await expect(picker).toHaveValue("");
+    const enterFromBoard = async (title: string) => {
+      await page.getByRole("button", { name: "项目任务", exact: true }).click();
+      const row = page.locator("article[data-work-id]").filter({ hasText: title }).first();
+      await row.locator(".at-title button").click();
+      await row.locator("[data-board-chat]").click();
+      await expect(field).toBeEnabled();
+    };
+    await picker.selectOption(first);
+    await enterFromBoard("无障碍设计");
+    await expect(picker).toHaveValue(second);
+    await expect(page.locator(".studio-inspector .at-summary")).toContainText("无障碍设计");
+    await picker.selectOption(third);
+    await expect(page.locator(".studio-inspector .at-summary")).toContainText("书签同步");
+    await nav.getByText("其他对话", { exact: true }).click();
+    await expect(picker).toHaveCount(0);
+    await nav.getByText("阅读列表", { exact: true }).click();
+    await expect(picker).toHaveValue(third);
+    await field.fill("书签同步的草稿");
+    await enterFromBoard("无障碍设计");
+    await expect(field).toHaveValue("书签同步的草稿");
+    await expect(picker).toHaveValue(third);
+    await field.fill("");
+    await expect(picker).toHaveValue(third);
+    await enterFromBoard("主屏排版");
+    await expect(picker).toHaveValue(first);
+    await field.fill("保持这份稿件");
+    await field.press("Alt+j");
+    await expect(page.locator(".task-chooser-status")).toHaveCount(0);
+    await search.fill("无障碍");
+    await search.press("Escape");
+    await expect(field).toBeFocused();
+    await expect(picker).toHaveValue(first);
+    await field.press("Alt+j");
+    await search.fill("无障碍");
+    await search.press("Enter");
+    await expect(picker).toHaveValue(second);
+    await expect(field).toBeFocused();
+    await field.dispatchEvent("keydown", { key: "Enter", repeat: true, bubbles: true });
+    await expect(field).toHaveValue("保持这份稿件");
+    await expect(page.locator(".studio-inspector .at-summary")).toContainText("无障碍设计");
+    await expect(page.locator('[data-current-work="true"]')).toContainText("无障碍设计");
+    await nav.getByText("其他对话", { exact: true }).click();
+    await expect(field).toHaveValue("");
+    await expect(picker).toHaveCount(0);
+    await nav.getByText("阅读列表", { exact: true }).click();
+    await expect(picker).toHaveValue(second);
+    const calls: string[] = [];
+    page.on("request", r => { if (r.url().endsWith("/api/messages")) calls.push(r.url()); });
+    await page.getByLabel("attachment", { exact: true }).setInputFiles({
+      name: "draft.txt", mimeType: "text/plain", buffer: Buffer.from("draft")
+    });
+    await page.evaluate(() => {
+      const read = File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer = async function() {
+        await new Promise<void>(resolve => window.addEventListener("resume", () => resolve(), { once: true }));
+        return read.call(this);
+      };
+    });
+    await field.press("Enter");
+    await picker.selectOption(first);
+    await picker.selectOption(second);
+    await page.evaluate(() => window.dispatchEvent(new Event("resume")));
+    await expect(page.locator(".composer-status-row")).toContainText("原消息未发送");
+    await expect(page.getByRole("button", { name: "移除附件 draft.txt" })).toBeVisible();
+    await expect(field).toHaveValue("保持这份稿件");
+    expect(calls).toEqual([]);
+    await page.getByRole("button", { name: "搜索并切换任务" }).click();
+    await expect(search).toBeFocused();
+    await page.screenshot({ path: info.outputPath("task-search.png") });
+    await page.setViewportSize({ width: 320, height: 620 });
+    const dialog = page.getByRole("dialog", { name: "切换当前任务" });
+    await expect(dialog).toBeInViewport({ ratio: 1 });
+    await search.fill("找不到");
+    await search.press("Enter");
+    await expect(dialog).toBeVisible();
+    await search.fill("主屏");
+    await search.press("Enter");
+    await expect(picker).toHaveValue(first);
+    expect(await page.locator(".composer-task-choice").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    expect(calls).toEqual([]);
+  }, false, seedTaskChat);
+});
+
+test("task lookup uses conversation names and the same priorities as the inspector", async ({ page }, info) => {
+  await withWorkspace(page, async () => {
+    const nav = page.getByLabel("对话列表", { exact: true });
+    await nav.getByText("阅读列表", { exact: true }).click();
+    const first = await addTask(page, "阅读进度同步");
+    // Keep one real draft and simulate the other visible status projections.
+    await page.route("**/api/state*", async route => {
+      const response = await route.fetch();
+      const state = await response.json();
+      const graph = state.graph;
+      const source = graph.nodes.find((task: {id: string}) => task.id === first);
+      const item = state.workSummary.find((work: {taskId: string}) => work.taskId === first);
+      for (const [id, label, status] of [
+        ["outside", "阅读进度同步", ""], ["aaaa01", "同名任务", "审核方案中"],
+        ["aaaa02", "同名任务", "待批准"], ["local", "标题 · abcdef", "待验收"],
+        ["test", "导出笔记", "待实施"], ["book", "导入书籍", "已驳回或放弃"],
+        ["view", "尝试新主题", "待修正"], ["unknown", "恢复上次退出位置", ""],
+      ]) {
+        graph.nodes.push({ ...source, id, label });
+        graph.taskConversations[id] = id === "outside" ? ["other"] : graph.taskConversations[first];
+        if (status) state.workSummary.push({ ...item, id, taskId: id, title: label, label: status });
+      }
+      state.workSummary.push({ ...item, id: "older", label: "已采纳" });
+      await route.fulfill({ response, json: state });
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const picker = page.getByLabel("当前任务", { exact: true });
+    await expect(picker.locator("option")).toHaveCount(9);
+    await page.getByRole("button", { name: "搜索并切换任务" }).click();
+    const popup = page.getByRole("dialog", { name: "切换当前任务" });
+    const rows = popup.getByRole("option");
+    await expect(rows).toHaveCount(9);
+    await expect(rows.nth(1)).toHaveAccessibleName("阅读进度同步 方案草稿");
+    await expect(rows.nth(2)).toHaveAccessibleName("同名任务 · aaaa01 审核方案中");
+    await expect(rows.nth(3)).toHaveAccessibleName("同名任务 · aaaa02 待批准");
+    await expect(rows.nth(4)).toHaveAccessibleName("标题 · abcdef 待验收");
+    await expect(rows.last()).toHaveAccessibleName("恢复上次退出位置");
+    await expect(rows.last()).toBeInViewport({ ratio: 1 });
+    expect(await rows.first().locator("span").evaluate(el => getComputedStyle(el).fontWeight)).toBe("400");
+    await page.screenshot({ path: info.outputPath("task-states.png") });
+    await popup.getByRole("combobox").fill("同名");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(picker).toHaveValue("aaaa02");
+    await expect(page.locator(".studio-inspector .at-summary")).toContainText("待批准");
+    await page.unrouteAll({ behavior: "wait" });
+  }, false, seedTaskChat);
+});
 
 function quoteMessages(store: WorkspaceStore) {
   store.renameConversation("default", "行程");

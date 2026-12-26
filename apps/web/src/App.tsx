@@ -5,16 +5,18 @@ import type { ReviewDraft, ReviewKind } from "../../../packages/contracts/review
 import type { WorkSummary } from "../../../packages/graph/work-summary.ts";
 import { ReviewPage, type ReviewSession } from "./features/review/DeferredReview.tsx";
 import type { ReviewSearchEntry } from "./features/review/ReviewPage.tsx";
-import { ExecutionPreview, usePlanReadiness } from "./features/workbench/ExecutionPreview.tsx";
+import { ExecutionPreview, planAccessIssue, usePlanReadiness } from "./features/workbench/ExecutionPreview.tsx";
 import { ConversationSearch } from "./features/workbench/ConversationSearch.tsx";
 import "./features/workbench/workbench.css";
 import { taskProgressGraph } from "./components/TaskFlow.tsx";
+import { conversationTaskChoices } from "./components/TaskChoice.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, messageRequest, type ComposerMessage } from "./components/ChatComposer.tsx";
 import { AtelierLogo, MenuIcon, SearchIcon, MoonIcon, PanelRightIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
 import { WorkspaceWelcome } from "./components/WorkspaceWelcome.tsx";
 import { InspectorDrawer, StudioInspector } from "./components/StudioInspector.tsx";
-import { PlanDraftDialog, type ChatPlanDraft } from "./components/PlanDraftDialog.tsx";
+import { PlanDraftDialog } from "./components/PlanDraftDialog.tsx";
+import { openPlanEdit, persistChatPlan, rememberPlanEdit, type ChatPlanDraft, type PlanEdit } from "./features/workbench/planEditing.ts";
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
 import { captureHandoffHit, startPublicHandoff, taskDigest, type HandoffHit, type HandoffSources } from "./components/handoffSources.ts";
 import { ConversationHistory } from "./components/ConversationHistory.tsx";
@@ -390,6 +392,7 @@ export function App() {
     bookmark: BoardBookmark; conversationId: string; scope: string;
   } | null>(null);
   const conversationScope = JSON.stringify([bindingKey(state?.workspaceBinding), viewer]);
+  const [composerTarget, setComposerTarget] = useState<{ scope: string; id?: string }>();
   const returnTarget = boardReturn?.scope === conversationScope &&
     boardReturn.conversationId === activeConversationId ? boardReturn : null;
   useLayoutEffect(() => {
@@ -416,7 +419,7 @@ export function App() {
     setFollowingScope(following ? timeline.scope : null);
   }, [timeline.scope]);
   const lastHandoffHit = useRef<HandoffHit | undefined>(undefined);
-  useLayoutEffect(() => { lastHandoffHit.current = undefined; }, [timeline.scope, timeline.paging.goLatest]);
+  useLayoutEffect(() => { lastHandoffHit.current = undefined; }, [timeline.scope, timeline.paging.goLatest, timeline.returned]);
   useLayoutEffect(() => { if (findOpen) lastHandoffHit.current = undefined; }, [findOpen]);
   const [handoffDraft, setHandoffDraft] = useState<{
     content: string;
@@ -460,6 +463,9 @@ export function App() {
     setFindOpen(false);
     setAnchor(null);
     setRevision(undefined);
+    planEdits.current.clear();
+    currentPlanEdit.current = undefined;
+    setPlanEdit(undefined);
     setDraftMessage(null);
     setDraftTaskId(undefined);
     setMobileInspectorOpen(false);
@@ -498,10 +504,13 @@ export function App() {
     });
     return () => cancelAnimationFrame(frame);
   }, [anchor, conversationSwitching, board, review, state, timeline.paging.busy]);
-  const chatPlanTaskRef = useRef<{ requestId: string; title: string } | null>(null);
+  const planEdits = useRef(new Map<string, PlanEdit>());
+  const currentPlanEdit = useRef<PlanEdit | undefined>(undefined);
+  const [planEdit, setPlanEdit] = useState<PlanEdit>();
   const [draftMessage, setDraftMessage] = useState<TimelineMessage | null>(null);
   const planReadiness = usePlanReadiness(state, api.postJson, loadedViewer === viewer && viewer === "owner" &&
     (!!draftMessage || !!state?.collaboration?.plans?.some(plan => plan.state === "draft")), settings);
+  const planPrivacy = planAccessIssue(draftMessage?.audience, planReadiness);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsOpenerRef = useRef<HTMLElement | null>(null);
@@ -1650,52 +1659,20 @@ export function App() {
     });
 
   const saveChatPlan = async (draft: ChatPlanDraft) => {
-    if (!state?.workspace || !state.workspaceBinding || viewer !== "owner" || isRestoredReadOnly) {
+    if (!state?.workspace || !state.workspaceBinding || viewer !== "owner" || isRestoredReadOnly || !planEdit) {
       throw new Error("请在项目拥有者视角中创建方案");
     }
-    // Tasks and rounds exist before the plan and its visibility are saved.
-    chatPlanTaskRef.current ??= { requestId: draft.requestId, title: draft.visibility?.length ? "私密方案" : draft.title };
-    const taskInput = chatPlanTaskRef.current;
-    const originalBinding = bindingKey(state.workspaceBinding);
-    const assertActive = () => {
-      if (originalBinding !== bindingKey(bindingRef.current) || viewerRef.current !== "owner") throw new Error("工作区已切换，请重新打开方案。");
-    };
-    let sourceMessageId = draftMessage?.id || undefined;
-    if (!sourceMessageId && !revision) {
-      const source = await post("/api/messages", {
-        conversationId: currentConversationId, author: "owner", body: draft.body, autoDispatch: false,
-        audience: draft.visibility, workTaskId: draft.taskId, requestId: draft.requestId+"-message",
-      }) as Message;
-      sourceMessageId = source.id;
-      assertActive();
-    }
-    const task = draft.taskId ? { id: draft.taskId } :
-      await post("/api/tasks", { title: taskInput.title, requestId: `${taskInput.requestId}-task` }) as { id: string };
-    assertActive();
-    const round = await post("/api/rounds", { taskId: task.id, title: taskInput.title, requestId: `${taskInput.requestId}-round` }) as { id: string };
-    assertActive();
-    const inputs = [...new Set([...draft.paths.filter(p => p.operation !== "add").map(p => p.path), ...draft.references])];
-    const candidate = await post("/api/candidates", {
-      projectId: state.workspace.projectId, taskId: task.id, roundId: round.id,
-      operationId: `${draft.requestId}-candidate`, inputs, exclusions: [],
-    }) as { candidateId: string };
-    let latest: State;
-    try {
-      latest = await api.fetchState("owner", token);
-    } catch {
-      throw new Error("读取方案文件信息失败，请重试");
-    }
-    assertActive();
-    const hashes = latest.candidates?.find(c => c.candidateId === candidate.candidateId)?.inputHashes;
-    if (!hashes?.length) throw new Error("未找到可用参考文件，请检查文件范围");
-    const saved = await post("/api/collaboration/plans", {
-      workspaceBinding: state.workspaceBinding, requestId: `${draft.requestId}-plan`,
-      taskId: task.id, roundId: round.id, candidateId: candidate.candidateId,
-      title: draft.title, body: draft.body, paths: draft.paths, inputs: hashes,
-      acceptance: draft.acceptance.map((assertion, i) => ({ id: `A${i+1}`, assertion })),
-      visibility: draft.visibility, sourceMessageId, reviewSource: revision?.reviewSource,
-    }) as PlanSummary;
-    assertActive();
+    if (draft.reviewNow && planPrivacy) throw new Error(planPrivacy);
+    const saved = await persistChatPlan(planEdit, draft, {
+      binding: state.workspaceBinding, messageId: draftMessage?.id, revision, post,
+      fetchState: () => api.fetchState("owner", token),
+      assertActive: () => {
+        if (currentPlanEdit.current !== planEdit || planEdit.scope !== bindingKey(bindingRef.current) || viewerRef.current !== "owner" ||
+            planEdit.conversation !== activeConversationIdRef.current || token !== tokenRef.current) {
+          throw new Error("对话或项目已切换，请回到原对话重新打开方案。");
+        }
+      },
+    });
     if (review) {
       const origin = state.workSummary?.find(w=>w.kind===review.kind && w.id===review.id)?.conversations[0];
       if (origin && origin!==currentConversationId) selectConversationAction(origin);
@@ -1705,7 +1682,7 @@ export function App() {
     setAnchor({kind:"plan",id:saved.planId});
     if (draft.reviewNow && saved.state === "draft" && viewerRef.current === "owner" &&
         bindingKey(bindingRef.current) === bindingKey(state.workspaceBinding)) {
-      await reviewPlanAction(saved);
+      await reviewPlanAction(saved, true);
     } else {
       await load();
     }
@@ -1738,16 +1715,23 @@ export function App() {
       });
     });
 
-  const reviewPlanAction = (plan: PlanSummary) =>
+  const reviewPlanAction = (plan: PlanSummary, justSaved = false) =>
     runCollabAction("提交独立审核", async () => {
-      if (!planReadiness.ready) throw new Error(planReadiness.error || "请先核对实施人和审核人的配置。");
-      await post(`/api/collaboration/plans/${encodeURIComponent(plan.planId)}/review`, {
-        workspaceBinding: state?.workspaceBinding,
-        requestId: crypto.randomUUID(),
-        version: plan.version,
-        fingerprint: plan.fingerprint,
-        maxTurns: 1,
-      });
+      try {
+        const issue = planAccessIssue(plan.visibility, planReadiness);
+        if (issue) throw new Error(issue);
+        if (!planReadiness.ready) throw new Error(planReadiness.error || "请先核对实施人和审核人的配置。");
+        await post(`/api/collaboration/plans/${encodeURIComponent(plan.planId)}/review`, {
+          workspaceBinding: state?.workspaceBinding,
+          requestId: crypto.randomUUID(),
+          version: plan.version,
+          fingerprint: plan.fingerprint,
+          maxTurns: 1,
+        });
+      } catch (reason) {
+        if (!justSaved) throw reason;
+        throw new Error("方案已保存，请在方案卡核对送审状态。" + (reason instanceof Error ? reason.message : ""));
+      }
     });
 
   const decidePlanAction = (plan: PlanSummary, decision: "approve" | "reject", reason?: string) =>
@@ -3002,8 +2986,11 @@ export function App() {
   );
   for (const plan of conversationPlans) activeTaskIds.add(plan.taskId);
   const progressGraph = taskProgressGraph(state.graph, latestPlans, developmentRounds);
-  const taskOptions = (progressGraph?.nodes ?? []).filter(n => n.kind === "task" &&
-    links[n.id]?.includes(currentConversationId ?? "default"));
+  const taskOptions = conversationTaskChoices((state.graph?.nodes ?? []).filter(n => n.kind === "task" &&
+    links[n.id]?.includes(currentConversationId ?? "default")), linkedWork);
+  const targetScope = JSON.stringify([conversationScope, currentConversationId]);
+  const focusTaskId = !waitingForConversation && composerTarget?.scope === targetScope &&
+    taskOptions.some(t => t.id === composerTarget.id) ? composerTarget.id : undefined;
   const conversationDevRounds = developmentRounds.filter(dr => activeTaskIds.has(dr.taskId));
   // Include older versions and triggers reached by paging or search. The latest
   // visible page alone may contain neither the request nor its source message.
@@ -3109,7 +3096,8 @@ export function App() {
   };
 
   const work = loadedViewer === viewer ? state.workSummary ?? [] : [];
-  const conversationWork = work.filter(w => w.conversations.includes(currentConversationId ?? "default"));
+  const conversationWork = work.filter(w => w.conversations.includes(currentConversationId ?? "default") &&
+    (!focusTaskId || w.taskId === focusTaskId));
   const openBoard = (page: Board, restore?: BoardBookmark) => {
     leaveCreation();
     setBoardReturn(null);
@@ -3132,12 +3120,24 @@ export function App() {
     const target = item.conversations.find(id=>id===currentConversationId)
       ?? item.conversations.find(id => conversations.some(c => c.id === id));
     if (!target || item.kind==="task" || item.kind==="job") { openGraph(item); return; }
-    selectConversationAction(target, false, origin);
+    if (target === currentConversationId && chatVisible && !waitingForConversation) {
+      // This is a jump within the open timeline, including its narrow drawer.
+      // Don't discard a task board's return bookmark by reselecting the chat.
+      timeline.paging.markOrigin();
+      setMobileInspectorOpen(false);
+      setFindOpen(false);
+    } else selectConversationAction(target, false, origin);
     setAnchor({kind:item.kind==="direct"?"direct-build":item.kind==="discussion"?"disc":item.kind,id:item.id});
   };
   const startPlan = (message:TimelineMessage,taskId?:string,rev?:ReviewDraft) => {
     if (isRestoredReadOnly || viewer!=="owner") { setError("请切换到项目拥有者视角创建方案"); return; }
-    chatPlanTaskRef.current = null;
+    if (!currentConversationId || !state.workspaceBinding || (message.conversationId && message.conversationId !== currentConversationId)) {
+      setError("对话已切换，请重新打开方案。");
+      return;
+    }
+    const nextEdit = openPlanEdit(planEdits.current, bindingKey(state.workspaceBinding), currentConversationId, message, taskId, rev);
+    currentPlanEdit.current = nextEdit;
+    setPlanEdit(nextEdit);
     setDraftTaskId(taskId); setRevision(rev); setDraftMessage(message);
   };
   const chatVisible = !board && !review;
@@ -3145,9 +3145,10 @@ export function App() {
   const showDrawerInspector = chatVisible && isBound && !isWideViewport && mobileInspectorOpen;
   const showInspector = showAttachedInspector || showDrawerInspector;
   const outline = !waitingForConversation && timeline.messages.length ? {
-    scope: timeline.scope, messages: timeline.messages, earlier: timeline.earlierQuestions,
+    scope: timeline.scope + ":" + timeline.returned, messages: timeline.messages, earlier: timeline.earlierQuestions,
     history: !!timeline.paging.before, newer: !!timeline.paging.after, busy: !!timeline.paging.busy,
     jump: (id?: string) => {
+      if (id) timeline.paging.markOrigin();
       setMobileInspectorOpen(false);
       setFindOpen(false);
       setAnchor(id ? { kind: "msg", id } : null);
@@ -3416,6 +3417,7 @@ export function App() {
             {findOpen && !waitingForConversation && <ConversationSearch key={timeline.scope + (findTarget?.request ?? "")}
               initial={findTarget}
               messages={timeline.messages} search={timeline.search} reveal={timeline.paging.reveal}
+              markOrigin={timeline.paging.markOrigin}
               total={activeMessageCount}
               close={() => {
                 lastHandoffHit.current = captureHandoffHit(timeline.scope);
@@ -3423,6 +3425,7 @@ export function App() {
                 requestAnimationFrame(focusComposer);
               }}/>}
             <ChatTimeline
+              focusTaskId={focusTaskId}
               workspaceKey={bindingKey(state.workspaceBinding)}
               visible={chatVisible}
               workspaceName={state.workspace?.name ?? "当前工作区"}
@@ -3459,6 +3462,7 @@ export function App() {
               reviewRequests={reviewRequests}
               plans={waitingForConversation ? [] : conversationPlans}
               developmentRounds={waitingForConversation ? [] : conversationDevRounds}
+              onReviewMessage={outline?.jump}
               directBuilds={waitingForConversation ? [] : directBuilds}
               queueJobs={state.queue}
               roles={state.roles ?? []}
@@ -3540,6 +3544,9 @@ export function App() {
             id:"",author:"owner",body:text,roleId:null,attachments:[]
           },task) : undefined}
           tasks={taskOptions}
+          targetScope={targetScope}
+          boardEntry={returnTarget?.conversationId === currentConversationId ? returnTarget?.bookmark : undefined}
+          onTarget={setComposerTarget}
           switching={creatingConversation || waitingForConversation || bindingBusy || backupBusy}
           workspaceRoot={isBound ? (state.workspaceBinding?.root ?? "") : ""}
           projectId={isBound ? (state.workspace?.projectId ?? "") : ""}
@@ -3562,6 +3569,7 @@ export function App() {
 
             {showAttachedInspector && (
               <StudioInspector
+                scope={timeline.scope}
                 work={conversationWork}
                 onWork={openWork}
                 canReview={viewer==="owner"}
@@ -3584,8 +3592,9 @@ export function App() {
         {showDrawerInspector && (
           <InspectorDrawer onClose={() => setMobileInspectorOpen(false)}>
               <StudioInspector
+                scope={timeline.scope}
                 work={conversationWork}
-                onWork={openWork}
+                onWork={item => { setMobileInspectorOpen(false); openWork(item); }}
                 canReview={viewer==="owner"}
                 openReview={openReview}
                 roles={state.roles ?? []}
@@ -3616,16 +3625,28 @@ export function App() {
           </InspectorDrawer>
         )}
       </div>
-      {isBound && draftMessage && <PlanDraftDialog message={draftMessage}
+      {isBound && draftMessage && planEdit && <PlanDraftDialog message={draftMessage} edit={planEdit}
+        binding={state.workspaceBinding} post={api.postJson}
         projectRoot={state.workspaceBinding?.root ?? ""}
-        tasks={revision?.taskId ? [{id:revision.taskId,label:state.graph?.nodes.find(n=>n.id===revision.taskId)?.label ?? revision.title}] : taskOptions}
+        tasks={revision?.taskId ? (state.graph?.nodes ?? []).filter(n => n.kind === "task" && n.id === revision.taskId) : taskOptions}
         revision={revision}
-        preview={<ExecutionPreview status={planReadiness} onConfigure={opener => openSettingsFrom(opener, {taskId:"", tab:"members"})}/>}
+        preview={<ExecutionPreview status={planReadiness} accessIssue={planPrivacy}
+          onConfigure={opener => openSettingsFrom(opener, {taskId:"", tab:"members"})}/>}
         suspended={settings}
         configured={planReadiness.configured}
-        canReview={planReadiness.ready}
+        canReview={planReadiness.ready && !planPrivacy}
         suggestedTaskId={draftTaskId ?? state.graph?.messageBindings?.[draftMessage.id]?.taskId}
-        onClose={() => {setDraftMessage(null);setRevision(undefined);setDraftTaskId(undefined);}} onSave={saveChatPlan} />}
+        onClose={(fields, error) => {
+          if (currentPlanEdit.current !== planEdit) return;
+          currentPlanEdit.current = undefined;
+          if (fields && viewerRef.current === "owner" && planEdit.scope === bindingKey(bindingRef.current)) {
+            rememberPlanEdit(planEdits.current, planEdit, fields, error ?? "");
+          }
+          setPlanEdit(undefined);
+          setDraftMessage(null);
+          setRevision(undefined);
+          setDraftTaskId(undefined);
+        }} onSave={saveChatPlan} />}
       {isBound && handoffDraft && currentConversation && (
         <HandoffDialog
           fromConversation={currentConversation}

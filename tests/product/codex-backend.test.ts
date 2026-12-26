@@ -455,6 +455,44 @@ test("implementation vs review roles isolate threads, write lease applies only t
   }
 });
 
+test("Codex 0.180 keeps progress visible and binds only a completed terminal answer", async () => {
+  const ctx = setupWorkspace("message-phases");
+  const codex = makeBackend(ctx.store, "message-phases");
+  const queue = new RunQueue(ctx.store, { backends: [codex] });
+  const provider = new ProviderStore(ctx.store);
+  try {
+    const { id: taskId } = ctx.task;
+    const { id: roundId } = ctx.round;
+    const candidate = await setupCandidate(ctx.store, taskId, roundId, "phase");
+    for (const prompt of ["terminal", "progress-only"]) {
+      const { request } = await provider.createAgentRequest({
+        requestId: "message-" + prompt, taskId, roundId, roleId: ctx.reviewRole.id, candidateId: candidate.candidateId,
+        sessionId: null, prompt, purpose: "planning", model: "gpt-5.3-codex",
+      });
+      const job = queue.submit({ taskId, roundId, backend: CODEX_BACKEND_ID, backendVersion: CODEX_BACKEND_VERSION,
+        requestId: "job-" + prompt, agentRequestId: request.id });
+      await queue.startNext();
+      const done = await waitFor(() => queue.get(job.id), j => j.state === "succeeded" || j.state === "failed", 20_000);
+      const attempt = ctx.store.db.prepare("SELECT result_message_id, last_item_id FROM agent_attempts WHERE job_id=?").get(job.id)!;
+      assert.equal(done.state, prompt === "terminal" ? "succeeded" : "failed");
+      if (prompt === "terminal") {
+        assert.equal(attempt.last_item_id, "result");
+        assert.equal(ctx.store.getMessage(String(attempt.result_message_id)).body, "最终结论");
+      } else assert.equal(attempt.result_message_id, null);
+    }
+    assert.deepEqual(ctx.store.listMessages().map(m => m.body).sort(),
+      ["进度", "中途建议", "最终结论", "进度", "中途建议"].sort());
+    const followup = ctx.store.sendMessage({ author: "user", body: "下一步" });
+    const history = ctx.store.priorChatMessages(followup, [ctx.reviewRole.id], { ids: [], exclude: true });
+    assert.deepEqual(history.map(m => m.body), ["最终结论"]);
+  } finally {
+    await queue.close();
+    await codex.close();
+    ctx.store.close();
+    rmSync(ctx.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 test("split frames, duplicate item/completed replay, and foreign thread events remain isolated and idempotent", async () => {
   const ctx = setupWorkspace("split");
   const codex = makeBackend(ctx.store, "split-and-replay");
@@ -845,7 +883,7 @@ test("approvals work for command/file and forbid accept for permissions; cancel 
   // 2) Cancel: clean interrupt confirms cancelled; ack-only interrupt enters interrupted_unknown
   for (const scenario of ["interrupt-clean", "interrupt-ack-only"] as const) {
     const ctx = setupWorkspace(scenario);
-    const codex = makeBackend(ctx.store, scenario, undefined, { requestTimeoutMs: 600 });
+    const codex = makeBackend(ctx.store, scenario);
     const queue = new RunQueue(ctx.store, { backends: [codex] });
     const provider = new ProviderStore(ctx.store);
     try {
@@ -1054,10 +1092,15 @@ test("F03 startup-race, active-cancel, and never-started preserve cancellation i
         .trim()
         .split("\n")
         .filter(Boolean)
-        .map((l) => JSON.parse(l) as { method?: string });
+        .map((l) => JSON.parse(l) as { method?: string; event?: string });
       assert.equal(events.filter((e) => e.method === "turn/start").length, 1);
-      const interrupts = events.filter((e) => e.method === "turn/interrupt").length;
-      assert.ok(interrupts >= 1 && interrupts <= 2, `expected 1..2 bounded turn/interrupt, got ${interrupts}`);
+      const sequence = events.map(e => e.method ?? e.event).filter(name =>
+        name === "turn/start" || name === "turn/interrupt" || name === "fixture_no_active_turn" || name === "fixture_turn_started");
+      assert.deepEqual(sequence, scenario === "startup-race"
+        ? ["turn/start", "turn/interrupt", "fixture_no_active_turn", "fixture_turn_started", "turn/interrupt"]
+        : scenario === "active-cancel"
+          ? ["turn/start", "fixture_turn_started", "turn/interrupt"]
+          : ["turn/start", "turn/interrupt", "fixture_no_active_turn"]);
       assert.equal(await readWriteLease(ctx.store), null);
     } finally {
       await queue.close();

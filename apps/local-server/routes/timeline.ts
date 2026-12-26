@@ -55,19 +55,23 @@ export function readTimeline(
   const after = parameter(url, "after");
   const around = parameter(url, "around");
   const query = parameter(url, "q");
+  const question = parameter(url, "question")?.trim();
+  const outline = parameter(url, "outline");
   const taskId = parameter(url, "taskId");
   const seen = parameter(url, "seen");
-  if ([before, after, around, query, seen].filter(Boolean).length > 1 || (taskId && (query || seen))) {
+  if ([before, after, around, query, seen].filter(Boolean).length > 1 || (taskId && (query || seen)) ||
+      (question && (!outline || question.length > 256 || url.searchParams.has("limit")))) {
     throw new CollaborationError("invalid_input", "incompatible timeline filters");
   }
   if (!store.getConversation(conversationId)) {
     json(response, 404, { error: "conversation not found" });
     return;
   }
-  const outline = parameter(url, "outline");
   if (outline) {
-    if (outline !== "1" || !before || taskId) throw new CollaborationError("invalid_input", "invalid outline filters");
-    const result = store.earlierQuestions(conversationId, before, roleId);
+    if (outline !== "1" || (!before && !question) || taskId || after || around || query || seen) {
+      throw new CollaborationError("invalid_input", "invalid outline filters");
+    }
+    const result = store.earlierQuestions(conversationId, before, roleId, question);
     if (!result) json(response, 404, { error: "message not found" });
     else json(response, 200, { workspaceBinding, conversationId, viewerRoleId: roleId ?? "owner", ...result });
     return;

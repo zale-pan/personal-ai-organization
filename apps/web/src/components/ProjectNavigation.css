@@ -12,12 +12,16 @@
   font: 500 12px/1.5 var(--font-sans);
 }
 .nav-unread-filter:hover, .nav-unread-filter[aria-pressed=true] { background: var(--bg-pane-active); }
-.nav-pin-mark, .nav-unread-dot { flex: none; display: inline-flex; }
+.nav-pin-mark, .nav-unread-dot, .nav-draft-mark { flex: none; display: inline-flex; }
+.nav-draft-mark { margin-inline: -2px; color: var(--seal-line); }
 .nav-pin-mark { margin-inline: -3px; color: var(--ink-secondary); }
 .nav-unread-dot { width: 7px; height: 7px; background: var(--seal-line); border-radius: 50%; }
 .at-workspace .nav-conv-row[data-unread] .nav-conv-title { font-weight: 600; color: var(--ink-primary); }
 .nav-conv-more { display: none; }
-.at-workspace .nav-conv-row:focus-within .nav-conv-actions { opacity: 1; pointer-events: auto; }
+/* A mouse-selected chat keeps focus after the pointer leaves. Only keyboard
+   focus on the title or focus inside the actions should keep them open. */
+.at-workspace .nav-conv-main:focus-visible ~ .nav-conv-actions,
+.at-workspace .nav-conv-actions:focus-within { opacity: 1; pointer-events: auto; }
 .at-workspace .nav-conv-row { flex-shrink: 0; }
 .nav-message-results {
   flex: none;

@@ -1,0 +1,72 @@
+/* Typography stays on the selected reading density. Limit continuous prose,
+   leaving code blocks, tables and attachments the full chat column. */
+.proofing-sheet :is(.msg-user-body, .msg-agent-body) .message-rich-text {
+  font-weight: 400;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  line-break: strict;
+  text-autospace: normal;
+}
+.proofing-sheet .msg-agent-body .message-rich-text.md-reading > :is(p, ol, ul, blockquote),
+.proofing-sheet .msg-agent-body .message-rich-text.md-literal {
+  max-inline-size: min(100%, 48em);
+  text-wrap: pretty;
+}
+:root[data-density] .proofing-sheet .msg-agent-body .md-reading > :is(p, ol, ul, blockquote):not(:first-child) {
+  margin-block-start: .78em;
+}
+.proofing-sheet .msg-agent-body .md-reading li + li { margin-block-start: .52em; }
+.proofing-sheet .msg-agent-body .md-reading li::marker { color: var(--ink-muted); }
+.proofing-sheet .msg-agent-body .md-reading :is(h1,h2,h3,h4,h5,h6) {
+  font-size: 1.03em;
+  font-weight: 550;
+  line-height: 1.6;
+  margin-block: 1.05em .38em;
+}
+.proofing-sheet .msg-agent-body .md-reading > :first-child { margin-block-start: 0; }
+.proofing-sheet :is(.msg-agent-body,.msg-user-body) .md-reading strong { font-weight: 500; }
+.proofing-sheet .msg-agent-body .md-reading li > strong:first-child {
+  font-weight: 450;
+  color: var(--ink-secondary);
+}
+.proofing-sheet :is(.msg-agent-body,.msg-user-body) .md-reading :not(pre) > code {
+  color: color-mix(in srgb, var(--ink-primary) 40%, var(--ink-secondary));
+  background: color-mix(in srgb, var(--ink-secondary) 6%, transparent);
+  border: 0;
+  font-size: .96em;
+  font-family: Consolas, var(--font-mono);
+  font-weight: 400;
+  padding: .06em .26em;
+  line-height: inherit;
+  text-autospace: no-autospace;
+}
+.timeline-plan-review { max-inline-size: 48em; }
+.timeline-plan-review > summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .4em 1em;
+  min-height: 28px;
+  list-style: none;
+  cursor: pointer;
+}
+.timeline-plan-review > summary::-webkit-details-marker { display: none; }
+.timeline-plan-review > summary:focus-visible {
+  outline: 2px solid var(--seal-line);
+  outline-offset: 4px;
+  border-radius: var(--radius-ctrl);
+}
+.plan-reply-verdict { font-weight: 500; }
+.plan-reply-expand { font-weight: 400; color: var(--ink-secondary); }
+.timeline-plan-review > summary:hover .plan-reply-expand {
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.plan-reply-quote {
+  flex: 1 0 100%;
+  min-width: 0;
+  font-weight: 400;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.timeline-plan-review[open] > summary { margin-bottom: .55em; }

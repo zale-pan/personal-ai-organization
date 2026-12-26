@@ -348,6 +348,46 @@ test("conversation outline only returns visible requests and uses the same curso
   } finally { restored.close(); }
 });
 
+test("question filter searches only accessible requests, with bounded pages and strict filters", async t => {
+  const { store, get } = await fixture(t);
+  const search = "/api/conversations/default/messages?outline=1&roleId=two&question=";
+  const requests = Array.from({ length: 25 }, (_, i) =>
+    store.sendMessage({ author: i % 2 ? "owner" : "user", body: "主题 ALPha " + i }));
+  const late = store.sendMessage({ author: "owner", body: "İ".repeat(400) + "📝alpha " + "🖼".repeat(100) });
+  const short = store.sendMessage({ author: "user", body: "第17节 · 离线时能不能保留琥珀色批注？" });
+  const hidden = store.sendMessage({ author: "owner", body: "alpha 私密", audience: ["one"] });
+  const other = store.createConversation({ title: "另一个对话" });
+  const foreign = store.sendMessage({ conversationId: other.id, author: "owner", body: "alpha 其他" });
+  store.sendMessage({ author: "system", body: "alpha 系统提示" });
+  store.sendMessage({ author: "owner", body: "> alpha 引用\n\n新的问题" });
+  store.sendMessage({ author: "owner", body: "[方案评审] 附录 (v4)\nalpha" });
+  store.sendMessage({ author: "owner", body: "【来自「alpha」的会话流转】\n摘要" });
+  store.sendMessage({ roleId: "two", author: "two", body: "alpha 回答" });
+  store.db.prepare("UPDATE messages SET created_at='2030' WHERE id=?").run(late.id);
+  const first = await get(search + "alpha");
+  assert.equal(first.questions.length, 24);
+  assert.equal(first.more, true);
+  assert.equal(first.questions.at(-1).id, late.id);
+  assert.match(first.questions.at(-1).label, /^…İİİİ📝alpha 🖼+…$/u);
+  const next = await get(search + "ALPHA&before=" + first.questions[0].id);
+  assert.equal(next.more, false);
+  assert.deepEqual([...next.questions, ...first.questions].map(q => q.id).sort(),
+    [...requests.map(m => m.id), late.id].sort());
+  for (const item of first.questions) assert.deepEqual(Object.keys(item).sort(), ["id", "label", "private"]);
+  assert.deepEqual((await get(search + "nothing")).questions, []);
+  assert.deepEqual((await get(search + encodeURIComponent("琥珀色"))).questions,
+    [{ id: short.id, label: short.body, private: false }]);
+  assert.deepEqual((await get(search + encodeURIComponent("新的问题"))).questions.map((q: { label: string }) => q.label), ["新的问题"]);
+  assert.deepEqual((await get(search.replace("roleId=two&", "") + encodeURIComponent("私密"))).questions,
+    [{ id: hidden.id, label: "alpha 私密", private: true }]);
+  for (const id of [foreign.id, hidden.id, "absent"]) await get(search + "alpha&before=" + id, 404);
+  for (const bad of ["", "%00", "%20", "a".repeat(257), "a&question=b", "a&taskId=123", "a&q=b", "a&after=x",
+    "a&around=x", "a&seen=0", "a&limit=1", "a&before=1&around=2"]) await get(search + bad, 400);
+  await get(search.replace("outline=1&", "") + "alpha", 400);
+  await get(search.replace("outline=1", "outline=0") + "alpha", 400);
+  await get(search + "alpha&viewerRoleId=owner", 403);
+});
+
 test("read-only legacy default outline tolerates missing conversation and agent columns", async t => {
   const { store } = await fixture(t);
   const start = store.sendMessage({ author: "user", body: "最初的问题" });
@@ -360,6 +400,8 @@ test("read-only legacy default outline tolerates missing conversation and agent 
     assert.deepEqual(legacy.earlierQuestions("default", end.id)?.questions,
       [{ id: start.id, label: "最初的问题", private: false }]);
     assert.equal(legacy.earlierQuestions("other", end.id), null);
+    assert.deepEqual(legacy.earlierQuestions("default", undefined, undefined, "问题")?.questions,
+      [{ id: start.id, label: "最初的问题", private: false }]);
     assert.equal(legacy.listMessagePage({ conversationId: "default", around: start.id, limit: 8 })?.messages[0].id, start.id);
   } finally { legacy.close(); }
 });

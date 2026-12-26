@@ -184,10 +184,25 @@ process.stdin.on("data", (chunk: string) => {
   }
 });
 
+function startCancellableTurn(): void {
+  turnActive = true;
+  trace({ event: "fixture_turn_started", threadId: currentThreadId, turnId: currentTurnId });
+  send({
+    method: "turn/started",
+    params: { threadId: currentThreadId, turn: { id: currentTurnId, status: "inProgress", items: [] } },
+  });
+}
+
 function completeTurn(status: "completed" | "failed" | "interrupted", assistantText?: string): void {
   if (activeTimer) {
     clearTimeout(activeTimer);
     activeTimer = null;
+  }
+  const review = assistantText === "REVIEW APPROVED";
+  if (review && scenario === "review-stale-delta") {
+    send({ method: "item/agentMessage/delta", params: { threadId: currentThreadId, turnId: currentTurnId,
+      itemId: "unfinished", delta: "REVIEW APPROVED" } });
+    assistantText = "REVIEW REJECTED: final decision";
   }
   if (assistantText !== undefined) {
     const itemId = `msg-${turnCounter}`;
@@ -204,7 +219,9 @@ function completeTurn(status: "completed" | "failed" | "interrupted", assistantT
       params: {
         threadId: currentThreadId,
         turnId: currentTurnId,
-        item: { id: itemId, type: "agentMessage", text: assistantText },
+        item: { id: itemId, type: "agentMessage", text: assistantText,
+          ...(review && scenario === "review-commentary" ? { phase: "commentary" } :
+            review && scenario === "review-stale-delta" ? { phase: "final_answer" } : {}) },
       },
     });
     if (scenario === "split-and-replay") {
@@ -415,10 +432,11 @@ function handleIncoming(msg: Record<string, unknown>): void {
       const first = !params.cursor;
       const model = {
         id: first ? "codex-current" : "codex-other",
+        isDefault: !first,
         supportedReasoningEfforts: [{ reasoningEffort: "medium" }],
         defaultReasoningEffort: "medium",
       };
-      setTimeout(() => sendResult(id!, { data: [model], nextCursor: first ? "page2" : null }), 100);
+      setTimeout(() => sendResult(id!, { data: [model], nextCursor: first ? "page2" : null }), first ? 500 : 100);
       return;
     }
     const customModelsRaw = process.env.PA_CODEX_FIXTURE_MODELS;
@@ -501,20 +519,7 @@ function handleIncoming(msg: Record<string, unknown>): void {
     });
 
     if (scenario === "startup-race" || scenario === "active-cancel" || scenario === "never-started") {
-      if (scenario !== "never-started") {
-        const delayMs = scenario === "startup-race" ? 350 : 0;
-        setTimeout(() => {
-          turnActive = true;
-          trace({ event: "fixture_turn_started", threadId: currentThreadId, turnId: currentTurnId });
-          send({
-            method: "turn/started",
-            params: {
-              threadId: currentThreadId,
-              turn: { id: currentTurnId, status: "inProgress", items: [] },
-            },
-          });
-        }, delayMs);
-      }
+      if (scenario === "active-cancel") startCancellableTurn();
       activeTimer = setTimeout(() => {
         completeTurn("completed", "Timed out waiting for interrupt");
       }, 60_000);
@@ -662,6 +667,20 @@ function handleIncoming(msg: Record<string, unknown>): void {
         : "";
     const completeDelayMs = scenario === "budget-delay" ? 3000 : 30;
     let replyText = `Fixture reply (${scenario}) for thread ${currentThreadId}: ${promptText}`;
+    if (scenario === "message-phases") {
+      const items = [
+        { id: "progress", type: "agentMessage", phase: "commentary", text: "进度" },
+        { id: "partial", type: "agentMessage", phase: "partial_answer", text: "中途建议" },
+      ];
+      for (const item of items) send({ method: "item/completed", params: {
+        threadId: currentThreadId, turnId: currentTurnId, item,
+      } });
+      if (promptText === "terminal") items.push({ id: "result", type: "agentMessage", phase: "final_answer", text: "最终结论" });
+      send({ method: "turn/completed", params: { threadId: currentThreadId, turn: {
+        id: currentTurnId, status: "completed", error: null, items,
+      } } });
+      return;
+    }
     if (scenario === "watch-approved" && promptText.includes("USER CONFIRMATION: NONE") &&
         promptText.includes("PLAN REVIEW APPROVED") && promptText.includes("[Collaboration Planning Turn")) {
       replyText = "已核对逐文件范围和验收要求。\nUSER CONFIRMATION: NONE\nPLAN REVIEW APPROVED";
@@ -686,6 +705,9 @@ function handleIncoming(msg: Record<string, unknown>): void {
   if (method === "turn/interrupt") {
     if (["startup-race", "active-cancel", "never-started"].includes(scenario) && !turnActive) {
       sendError(id!, -32600, "no active turn to interrupt");
+      trace({ event: "fixture_no_active_turn", id, threadId: currentThreadId, turnId: currentTurnId });
+      // Only the first rejected interrupt releases the startup barrier.
+      if (scenario === "startup-race") startCancellableTurn();
       return;
     }
     if (scenario === "interrupt-ack-only") {

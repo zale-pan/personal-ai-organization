@@ -1,7 +1,9 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
-import { AtIcon, CloseIcon, PaperclipIcon, PencilIcon, SendIcon, TasksIcon } from "./Icons.tsx";
+import { AtIcon, CloseIcon, PaperclipIcon, PencilIcon, SendIcon } from "./Icons.tsx";
+import { TaskChoice } from "./TaskChoice.tsx";
 import { formatShortcut } from "../platform.ts";
 import { discussionGroupIssue } from "../../../../packages/contracts/review.ts";
+import { labelFor, mentionPattern } from "../../../../packages/contracts/mentions.ts";
 import { draftText, emptyContent, type DraftContent } from "./composer-draft.ts";
 import { useComposerDraft } from "./useComposerDraft.ts";
 import type { WorkspaceBinding } from "../types.ts";
@@ -37,21 +39,6 @@ export function messageRequest(message: ComposerMessage, requestId: string, mode
   return { ...message, requestId, mode, conversationId, workspaceBinding, author: "user", autoDispatch: true };
 }
 
-function labelFor(role: ComposerRole, roles: ComposerRole[]): string {
-  const same = roles.filter(item => item.name === role.name);
-  if (same.length === 1) return role.name;
-  for (let length = 4; length <= role.id.length; length += 1) {
-    const prefix = role.id.slice(0, length);
-    if (same.filter(item => item.id.startsWith(prefix)).length === 1) return role.name + "#" + prefix;
-  }
-  return role.name + "#" + role.id;
-}
-
-function mentionPattern(label: string) {
-  const escaped = label.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&");
-  return new RegExp("(^|\\s)@" + escaped + "(?=\\s|$|[，。；！？、：,.!?;:])", "g");
-}
-
 interface MentionRange { start: number; end: number; query: string }
 
 function mentionAt(value: string, cursor: number): MentionRange | null {
@@ -81,6 +68,9 @@ export function ChatComposer({
   projectId = "",
   conversationId = null,
   tasks = [],
+  targetScope,
+  boardEntry,
+  onTarget,
   switching = false,
   overlayOpen = false,
   viewer = "owner",
@@ -106,7 +96,10 @@ export function ChatComposer({
   onDraftPresence?: (id: string, present: boolean) => void;
   projectId?: string;
   conversationId?: string | null;
-  tasks?: { id: string; label: string }[];
+  tasks?: { id: string; label: string; status?: string }[];
+  targetScope: string;
+  boardEntry?: { taskId?: string };
+  onTarget: (target: { scope: string; id?: string }) => void;
   switching?: boolean;
   overlayOpen?: boolean;
   viewer?: string;
@@ -125,7 +118,7 @@ export function ChatComposer({
   mentionInsert?: { roleId: string; roleName: string; seq: number } | null;
   onSend: (message: ComposerMessage, requestId: string) => Promise<boolean | { saved: boolean; notice: string }>;
 }) {
-  const { draft, content, warning, loading } =
+  const { draft, content, warning, loading, restored } =
     useComposerDraft(workspaceRoot, projectId, viewer, conversationId ?? "default", readOnly);
   const { body, quote, files, missing } = content;
   const messageText = useMemo(() => draftText(content), [body, quote]);
@@ -136,14 +129,36 @@ export function ChatComposer({
     }
   }, [viewer, conversationId, loading, readOnly, switching, hasDraft, onDraftPresence]);
   const [taskChoices, setTaskChoices] = useState<Record<string, string>>({});
-  const choiceKey = JSON.stringify([workspaceRoot, projectId, conversationId, viewer]);
-  const choice = taskChoices[choiceKey];
-  const workTaskId = choice === undefined && tasks.length === 1
-    ? tasks[0].id : tasks.find(t => t.id === choice)?.id;
+  const [handledEntry, setHandledEntry] = useState<typeof boardEntry>();
   const disabled = readOnly || switching || loading;
+  // A new link (or restoring a pre-task draft) must not silently retarget
+  // existing text, mentions or files. Only a blank composer may infer a task.
+  const choiceKey = targetScope;
+  const chosen = taskChoices[choiceKey];
+  // Each board click creates a new bookmark, including a second click on
+  // the same task. Consume it once, after the destination draft has loaded.
+  const entering = boardEntry && boardEntry !== handledEntry && !disabled;
+  const fromBoard = entering && !hasDraft && !quote ? tasks.find(t => t.id === boardEntry.taskId)?.id : undefined;
+  const choice = hasDraft ? content.workTaskId ?? "" :
+    fromBoard ?? chosen ?? (tasks.length === 1 ? tasks[0].id : "");
+  const workTaskId = tasks.find(t => t.id === choice)?.id;
+  const taskMissing = !!choice && !workTaskId && hasDraft;
+  useLayoutEffect(() => {
+    if (!loading && !switching) onTarget({ scope: targetScope, id: workTaskId });
+  }, [workTaskId, targetScope, loading, switching, onTarget]);
+  // Clearing a protected draft later must not activate a skipped navigation.
+  const restoredChoice = (restored || entering) && !disabled && hasDraft && !taskMissing && tasks.length > 0
+    ? content.workTaskId : undefined;
+  useLayoutEffect(() => {
+    if (entering) setHandledEntry(boardEntry);
+    const next = fromBoard ?? (chosen === undefined ? restoredChoice : undefined);
+    if (next !== undefined && next !== chosen) {
+      setTaskChoices(previous => ({ ...previous, [choiceKey]: next }));
+    }
+  }, [entering, boardEntry, fromBoard, chosen, choiceKey, restoredChoice]);
   // A fresh identity cancels a pending attachment read even after A → B → A.
-  const sendScope = useMemo(() => ({ draft, workTaskId, workMode, disabled, modePending }),
-    [draft, workTaskId, workMode, disabled, modePending]);
+  const sendScope = useMemo(() => ({ draft, targetScope, workTaskId, taskMissing, workMode, disabled, modePending }),
+    [draft, targetScope, workTaskId, taskMissing, workMode, disabled, modePending]);
   const sendScopeRef = useRef<typeof sendScope | null>(sendScope);
   useLayoutEffect(() => {
     sendScopeRef.current = sendScope;
@@ -177,14 +192,14 @@ export function ChatComposer({
   const invalidMention = direct && (content.selected.length !== selected.length ||
     members.some(m => !selected.includes(m.id) && mentionPattern(m.label).test(body)));
   const preflight = useDirectExecution({
-    enabled: direct && !disabled && !overlayOpen, owner: viewer === "owner", binding: workspaceBinding,
+    enabled: direct && !disabled && !taskMissing && !overlayOpen, owner: viewer === "owner", binding: workspaceBinding,
     conversationId, workTaskId, selected, members, invalidMention, post: previewPost,
   });
   const { directExecution } = preflight;
   const groupIssue = direct ? null : discussionGroupIssue(
     members.filter(m => selected.includes(m.id)).map(m => m.backend || m.agentConfig),
   );
-  const blocked = modePending || missing !== null || (direct ? !directExecution : !!groupIssue);
+  const blocked = taskMissing || modePending || missing !== null || (direct ? !directExecution : !!groupIssue);
   const pin = JSON.stringify([directExecution, groupIssue]);
   const pinRef = useRef(pin);
   useLayoutEffect(() => { pinRef.current = pin; }, [pin]);
@@ -238,7 +253,16 @@ export function ChatComposer({
   }, [body]);
 
   const edit = (partial: Partial<DraftContent>) => {
-    draft.update({ ...content, selected, ...partial });
+    draft.update({ ...content, selected, workTaskId: taskMissing ? choice : workTaskId ?? "", ...partial });
+    setError("");
+    setNotice("");
+  };
+
+  const chooseTask = (id: string) => {
+    if (disabled || (id && !tasks.some(task => task.id === id))) return;
+    setTaskChoices(previous => ({ ...previous, [choiceKey]: id }));
+    if (hasDraft) draft.update({ ...content, workTaskId: id });
+    setMenu(null);
     setError("");
     setNotice("");
   };
@@ -357,7 +381,7 @@ export function ChatComposer({
       setPreparing(false);
     }
     if (sendScopeRef.current !== sendScope || pin !== pinRef.current) {
-      if (sendScopeRef.current) setError("发送位置或模式已变化，原消息未发送，请返回原对话核对。");
+      if (sendScopeRef.current?.draft === draft) setError("发送位置或模式已变化，原消息未发送，请核对后重试。");
       return;
     }
     // Do not erase typing, new files, or changed recipients while encoding.
@@ -380,6 +404,7 @@ export function ChatComposer({
   };
 
   const openPlan = () => {
+    if (taskMissing) return;
     setMoreOpen(false);
     moreButton.current?.focus();
     if (files.length || selected.length || missing !== null) {
@@ -394,7 +419,7 @@ export function ChatComposer({
     : workMode === "build" ? "描述要修改的内容，确认差异后再应用…"
       : "描述需求，或 @成员 一起讨论…";
   const empty = !body.trim() && files.length === 0;
-  const canPlan = onCreatePlan && viewer === "owner" && !readOnly && !unbound;
+  const canPlan = onCreatePlan && viewer === "owner" && !readOnly && !unbound && !taskMissing;
 
   return (
     <section className="composer float-bottom-wrap" aria-label="composer">
@@ -440,20 +465,12 @@ export function ChatComposer({
             </ul>
           )}
 
-          {tasks.length > 0 && !switching && (
-            <label className="composer-task-choice">
-              <TasksIcon size={14} />
-              <span>当前任务</span>
-              <select aria-label="当前任务" value={workTaskId ?? ""} disabled={disabled}
-                title={tasks.find(task => task.id === workTaskId)?.label ?? "普通对话"}
-                onChange={event => setTaskChoices({ ...taskChoices, [choiceKey]: event.target.value })}>
-                <option value="">普通对话</option>
-                {tasks.map(task => <option key={task.id} value={task.id}>{task.label}</option>)}
-              </select>
-            </label>
-          )}
+          {(tasks.length > 0 || taskMissing) && !switching && <TaskChoice key={choiceKey}
+            tasks={tasks} value={workTaskId ?? ""} unavailable={taskMissing}
+            disabled={disabled} overlayOpen={overlayOpen} onChoose={chooseTask}
+            focusComposer={() => area.current?.focus({ preventScroll: true })} />}
 
-          {direct && !readOnly && !switching && <DirectExecutionLine status={preflight} onSettings={onMembers} />}
+          {direct && !taskMissing && !readOnly && !switching && <DirectExecutionLine status={preflight} onSettings={onMembers} />}
 
           {(selected.length > 0 || files.length > 0) && (
             <div className="composer-chips">
@@ -517,6 +534,10 @@ export function ChatComposer({
               onCompositionEnd={() => { composing.current = false; }}
               onKeyDown={event => {
                 if (disabled || composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                if (event.repeat && event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  return;
+                }
                 if (menu && !event.shiftKey && candidates.length > 0 && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
                   event.preventDefault();
                   setActive((current + (event.key === "ArrowDown" ? 1 : -1) + candidates.length) % candidates.length);

@@ -4,6 +4,10 @@ export type ProviderStatusKind = NonNullable<BackendCapabilityItem["statusKind"]
 
 export function providerStatusLabel(status: string): string {
   switch (status) {
+    case "checking":
+      return "检测中";
+    case "unchecked":
+      return "待检测";
     case "configured":
       return "已配置";
     case "unconfigured":

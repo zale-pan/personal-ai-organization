@@ -59,6 +59,10 @@ const execFileAsync = promisify(execFile);
 // Opening an existing project can trigger discovery, a model picker and more
 // than one preflight concurrently. Share only the current backend's live probe.
 const checkingCodex = new WeakMap<CodexBackend, Promise<CodexStatus>>();
+export function isCheckingCodex(host: WorkspaceHost): boolean {
+  return !!host.codex && checkingCodex.has(host.codex);
+}
+
 function checkCodex(codex: CodexBackend): Promise<CodexStatus> {
   const pending = checkingCodex.get(codex);
   if (pending) return pending;

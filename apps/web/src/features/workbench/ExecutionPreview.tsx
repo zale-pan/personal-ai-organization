@@ -64,17 +64,30 @@ export function usePlanReadiness(state: State | null, post: PreviewPost, enabled
 
 export type PlanReadiness = ReturnType<typeof usePlanReadiness>;
 
-export function ExecutionPreview({ status, onConfigure }: {
+type PlanMember = { id: string; name: string };
+export function planAccessIssue(visibility: readonly string[] | undefined,
+  pair: { impl?: PlanMember; review?: PlanMember }): string {
+  if (!visibility?.length) return "";
+  const missing = [pair.impl, pair.review].filter((member): member is PlanMember =>
+    !!member && !visibility.includes(member.id));
+  if (!missing.length) return "";
+  const names = [...new Set(missing.map(member => member.name))].join("、");
+  return names + " 无法查看这条消息。请从公开的原消息整理方案，或选择可见范围内的成员。";
+}
+
+export function ExecutionPreview({ status, onConfigure, accessIssue }: {
+  accessIssue?: string;
   status: PlanReadiness; onConfigure: (opener: HTMLElement) => void;
 }) {
   const { impl, review, configured, checking, error } = status;
   return <section className="plan-check" aria-label="执行预检">
     <div role="status">
-      {!configured ? "送审前请选择两位成员，一位负责实施，另一位独立审核。" :
+      {accessIssue ? <span className="at-warning">{accessIssue}</span> :
+       !configured ? "送审前请选择两位成员，一位负责实施，另一位独立审核。" :
        checking ? "正在核对成员配置…" : error ? <span className="at-warning">{error}</span> :
        <>实施 <b title={impl?.model ?? ""}>{impl?.name}</b>　独立审核 <b title={review?.model ?? ""}>{review?.name}</b></>}
     </div>
-    {error && <button type="button" className="btn btn-ghost" onClick={status.refresh}>重新检查</button>}
+    {error && !accessIssue && <button type="button" className="btn btn-ghost" onClick={status.refresh}>重新检查</button>}
     {!checking && <button type="button" className="btn btn-ghost" onClick={e => onConfigure(e.currentTarget)}>成员设置</button>}
   </section>;
 }

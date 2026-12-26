@@ -9,6 +9,8 @@ import { copyText, MessageBody } from "./MessageBody.tsx";
 import { QuoteAction, QuoteSelection } from "./MessageQuote.tsx";
 import { isFileSubmission } from "../../../../packages/contracts/handoff.ts";
 import { reviewMessageText } from "./reviewMessage.ts";
+import { activeRoundLabel, isVerificationReply, roundRejection, verificationAttempts } from "./roundProgress.ts";
+import { PlanReviewReply } from "./PlanReviewReply.tsx";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   BugIcon,
@@ -121,7 +123,7 @@ export interface PendingTimelineMessage {
 }
 
 type TimelineEntry =
-  | { kind: "message"; id: string; sortKey: string; order: number; data: TimelineMessage }
+  | { kind: "message"; id: string; sortKey: string; order: number; data: TimelineMessage; planReview?: TimelineMessage }
   | { kind: "pending_message"; id: string; sortKey: string; order: number; data: PendingTimelineMessage }
   | { kind: "discussion"; id: string; sortKey: string; order: number; data: DiscussionSummary }
   | { kind: "plan"; id: string; sortKey: string; order: number; data: PlanSummary }
@@ -187,6 +189,7 @@ export function ChatTimeline({
   visible = true,
   conversationId = null,
   conversationTitle,
+  focusTaskId,
   conversationHistory,
   handoffLinks,
   folioNumber = "P.01",
@@ -200,6 +203,7 @@ export function ChatTimeline({
   pendingMessages = [],
   discussions,
   reviewRequests,
+  onReviewMessage,
   plans,
   developmentRounds,
   directBuilds = [],
@@ -255,6 +259,7 @@ export function ChatTimeline({
   visible?: boolean;
   conversationId?: string | null;
   conversationTitle?: string;
+  focusTaskId?: string;
   conversationHistory?: ReactNode;
   handoffLinks?: HandoffLinks;
   folioNumber?: string;
@@ -268,6 +273,7 @@ export function ChatTimeline({
   pendingMessages?: PendingTimelineMessage[];
   discussions: DiscussionSummary[];
   reviewRequests: ReadonlyMap<string, { version: number; state: string }>;
+  onReviewMessage?: (id: string) => void;
   plans: PlanSummary[];
   developmentRounds: DevelopmentRoundSummary[];
   directBuilds?: DirectBuildItem[];
@@ -357,20 +363,27 @@ export function ChatTimeline({
     [developmentRounds],
   );
 
-  const entries = useMemo<TimelineEntry[]>(() => {
+  const { entries, newestFirst } = useMemo(() => {
     const list: TimelineEntry[] = [];
     const reviewMessages = new Set(plans.flatMap(p => p.reviewResultMessageId ? [p.reviewResultMessageId] : []));
-    const reviewSessions = new Set(developmentRounds.flatMap(r => r.reviewSessionId ? [r.reviewSessionId] : []));
+    const verificationReplies = new Set(developmentRounds.flatMap(r => r.reviewResultMessageId ? [r.reviewResultMessageId] : []));
+    const attempts = verificationAttempts(developmentRounds);
+    const loadedReplies = new Map<string, TimelineMessage>();
     const waiting = new Set(pendingMessages.flatMap(pm => pm.savedId ? [pm.savedId] : []));
     messages.forEach((m, idx) => {
       if (waiting.has(m.id)) return;
-      const body = reviewMessageText(m, reviewMessages, reviewSessions);
+      if (verificationReplies.has(m.id) && (m.conversationId ?? "default") === (conversationId ?? "default")) {
+        loadedReplies.set(m.id, m);
+      }
+      const body = reviewMessageText(m, reviewMessages, verificationReplies, attempts.get(m.id));
       list.push({
         kind: "message",
         id: `msg:${m.id}`,
         sortKey: m.createdAt ?? `0000-00-00T00:00:00.${String(idx).padStart(6, "0")}Z`,
         order: 1,
         data: m.body === body ? m : { ...m, body },
+        planReview: reviewMessages.has(m.id) && !verificationReplies.has(m.id) &&
+          !/^(owner|user|system)$/i.test(m.author) ? m : undefined,
       });
     });
     pendingMessages.forEach((pm) => {
@@ -419,13 +432,22 @@ export function ChatTimeline({
         data: db,
       });
     });
-    list.sort((a, b) => {
-      if (a.sortKey !== b.sortKey) return a.sortKey.localeCompare(b.sortKey);
-      if (a.order !== b.order) return a.order - b.order;
-      return a.id.localeCompare(b.id);
-    });
-    return list;
-  }, [messages, pendingMessages, discussions, plans, developmentRounds, directBuilds]);
+    const chronological = (a: TimelineEntry, b: TimelineEntry) =>
+      a.sortKey.localeCompare(b.sortKey) || a.order - b.order || a.id.localeCompare(b.id);
+    // Focus follows the newest task's creation time, independent of paging.
+    const newestFirst = list.filter(e => e.kind === "round" || e.kind === "plan" || e.kind === "direct_build")
+      .sort(chronological).reverse();
+    // A result card follows its own final answer only when we can see and
+    // verify it in this page. Do not disturb the order of the messages.
+    for (const entry of newestFirst) {
+      if (entry.kind !== "round" || !["verified", "failed", "applying", "apply_conflict", "applied"].includes(entry.data.state)) continue;
+      const reply = loadedReplies.get(entry.data.reviewResultMessageId ?? "");
+      if (reply?.createdAt && reply.createdAt >= entry.sortKey && isVerificationReply(entry.data, reply)) {
+        entry.sortKey = reply.createdAt;
+      }
+    }
+    return { entries: list.sort(chronological), newestFirst };
+  }, [messages, pendingMessages, discussions, plans, developmentRounds, directBuilds, conversationId]);
 
   const navigation = useHandoffNavigation(handoffLinks, JSON.stringify([workspaceKey, viewer]),
     conversationId, conversationSwitching, visible, paging);
@@ -436,7 +458,7 @@ export function ChatTimeline({
   // Sending -> failed adds a row without changing the timeline entry count.
   const failures = pendingMessages.filter(item => item.status === "failed")
     .map(item => item.tempId + ":" + (item.savedId ?? "")).join(",");
-  const { scrollRef, handleScroll, scrollToBottom, jump } = useReadingPosition(
+  const { scrollRef, handleScroll, latestPage, jump, origin, returnToOrigin } = useReadingPosition(
     readerScope,
     visible && !conversationSwitching,
     entries.length,
@@ -479,9 +501,9 @@ export function ChatTimeline({
 
   const mastheadTitle = conversationTitle?.trim() || workspaceName;
   const quote = visible && viewer === "owner" && !readOnly && !conversationSwitching ? onQuote : undefined;
-  function messageActions(message: TimelineMessage, quoteText: string | undefined, mine = false) {
+  function messageActions(message: TimelineMessage, quoteText: string | undefined, mine = false, original = message) {
     return <>
-      {copyAction(message)}
+      {copyAction(original)}
       {viewer === "owner" && !readOnly && onDraftPlan && (
         <button type="button" className="msg-action-btn message-plan-action" disabled={busy}
           title="整理为方案" onClick={() => onDraftPlan(message)}>
@@ -511,9 +533,9 @@ export function ChatTimeline({
   const pairLabel = implementation && reviewer && implementation.id !== reviewer.id
     ? `实施 · ${implementation.name}　独立审核 · ${reviewer.name}` : null;
   // Focus the newest unresolved work item. Never let a past approval act on a later plan.
-  const newestFirst = [...entries].reverse();
-  const latestWork = newestFirst.find(e => e.kind === "plan" || e.kind === "round" || e.kind === "direct_build");
-  const focus = newestFirst.find(e => {
+  const scoped = focusTaskId ? newestFirst.filter(e => e.data.taskId === focusTaskId) : newestFirst;
+  const latestWork = scoped[0];
+  const focus = scoped.find(e => {
     if (e.kind === "plan") return e.data.state !== "rejected" &&
       !plans.some(p => p.planId === e.data.planId && p.version > e.data.version) &&
       !developmentRounds.some(r => r.planId === e.data.planId && r.planVersion === e.data.version);
@@ -523,7 +545,7 @@ export function ChatTimeline({
       (e.data.state === "running" || e.data.state === "ready" || (e.data.state === "failed" && e === latestWork));
   });
   const focusLabel = focus?.kind === "plan"
-    ? ({ draft: "待审核方案", review_pending: "方案审核中", awaiting_user: "待你批准", approved: "待开始实施", rejected: "已驳回" })[focus.data.state]
+    ? ({ draft: "方案草稿", review_pending: "方案审核中", awaiting_user: "待你批准", approved: "待开始实施", rejected: "已驳回" })[focus.data.state]
     : focus?.kind === "round"
       ? focus.data.state === "applied" ? "已采纳 · 待收尾" : resolveDevRoundDisplayStatus(focus.data, queueJobs).label
       : focus?.kind === "direct_build"
@@ -547,6 +569,23 @@ export function ChatTimeline({
                 {workspaceName} · {messageTotal ?? messages.length} 条 · {roles.length} 人
                 {latestMessageTime ? ` · ${latestMessageTime}` : ""}
               </p>
+              {origin && (
+                <button type="button" className="reading-return" aria-label={origin === "failed" ? "重试返回原处" : "返回原处"}
+                  title={origin === "failed" ? "原位置暂时不可用，点击重试" : "返回跳转前的阅读位置"}
+                  disabled={!!paging?.busy || origin === "returning"} onClick={returnToOrigin}>
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="m9 14-5-5 5-5M4 9h10a6 6 0 1 1 0 12h-1" />
+                  </svg>
+                  <span>{origin === "failed" ? "重试返回" : "返回原处"}</span>
+                </button>
+              )}
+              {visible && !conversationSwitching && (jump || paging?.after) && (
+                <button type="button" className="new-msg-pill" aria-live="polite"
+                  title="跳转到最新消息" onClick={latestPage}>
+                  <span aria-hidden="true">↓</span>{paging?.after ? "回到最新" : jump}
+                </button>
+              )}
             </div>
             <div className="masthead-right-col">
               {failures && unseenFailure?.isConnected && !conversationSwitching && (
@@ -561,10 +600,11 @@ export function ChatTimeline({
                 <button type="button" className="proofing-toggle-chip stamp stamp-plan"
                   title="定位到当前任务" onClick={() => {
                     const card = scrollRef.current?.querySelector<HTMLElement>('[data-current-work="true"]');
+                    if (card) paging?.markOrigin();
                     card?.focus({ preventScroll: true });
                     card?.scrollIntoView({ block: "center" });
                   }}>{focusLabel} ↓</button>
-              ) : hasActiveWork ? <span role="status">{activityLabel || "正在处理"}</span> : null}
+              ) : !focusTaskId && hasActiveWork ? <span role="status">{activityLabel || "正在处理"}</span> : null}
               {onHandoff && <button type="button" className="conversation-handoff-btn" onClick={onHandoff}
                 disabled={readOnly || conversationSwitching}
                 title={readOnly ? "恢复副本只读，无法流转" : "编辑交接内容，转到新对话或已有对话"}>
@@ -582,6 +622,9 @@ export function ChatTimeline({
         className="messages stream-scroll"
         aria-label="messages"
         onScroll={handleScroll}
+        onClickCapture={e => {
+          if (e.target instanceof Element && e.target.closest(".timeline-outline button")) paging?.markOrigin();
+        }}
       >
         <div className={`stream-inner${conversationSwitching ? " switching" : ""}`}>
         {paging?.before && <div className="timeline-pages">
@@ -978,7 +1021,9 @@ export function ChatTimeline({
                     </div>
                   )}
                   <div className="bubble msg-agent-card msg-agent-body" data-can-quote={canQuote || undefined}>
-                    <AgentReply body={message.body} submission={submission} />
+                    {entry.planReview && !submission
+                      ? <PlanReviewReply raw={entry.planReview.body} canQuote={!!canQuote} />
+                      : <AgentReply body={message.body} submission={submission} />}
                     {message.attachments.length > 0 && (
                       <div className="attach-row">
                         <Attachments key={JSON.stringify([workspaceKey, viewer, conversationId, message.id])}
@@ -987,7 +1032,7 @@ export function ChatTimeline({
                     )}
                   </div>
                   <div className={`msg-action-bar left${copyResult?.id === message.id ? " is-visible" : ""}`}>
-                    {messageActions(message, canQuote ? message.body : undefined)}
+                    {messageActions(message, canQuote ? (entry.planReview ?? message).body : undefined, false, entry.planReview)}
                     {binding && (
                       <button
                         type="button"
@@ -1204,9 +1249,10 @@ export function ChatTimeline({
                 </div>
                 <PlanCard
                   plan={plan}
-                  reviewShownInChat={!!plan.reviewResultMessageId && messages.some(m =>
-                    m.id === plan.reviewResultMessageId && m.body === plan.reviewBrief &&
-                    (m.conversationId ?? "default") === (conversationId ?? "default") && !/^(user|owner)$/i.test(m.author))}
+                  reviewShownInChat={!!plan.reviewResultMessageId && entries.some(item =>
+                    item.kind === "message" && item.planReview?.id === plan.reviewResultMessageId &&
+                    item.planReview.body === plan.reviewBrief &&
+                    (item.planReview.conversationId ?? "default") === (conversationId ?? "default"))}
                   pairLabel={pairLabel}
                   onConfigurePair={onOpenMembersSettings}
                   superseded={plans.some(p => p.planId === plan.planId && p.version > plan.version)}
@@ -1255,7 +1301,10 @@ export function ChatTimeline({
                 {folioText}
               </div>
               <DevelopmentRound
-                planTitle={plans.find(p => p.planId === round.planId)?.title}
+                planTitle={plans.find(p => p.planId === round.planId && p.version === round.planVersion)?.title}
+                activity={activeRoundLabel(round, roles)}
+                rejection={roundRejection(round, messages)}
+                onReviewMessage={onReviewMessage}
                 round={round}
                 queueJobs={queueJobs}
                 viewer={viewer}
@@ -1297,12 +1346,6 @@ export function ChatTimeline({
         </div>
       </div>
       {quote && <QuoteSelection key={JSON.stringify([workspaceKey, conversationId])} stream={scrollRef} onQuote={quote} />}
-      {visible && !conversationSwitching && (jump || paging?.after) && (
-        <button type="button" className="new-msg-pill" aria-live="polite"
-          title="跳转到最新消息" onClick={paging?.after ? paging.latestPage : scrollToBottom}>
-          ↓ {paging?.after ? "回到最新" : jump}
-        </button>
-      )}
     </div>
   );
 }
