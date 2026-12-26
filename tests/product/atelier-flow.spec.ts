@@ -6,6 +6,105 @@ import type { WorkspaceHost } from "../../apps/local-server/http.ts";
 
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
 test.use({ launchOptions: executablePath ? { executablePath } : {} });
+
+test.describe("Atelier task preview", () => {
+  test.use({ hasTouch: true });
+  test("reads a different task without retargeting the draft", async ({ page }, info) => {
+    const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+    if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+    const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
+    const { startServer } = await import(moduleURL("apps/local-server/http.ts"));
+    const { WorkspaceStore } = await import(moduleURL("packages/workspace/project-store.ts"));
+    const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "task-preview-"));
+    const store = WorkspaceStore.initialize(root, "阅读列表", []);
+    store.addRole({ id: "one", name: "校对员", kind: "review", backend: "none", agentConfig: "none" });
+    const task = (name: string, body: string) => {
+      const id = store.createDraftTask(name).id;
+      const round = store.createDraftRound(id, name);
+      const message = store.sendMessage({ author: "user", body });
+      store.db.prepare(
+        "INSERT INTO collaboration_plans(plan_id,version,project_id,request_id,task_id,round_id,candidate_id,title,body," +
+        "paths_json,inputs_json,acceptance_json,budget_json,visibility_json,state,fingerprint,source_message_id,created_at,updated_at) " +
+        "VALUES (?,1,?,?,?,?,'candidate',?,?,'[]','[]','[]','{}','[]','draft','fp',?,'2026','2026')",
+      ).run(id, store.projectId, id, id, round.id, name, body, message.id);
+      return id;
+    };
+    const first = task("首页排版", "首页标题左对齐");
+    const second = task("书签同步", "对比书签时间戳");
+    task("长任务" + "阅读进度".repeat(10), "检查旧记录");
+    const token = "preview-local";
+    const server = await startServer({ store, autoDiscoverEnabled: false }, { token, staticDir: resolve(PA_BUILD_DIR) });
+    try {
+      const sends: string[] = [];
+      page.on("request", r => { if (r.method() === "POST" && r.url().endsWith("/api/messages")) sends.push(r.url()); });
+      await page.addInitScript((value: string) => localStorage.setItem("pa_token", value), token);
+      await page.goto(server.url);
+      const field = page.getByTestId("message-body");
+      const picker = page.getByLabel("当前任务", { exact: true });
+      const search = page.getByRole("combobox", { name: "搜索当前对话的任务" });
+      const dialog = page.getByRole("dialog", { name: "切换当前任务" });
+      const messages = page.getByRole("dialog", { name: "本任务消息 · 书签同步" });
+      await picker.selectOption(first);
+      await field.fill("首页的未发草稿");
+      await page.getByRole("button", { name: "@ 提及" }).click();
+      await page.getByRole("option", { name: /@校对员/ }).click();
+      const draft = await field.inputValue();
+      await page.getByLabel("attachment", { exact: true }).setInputFiles({
+        name: "draft.txt", mimeType: "text/plain", buffer: Buffer.from("draft"),
+      });
+      await field.press("Alt+j");
+      for (const query of ["普通对话", "不存在的任务"]) {
+        await search.fill(query);
+        await search.press("Control+Enter");
+        await expect(search).toBeFocused();
+        await expect(dialog.getByRole("button", { name: /^查看消息/ })).toHaveCount(0);
+      }
+      await search.fill("书签");
+      await search.dispatchEvent("keydown", { key: "Enter", ctrlKey: true, repeat: true, bubbles: true });
+      await expect(search).toBeFocused();
+      for (const shortcut of ["Control+Enter", "Meta+Enter"]) {
+        if (shortcut === "Meta+Enter") { await field.press("Alt+j"); await search.fill("书签"); }
+        await search.press(shortcut);
+        await expect(messages).toContainText("对比书签时间戳");
+        await messages.getByRole("searchbox").dispatchEvent("keydown", { key: "Enter", repeat: true, bubbles: true });
+        await expect(messages).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(field).toBeFocused();
+        await expect(picker).toHaveValue(first);
+      }
+      const opener = page.getByRole("button", { name: "搜索并切换任务" });
+      await opener.click();
+      await expect(dialog.locator('[role="listbox"] button')).toHaveCount(0);
+      await dialog.screenshot({ path: info.outputPath("preview.png") });
+      await page.setViewportSize({ width: 340, height: 630 });
+      await expect(dialog).toBeInViewport({ ratio: 1 });
+      await dialog.screenshot({ path: info.outputPath("preview-narrow.png") });
+      expect(await dialog.locator(".task-chooser-results").evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+      const view = dialog.getByRole("button", { name: "查看消息 · 书签同步" });
+      const row = dialog.getByRole("option", { name: /书签同步/ });
+      expect(Math.abs((await row.boundingBox())!.y - (await view.boundingBox())!.y)).toBeLessThan(1);
+      await view.tap();
+      await expect(messages).toContainText("对比书签时间戳");
+      await page.keyboard.press("Escape");
+      await expect(opener).toBeFocused();
+      await expect(picker).toHaveValue(first);
+      await expect(field).toHaveValue(draft);
+      await expect(page.getByRole("button", { name: "移除 校对员" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "移除附件 draft.txt" })).toBeVisible();
+      await field.press("Alt+j");
+      await search.fill("书签");
+      await search.press("Enter");
+      await expect(picker).toHaveValue(second);
+      await expect(field).toBeFocused();
+      expect(sends).toEqual([]);
+    } finally {
+      await server.close();
+      store.close();
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+});
+
 test("Atelier conversation marks follow visible counts across navigation, scope changes and reload", async ({ page }) => {
   test.setTimeout(50_000);
   const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;

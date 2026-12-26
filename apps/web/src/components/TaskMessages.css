@@ -1,5 +1,7 @@
 .task-messages {
   width: min(510px, 100% - 28px);
+  margin-block: min(13dvh, 124px) auto;
+  max-height: 82dvh;
   padding: 0;
   border-radius: var(--radius-lg);
   border: 1px solid var(--rule-hair);
@@ -14,11 +16,36 @@
   align-items: center;
   gap: 8px;
 }
-.task-messages header { padding: 10px 14px 10px 18px; border-bottom: 1px solid var(--rule-hair); }
+.task-messages header { padding: 9px 12px 4px 18px; }
 .task-messages strong { margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-messages header button { flex: none; }
-.task-messages [role="status"] { padding: 20px 18px; color: var(--ink-secondary); }
-.task-messages-list { max-height: 60dvh; overflow: auto; overscroll-behavior: contain; padding: 5px; }
+.task-messages-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 12px 8px;
+  height: 36px;
+  padding: 0 6px 0 10px;
+  color: var(--ink-secondary);
+  border: 1px solid var(--rule-hair);
+  border-radius: var(--radius-ctrl);
+  background: var(--paper-ground);
+}
+.task-messages-search:focus-within { border-color: var(--seal-line); }
+.task-messages-search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  border: 0;
+  padding: 0;
+  font: inherit;
+  outline: none;
+}
+.task-messages-search input::-webkit-search-cancel-button { display: none; }
+.task-messages-search input::placeholder { color: var(--ink-secondary); }
+.task-messages [role="status"] { padding: 24px 18px 32px; text-align: center; color: var(--ink-secondary); }
+.task-messages-list { max-height: min(60dvh, 82dvh - 102px); overflow: auto; overscroll-behavior: contain; padding: 5px; }
 .task-messages .task-message {
   display: block;
   width: 100%;
@@ -41,3 +68,10 @@
   overflow-wrap: anywhere;
 }
 .task-messages .task-message:is(:hover, :focus-visible) { background: var(--bg-pane-active); }
+.task-message mark {
+  border-radius: 2px;
+  background: var(--seal-line);
+  color: var(--ink-on-primary);
+  font-weight: 600;
+}
+.task-message svg { vertical-align: -2px; color: var(--ink-secondary); }

@@ -91,7 +91,9 @@ export function highlightMessage(message: HTMLElement, query: string) {
   const restoreCode = revealMatchingCode(message, query);
   const pattern = new RegExp(query.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"), "giu");
   let filename: HTMLElement | undefined;
+  let cleared = false;
   const paint = () => {
+    if (cleared) return;
     const ranges = rangesIn(message, pattern);
     filename?.classList.remove("at-file-match");
     // Leave keyboard focus in the search field. Only reveal the matching
@@ -134,6 +136,7 @@ export function highlightMessage(message: HTMLElement, query: string) {
   }
   const frame = requestAnimationFrame(paint);
   return () => {
+    cleared = true;
     cancelAnimationFrame(frame);
     observer.disconnect();
     CSS.highlights?.delete(name);

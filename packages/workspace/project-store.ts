@@ -1749,9 +1749,13 @@ export class WorkspaceStore {
     };
   }
 
-  searchMessageIds(conversationId: string, query: string, roleId?: string): string[] {
-    if (!this.getConversation(conversationId)) return [];
+  searchMessageIds(conversationId: string, query: string, roleId?: string, messageIds?: string[]): string[] {
+    if (messageIds?.length === 0 || !this.getConversation(conversationId)) return [];
     const { clauses, params } = this.messageScope(roleId, conversationId);
+    if (messageIds) {
+      clauses.push("id IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(messageIds));
+    }
     const needle = query.toLocaleLowerCase();
     const files = this.searchFiles(needle);
     // A search hit is also information. Match handoff headers against their

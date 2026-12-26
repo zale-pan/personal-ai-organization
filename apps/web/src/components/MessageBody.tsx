@@ -46,6 +46,10 @@ export async function copyText(text: string): Promise<boolean> {
 // Only the selected message needs to reveal matching code. The original
 // expansion belongs to the reader and survives search navigation and exit.
 const codePreviews = new WeakMap<HTMLElement, (query: string) => () => void>();
+// Session-only, scoped by reader, message and fence ordinal. Never retain
+// code, DOM nodes or search-driven positions in the remount cache.
+type CodePosition = { opened: boolean; wrap: boolean; top: number; left: number };
+const codePositions = new Map<string, CodePosition>();
 export function revealMatchingCode(message: HTMLElement, query: string) {
   const restore = Array.from(message.querySelectorAll<HTMLElement>(".message-code"),
     el => codePreviews.get(el)?.(query.toLocaleLowerCase()));
@@ -55,11 +59,13 @@ export function revealMatchingCode(message: HTMLElement, query: string) {
 export function CodeBlock({
   code,
   language,
+  readingKey,
   collapseThreshold = 24,
   previewLines = 16,
 }: {
   code: string;
   language?: string;
+  readingKey?: string;
   collapseThreshold?: number;
   previewLines?: number;
 }) {
@@ -68,19 +74,53 @@ export function CodeBlock({
   const lines = code.split("\n");
   const isLong = lines.length > collapseThreshold;
   const figure = useRef<HTMLElement>(null);
-  const [opened, setOpened] = useState(false);
+  const pre = useRef<HTMLPreElement>(null);
+  const saved = readingKey && isLong ? codePositions.get(readingKey) : undefined;
+  const [opened, setOpened] = useState(saved?.opened ?? false);
+  const [wrap, setWrap] = useState(saved?.wrap ?? true);
+  const offset = useRef({ top: saved?.top ?? 0, left: saved?.left ?? 0 });
+  const previewOffset = useRef<{ top: number; left: number } | null>(null);
   const [peek, setPeek] = useState(false);
   const expanded = opened || peek;
+  useLayoutEffect(() => {
+    const element = pre.current;
+    if (!element || !readingKey || !isLong) return;
+    if (!peek && !previewOffset.current) {
+      element.scrollTop = offset.current.top;
+      element.scrollLeft = offset.current.left;
+    }
+    return () => {
+      if (!peek && !previewOffset.current) offset.current = { top: element.scrollTop, left: element.scrollLeft };
+      codePositions.delete(readingKey);
+      if (!opened && wrap && !offset.current.top && !offset.current.left) return;
+      codePositions.set(readingKey, { opened, wrap, ...offset.current });
+      if (codePositions.size > 96) codePositions.delete(codePositions.keys().next().value!);
+    };
+  }, [readingKey, isLong, opened, wrap, peek]);
   useLayoutEffect(() => {
     const element = figure.current;
     if (!element || !isLong) return;
     codePreviews.set(element, query => {
-      setPeek(code.toLocaleLowerCase().includes(query));
-      return () => setPeek(false);
+      const scroller = pre.current;
+      if (!scroller || !code.toLocaleLowerCase().includes(query)) return () => {};
+      // A hit in a manually opened block can scroll before React commits
+      // peek, or even between batched open/close updates. Capture it now.
+      const snapshot = previewOffset.current ? { ...previewOffset.current }
+        : { top: scroller.scrollTop, left: scroller.scrollLeft };
+      previewOffset.current = offset.current = snapshot;
+      setPeek(true);
+      return () => {
+        if (previewOffset.current !== snapshot) return;
+        previewOffset.current = null;
+        if (pre.current) {
+          pre.current.scrollTop = snapshot.top;
+          pre.current.scrollLeft = snapshot.left;
+        }
+        setPeek(false);
+      };
     });
     return () => { codePreviews.delete(element); };
   }, [code, isLong]);
-  const [wrap, setWrap] = useState(true);
   const [copyState, setCopyState] = useState<"idle" | "pending" | "copied" | "failed">("idle");
   const copySeq = useRef(0);
 
@@ -129,7 +169,7 @@ export function CodeBlock({
         </div>
       </figcaption>
       {copyState === "failed" && <p role="alert" className="code-copy-error">复制失败，请选中代码手动复制。</p>}
-      <pre className={isLong && expanded ? "is-expanded" : undefined} tabIndex={0} aria-label={lang + " 代码"}>
+      <pre ref={pre} className={isLong && expanded ? "is-expanded" : undefined} tabIndex={0} aria-label={lang + " 代码"}>
         <code>
           {isDiff
             ? visible.map((line, index) => <span key={index} className={diffLineClass(line)}>{line}</span>)
@@ -175,9 +215,9 @@ function DesktopLink({ href, children }: { href: string; children: ReactNode }) 
 
 // Only use the built-in lexer, never HTML output. The renderer owns all tags
 // and attributes. Raw HTML stays text and remote images never auto-load.
-function renderTokens(tokens: Token[], depth = 0, inLink = false): ReactNode[] {
+function renderTokens(tokens: Token[], depth = 0, inLink = false, nextBlock?: () => string): ReactNode[] {
   if (depth > 16) return tokens.map(token => token.raw);
-  const children = (items: Token[]) => renderTokens(items, depth + 1, inLink);
+  const children = (items: Token[]) => renderTokens(items, depth + 1, inLink, nextBlock);
   return (tokens as MarkedToken[]).map((token, key) => {
     switch (token.type) {
       case "space":
@@ -188,7 +228,10 @@ function renderTokens(tokens: Token[], depth = 0, inLink = false): ReactNode[] {
       case "br": return <br key={key} />;
       case "hr": return <hr key={key} />;
       case "codespan": return <code key={key}>{token.text}</code>;
-      case "code": return <CodeBlock key={key} language={token.lang} code={token.text} />;
+      case "code": {
+        const position = nextBlock?.();
+        return <CodeBlock key={position ?? key} readingKey={position} language={token.lang} code={token.text} />;
+      }
       case "strong": return <strong key={key}>{children(token.tokens)}</strong>;
       case "em": return <em key={key}>{children(token.tokens)}</em>;
       case "del": return <del key={key}>{children(token.tokens)}</del>;
@@ -203,7 +246,7 @@ function renderTokens(tokens: Token[], depth = 0, inLink = false): ReactNode[] {
         if (inLink) return token.text || token.raw;
         const href = webLink(token.href);
         if (!href) return token.raw;
-        const label = token.type === "image" ? "图片 · " + (token.text || href) : renderTokens(token.tokens, depth + 1, true);
+        const label = token.type === "image" ? "图片 · " + (token.text || href) : renderTokens(token.tokens, depth + 1, true, nextBlock);
         if (isDesktopPlatform()) return <DesktopLink key={key + href} href={href}>{label}</DesktopLink>;
         return (
           <a key={key} className="msg-inline-link" href={href} target="_blank" rel="noopener noreferrer" title={href}>
@@ -267,14 +310,17 @@ function MessageOutline({ headings }: { headings: Tokens.Heading[] }) {
   );
 }
 
-export const MessageBody = memo(function MessageBody({ body, outline = false }: { body: string; outline?: boolean }) {
+export const MessageBody = memo(function MessageBody({ body, outline = false, readingKey }: {
+  body: string; outline?: boolean; readingKey?: string;
+}) {
   try {
     const tokens = Lexer.lex(body, { gfm: true, breaks: true });
     const headings = outline && body.length >= 320
       ? tokens.filter((t): t is Tokens.Heading => t.type === "heading") : [];
+    let block = 0;
     return <div className="message-rich-text md-reading">
       {headings.length >= 3 && <MessageOutline headings={headings} />}
-      {renderTokens(tokens)}
+      {renderTokens(tokens, 0, false, readingKey ? () => readingKey + ":" + block++ : undefined)}
     </div>;
   } catch {
     // A malformed or excessively nested reply should not take down the chat.

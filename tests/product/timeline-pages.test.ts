@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { startServer } from "../../apps/local-server/http.ts";
+import { CollaborationStore } from "../../packages/collaboration/collaboration-store.ts";
 import { chatHistory } from "../../packages/graph/conversation-links.ts";
+import { buildProjection, taskTimelineMessageIds } from "../../packages/graph/projection.ts";
 import { WorkspaceStore, type Message, type MessagePage } from "../../packages/workspace/project-store.ts";
 import { createTempTestDir } from "./test-root.ts";
 
@@ -291,6 +293,136 @@ test("filename search is message-scoped, deduplicated, and private even in resto
     prepared.mock.restore();
     assert.equal(selects.length, 2);
     assert.ok(selects.every(sql => !/object_sha|mime/.test(sql)));
+  } finally { restored.close(); }
+});
+
+function taskWithPlan(store: WorkspaceStore, name: string, source: Message, visibility: string[] = []) {
+  const task = store.createDraftTask(name);
+  const round = store.createDraftRound(task.id, name);
+  store.db.prepare(
+    "INSERT INTO collaboration_plans(plan_id,version,project_id,request_id,task_id,round_id,candidate_id,title,body," +
+    "paths_json,inputs_json,acceptance_json,budget_json,visibility_json,state,fingerprint,source_message_id,created_at,updated_at) " +
+    "VALUES (?,1,?,?,?,?,'candidate',?,'not searchable','[]','[]','[]','{}',?,'approved','fp',?,'2026','2026')",
+  ).run(name, store.projectId, name, task.id, round.id, name, JSON.stringify(visibility), source.id);
+  return { taskId: task.id, roundId: round.id };
+}
+
+test("task query paginates visible matches only, including Unicode filenames and redacted handoffs", async t => {
+  const { store, get } = await fixture(t);
+  const thread = store.createConversation({ title: "新对话" }).id;
+  const send = (body: string, workTaskId?: string, audience?: string[]) =>
+    store.sendMessage({ author: "user", conversationId: thread, body, workTaskId, audience });
+  send("PRIVATE_TITLE_71\n内部", undefined, ["one"]);
+  const shared = send("共同要求");
+  const alpha = taskWithPlan(store, "A", shared).taskId;
+  const beta = taskWithPlan(store, "B", shared).taskId;
+  const ordinary = send("École _% ordinary");
+  const different = send("École _% other", beta);
+  const hidden = send("École _% hidden", alpha, ["one"]);
+  const unrelated = send("no match", alpha);
+  const body = send("ÉCOLE _% body", alpha);
+  const file = store.sendMessage({ author: "user", conversationId: thread, body: "", workTaskId: alpha,
+    attachments: ["École _% 1.PNG", "École _% 2.PNG"].map(name => ({
+      name: "D:\\private-folder\\" + name, mime: "text/plain", bytes: Buffer.from("file contents"),
+    })) });
+  const last = send("école _% last", alpha);
+  const transfer = store.handoffConversation({ fromConversationId: thread, taskId: alpha,
+    sourceMessageIds: [shared.id], content: "École _% transferred" });
+  const target = transfer.targetConversation.id;
+  store.db.prepare("UPDATE messages SET created_at='2026' WHERE conversation_id=?").run(thread);
+  const expected = [body.id, file.id, last.id].sort();
+  const endpoint = "/api/conversations/" + thread + "/messages?roleId=two&";
+  const base = endpoint + "taskId=" + alpha + "&";
+  const filter = "taskQuery=" + encodeURIComponent("  éCOLE _%  ") + "&limit=2";
+  const first = await get(base + filter);
+  assert.deepEqual(first.messages.map((m: Message) => m.id), expected.slice(-2));
+  assert.equal("messageIds" in first, false);
+  assert.deepEqual(first.messagePage, { before: expected[1], after: expected[2], hasMore: true, hasNewer: false });
+  const next = await get(base + filter + "&before=" + first.messagePage.before);
+  assert.deepEqual(next.messages.map((m: Message) => m.id), expected.slice(0, 1));
+  assert.deepEqual(next.messagePage, { before: expected[0], after: expected[0], hasMore: false, hasNewer: true });
+  for (const cursor of [ordinary, different, hidden, unrelated, transfer.message]) {
+    await get(base + filter + "&before=" + cursor.id, 404);
+  }
+  for (const term of ["file contents", "private-folder", "not searchable", "transferred", "a".repeat(256)]) {
+    assert.deepEqual((await get(base + "taskQuery=" + encodeURIComponent(term))).messages, []);
+  }
+  const transferred = "/api/conversations/" + target + "/messages?taskId=" + alpha + "&roleId=two&taskQuery=";
+  assert.deepEqual((await get(transferred + "PRIVATE_TITLE_71")).messages, []);
+  const visible = await get(transferred + "transferred");
+  assert.equal(visible.messages[0].id, transfer.message.id);
+  assert.doesNotMatch(visible.messages[0].body, /PRIVATE_TITLE_71/);
+  assert.deepEqual((await get(endpoint + "taskId=unknown&" + filter)).messages, []);
+  await get(endpoint + filter, 400);
+  for (const invalid of ["", "%20", "%00", "a".repeat(257), "x&taskQuery=y", "x&q=y", "x&seen=0",
+    "x&after=id", "x&around=id", "x&question=y", "x&outline=1&before=id"]) {
+    await get(base + "taskQuery=" + invalid, 400);
+  }
+  assert.deepEqual((await get(endpoint + "q=ordinary")).messageIds, [ordinary.id]);
+});
+
+test("task timeline matches the original graph and plan source filter without loading round details", async t => {
+  const { store, get } = await fixture(t);
+  const shared = store.sendMessage({ author: "user", body: "shared" });
+  const alpha = taskWithPlan(store, "A", shared);
+  const beta = taskWithPlan(store, "B", shared, ["one"]);
+  const privateSource = store.sendMessage({ author: "owner", body: "private build", audience: ["one"] });
+  const privateBuild = taskWithPlan(store, "private", privateSource, ["one"]);
+  store.db.prepare("INSERT INTO direct_builds(id,project_id,conversation_id,message_id,role_id,candidate_id,task_id," +
+    "round_id,state,created_at,updated_at) VALUES('private',?,'default',?,'one','candidate',?,?,'ready','2026','2026')")
+    .run(store.projectId, privateSource.id, privateBuild.taskId, privateBuild.roundId);
+  store.sendMessage({ author: "user", body: "visible", workTaskId: alpha.taskId });
+  store.sendMessage({ author: "user", body: "restricted", workTaskId: beta.taskId });
+  const old = store.sendMessage({ author: "user", body: "legacy review" });
+  store.db.prepare("INSERT INTO development_rounds(id,project_id,plan_id,plan_version,plan_fingerprint,task_id,round_id," +
+    "candidate_id,state,request_id,manifest_hash,manifest_json,created_at,updated_at) " +
+    "VALUES ('id',?,'A',1,'fp',?,?,'candidate','verified','request','hash',?,'2026','2026')")
+    .run(store.projectId, alpha.taskId, alpha.roundId, JSON.stringify({ reviewResultMessageId: old.id }));
+  const reply = store.sendMessage({ author: "one", roleId: "one", body: "ambiguous answer" });
+  const system = store.createDraftTask("system").id;
+  store.db.prepare("UPDATE tasks SET container_kind='system_project_discussion' WHERE id=?").run(system);
+  const round = store.createDraftRound(system, "discussion");
+  store.db.prepare("INSERT INTO collaboration_discussions(id,project_id,request_id,trigger_message_id,task_id,round_id," +
+    "candidate_id,participant_role_ids_json,visibility_json,max_turns,timeout_ms,total_time_ms,state,created_at,updated_at) " +
+    "VALUES ('chat',?,?,?,?,?,'candidate','[]','[]',1,100,100,'completed','2026','2026')")
+    .run(store.projectId, "chat-mention-disc:" + shared.id, shared.id, system, round.id);
+  store.db.prepare("INSERT INTO collaboration_steps(id,discussion_id,project_id,step_index,role_id,role_kind,purpose,mode," +
+    "request_id,result_message_id,state,created_at,updated_at) VALUES ('step','chat',?,0,'one','implementation','planning'," +
+    "'start','chat-step',?,'succeeded','2026','2026')").run(store.projectId, reply.id);
+  for (const roleId of [undefined, "one", "two"]) {
+    const graph = buildProjection(store, { viewerRoleId: roleId });
+    const plans = new CollaborationStore(store).listPlans(roleId);
+    for (const taskId of [alpha.taskId, beta.taskId, privateBuild.taskId, "unknown"]) {
+      const ids = Object.keys(graph.messageBindings).filter(id => graph.messageBindings[id].taskId === taskId);
+      for (const plan of plans) if (plan.taskId === taskId && plan.sourceMessageId) ids.push(plan.sourceMessageId);
+      const expected = store.listMessagePage({ conversationId: "default", roleId, messageIds: ids, limit: 16 });
+      const scoped = taskTimelineMessageIds(store, taskId, "default", roleId);
+      assert.deepEqual(store.listMessagePage({ conversationId: "default", roleId, messageIds: scoped, limit: 16 }), expected);
+      assert.ok(!scoped.includes(reply.id));
+      if (taskId === alpha.taskId) assert.ok(scoped.includes(old.id) && scoped.includes(shared.id));
+      if (taskId !== alpha.taskId && roleId === "two") assert.deepEqual(scoped, []);
+    }
+  }
+  const base = "/api/conversations/default/messages?taskId=" + alpha.taskId + "&roleId=two&taskQuery=";
+  assert.deepEqual((await get(base + "ambiguous")).messages, []);
+  assert.equal((await get(base + "legacy")).messages[0].id, old.id);
+  // Exercise the shared-source branch both before and after adding rounds.
+  taskWithPlan(store, "extra", shared);
+  const queries = t.mock.method(store.db, "prepare");
+  const count = () => {
+    queries.mock.resetCalls();
+    taskTimelineMessageIds(store, alpha.taskId, "default", "two");
+    return queries.mock.callCount();
+  };
+  const before = count();
+  for (let i = 0; i < 12; i++) taskWithPlan(store, "extra-" + i, shared);
+  assert.equal(count(), before);
+  queries.mock.restore();
+  store.db.exec("DROP TABLE message_work_tasks");
+  const restored = WorkspaceStore.open(store.root, { readOnly: true });
+  try {
+    const ids = taskTimelineMessageIds(restored, alpha.taskId, "default", "two");
+    assert.deepEqual(restored.searchMessageIds("default", "legacy", "two", ids), [old.id]);
   } finally { restored.close(); }
 });
 

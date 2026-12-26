@@ -5,6 +5,13 @@ import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
 type Item = { id: string; label: string; status?: string };
 const plain: Item = { id: "", label: "普通对话" };
 
+function MessagesIcon() {
+  return <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2ZM8 9h8M8 13h5" />
+  </svg>;
+}
+
 // The task graph disambiguates project-wide names. Only collisions inside
 // this conversation should need a suffix in the composer and plan dialog.
 export function conversationTaskChoices(tasks: Item[], work: WorkSummary[], directTasks: Map<string, string>): Item[] {
@@ -71,23 +78,21 @@ export function TaskChoice({ tasks, value, unavailable, disabled, overlayOpen, o
       {current?.id && <button className="composer-tool-btn task-messages-trigger" type="button" disabled={!enabled}
         title="本任务消息" aria-label="本任务消息" aria-haspopup="dialog"
         onClick={() => onTaskMessages(current.id)}>
-        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-          strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2ZM8 9h8M8 13h5" />
-        </svg>
+        <MessagesIcon />
         <span>本任务消息</span>
       </button>}
     </div>
     {unavailable && <p role="alert" className="at-warning">
       草稿原来的任务已不可用，请重新选择任务或普通对话。
     </p>}
-    {open && enabled && <TaskSearch options={options} value={current?.id}
+    {open && enabled && <TaskSearch options={options} value={current?.id} onTaskMessages={onTaskMessages}
       onClose={() => setOpen(false)} onChoose={id => { onChoose(id); focusComposer(); }} />}
   </>;
 }
 
-function TaskSearch({ options, value, onClose, onChoose }: {
+function TaskSearch({ options, value, onClose, onChoose, onTaskMessages }: {
   options: Item[]; value?: string; onClose: () => void; onChoose: (id: string) => void;
+  onTaskMessages: (id: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const listId = useId();
@@ -98,6 +103,12 @@ function TaskSearch({ options, value, onClose, onChoose }: {
   const row = (i: number) => listId + "-" + i;
   const close = () => { dialog.current?.close(); onClose(); };
   const choose = (id: string) => { close(); onChoose(id); };
+  const preview = (id?: string) => {
+    if (!id || !dialog.current?.open) return;
+    // Close before opening the next modal so Escape restores the original focus.
+    close();
+    onTaskMessages(id);
+  };
 
   useLayoutEffect(() => {
     const modal = dialog.current!;
@@ -123,7 +134,15 @@ function TaskSearch({ options, value, onClose, onChoose }: {
           setCursor(options.find(task => task.label.toLowerCase().includes(next.trim().toLowerCase()))?.id);
         }}
         onKeyDown={event => {
-          if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.metaKey || event.ctrlKey) return;
+          if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey) return;
+          if (event.metaKey || event.ctrlKey) {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!event.repeat && !event.shiftKey) preview(results[index]?.id);
+            }
+            return;
+          }
           if (event.key === "Enter") {
             event.preventDefault();
             if (!event.repeat && index >= 0) choose(results[index].id);
@@ -136,14 +155,23 @@ function TaskSearch({ options, value, onClose, onChoose }: {
       <button type="button" className="header-action-btn icon-only" aria-label="关闭任务搜索"
         onClick={close}><CloseIcon /></button>
     </div>
-    <div role="listbox" aria-label="可选任务" id={listId}>
-      {results.map((task, i) => <div key={task.id} id={row(i)} role="option" aria-selected={task.id === value}
-        data-cursor={index === i || undefined} onMouseDown={event => event.preventDefault()}
-        onClick={() => choose(task.id)}>
-        <span>{task.label}</span>
-        {task.id === value && <CheckIcon size={16} />}
-        {task.status && <span className="task-chooser-status">{task.status}</span>}
-      </div>)}
+    <div className="task-chooser-results" style={{ gridTemplateRows: "repeat(" + Math.max(1, results.length) + ", auto)" }}>
+      <div role="listbox" aria-label="可选任务" id={listId}>
+        {results.map((task, i) => <div key={task.id} id={row(i)} role="option" aria-selected={task.id === value}
+          data-cursor={index === i || undefined} onMouseDown={event => event.preventDefault()}
+          onClick={() => choose(task.id)}>
+          <span>{task.label}</span>
+          {task.id === value && <CheckIcon size={16} />}
+          {task.status && <span className="task-chooser-status">{task.status}</span>}
+        </div>)}
+      </div>
+      {results.map((task, i) => task.id && <button key={task.id} className="task-chooser-preview"
+        type="button" style={{ gridRow: i + 1 }} aria-label={"查看消息 · " + task.label} aria-haspopup="dialog"
+        title={"查看消息 · " + task.label + " (Ctrl+Enter / ⌘+Enter)"}
+        aria-keyshortcuts={index === i ? "Control+Enter Meta+Enter" : undefined}
+        tabIndex={index === i ? 0 : -1} onClick={() => preview(task.id)}>
+        <MessagesIcon /><span>查看消息</span>
+      </button>)}
     </div>
     {!results.length && <p role="status">没有匹配的任务</p>}
   </dialog>;

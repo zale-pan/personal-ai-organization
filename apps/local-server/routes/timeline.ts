@@ -1,7 +1,6 @@
 import type { ServerResponse } from "node:http";
-import { CollaborationStore } from "../../../packages/collaboration/collaboration-store.ts";
 import { CollaborationError } from "../../../packages/collaboration/contracts.ts";
-import { buildProjection } from "../../../packages/graph/projection.ts";
+import { taskTimelineMessageIds } from "../../../packages/graph/projection.ts";
 import type { WorkspaceStore } from "../../../packages/workspace/project-store.ts";
 import { json, type WorkspaceBinding } from "../http-utils.ts";
 
@@ -33,19 +32,6 @@ export function readProjectMessages(
   json(response, 200, { workspaceBinding, viewerRoleId: roleId ?? "owner", ...result });
 }
 
-// Match the handoff dialog's binding rule even if the source message is far
-// outside the loaded window. Never reconstruct associations from titles.
-function taskMessageIds(store: WorkspaceStore, taskId: string, viewerRoleId?: string): string[] {
-  const graph = buildProjection(store, { viewerRoleId });
-  const ids = Object.entries(graph.messageBindings)
-    .filter(([, binding]) => binding.taskId === taskId)
-    .map(([id]) => id);
-  for (const plan of new CollaborationStore(store).listPlans(viewerRoleId)) {
-    if (plan.taskId === taskId && plan.sourceMessageId) ids.push(plan.sourceMessageId);
-  }
-  return ids;
-}
-
 export function readTimeline(
   store: WorkspaceStore, conversationId: string, roleId: string | undefined, url: URL,
   response: ServerResponse, workspaceBinding: WorkspaceBinding | null,
@@ -58,8 +44,10 @@ export function readTimeline(
   const question = parameter(url, "question")?.trim();
   const outline = parameter(url, "outline");
   const taskId = parameter(url, "taskId");
+  const taskQuery = parameter(url, "taskQuery")?.trim();
   const seen = parameter(url, "seen");
   if ([before, after, around, query, seen].filter(Boolean).length > 1 || (taskId && (query || seen)) ||
+      (taskQuery && (!taskId || taskQuery.length > 256 || after || around || outline || question)) ||
       (question && (!outline || question.length > 256 || url.searchParams.has("limit")))) {
     throw new CollaborationError("invalid_input", "incompatible timeline filters");
   }
@@ -87,10 +75,9 @@ export function readTimeline(
     json(response, 200, { workspaceBinding, conversationId, messageIds });
     return;
   }
-  const result = store.listMessagePage({
-    conversationId, roleId, limit, before, after, around,
-    messageIds: taskId ? taskMessageIds(store, taskId, roleId) : undefined,
-  });
+  const scopedIds = taskId ? taskTimelineMessageIds(store, taskId, conversationId, roleId) : undefined;
+  const messageIds = taskQuery && scopedIds ? store.searchMessageIds(conversationId, taskQuery, roleId, scopedIds) : scopedIds;
+  const result = store.listMessagePage({ conversationId, roleId, limit, before, after, around, messageIds });
   if (!result) {
     json(response, 404, { error: "message not found" });
     return;

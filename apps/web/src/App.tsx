@@ -7,10 +7,12 @@ import { ReviewPage, type ReviewSession } from "./features/review/DeferredReview
 import type { ReviewSearchEntry } from "./features/review/ReviewPage.tsx";
 import { ExecutionPreview, planAccessIssue, usePlanReadiness } from "./features/workbench/ExecutionPreview.tsx";
 import { ConversationSearch } from "./features/workbench/ConversationSearch.tsx";
+import { highlightMessage } from "./features/workbench/messageHighlight.ts";
 import "./features/workbench/workbench.css";
 import { taskProgressGraph } from "./components/TaskFlow.tsx";
 import { conversationTaskChoices } from "./components/TaskChoice.tsx";
 import { TaskMessages } from "./components/TaskMessages.tsx";
+import { reviewMessageText } from "./components/reviewMessage.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, messageRequest, type ComposerMessage } from "./components/ChatComposer.tsx";
 import { AtelierLogo, MenuIcon, SearchIcon, MoonIcon, PanelRightIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
@@ -225,7 +227,7 @@ export function App() {
   }>(false);
   const [revision, setRevision] = useState<ReviewDraft>();
   const [draftTaskId, setDraftTaskId] = useState<string>();
-  const [anchor, setAnchor] = useState<{ kind: string; id: string } | null>(null);
+  const [anchor, setAnchor] = useState<{ kind: string; id: string; scope?: string; taskQuery?: string } | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   const [navSearchFocusSeq, setNavSearchFocusSeq] = useState(0);
   const [isDesktopViewport, setIsDesktopViewport] = useState(() =>
@@ -403,6 +405,11 @@ export function App() {
     if (boardReturn && !returnTarget) setBoardReturn(null);
   }, [boardReturn, returnTarget]);
   const activeConversationIdRef = useRef<string | undefined>(undefined);
+  const taskHighlight = useRef<(() => void) | undefined>(undefined);
+  const releaseTaskHighlight = useCallback(() => {
+    taskHighlight.current?.();
+    taskHighlight.current = undefined;
+  }, []);
   const timeline = useTimelineWindow({
     api,
     viewer,
@@ -413,11 +420,17 @@ export function App() {
     messages: state?.messages,
     messagePage: state?.messagePage,
     closeSearch: () => setFindOpen(false),
+    onNavigate: releaseTaskHighlight,
   });
   // Returning to a conversation may briefly mount the latest page before
   // restoring an older anchor. Only the reader can confirm it followed the end.
   const [followingScope, setFollowingScope] = useState<string | null>(null);
   useLayoutEffect(() => setHistoryTaskId(undefined), [timeline.scope, board, review]);
+  // Task search borrows the find highlight, never the conversation-wide query.
+  // Release expanded code, filename marks and ranges when leaving the hit.
+  useLayoutEffect(() => releaseTaskHighlight, [
+    releaseTaskHighlight, timeline.scope, timeline.paging.goLatest, timeline.returned, findOpen, historyTaskId, board, review,
+  ]);
   const [readBoundary, setReadBoundary] = useState<{ scope: string; seen: number } | null>(null);
   const onFollowingChange = useCallback((following: boolean) => {
     setFollowingScope(following ? timeline.scope : null);
@@ -488,13 +501,17 @@ export function App() {
   }
   useEffect(() => {
     if (!anchor || conversationSwitching || board || review || !state) return;
+    if (anchor.scope && anchor.scope !== timeline.scope) { setAnchor(null); return; }
     if (anchor.kind === "msg" && timeline.paging.busy) return;
     const target = anchor.kind + ":" + anchor.id;
     const frame = requestAnimationFrame(() => {
       const card = document.querySelector<HTMLElement>('[data-entry-id="'+CSS.escape(target)+'"]' +
         (anchor.kind === "msg" ? "" : ',[data-entry-id^="'+CSS.escape(target)+':v"]'));
       if (card) {
-        if (anchor.kind === "msg") {
+        releaseTaskHighlight();
+        if (anchor.kind === "msg" && anchor.taskQuery) {
+          taskHighlight.current = highlightMessage(card, anchor.taskQuery);
+        } else if (anchor.kind === "msg") {
           card.scrollIntoView({ block: "start" });
           if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
             card.animate([{ backgroundColor: "var(--bg-pane-active)" }, { backgroundColor: "transparent" }], 900);
@@ -507,7 +524,7 @@ export function App() {
       setAnchor(null);
     });
     return () => cancelAnimationFrame(frame);
-  }, [anchor, conversationSwitching, board, review, state, timeline.paging.busy]);
+  }, [anchor, conversationSwitching, board, review, state, timeline.scope, timeline.paging.busy, releaseTaskHighlight]);
   const planEdits = useRef(new Map<string, PlanEdit>());
   const currentPlanEdit = useRef<PlanEdit | undefined>(undefined);
   const [planEdit, setPlanEdit] = useState<PlanEdit>();
@@ -3160,11 +3177,11 @@ export function App() {
   const showAttachedInspector = chatVisible && isBound && isWideViewport && inspectorOpen;
   const showDrawerInspector = chatVisible && isBound && !isWideViewport && mobileInspectorOpen;
   const showInspector = showAttachedInspector || showDrawerInspector;
-  const jumpToMessage = (id?: string) => {
+  const jumpToMessage = (id?: string, taskQuery?: string) => {
     if (id) timeline.paging.markOrigin();
     setMobileInspectorOpen(false);
     setFindOpen(false);
-    setAnchor(id ? { kind: "msg", id } : null);
+    setAnchor(id ? { kind: "msg", id, scope: timeline.scope, taskQuery } : null);
     if (!id) timeline.paging.latestPage();
     else if (!timeline.messages.some(m => m.id === id)) void timeline.paging.reveal(id);
   };
@@ -3177,9 +3194,10 @@ export function App() {
     ? Math.max(0, syncedConversations.findIndex((c) => c.id === currentConversation.id))
     : 0;
   const folioNumber = `P.${String(activeConversationIndex + 1).padStart(2, "0")}`;
-  const readTaskMessages = async (taskId: string, signal: AbortSignal, before?: string, limit = 16) => {
+  const readTaskMessages = async (taskId: string, signal: AbortSignal, before?: string, limit = 16, taskQuery?: string) => {
     const params = new URLSearchParams({ taskId, limit: String(limit) });
     if (before) params.set("before", before);
+    if (taskQuery) params.set("taskQuery", taskQuery);
     if (viewer !== "owner") params.set("roleId", viewer);
     if (!currentConversationId || !taskLabels.has(taskId)) throw new Error("任务已不可用。");
     const result = await api.fetchJson<{
@@ -3193,6 +3211,14 @@ export function App() {
       throw new Error("对话或项目已切换，请重新打开。");
     }
     return result;
+  };
+  const readTaskPage = async (id: string, signal: AbortSignal, before?: string, query?: string) => {
+    const page = await readTaskMessages(id, signal, before, 16, query);
+    const reviews = new Set((state.collaboration?.plans ?? []).flatMap(p => p.reviewResultMessageId ? [p.reviewResultMessageId] : []));
+    const replies = new Set(conversationDevRounds.flatMap(r => r.reviewResultMessageId ? [r.reviewResultMessageId] : []));
+    return { ...page, messages: page.messages.map(message => ({
+      ...message, body: reviewMessageText(message, reviews, replies),
+    })) };
   };
   const openHandoffDialog = () => {
     if (!currentConversation || waitingForConversation || isRestoredReadOnly) return;
@@ -3712,7 +3738,8 @@ export function App() {
       {historyTaskId && taskLabels.has(historyTaskId) && chatVisible && !waitingForConversation &&
         <TaskMessages key={JSON.stringify([timeline.scope, historyTaskId])}
           taskId={historyTaskId} label={taskLabels.get(historyTaskId)!} roles={state.roles ?? []}
-          read={readTaskMessages} jump={jumpToMessage} busy={!!timeline.paging.busy}
+          read={readTaskPage}
+          jump={jumpToMessage} busy={!!timeline.paging.busy}
           onClose={() => setHistoryTaskId(undefined)} />}
       {shortcutHelpOpen && <ShortcutHelpDialog onClose={() => setShortcutHelpOpen(false)} />}
       {settings && (

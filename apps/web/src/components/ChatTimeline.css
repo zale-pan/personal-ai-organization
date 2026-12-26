@@ -12,12 +12,72 @@
 
 /* Keep the jump beside the title. Its appearance must not resize the reading area. */
 .at-workspace .masthead-main {
+  container: caption / inline-size;
   display: flex;
   min-height: 28px;
   align-items: center;
   gap: 8px;
 }
 .at-workspace .masthead-main .masthead-title { flex: 1; min-width: 0; }
+.reply-chapters-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: none;
+  max-width: min(34%, 14em);
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-ctrl);
+  background: transparent;
+  color: var(--ink-secondary);
+  font: 500 13px/1.4 var(--font-sans);
+}
+.reply-chapters-trigger span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.reply-chapters-trigger svg { flex: none; }
+.reply-chapters-trigger svg:first-child { display: none; }
+.reply-chapters-trigger:is(:hover, [aria-expanded=true]) { color: var(--ink-primary); background: var(--bg-recessed); }
+@container caption (max-width: 435px) {
+  .reply-chapters-trigger { width: 28px; }
+  .reply-chapters-trigger svg:first-child { display: block; }
+  .reply-chapters-trigger :is(span, svg:last-child) { display: none; }
+}
+@container caption (max-width: 175px) {
+  .reply-chapters-trigger { display: none; }
+}
+.reply-chapters-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  width: min(290px, 100vw - 24px);
+  max-height: min(46dvh, 360px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--paper-elevated);
+  border: 1px solid var(--rule-hair);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-float);
+}
+.reply-chapters-menu button {
+  display: block;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: var(--radius-ctrl);
+  text-align: left;
+  overflow-wrap: anywhere;
+  font: 400 13px/1.5 var(--font-sans);
+  background: transparent;
+  color: var(--ink-secondary);
+}
+.reply-chapters-menu button[aria-current] { background: var(--bg-pane-active); color: var(--ink-primary); font-weight: 600; }
+.reply-chapters-menu button:hover { background: var(--bg-recessed); }
+.reply-chapters-menu button:focus-visible, .reply-chapters-trigger:focus-visible {
+  outline: 2px solid var(--seal-line);
+  outline-offset: -2px;
+}
 .masthead-main :is(.new-msg-pill, .reading-return) {
   display: inline-flex;
   align-items: center;

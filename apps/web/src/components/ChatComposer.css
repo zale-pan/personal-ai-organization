@@ -237,11 +237,43 @@
 }
 .task-chooser-query:focus-within { border-color: var(--seal-line); }
 .task-chooser-query input::placeholder { color: var(--ink-secondary); opacity: 1; }
-.task-chooser [role="listbox"] {
+.task-chooser-results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   max-height: min(390px, 60dvh);
   overflow: auto;
   overscroll-behavior: contain;
   padding: 5px;
+}
+/* Keep preview controls outside the listbox while sharing wrapped row heights. */
+.task-chooser [role="listbox"] {
+  grid-area: 1 / 1 / -1 / 2;
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.task-chooser-preview {
+  grid-column: 2;
+  display: grid;
+  place-items: center;
+  min-height: 36px;
+  width: 66px;
+  border: none;
+  border-radius: var(--radius-ctrl);
+  background: transparent;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  font-size: 13px;
+}
+.task-chooser-preview:is(:hover, :focus-visible) { background: var(--paper-ground); color: var(--ink-primary); }
+.task-chooser-preview span { display: none; }
+@media (min-width: 380px) {
+  .task-chooser-preview:is([aria-keyshortcuts], :hover, :focus-visible) svg { display: none; }
+  .task-chooser-preview:is([aria-keyshortcuts], :hover, :focus-visible) span { display: inline; }
+}
+@media (max-width: 379px) {
+  .task-chooser-preview { width: 38px; }
+  .task-chooser [role="option"] { padding-inline: 8px; gap: 5px; }
 }
 .task-chooser [role="option"] {
   cursor: pointer;

@@ -46,9 +46,10 @@ interface Options {
   messages?: Message[];
   messagePage?: MessagePage;
   closeSearch: () => void;
+  onNavigate: () => void;
 }
 
-export function useTimelineWindow({ api, viewer, conversationId, binding, messages, messagePage, closeSearch, seeking }: Options) {
+export function useTimelineWindow({ api, viewer, conversationId, binding, messages, messagePage, closeSearch, onNavigate, seeking }: Options) {
   const scope = JSON.stringify([binding?.instanceId, binding?.epoch, binding?.projectId, binding?.workspaceMode, viewer, conversationId]);
   const latest = useMemo<WindowPage>(() => ({
     messages: messages ?? [], hasMore: !!messagePage?.hasMore, hasNewer: false,
@@ -63,7 +64,11 @@ export function useTimelineWindow({ api, viewer, conversationId, binding, messag
   // Outline and find live outside the message stream. Let the mounted reader
   // take a position snapshot just before either of them navigates.
   const originReader = useRef<(() => void) | null>(null);
-  const markOrigin = useCallback(() => originReader.current?.(), []);
+  const markOrigin = useCallback(() => {
+    // Capture the current layout before a jump collapses temporary previews.
+    originReader.current?.();
+    onNavigate();
+  }, [onNavigate]);
   const [returned, setReturned] = useState(0);
   const [pageRevision, setPageRevision] = useState(0);
   const request = useRef<AbortController | null>(null);
@@ -164,7 +169,7 @@ export function useTimelineWindow({ api, viewer, conversationId, binding, messag
     search: latest.hasMore ? search : undefined,
     paging: {
       busy, error, pageRevision, goLatest, seeking, firstUnread, markOrigin, originReader,
-      tail: latest.messages, viewer, closeSearch, own,
+      tail: latest.messages, viewer, closeSearch, onNavigate, own,
       acknowledgeOwn: (id: string) => { own.id = id; },
       finishReturn: () => { closeSearch(); setReturned(n => n + 1); },
       before: current.hasMore ? () => load("before", current.messages[0].id) : undefined,
