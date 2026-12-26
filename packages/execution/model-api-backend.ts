@@ -27,7 +27,7 @@ import {
   type FrozenWriteSpec,
   getModelApiToolDefinitions,
 } from "./model-api-tools.ts";
-import { ProviderStore } from "./provider-store.ts";
+import { ProviderStore, type AgentRequestRecord } from "./provider-store.ts";
 import { DEEPSEEK_API_PROVIDER, OPENAI_API_PROVIDER } from "./role-backends.ts";
 
 export const MODEL_API_BACKEND_VERSION = "1.0.0";
@@ -129,6 +129,8 @@ function sanitizeErrorText(raw: string, apiKey: string | null): string {
   return out.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]");
 }
 
+const READ_ONLY_CHAT = Symbol("read-only model discussion");
+
 export class ModelApiBackend implements Backend {
   readonly id: ModelApiBackendId;
   readonly version = MODEL_API_BACKEND_VERSION;
@@ -144,6 +146,44 @@ export class ModelApiBackend implements Backend {
 
   isCredentialConfigured(): boolean {
     return Boolean(resolveModelApiKey(this.id, this.options));
+  }
+
+  // Only the built-in transport and read tools may start without an OS
+  // monitor. Never rely on a registry ID or on readOnly alone: a frozen
+  // development manifest can also grant command execution.
+  static readOnlyChatContext(backend: Backend, store: WorkspaceStore, context: BackendContext,
+    request: AgentRequestRecord): BackendContext | undefined {
+    if (!(backend instanceof ModelApiBackend) || !(#isReadOnlyChat in backend) ||
+        Object.getPrototypeOf(backend) !== ModelApiBackend.prototype ||
+        backend.start !== ModelApiBackend.prototype.start || backend.startTurn !== ModelApiBackend.prototype.startTurn ||
+        backend.store !== store || !backend.#isReadOnlyChat(context, request) ||
+        backend.#developmentRound(request.id, context.jobId)) return;
+    return Object.assign({}, context, { [READ_ONLY_CHAT]: true });
+  }
+
+  #isReadOnlyChat(context: BackendContext, request: AgentRequestRecord): boolean {
+    return request.id === context.agentRequestId && request.projectId === this.store.projectId &&
+      request.taskId === context.taskId && request.roundId === context.roundId && request.backend === this.id &&
+      request.purpose === "planning" && request.effectivePolicy.sandboxPolicyType === "readOnly" &&
+      !this.options.allowedCommands?.length && !this.options.allowedWriteSpecs?.length &&
+      !this.options.onCheckpoint && this.store.isSystemDiscussionTask(context.taskId);
+  }
+
+  #developmentRound(requestId: string, jobId: string) {
+    return this.store.db.prepare(
+      "SELECT id, project_id, task_id, round_id, candidate_id, manifest_hash, manifest_json, commands_json FROM development_rounds WHERE project_id = ? AND (agent_request_id = ? OR job_id = ? OR review_job_id = ?) LIMIT 1",
+    ).get(this.store.projectId, requestId, jobId, jobId) as
+      | {
+          id: string;
+          project_id: string;
+          task_id: string;
+          round_id: string;
+          candidate_id: string;
+          manifest_hash: string;
+          manifest_json: string;
+          commands_json: string;
+        }
+      | undefined;
   }
 
   start(context: BackendContext): Promise<BackendHandle> {
@@ -240,6 +280,22 @@ export class ModelApiBackend implements Backend {
       };
     }
 
+    const readOnlyChat = READ_ONLY_CHAT in context;
+    const devRoundRow = this.#developmentRound(request.id, context.jobId);
+    // Candidate lookup yields. Recheck before starting an attempt, then
+    // keep an empty, private allowlist for the entire HTTP turn.
+    if (readOnlyChat && (devRoundRow || !this.#isReadOnlyChat(context, request))) {
+      return {
+        sessionId: existingSession?.id ?? `${this.id}-permissions-changed`,
+        finished: Promise.resolve({
+          state: "failed",
+          exitCode: 1,
+          endReason: "讨论权限已变化，未发送请求。请检查成员设置后重试。",
+        }),
+        cancel: async () => ({ confirmed: true }),
+        probe: async () => ({ running: false, identityConfirmed: true }),
+      };
+    }
     const cpSessionRow = !existingSession
       ? (this.store.db
           .prepare("SELECT session_id FROM model_api_checkpoints WHERE agent_request_id = ? AND project_id = ? AND backend = ?")
@@ -300,6 +356,7 @@ export class ModelApiBackend implements Backend {
     const turnTimeoutMs = this.options.turnTimeoutMs ?? DEFAULT_MODEL_API_TURN_TIMEOUT_MS;
     const maxToolSteps = this.options.maxToolSteps ?? DEFAULT_MODEL_API_MAX_TOOL_STEPS;
     const fetchFn = this.options.fetchImpl ?? globalThis.fetch;
+    const callbacks = readOnlyChat ? undefined : this.options;
 
     const doCancel = async (): Promise<{ confirmed: boolean }> => {
       cancelRequested = true;
@@ -353,27 +410,10 @@ export class ModelApiBackend implements Backend {
       }
     }
 
-    let allowedCommands: ApprovedModelApiCommand[] = this.options.allowedCommands ?? [];
+    let allowedCommands: ApprovedModelApiCommand[] = readOnlyChat ? [] : this.options.allowedCommands ?? [];
     let allowedWriteSpecs: FrozenWriteSpec[] | null = this.options.allowedWriteSpecs ?? null;
     let manifestBudgetMaxRequests: number | undefined;
     let manifestBudgetMaxCostUsd: number | undefined;
-    const devRoundRow = this.store.db
-      .prepare(
-        "SELECT id, project_id, task_id, round_id, candidate_id, manifest_hash, manifest_json, commands_json FROM development_rounds WHERE project_id = ? AND (agent_request_id = ? OR job_id = ? OR review_job_id = ?) LIMIT 1",
-      )
-      .get(this.store.projectId, request.id, context.jobId, context.jobId) as
-      | {
-          id: string;
-          project_id: string;
-          task_id: string;
-          round_id: string;
-          candidate_id: string;
-          manifest_hash: string;
-          manifest_json: string;
-          commands_json: string;
-        }
-      | undefined;
-
     const authorizationId =
       this.options.authorizationId ??
       (devRoundRow
@@ -852,7 +892,7 @@ export class ModelApiBackend implements Backend {
               "UPDATE model_api_checkpoints SET phase = 'dispatching', step_index = ?, outbound_call_id = ?, updated_at = ? WHERE agent_request_id = ?",
             )
             .run(stepIndex, callRowId, startedAt, request.id);
-          await this.options.onCheckpoint?.("after_send_start", { stepIndex, callRowId });
+          await callbacks?.onCheckpoint?.("after_send_start", { stepIndex, callRowId });
 
           let httpRes: Response;
           try {
@@ -1098,7 +1138,7 @@ export class ModelApiBackend implements Backend {
               new Date().toISOString(),
               request.id,
             );
-          await this.options.onCheckpoint?.("after_tools_committed", { stepIndex: stepIndex + 1 });
+          await callbacks?.onCheckpoint?.("after_tools_committed", { stepIndex: stepIndex + 1 });
         }
       } finally {
         clearTimeout(timeoutTimer);

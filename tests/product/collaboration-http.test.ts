@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs, { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -1469,6 +1470,58 @@ test("P2-T04 HTTP capabilities, role persistence across reopen, and @member rout
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("Model API @mentions keep Windows monitoring for configured commands even on read-only discussions",
+  { skip: process.platform !== "win32" }, async t => {
+    const root = createTempTestDir("pa-chat-monitor-");
+    const store = WorkspaceStore.initialize(root, "Chat monitoring", [{
+      id: "review", name: "Reviewer", kind: "review", backend: "deepseek-api",
+      provider: "deepseek-official", model: "deepseek-flash",
+    }]);
+    const token = "chat-monitor-test";
+    const commands: { executable: string; argv: string[]; cwd: string }[] = [];
+    const advertised: boolean[] = [];
+    const host: WorkspaceHost = { store, autoDiscoverEnabled: false, deepSeekApiConfig: {
+      apiKey: "synthetic", baseUrl: "http://127.0.0.1:1", allowedCommands: commands,
+      fetchImpl: async (_url, init) => {
+        const { tools } = JSON.parse(String(init?.body));
+        advertised.push(tools.some((tool: { function: { name: string } }) => tool.function.name === "run_command"));
+        return Response.json({
+          choices: [{ message: { role: "assistant", content: "reply" } }],
+          usage: { prompt_tokens: 12, completion_tokens: 3 },
+        });
+      },
+    } };
+    const server = await startServer(host, { token });
+    const mkdir = t.mock.method(fs, "mkdirSync");
+    syncBuiltinESMExports();
+    const monitors = () => mkdir.mock.calls.filter(call => String(call.arguments[0]).includes(`pa-job-pin-${process.pid}-`)).length;
+    const send = async (id: string) => {
+      const { body } = await apiJson(server.url, token, "/api/messages", {
+        method: "POST", body: JSON.stringify({ author: "user", requestId: id, body: id, mentions: ["review"] }),
+      });
+      const [jobId] = (body.dispatch as { jobIds: string[] }).jobIds;
+      const deadline = Date.now() + 20_000;
+      while (["starting", "running", "queued"].includes(host.queue!.get(jobId).state) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.equal(host.queue!.get(jobId).state, "succeeded");
+    };
+    try {
+      await send("without-command");
+      assert.equal(monitors(), 0);
+      commands.push({ executable: process.execPath, argv: ["--version"], cwd: root });
+      await send("with-command");
+      assert.equal(monitors(), 1);
+      assert.deepEqual(advertised, [false, true]);
+    } finally {
+      mkdir.mock.restore();
+      syncBuiltinESMExports();
+      await server.close();
+      store.close();
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+  });
 
 test("Model API @mentions drain serially after success, failure and cancellation, respecting manual work and restarts", async () => {
   const root = createTempTestDir("pa-chat-fifo-");

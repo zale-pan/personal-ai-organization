@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { ResourceStore } from "../memory/resource-store.ts";
 import { WorkspaceStore } from "../workspace/project-store.ts";
 import { ProviderStore } from "./provider-store.ts";
+import { ModelApiBackend } from "./model-api-backend.ts";
 import {
   assertValidBackendRegistry,
   beginWindowsPreStartJobMonitor,
@@ -733,15 +734,19 @@ export class RunQueue {
         { state: cancelled ? "cancelled" : "failed", exitCode: cancelled ? null : 1, endReason });
       return this.get(job.id);
     };
+    let readOnlyChat: BackendContext | undefined;
     if (job.agentRequestId) {
       try {
-        await new ProviderStore(this.workspace).verifyAgentRequestForExecution(job.agentRequestId);
+        const { request } = await new ProviderStore(this.workspace).verifyAgentRequestForExecution(job.agentRequestId);
+        if (process.platform === "win32" && chatAuthorized && preparedSpec.kind === "injected-backend") {
+          readOnlyChat = ModelApiBackend.readOnlyChatContext(backendImpl, this.workspace, backendContext, request);
+        }
       } catch (err) {
         return rejectBeforeSpawn(err instanceof Error ? err.message : String(err));
       }
     }
 
-    const preStartMonitor = await beginWindowsPreStartJobMonitor({
+    const preStartMonitor = readOnlyChat ? undefined : await beginWindowsPreStartJobMonitor({
       artifactRoot,
       projectId: job.projectId,
       jobId: job.id,
@@ -756,24 +761,30 @@ export class RunQueue {
       if (chatAuthorized) {
         const current = this.getJobRow(job.id);
         if (current.state !== "starting" || current.attempt !== attempt || current.owner_token !== ownerToken) {
-          await preStartMonitor.abort();
+          await preStartMonitor?.abort();
           return this.rowToJob(current);
         }
         if (this.closed || this.chatsStopped || !chatAuthorized()) {
-          await preStartMonitor.abort();
+          await preStartMonitor?.abort();
           return rejectBeforeSpawn("项目已关闭、成员配置已变化或不再有权读取消息，请核对后重新发送。", true);
         }
       }
-      handle = await preStartMonitor.runWithSpawnCapture(() => backendImpl.start(backendContext));
+      handle = preStartMonitor
+        ? await preStartMonitor.runWithSpawnCapture(() => backendImpl.start(backendContext))
+        : await backendImpl.start(readOnlyChat!);
       void handle.finished.catch(() => undefined);
       const childPid = typeof handle.pid === "number" && Number.isInteger(handle.pid) && handle.pid > 0 ? handle.pid : null;
-      if (childPid !== null && process.platform === "win32") {
+      if (!preStartMonitor && childPid !== null) {
+        await handle.cancel();
+        throw new QueueError("IDENTITY_MISMATCH", "read-only discussion unexpectedly started a process");
+      }
+      if (preStartMonitor && childPid !== null && process.platform === "win32") {
         pinRecord = await preStartMonitor.commit({ childPid, sessionId: handle.sessionId });
       } else {
-        await preStartMonitor.abort();
+        await preStartMonitor?.abort();
       }
     } catch (err) {
-      await preStartMonitor.abort();
+      await preStartMonitor?.abort();
       throw err;
     }
     const childPid = typeof handle.pid === "number" && Number.isInteger(handle.pid) && handle.pid > 0 ? handle.pid : null;
