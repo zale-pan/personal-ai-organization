@@ -121,10 +121,7 @@ export async function readReview(loop: DevelopmentLoopController, kind: ReviewKi
       }
     }
   }
-  const reviewResult = round?.reviewJobId && store.db.prepare(
-    "SELECT m.body FROM agent_attempts a JOIN messages m ON m.id=a.result_message_id " +
-    "WHERE a.project_id=? AND a.job_id=? AND a.session_id=? ORDER BY a.attempt DESC LIMIT 1",
-  ).get(store.projectId, round.reviewJobId, round.reviewSessionId);
+  const reviewResult = round?.reviewResultMessageId && store.getMessage(round.reviewResultMessageId);
   const reviewVerdict = reviewResult ? parseReviewVerdict(String(reviewResult.body)) : null;
   const supersededByPlanId = reviewSuccessor(store, kind, id)?.plan_id;
   const closed = round?.closure.status === "complete";

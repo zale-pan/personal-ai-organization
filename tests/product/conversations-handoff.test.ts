@@ -244,6 +244,71 @@ test("delayed conversation creation cannot cross projects or reuse a binding aft
   }
 });
 
+test("auto-titles use the first sentence and only leading mentions selected in the composer", () => {
+  const path = root();
+  const store = WorkspaceStore.initialize(path, "Titles", [
+    { id: "impl", name: "知行", kind: "implementation" },
+    { id: "audit1", name: "审阅", kind: "review" },
+    { id: "audit2", name: "审阅", kind: "review" },
+  ]);
+  try {
+    const title = (body: string, mentions: string[] = [], original = "新对话") => {
+      const { id } = store.createConversation({ title: original });
+      store.sendMessage({ author: "user", body, mentions, conversationId: id });
+      return store.getConversation(id)?.title;
+    };
+    const request = "@知行 给阅读列表增加未读计数。只改 labels.cjs";
+    assert.equal(title(request, ["impl"]), "给阅读列表增加未读计数");
+    assert.equal(title(request), "@知行 给阅读列表增加未读计数");
+    assert.equal(title("@知行同学 请联系 @知行。", ["impl"]), "@知行同学 请联系 @知行");
+    assert.equal(title("@知行 @审阅#audit1：\n改 labels.cjs！然后检查", ["audit1", "impl"]), "改 labels.cjs");
+    assert.equal(title("@审阅 读一下", ["audit1"]), "@审阅 读一下");
+    assert.equal(title("@知行 .env 有问题吗？再看日志", ["impl"]), ".env 有问题吗");
+    assert.equal(title("Fix labels.cjs in v1.0. Then test."), "Fix labels.cjs in v1.0");
+    assert.equal(title("检查应用侧栏交互和消息的恢复能力与 labels.cjs 文件"), "检查应用侧栏交互和消息的恢复能力与…");
+    assert.equal(title("测".repeat(26) + "👩‍💻测试"), "测".repeat(26) + "👩‍💻…");
+    assert.equal(title(request, ["impl"], "我的标题。保留 @知行"), "我的标题。保留 @知行");
+  } finally {
+    store.close();
+    cleanup(path);
+  }
+});
+
+test("auto-titles from private mentions and legacy first lines stay hidden after renaming and transfer", () => {
+  const path = root();
+  const store = WorkspaceStore.initialize(path, "Private titles", [
+    { id: "impl", name: "知 行", kind: "implementation" },
+    { id: "review", name: "审核", kind: "review" },
+  ]);
+  try {
+    const secret = "私密内容不应进入新的公开会话流转记录和标题";
+    const body = "@知 行 " + secret + "。只改 labels.cjs";
+    const send = (conversationId: string) => store.sendMessage({
+      author: "owner", body, audience: ["impl"], mentions: ["impl"], conversationId,
+    });
+    send("default");
+    assert.equal(store.getConversation("default")?.title, secret);
+    const legacy = store.createConversation({ title: "新对话" });
+    send(legacy.id);
+    store.db.prepare("UPDATE conversations SET title=? WHERE id=?").run(body.slice(0, 28), legacy.id);
+    const publicMessage = store.sendMessage({ author: "owner", conversationId: "default", body: "公开摘要" });
+    const blank = store.createConversation({ title: "新对话" });
+    store.handoffConversation({ fromConversationId: "default", toConversationId: blank.id,
+      content: publicMessage.body, sourceMessageIds: [publicMessage.id] });
+    store.db.prepare("UPDATE roles SET name=? WHERE id=?").run("新名字", "impl");
+    assert.doesNotMatch(JSON.stringify(store.listConversations("review")), /私密内容/);
+    assert.match(JSON.stringify(store.listConversations("impl")), /私密内容/);
+    assert.equal(store.getConversation(legacy.id)?.title, body.slice(0, 28));
+    store.renameConversation("default", "公开名称");
+    assert.doesNotMatch(JSON.stringify(store.listMessages("review", blank.id)), /私密内容/);
+    assert.match(JSON.stringify(store.listConversations("review")), /公开名称/);
+    assert.match(JSON.stringify(store.listMessages("impl", blank.id)), /私密内容/);
+  } finally {
+    store.close();
+    cleanup(path);
+  }
+});
+
 test("message isolation between conversations and auto-titling from first owner message", async () => {
   const path = root();
   const store = WorkspaceStore.initialize(path, "ConvIsolation", [
@@ -284,7 +349,8 @@ test("message isolation between conversations and auto-titling from first owner 
     assert.equal(m1.conversationId, DEFAULT_CONVERSATION_ID);
 
     const defaultConvAfter1 = store.getConversation(DEFAULT_CONVERSATION_ID);
-    assert.equal(defaultConvAfter1?.title, longFirstLine.slice(0, 28));
+    const expectedTitle = "实现多会话隔离与会话流转功能需求梳理以及边界条件分析…";
+    assert.equal(defaultConvAfter1?.title, expectedTitle);
     assert.equal(defaultConvAfter1?.messageCount, 1);
 
     // Second owner message must NOT overwrite the title
@@ -299,7 +365,7 @@ test("message isolation between conversations and auto-titling from first owner 
       }),
     });
     assert.equal(m2Res.status, 201);
-    assert.equal(store.getConversation(DEFAULT_CONVERSATION_ID)?.title, longFirstLine.slice(0, 28));
+    assert.equal(store.getConversation(DEFAULT_CONVERSATION_ID)?.title, expectedTitle);
 
     // Send a message to convB
     const mBRes = await fetch(`${server.url}/api/messages`, {

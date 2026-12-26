@@ -214,7 +214,7 @@ outRl.on("line", (line) => {
 
   const defaultCommands = [{ id: "verify-input", argv: [process.execPath, checkScript], cwd: "." }];
 
-  const createApprovedPlan = async (
+  const draftPlan = async (
     paths: Array<{ path: string; operation: "add" | "modify" | "delete" }> = [
       { path: "input.txt", operation: "modify" },
     ],
@@ -257,13 +257,18 @@ outRl.on("line", (line) => {
       visibility: [],
     });
     const plan = planRes.json;
-    await api("POST", `/api/collaboration/plans/${plan.planId}/review`, {
+    const review = await api("POST", `/api/collaboration/plans/${plan.planId}/review`, {
       workspaceBinding,
       requestId: `rev-${Date.now()}-${Math.random()}`,
       version: plan.version,
       fingerprint: plan.fingerprint,
       maxTurns: 1,
     });
+    return { plan, review, t, rd, cand };
+  };
+  const createApprovedPlan = async (...input: Parameters<typeof draftPlan>) => {
+    const { plan, review, t, rd, cand } = await draftPlan(...input);
+    assert.ok(review.status < 300, JSON.stringify(review.json));
     let reviewedPlan = plan;
     for (let i = 0; i < 600; i += 1) {
       const cur = (await api("GET", `/api/collaboration/plans/${plan.planId}`)).json;
@@ -316,6 +321,7 @@ outRl.on("line", (line) => {
     api,
     workspaceBinding,
     defaultCommands,
+    draftPlan,
     createApprovedPlan,
     waitQueueJob,
     cleanup: async () => {
@@ -910,7 +916,8 @@ test("D07: backup quiescence, read-only restore rejection, and reopen interrupte
 });
 
 test("T02-F01: independent review explicit rejection, ambiguous, and example/pending replies block verified and apply even when check exits 0", async () => {
-  for (const scenario of ["review-rejected", "review-ambiguous", "review-example-pending"] as const) {
+  for (const scenario of ["review-rejected", "review-ambiguous", "review-example-pending",
+    "review-commentary", "review-stale-delta"] as const) {
     const h = await createDevHarness({
       codexScenario: scenario,
       checkScriptBody: `process.exit(0);\n`,
@@ -960,6 +967,11 @@ test("T02-F01: independent review explicit rejection, ambiguous, and example/pen
       });
       assert.equal(ver.status, 200);
       assert.equal(ver.json.state, "failed");
+      if (scenario === "review-commentary") assert.equal(ver.json.reviewResultMessageId, null);
+      if (scenario === "review-stale-delta") {
+        assert.match(String(ver.json.failureReason), /explicitly rejected/);
+        assert.equal(h.host.store!.getMessage(String(ver.json.reviewResultMessageId)).body, "REVIEW REJECTED: final decision");
+      }
       const app = await h.api("POST", `/api/development/rounds/${frz.id}/apply`, {
         workspaceBinding: h.workspaceBinding,
         requestId: `app-${scenario}`,
@@ -1070,7 +1082,7 @@ test("T02-F01: multi-line fenced code block or blockquote mentioning REVIEW APPR
   }
 });
 
-function readReviewPromptsFromTrace(tracePath: string): string[] {
+function readReviewPromptsFromTrace(tracePath: string, marker = "[Independent Read-Only Verification Review]"): string[] {
   if (!existsSync(tracePath)) return [];
   return readFileSync(tracePath, "utf8")
     .split(/\r?\n/)
@@ -1084,11 +1096,11 @@ function readReviewPromptsFromTrace(tracePath: string): string[] {
         .map((item) => (item && typeof item === "object" ? String((item as Record<string, unknown>).text ?? "") : ""))
         .join("\n");
     })
-    .filter((prompt) => prompt.includes("[Independent Read-Only Verification Review]"));
+    .filter((prompt) => prompt.includes(marker));
 }
 
 test("T02-NATIVE-REVIEW: verifyRound binds frozen criteria, candidate contents, and exit codes across parent failed -> child verified -> apply", async () => {
-  const h = await createDevHarness();
+  const h = await createDevHarness({ initialFiles: { "input.txt": "alpha\n", "check.cjs": "untouched\n" } });
   try {
     const ctx = await h.createApprovedPlan();
     const frz = (
@@ -1144,6 +1156,10 @@ test("T02-NATIVE-REVIEW: verifyRound binds frozen criteria, candidate contents, 
     assert.ok(prompts1[0].includes(JSON.stringify(h.defaultCommands[0])));
     assert.ok(prompts1[0].includes("- input.txt (modify)"));
     assert.ok(prompts1[0].includes("wrong-candidate-value"));
+    assert.match(prompts1[0], /BEGIN BASELINE DATA \(input\.txt\) ---\nalpha\n/);
+    assert.match(prompts1[0], /No other files added, modified or deleted/);
+    assert.match(prompts1[0], /Other baseline files matched byte-for-byte by SHA-256: 1/);
+    assert.doesNotMatch(prompts1[0], /check\.cjs|untouched/);
     assert.match(prompts1[0], /exitCode=1\b/);
     assert.equal(readFileSync(join(h.root, "input.txt"), "utf8"), "alpha\n");
 
@@ -1156,6 +1172,20 @@ test("T02-NATIVE-REVIEW: verifyRound binds frozen criteria, candidate contents, 
       })
     ).json;
     assert.notEqual(child.id, frz.id);
+    const historical = `/api/development/rounds/${frz.id}`;
+    const closeParent = (operation: "close" | "close/recover") => h.api("POST", historical + "/" + operation, {
+      workspaceBinding: h.workspaceBinding, requestId: "close-historical",
+      expectedRevision: ver1.json.revision, manifestHash: ver1.json.manifestHash, confirmed: true,
+    });
+    const db = h.host.store!.db;
+    // Repeated close requests against the failed parent cannot start closure
+    // while the newly frozen retry still holds its candidate.
+    for (const failed of await Promise.all([closeParent("close"), closeParent("close")])) {
+      assert.equal(failed.status, 409);
+      assert.match(JSON.stringify(failed.json), /修正轮次/);
+    }
+    assert.deepEqual((await h.api("GET", historical)).json.closure, ver1.json.closure);
+    assert.equal(db.prepare("SELECT 1 FROM requests WHERE key=?").get("dev_round_close_req:close-historical"), undefined);
     const disp2 = (
       await h.api("POST", `/api/development/rounds/${child.id}/dispatch`, {
         workspaceBinding: h.workspaceBinding,
@@ -1202,6 +1232,19 @@ test("T02-NATIVE-REVIEW: verifyRound binds frozen criteria, candidate contents, 
     assert.match(prompts2[1], /exitCode=0\b/);
     assert.equal(readFileSync(join(h.root, "input.txt"), "utf8"), "alpha\n");
 
+    assert.equal((await closeParent("close")).status, 409);
+    // Old installations could already have a paused closure on a parent.
+    // Recovery must not free the verified child's shared candidate, either.
+    const paused = { ...(ver1.json.closure as object), status: "blocked", operationId: "close-historical" };
+    const value = JSON.stringify(paused);
+    db.prepare("INSERT INTO requests(key,fingerprint,result) VALUES (?,?,?)")
+      .run("dev_round_closure:" + frz.id, sha256Text(value), value);
+    const blocked = await closeParent("close/recover");
+    assert.equal(blocked.status, 409);
+    assert.match(JSON.stringify(blocked.json), /修正轮次/);
+    assert.deepEqual((await h.api("GET", historical)).json.closure, paused);
+    assert.equal((await h.api("GET", `/api/development/rounds/${child.id}`)).json.state, "verified");
+    assert.equal(readFileSync(join(ctx.candidate.sourcePath, "input.txt"), "utf8"), fixedContent);
     const app2 = await h.api("POST", `/api/development/rounds/${child.id}/apply`, {
       workspaceBinding: h.workspaceBinding,
       requestId: "apply-native-review-2",
@@ -1211,13 +1254,15 @@ test("T02-NATIVE-REVIEW: verifyRound binds frozen criteria, candidate contents, 
     });
     assert.equal(app2.status, 200);
     assert.equal(readFileSync(join(h.root, "input.txt"), "utf8"), "alpha-verified\n");
+    const resumed = await closeParent("close/recover");
+    assert.equal(resumed.status, 200, JSON.stringify(resumed.json));
     assert.equal((await h.api("GET", `/api/development/rounds/${frz.id}`)).json.state, "failed");
   } finally {
     await h.cleanup();
   }
 });
 
-test("T02-NATIVE-REVIEW: verifyRound bounds oversized and binary candidate content while preserving criteria and exit codes", async () => {
+test("T02-NATIVE-REVIEW: verifyRound blocks oversized and binary candidate changes even if automatic checks passed", async () => {
   for (const kind of ["oversized", "binary"] as const) {
     const h = await createDevHarness({
       checkScriptBody: `process.exit(0);\n`,
@@ -1270,22 +1315,25 @@ test("T02-NATIVE-REVIEW: verifyRound bounds oversized and binary candidate conte
       });
       assert.equal(ver.status, 200);
       const prompts = readReviewPromptsFromTrace(h.tracePath);
-      assert.equal(prompts.length, 1);
-      assert.ok(Buffer.byteLength(prompts[0], "utf8") <= 65_536);
-      assert.ok(prompts[0].includes("AC1"));
-      assert.match(prompts[0], /exitCode=0\b/);
-      assert.match(prompts[0], /REVIEW APPROVED/);
-      if (kind === "binary") {
-        assert.match(prompts[0], /binary\/non-text content omitted/i);
-      } else {
-        assert.ok(!prompts[0].includes("X".repeat(90_000)));
-        assert.match(prompts[0], /truncated excerpt/i);
-      }
+      assert.equal(prompts.length, 0);
+      assert.equal(ver.json.state, "failed");
+      assert.equal(ver.json.reviewJobId, null);
+      assert.equal((ver.json.checks as { exitCode: number }[])[0].exitCode, 0);
+      assert.match(String(ver.json.failureReason), kind === "binary" ? /二进制/ : /拆分/);
+      assert.equal(readFileSync(join(h.root, "input.txt"), "utf8"), "alpha\n");
     } finally {
       await h.cleanup();
     }
   }
 });
+
+function testReviewBaseline(candidateDir: string, file = "input.txt", text = "alpha\n") {
+  const root = join(candidateDir, "baseline");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, file), text);
+  const entries = [{ path: file, type: "file" as const, bytes: Buffer.byteLength(text), sha256: sha256Text(text) }];
+  return { root, entries, digest: sha256Text(JSON.stringify(entries)) };
+}
 
 test("T02-NATIVE-REVIEW: buildIndependentReviewPrompt verifies read bytes against submitted sha256 (matching vs drifted) and preserves verdict instructions under long metadata", () => {
   const testRoot = resolveTestRoot();
@@ -1300,6 +1348,7 @@ test("T02-NATIVE-REVIEW: buildIndependentReviewPrompt verifies read bytes agains
 
     const matchedRes = buildIndependentReviewPrompt({
       roundId: "dev-round-match",
+      baseline: testReviewBaseline(candDir),
       manifestHash: "m".repeat(64),
       acceptance: [{ id: "AC1", assertion: "check input.txt" }],
       submissionFiles: [{ path: "input.txt", operation: "modify", sha256: matchedDigest }],
@@ -1332,7 +1381,7 @@ test("T02-NATIVE-REVIEW: buildIndependentReviewPrompt verifies read bytes agains
     });
     assert.equal(matchedRes.ok, true);
     if (matchedRes.ok) {
-      assert.equal(matchedRes.driftReason, null);
+      assert.match(matchedRes.prompt, /BEGIN BASELINE DATA \(input\.txt\) ---\nalpha\n/);
       assert.ok(matchedRes.prompt.includes("hello-digest-match"));
       assert.ok(matchedRes.prompt.includes("- input.txt (modify)"));
       assert.ok(!matchedRes.prompt.includes(`sha256=${matchedDigest}`));
@@ -1344,6 +1393,7 @@ test("T02-NATIVE-REVIEW: buildIndependentReviewPrompt verifies read bytes agains
     writeFileSync(join(candDir, "input.txt"), "drifted-secret-bytes\n", "utf8");
     const driftedRes = buildIndependentReviewPrompt({
       roundId: "dev-round-drift",
+      baseline: testReviewBaseline(candDir),
       manifestHash: "m".repeat(64),
       acceptance: [{ id: "AC1", assertion: "check input.txt" }],
       submissionFiles: [{ path: "input.txt", operation: "modify", sha256: matchedDigest }],
@@ -1351,12 +1401,8 @@ test("T02-NATIVE-REVIEW: buildIndependentReviewPrompt verifies read bytes agains
       scannedFiles,
       checks: [],
     });
-    assert.equal(driftedRes.ok, true);
-    if (driftedRes.ok) {
-      assert.ok(driftedRes.driftReason !== null);
-      assert.ok(!driftedRes.prompt.includes("drifted-secret-bytes"));
-      assert.match(driftedRes.prompt, /drifted before verification/i);
-    }
+    assert.equal(driftedRes.ok, false);
+    assert.doesNotMatch(JSON.stringify(driftedRes), /drifted-secret-bytes/);
 
     // Long metadata (>70 KiB): must either bound with explicit omission and keep verdict instructions intact, or abort safely
     writeFileSync(join(candDir, "input.txt"), matchedText, "utf8");
@@ -1366,6 +1412,7 @@ test("T02-NATIVE-REVIEW: buildIndependentReviewPrompt verifies read bytes agains
     }));
     const longMetaRes = buildIndependentReviewPrompt({
       roundId: "dev-round-long-meta",
+      baseline: testReviewBaseline(candDir),
       manifestHash: "m".repeat(64),
       acceptance: longAcceptance,
       submissionFiles: [{ path: "input.txt", operation: "modify", sha256: matchedDigest }],
@@ -1373,16 +1420,81 @@ test("T02-NATIVE-REVIEW: buildIndependentReviewPrompt verifies read bytes agains
       scannedFiles,
       checks: [],
     });
-    if (longMetaRes.ok) {
-      assert.ok(Buffer.byteLength(longMetaRes.prompt, "utf8") <= 65_536);
-      assert.ok(longMetaRes.prompt.includes("REVIEW APPROVED"));
-      assert.ok(longMetaRes.prompt.includes("REVIEW REJECTED"));
-      assert.match(longMetaRes.prompt, /omitted|truncated/i);
-    } else {
-      assert.ok(longMetaRes.reason.length > 0);
-    }
+    assert.equal(longMetaRes.ok, false);
+    if (!longMetaRes.ok) assert.match(longMetaRes.reason, /acceptance criteria|byte budget/);
   } finally {
     rmSync(candDir, { recursive: true, force: true });
+  }
+});
+
+test("T02-diff-review: complete sparse changes cover file ends, line endings and the unchanged inventory", () => {
+  const dir = mkdtempSync(join(resolveTestRoot(), "pa-review-diff-"));
+  try {
+    const filler = Array.from({ length: 3900 }, (_, index) => `unchanged-${index}\n`).join("");
+    const before = "start\r\n" + filler + "end-before\n";
+    const after = "start\n" + filler + "end-after";
+    writeFileSync(join(dir, "input.txt"), after);
+    const baseline = testReviewBaseline(dir, "input.txt", before);
+    const same = { path: "check.cjs", type: "file" as const, bytes: 4, sha256: sha256Text("test") };
+    baseline.entries.push(same);
+    const changed = { sha256: sha256Text(after), bytes: Buffer.byteLength(after) };
+    const scannedFiles = new Map([["input.txt", changed], [same.path, same]]);
+    const build = () => buildIndependentReviewPrompt({
+      roundId: "r", manifestHash: "m", candidateRoot: dir, checks: [], baseline, scannedFiles,
+      acceptance: [{ id: "A1", assertion: "review both end changes" }],
+      submissionFiles: [{ path: "input.txt", operation: "modify", sha256: changed.sha256 }],
+    });
+    const approved = build();
+    assert.equal(approved.ok, true);
+    if (approved.ok) {
+      assert.match(approved.prompt, /Complete diff/);
+      assert.ok(approved.prompt.includes('-"start\\r"') && approved.prompt.includes('+"start"'));
+      assert.ok(approved.prompt.includes('-"end-before"') && approved.prompt.includes('+"end-after"'));
+      assert.ok(approved.prompt.includes('-""'));
+      assert.doesNotMatch(approved.prompt, /truncated excerpt|unchanged-1001|check\.cjs/);
+    }
+    scannedFiles.delete(same.path);
+    assert.equal(build().ok, false);
+    scannedFiles.set(same.path, same);
+    scannedFiles.set("extra.txt", changed);
+    assert.equal(build().ok, false);
+    scannedFiles.delete("extra.txt");
+    writeFileSync(join(baseline.root, "input.txt"), "obsolete-private-text");
+    assert.equal(build().ok, false);
+    assert.doesNotMatch(JSON.stringify(build()), /obsolete-private-text/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("T02-long-instructions: oversize reviews stay draft and restricted file replacement cannot omit its source", async () => {
+  const h = await createDevHarness({
+    implBackend: "deepseek-harness", initialFiles: { "input.txt": "x".repeat(40_000) },
+  });
+  try {
+    const { review, plan } = await h.draftPlan(undefined, [{ id: "A", assertion: "保留".repeat(11_000) }]);
+    assert.equal(review.status, 400);
+    assert.match(JSON.stringify(review.json), /拆分方案/);
+    assert.equal((await h.api("GET", `/api/collaboration/plans/${plan.planId}`)).json.state, "draft");
+    assert.deepEqual(readReviewPromptsFromTrace(h.tracePath, ""), []);
+    const approved = await h.createApprovedPlan(undefined, [
+      { id: "A", assertion: "保留".repeat(5_000) }, { id: "AC1", assertion: JSON.stringify(h.defaultCommands[0]) },
+    ]);
+    const frozen = await h.api("POST", "/api/development/rounds", {
+      workspaceBinding: h.workspaceBinding, requestId: "freeze-large-source", commands: h.defaultCommands,
+      planId: approved.plan.planId, version: approved.plan.version, fingerprint: approved.plan.fingerprint,
+    });
+    assert.equal(frozen.status, 201, JSON.stringify(frozen.json));
+    const dispatch = await h.api("POST", `/api/development/rounds/${frozen.json.id}/dispatch`, {
+      workspaceBinding: h.workspaceBinding, requestId: "dispatch-large-source",
+      expectedRevision: frozen.json.revision, manifestHash: frozen.json.manifestHash,
+    });
+    assert.equal(dispatch.status, 400, JSON.stringify(dispatch.json));
+    assert.match(JSON.stringify(dispatch.json), /拆分方案/);
+    assert.equal(h.host.store!.db.prepare("SELECT id FROM agent_requests WHERE request_id = ?")
+      .get(`dev-impl-req-${frozen.json.id}`), undefined);
+  } finally {
+    await h.cleanup();
   }
 });
 
@@ -2735,6 +2847,7 @@ test("P3-T03 round-005 CTX-F04: buildIndependentReviewPrompt never truncates man
     const buildWith = (acceptance: Array<{ id: string; assertion: string }>) =>
       buildIndependentReviewPrompt({
         roundId: "dev-round-f04",
+        baseline: testReviewBaseline(candDir),
         manifestHash: "m".repeat(64),
         acceptance,
         submissionFiles: [{ path: "input.txt", operation: "modify", sha256: fileDigest }],
@@ -2790,24 +2903,29 @@ test("P3-T03 round-005 CTX-F04: buildIndependentReviewPrompt never truncates man
     rmSync(candDir, { recursive: true, force: true });
   }
 
-  // 5. Actual synthetic verifyRound product entry point: oversize frozen acceptance criteria MUST block before sending
-  //    any review agent request, transition round to 'failed' (never 'verified'), reject apply, and preserve file bytes!
+  // 5. A plan which fits the earlier stages may still leave too little space
+  //    for complete verification evidence. Block without sending a partial review.
   const h = await createDevHarness({
     codexScenario: "ready",
+    checkScriptBody: "process.exit(0);",
   });
   try {
     const tailMarker = "MUST_KEEP_FINAL_CRITERION";
-    const oversizedCriteria = [
+    const longCriteria = [
       { id: "AC1", assertion: JSON.stringify(h.defaultCommands[0]) },
       ...Array.from({ length: 10 }, (_, i) => ({
         id: `AC-F04-${i + 1}`,
-        assertion: i === 9 ? `${"X".repeat(7_000)}-${tailMarker}` : `${"X".repeat(7_000)}-ITEM-${i + 1}`,
+        assertion: i === 9 ? `${"严".repeat(2_000)}-${tailMarker}` : `${"X".repeat(6_000)}-ITEM-${i + 1}`,
       })),
     ];
     const ctx = await h.createApprovedPlan(
       [{ path: "input.txt", operation: "modify" }],
-      oversizedCriteria,
+      longCriteria,
     );
+    const planPrompts = readReviewPromptsFromTrace(h.tracePath, "[Collaboration Planning Turn");
+    assert.equal(planPrompts.length, 1);
+    assert.equal(planPrompts[0].split(tailMarker).length, 2);
+    assert.ok(planPrompts[0].includes("Implement verified loop"));
 
     const frzRes = await h.api("POST", "/api/development/rounds", {
       workspaceBinding: h.workspaceBinding,
@@ -2829,7 +2947,10 @@ test("P3-T03 round-005 CTX-F04: buildIndependentReviewPrompt never truncates man
     assert.equal(dispRes.status, 200, JSON.stringify(dispRes.json));
     assert.equal(dispRes.json.state, "dispatched");
     const job = await h.waitQueueJob(dispRes.json.jobId as string);
-    writeFileSync(join(ctx.candidate.sourcePath, "input.txt"), "alpha-verified\n", "utf8");
+    const sent = readReviewPromptsFromTrace(h.tracePath, "[Development Implementation Dispatch]");
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0].includes(tailMarker) && sent[0].includes("Do not run external shell commands"));
+    writeFileSync(join(ctx.candidate.sourcePath, "input.txt"), "alpha-verified\n" + "y".repeat(8_000), "utf8");
     const candFileAfterImpl = readFileSync(join(ctx.candidate.sourcePath, "input.txt"), "utf8");
     const subRes = await h.api("POST", `/api/development/rounds/${roundId}/submit`, {
       workspaceBinding: h.workspaceBinding,
@@ -2859,7 +2980,7 @@ test("P3-T03 round-005 CTX-F04: buildIndependentReviewPrompt never truncates man
     assert.equal(verRes.status, 200, JSON.stringify(verRes.json));
     assert.equal(verRes.json.state, "failed", "verifyRound must fail rather than verify with truncated criteria");
     assert.equal(verRes.json.reviewJobId, null, "verifyRound must not submit a review job when prompt build blocks");
-    assert.match(String(verRes.json.failureReason ?? ""), /acceptance criteria|byte budget/i);
+    assert.match(String(verRes.json.failureReason ?? ""), /拆分方案/);
 
     // Confirm NO review agent_request was created/sent
     const reviewReqRow = h.host.store!.db
@@ -3089,6 +3210,8 @@ test("Atelier review-only approval needs an explicit mode, complete evidence and
       assert.deepEqual(verified.json.checks, []);
       const prompt = readReviewPromptsFromTrace(h.tracePath).at(-1) ?? "";
       assert.match(prompt, /No automated tests ran/);
+      assert.match(prompt, /BEGIN BASELINE DATA \(input\.txt\) ---\nalpha\n/);
+      assert.match(prompt, /No other files added, modified or deleted/);
       assert.match(prompt, /BEGIN CANDIDATE DATA/);
       assert.match(prompt, /alpha-verified/);
       assert.equal(readFileSync(join(h.root, "input.txt"), "utf8"), "alpha\n");
@@ -3109,6 +3232,7 @@ test("Atelier review-only rejects partial, binary or missing source evidence", (
       const sha256 = sha256Text(content);
       const result = buildIndependentReviewPrompt({
         roundId: "r", manifestHash: "m", candidateRoot: base, checks: [],
+        baseline: testReviewBaseline(base, "text.txt"),
         acceptance: [{ id: "A1", assertion: "[独立审查] verify the text" }],
         submissionFiles: content === "no files" ? [] : [{ path: "text.txt", operation: "modify", sha256 }],
         scannedFiles: new Map([["text.txt", { sha256, bytes: content.length }]]),

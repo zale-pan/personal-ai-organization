@@ -6,7 +6,6 @@ import {
   contextMessageBody,
   prepareContextDelivery,
   reconcilePendingContextDeliveries,
-  truncateUtf8Safe,
 } from "../memory/context.ts";
 import { AGY_BACKEND_ID, AGY_BACKEND_VERSION, type AgyBackend } from "../execution/agy-backend.ts";
 import { type CodexBackend } from "../execution/codex-backend.ts";
@@ -505,10 +504,12 @@ export class CollaborationOrchestrator {
     if (acceptanceSummary) {
       headerLines.push(`验收标准：\n- ${acceptanceSummary}`);
     }
-    const triggerBody = truncateUtf8Safe(
-      `${headerLines.join("\n")}\n\n${plan.body}`,
-      32_768,
-    );
+    const triggerBody = `${headerLines.join("\n")}\n\n${plan.body}`;
+    // Leave room for the review instructions and context envelope. Reject
+    // before recording a trigger or changing a draft to review_pending.
+    if (Buffer.byteLength(triggerBody) > MAX_AGENT_PROMPT_UTF8_BYTES - 2_048) {
+      throw new CollaborationError("invalid_input", "方案、文件范围和验收条件过长，请拆分方案后再送审。");
+    }
     const triggerMsg = this.store.sendMessage({
       conversationId: plan.sourceMessageId ? this.store.getMessage(plan.sourceMessageId).conversationId : undefined,
       roleId: null,
@@ -915,7 +916,12 @@ export class CollaborationOrchestrator {
             });
           }
 
-          const projectSources = () => memberDir.isProjectDiscussion
+          const reviewingPlan = this.store.db.prepare(
+            "SELECT 1 FROM collaboration_plans WHERE project_id = ? AND review_discussion_id = ? AND state = 'review_pending'",
+          ).get(this.store.projectId, disc.id);
+          // A review turn has exactly one authoritative, already scoped
+          // trigger. Do not append a truncated copy from broader task history.
+          const projectSources = () => reviewingPlan ? [triggerMsg.id] : memberDir.isProjectDiscussion
             ? [
                 ...chatHistory(this.store, triggerMsg, disc.visibility).map(m => m.id),
                 triggerMsg.id,
@@ -924,9 +930,6 @@ export class CollaborationOrchestrator {
               ]
             : undefined;
           const sourceIds = projectSources();
-          const reviewingPlan = this.store.db.prepare(
-            "SELECT 1 FROM collaboration_plans WHERE project_id = ? AND review_discussion_id = ? AND state = 'review_pending'",
-          ).get(this.store.projectId, disc.id);
           const basePromptHeader =
             `[Collaboration Planning Turn ${stepIndex + 1}/${disc.maxTurns}]\n` +
             `Role: ${role.name} (${role.kind})\n` +
@@ -1020,7 +1023,8 @@ export class CollaborationOrchestrator {
             : `${basePromptHeader}Trigger (${triggerMsg.author}): ${contextMessageBody(this.store, triggerMsg.id, triggerMsg.body, role.id, disc.visibility)}\n\n`;
           const fullPrompt = promptHeader + delivery.contextText;
           if ((chatTurn && !triggerDeliveredInContext) || Buffer.byteLength(fullPrompt, "utf8") > MAX_AGENT_PROMPT_UTF8_BYTES) {
-            const blockReason = chatTurn ? "本轮消息过长，无法完整发送。请拆成多条消息后重试。"
+            const blockReason = reviewingPlan ? "方案、文件范围和验收条件过长，请拆分方案后再送审。"
+              : chatTurn ? "本轮消息过长，无法完整发送。请拆成多条消息后重试。"
               : "assembled prompt exceeded MAX_AGENT_PROMPT_UTF8_BYTES without truncation";
             const ts = nowIso();
             this.collabStore.withTx(() => {

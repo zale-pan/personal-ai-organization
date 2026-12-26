@@ -1,5 +1,6 @@
 import { conversationTaskLinks } from "../graph/conversation-links.ts";
 import { HandoffVisibility } from "./handoff-visibility.ts";
+import { automaticTitle, hiddenTitles } from "./conversation-title.ts";
 import { questionLabel, type Question } from "../contracts/question.ts";
 import { isHandoffText } from "../contracts/handoff.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -190,11 +191,6 @@ const VISIBLE_MESSAGE = "(audience = '' OR instr(','||audience||',', ','||?||','
 function attachmentName(value: string): string {
   const name = value.slice(1 + Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\")));
   return name.replace(/^[A-Za-z]:/, "").replace(/[\u0000-\u001f\u007f]/g, "");
-}
-
-function automaticTitle(body: string): string | null {
-  const first = body.split(/\r?\n/).map(line => line.trim()).find(Boolean);
-  return first?.slice(0, 28) ?? null;
 }
 
 function messageAudience(raw: unknown): string[] {
@@ -932,7 +928,7 @@ export class WorkspaceStore {
                   .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE LOWER(TRIM(author)) IN ('owner', 'user')")
                   .get() as { cnt?: number } | undefined);
             if (Number(countRow?.cnt ?? 0) === 1) {
-              nextTitle = automaticTitle(input.body);
+              nextTitle = automaticTitle(input.body, mentions, mentions.length ? this.listRoles() : []);
             }
           }
           if (nextTitle !== null) {
@@ -1109,16 +1105,17 @@ export class WorkspaceStore {
     const key = this.hasMessageConversationIdColumn() ? "COALESCE(conversation_id, 'default')" : "'default'";
     const hidden = this.db.prepare(
       "SELECT " + key + " AS conversation, body, " +
+      (this.hasMessageMentionsColumn() ? "mentions, " : "") +
       "EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_handoffs') AS has_handoffs, " +
       "EXISTS(SELECT 1 FROM pragma_table_info('conversation_handoffs') WHERE name='target_message_id') AS has_target " +
       "FROM messages WHERE rowid IN (SELECT MIN(rowid) FROM messages " +
       "WHERE LOWER(TRIM(author)) IN ('owner','user') GROUP BY " + key + ") AND NOT " +
       (roleId ? VISIBLE_MESSAGE : "(audience = '')"),
     ).all(...(roleId ? [roleId] : []));
-    const roots = new Map<string, string>();
+    const roots = new Map<string, Set<string>>();
     for (const row of hidden) {
-      const title = automaticTitle(String(row.body));
-      if (title) roots.set(String(row.conversation), title);
+      const titles = hiddenTitles(String(row.body), !!row.mentions && row.mentions !== "[]");
+      if (titles.size) roots.set(String(row.conversation), titles);
     }
     return new HandoffVisibility(this.db, this.projectId, roots,
       !!hidden[0]?.has_handoffs && this.hasMessageConversationIdColumn(), !!hidden[0]?.has_target);
@@ -1687,6 +1684,13 @@ export class WorkspaceStore {
     if (!anchor) return [];
     clauses.push("(created_at, id) < (?, ?)");
     params.push(String(anchor.created_at), trigger.id);
+    if (this.hasTable("agent_attempts") && this.sourceColumns().includes("agent_session_id")) {
+      // The timeline keeps progress and interrupted replies for inspection.
+      // They have no terminal task binding and must not become chat context.
+      clauses.push("(agent_session_id IS NULL OR id IN (SELECT result_message_id FROM agent_attempts " +
+        "WHERE project_id = ? AND state = 'succeeded' AND result_message_id IS NOT NULL))");
+      params.push(this.projectId);
+    }
     if (this.hasTable("context_deliveries")) {
       // An old reply can quote a title or message whose permission was
       // withdrawn. Do not feed it back into a fresh chat or quick change.

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { hiddenTitles } from "./conversation-title.ts";
 
 const header = (title: string) => `【来自「${title}」的会话流转】`;
 
@@ -10,7 +11,7 @@ export class HandoffVisibility {
   private readonly titles = new Map<string, Set<string>>();
   private readonly headers = new Map<string, Set<string>>();
 
-  constructor(db: DatabaseSync, projectId: string, roots: Map<string, string>, hasHandoffs: boolean, hasTarget: boolean) {
+  constructor(db: DatabaseSync, projectId: string, roots: Map<string, Set<string>>, hasHandoffs: boolean, hasTarget: boolean) {
     const outgoing = new Map<string, { to: string; title: string; message: string }[]>();
     const copies = new Map<string, string[]>();
     if (hasHandoffs && roots.size) {
@@ -43,7 +44,8 @@ export class HandoffVisibility {
     }
     // Iterative traversal keeps back-and-forth transfers and self-references
     // bounded. Titles and quoted message headers have separate provenance.
-    const titles = [...roots.entries()];
+    const titles: [string, string][] = [];
+    for (const [id, names] of roots) for (const name of names) titles.push([id, name]);
     const headers: [string, string][] = [];
     for (const [id, title] of titles) {
       const hidden = this.titles.get(id) ?? new Set<string>();
@@ -58,7 +60,7 @@ export class HandoffVisibility {
         // An existing empty target automatically takes its first owner's
         // first line after the handoff title was recorded.
         if (link.title === "默认对话" || link.title === "新对话") {
-          titles.push([link.to, header(title).slice(0, 28)]);
+          for (const generated of hiddenTitles(header(title))) titles.push([link.to, generated]);
         }
       }
     }

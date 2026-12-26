@@ -627,6 +627,10 @@ export function createCodexBackend(
             cursor = next;
           } while (cursor);
           if (!discoveredModels.length) throw new Error("Codex 账号没有返回可用的模型，请重新探测。");
+          // The preferred model is not necessarily on the first page.
+          // Present it first for new selections without rewriting saved roles.
+          const preferred = discoveredModels.findIndex(m => m.isDefault && !m.hidden);
+          if (preferred > 0) discoveredModels.unshift(...discoveredModels.splice(preferred, 1));
         }
 
         await client.terminateAndConfirm(100);
@@ -972,7 +976,10 @@ export function createCodexBackend(
       let lastItemId: string | null = null;
 
       const deltaBuffers = new Map<string, string>();
-      const persistedItems = new Set<string>();
+      const persistedItems = new Map<string, { messageId: string; text: string }>();
+      const phases = new Map<string, unknown>();
+      const completedMessages = new Set<string>();
+      let conflictingAnswer = false;
       const fileChangeItems = new Map<string, unknown[]>();
       const approvalResponders = new Map<string, (decision: CodexApprovalDecision) => void>();
 
@@ -999,8 +1006,7 @@ export function createCodexBackend(
       };
 
       const persistAgentMessage = (itemId: string, text: string) => {
-        if (!boundTurnId || persistedItems.has(itemId)) return;
-        persistedItems.add(itemId);
+        if (!boundTurnId || !text.trim() || persistedItems.has(itemId)) return;
         const msg = providerStore.persistTurnAssistantMessage({
           roleId: request.roleId,
           author: roleAuthor,
@@ -1013,8 +1019,22 @@ export function createCodexBackend(
           itemId,
           attempt: context.attempt,
         });
-        lastMessageId = msg.id;
-        lastItemId = itemId;
+        persistedItems.set(itemId, { messageId: msg.id, text });
+      };
+
+      // Progress and incomplete deltas are visible history, never a decision.
+      // A terminal item may also be repeated in turn/completed.turn.items.
+      const observeAssistant = (item: unknown, complete: boolean) => {
+        if (!isPlainObject(item) || item.type !== "agentMessage" || typeof item.id !== "string" || !item.id) return;
+        const id = item.id;
+        if (item.phase != null) {
+          if (phases.has(id) && phases.get(id) !== item.phase) conflictingAnswer = true;
+          phases.set(id, item.phase);
+        }
+        if (!complete || typeof item.text !== "string") return;
+        if (persistedItems.has(id) && persistedItems.get(id)!.text !== item.text) conflictingAnswer = true;
+        persistAgentMessage(id, item.text);
+        completedMessages.add(id);
       };
 
       client.onMalformed = (reason) => {
@@ -1054,7 +1074,7 @@ export function createCodexBackend(
       };
 
       const originalOnNotification = (method: string, params: Record<string, unknown>) => {
-        if (params.threadId !== boundThreadId) {
+        if (turnCompletedResult || params.threadId !== boundThreadId) {
           // Reject cross-thread / foreign notifications strictly.
           return;
         }
@@ -1077,6 +1097,7 @@ export function createCodexBackend(
           const tId = typeof params.turnId === "string" ? params.turnId : "";
           if (boundTurnId && tId === boundTurnId) {
             markTurnStarted();
+            observeAssistant(params.item, false);
             if (
               isPlainObject(params.item) &&
               params.item.type === "fileChange" &&
@@ -1101,13 +1122,7 @@ export function createCodexBackend(
           const tId = typeof params.turnId === "string" ? params.turnId : "";
           if (!boundTurnId || tId !== boundTurnId || !isPlainObject(params.item)) return;
           markTurnStarted();
-          if (params.item.type === "agentMessage" && typeof params.item.id === "string") {
-            const text =
-              typeof params.item.text === "string"
-                ? params.item.text
-                : (deltaBuffers.get(params.item.id) ?? "");
-            persistAgentMessage(params.item.id, text);
-          }
+          observeAssistant(params.item, true);
           return;
         }
         if (method === "turn/completed" && boundTurnId) {
@@ -1115,6 +1130,9 @@ export function createCodexBackend(
           if (mapped.matched) {
             markTurnStarted();
             recordTurnEffort(params);
+            if (isPlainObject(params.turn) && Array.isArray(params.turn.items)) {
+              for (const item of params.turn.items) observeAssistant(item, true);
+            }
             turnCompletedResult = { state: mapped.state, errorMessage: mapped.errorMessage };
             triggerWake();
           }
@@ -1277,6 +1295,14 @@ export function createCodexBackend(
             };
           }
 
+          // Legacy models can omit phase (or send null). Only use their last
+          // complete message when this turn has no declared phases whatsoever.
+          const finals = [...completedMessages].filter(id => phases.get(id) === "final_answer");
+          const answer = phases.size === 0 ? [...completedMessages].at(-1) : finals.length === 1 ? finals[0] : undefined;
+          if (!conflictingAnswer && answer && persistedItems.has(answer)) {
+            lastMessageId = persistedItems.get(answer)!.messageId;
+            lastItemId = answer;
+          }
           // Flush any accumulated streamed delta items that arrived without item/completed
           for (const [iId, text] of deltaBuffers.entries()) {
             if (text && !persistedItems.has(iId)) {
@@ -1298,6 +1324,9 @@ export function createCodexBackend(
           }
 
           const closedCleanly = await client.terminateAndConfirm(200);
+          if (turnCompletedResult.state === "succeeded" && request.purpose === "planning" && !lastMessageId) {
+            return { state: "failed", exitCode: 1, endReason: "未收到明确的最终答复，请核对成员输出后重试。" };
+          }
           if (turnCompletedResult.state === "cancelled" && !closedCleanly) {
             return {
               state: "interrupted_unknown",

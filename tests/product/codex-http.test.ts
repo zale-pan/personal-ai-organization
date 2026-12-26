@@ -71,6 +71,12 @@ test("existing Codex roles use one live model probe on bind and preflight, stale
   try {
     let { workspaceBinding } = await call("/api/workspace", { path });
     const store = host.store!;
+    const cold = await call("/api/state");
+    assert.equal(cold.codexStatus.checkedAt, null);
+    for (const role of cold.roles) {
+      assert.equal(role.providerStatus, "checking");
+      assert.equal(role.configValid, undefined);
+    }
     const preview = (roleId = "review") => call("/api/execution/preview", {
       workspaceBinding, viewerRoleId: "owner", roleId, phase: roleId === "review" ? "plan_review" : "implementation",
     });
@@ -81,6 +87,10 @@ test("existing Codex roles use one live model probe on bind and preflight, stale
     assert.equal(valid.available, true, valid.reason);
     assert.equal(valid.modelMismatch, undefined);
     assert.equal(valid.model, "codex-other");
+    const warmed = await call("/api/state");
+    assert.equal(warmed.codexStatus.model, "codex-other");
+    assert.equal(warmed.roles.find((r: { id: string }) => r.id === "impl").configValid, true);
+    assert.equal(warmed.roles.find((r: { id: string }) => r.id === "review").configValid, false);
     assert.equal(JSON.stringify(caps).includes(String(oldModel)), false);
     assert.equal(store.getRole("review")!.model, oldModel);
     const task = draftTask(store, "Test", "task");
