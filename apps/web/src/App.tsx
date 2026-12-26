@@ -65,6 +65,7 @@ import type {
 import { GroupSettings } from "./components/DeferredSettings.tsx";
 import { providerStatusLabel } from "./components/settings/providerStatus.ts";
 import { resolveSpaceRecoveryState } from "./components/settings/spaceRecovery.ts";
+import { cleanupResult, spaceCandidates } from "./components/settings/spaceSummary.ts";
 import type {
   AgentApprovalSummary,
   AgentRequestSummary,
@@ -871,6 +872,8 @@ export function App() {
       (state.queue ?? []).some((job) => job.state === "starting" || job.state === "running"),
   );
 
+  const directBuilds = state?.directBuilds ?? [];
+  const hasActiveDirectBuild = directBuilds.some((b) => b.state === "running");
   const hasActiveCollaboration = Boolean(
     state?.bound &&
       ((state.collaboration?.discussions ?? []).some((d) => d.state === "running") ||
@@ -914,8 +917,8 @@ export function App() {
   const sseConnected = useWorkspaceUpdates({
     token,
     bound: isBoundWorkspace,
-    running: hasActiveQueueJob,
-    poll: hasActiveCollaboration || collabBusy,
+    queueActive: hasActiveQueueJob,
+    collaborating: hasActiveCollaboration || hasActiveDirectBuild || collabBusy,
     busy: () => loadInFlightRef.current,
     snapshotSeq: () => snapshotSeq.current,
     readState: () => load(),
@@ -1002,12 +1005,7 @@ export function App() {
       }
       await refreshCapabilitiesAndCredentials(token);
       if (!current()) return false;
-      if (input.backend === "deepseek-api") await probeBackendsAction("deepseek-harness");
-      if (!current()) return false;
-      setCredentialsMessage(previous =>
-        `${input.backend === "openai-api" ? "OpenAI API" : "DeepSeek API"} 凭据已保存${desktopNotice}` +
-          (previous ? " · " + previous : ""),
-      );
+      setCredentialsMessage(`${input.backend === "openai-api" ? "OpenAI API" : "DeepSeek API"} 凭据已保存${desktopNotice}`);
       return true;
     } catch (err) {
       if (current()) setCredentialsMessage(`保存失败：${err instanceof Error ? err.message : String(err)}`);
@@ -2188,6 +2186,7 @@ export function App() {
     spaceSeq.current += 1;
     try {
       await changeWorkspace({ path: target });
+      setSettingsTab("storage");
       setSelectedRun("");
       setRunLogs("");
       activeConversationIdRef.current = undefined;
@@ -2210,6 +2209,7 @@ export function App() {
     spaceSeq.current += 1;
     try {
       await changeWorkspace({ path: original });
+      setSettingsTab("storage");
       setSelectedRun("");
       setRunLogs("");
       activeConversationIdRef.current = undefined;
@@ -2414,7 +2414,7 @@ export function App() {
         setSpaceStatus(`继续清理完成：已清理 ${res.cleanedResourceIds.length} 项`);
       } else {
         setSelectedRecoveryOpId(res.operationId);
-        setSpaceStatus(`继续清理后仍有待处理项，请再次重试`);
+        setSpaceStatus(cleanupResult(res, 0));
       }
       await refreshSpace();
       await load();
@@ -2430,31 +2430,41 @@ export function App() {
 
   const oneClickSpaceCleanupAction = async () => {
     const activeBinding = bindingRef.current ?? state?.workspaceBinding;
-    if (!state?.workspace || !activeBinding) return;
+    if (!state?.workspace || !activeBinding || !spaceSnapshot || spaceBusy || isRestoredReadOnly) return;
     const expectedKey = bindingKey(activeBinding);
+    const displayed = new Set(spaceCandidates(spaceSnapshot).map(entry => entry.resourceId));
+    if (!displayed.size) return;
     const seq = ++spaceSeq.current;
+    const current = () => spaceSeq.current === seq && bindingKey(bindingRef.current) === expectedKey;
+    const readSnapshot = async () => {
+      const { ok, payload } = await api.fetchSpaceManage();
+      if (!current()) return;
+      if (!ok || !payload.workspaceBinding || bindingKey(payload.workspaceBinding) !== expectedKey ||
+          payload.projectId !== activeBinding.projectId) throw new Error("无法确认项目空间状态");
+      setSpaceSnapshot(payload);
+      return payload;
+    };
     setSpaceBusy(true);
     setSpaceStatus("");
+    let resultMessage = "";
     try {
-      const firstFetch = await api.fetchSpaceManage();
-      if (spaceSeq.current !== seq || bindingKey(bindingRef.current) !== expectedKey) return;
-      if (!firstFetch.ok) {
-        setSpaceStatus("空间统计加载失败，请稍后重试");
-        return;
-      }
-      let currentSnapshot = firstFetch.payload;
-      setSpaceSnapshot(currentSnapshot);
-
-      const nonCleaned = currentSnapshot.entries.filter((entry) => entry.presence !== "cleaned");
-      if (nonCleaned.length === 0) {
-        setSpaceStatus("当前暂无可安全清理的缓存");
+      const snapshot = await readSnapshot();
+      if (!snapshot || !current()) return;
+      // One plan accepts at most 100 resources. Never silently include new entries.
+      const candidates = spaceCandidates(snapshot).filter(entry => displayed.has(entry.resourceId)).slice(0, 100);
+      if (!candidates.length) {
+        setSpaceStatus("缓存状态已变化，本次未清理。");
         return;
       }
 
-      let releasedAny = false;
-      for (const entry of nonCleaned) {
+      const candidateIds: string[] = [];
+      for (const entry of candidates) {
+        if (!current()) return;
         const activeConsumers = entry.consumers.filter((c) => c.state === "active");
+        let ready = true;
         for (const consumer of activeConsumers) {
+          const version = snapshot.roundVersions?.[consumer.roundId];
+          if (!version) { ready = false; break; }
           try {
             await post("/api/storage/release", {
               workspaceBinding: activeBinding,
@@ -2462,29 +2472,20 @@ export function App() {
               operationId: makeOpId("rel"),
               resourceId: entry.resourceId,
               consumerId: consumer.consumerId,
-              expectedLifecycleVersion: currentSnapshot.roundVersions?.[consumer.roundId] ?? 1,
+              expectedLifecycleVersion: version,
             });
-            releasedAny = true;
+            if (!current()) return;
           } catch {
-            // Skip references that cannot be safely released
+            ready = false;
+            break;
           }
         }
+        if (ready) candidateIds.push(entry.resourceId);
       }
-
-      if (releasedAny) {
-        const refreshed = await api.fetchSpaceManage();
-        if (spaceSeq.current !== seq || bindingKey(bindingRef.current) !== expectedKey) return;
-        if (refreshed.ok) {
-          currentSnapshot = refreshed.payload;
-          setSpaceSnapshot(currentSnapshot);
-        }
-      }
-
-      const candidateIds = currentSnapshot.entries
-        .filter((entry) => entry.presence !== "cleaned")
-        .map((entry) => entry.resourceId);
+      if (!current()) return;
       if (candidateIds.length === 0) {
-        setSpaceStatus("当前暂无可安全清理的缓存");
+        setSpaceStatus("缓存仍被占用或暂时无法清理，请稍后重试。");
+        await readSnapshot();
         return;
       }
 
@@ -2508,6 +2509,7 @@ export function App() {
 
       if (plan.status !== "ready" || plan.targets.length === 0) {
         setSpaceStatus("当前暂无可安全清理的缓存");
+        await readSnapshot();
         return;
       }
 
@@ -2524,21 +2526,19 @@ export function App() {
       setSpaceResult(res);
       setSpacePlan(null);
       setSpaceSelectedIds([]);
-      if (res.cleanedResourceIds.length > 0) {
-        setSpaceStatus("清理完成");
-      } else {
-        setSpaceStatus("当前暂无可安全清理的缓存");
-      }
-
-      const finalFetch = await api.fetchSpaceManage();
-      if (spaceSeq.current !== seq || bindingKey(bindingRef.current) !== expectedKey) return;
-      if (finalFetch.ok) {
-        setSpaceSnapshot(finalFetch.payload);
-      }
+      setSelectedRecoveryOpId(res.status === "cleaned" ? "" : res.operationId);
+      resultMessage = cleanupResult(res, candidates.length);
+      const after = await readSnapshot();
+      if (!current() || !after) return;
+      const more = spaceCandidates(after).length;
+      setSpaceStatus(res.status === "cleaned" && more
+        ? `${cleanupResult(res, 0)}，还有 ${more} 项可继续清理。`
+        : resultMessage);
       await load();
     } catch {
-      if (spaceSeq.current !== seq || bindingKey(bindingRef.current) !== expectedKey) return;
-      setSpaceStatus("清理未完成，请稍后重试");
+      if (!current()) return;
+      setSpaceSnapshot(null);
+      setSpaceStatus(resultMessage ? `${resultMessage}，请刷新空间统计。` : "未能确认清理结果，请刷新空间统计。");
     } finally {
       if (spaceSeq.current === seq) {
         setSpaceBusy(false);
@@ -2899,8 +2899,6 @@ export function App() {
   const viewerDisplayName =
     viewer === "owner" ? "项目拥有者" : viewerRole?.name ?? `未知成员#${viewer.slice(0, 6)}`;
   const hasBanner = Boolean(isRestoredReadOnly || error || desktopCorruptWarning || appearanceWarning || viewer !== "owner");
-  const directBuilds = state.directBuilds ?? [];
-  const hasActiveDirectBuild = directBuilds.some((b) => b.state === "running");
   const hasActiveWork = hasActiveQueueJob || hasActiveCollaboration || hasActiveDirectBuild;
   const sseTone = sseConnected ? "live" : hasActiveWork ? "reconnecting" : "idle";
   const sseTooltip = sseConnected ? "实时连接已就绪" : "正在重连…";

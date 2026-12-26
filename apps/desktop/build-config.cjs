@@ -2,11 +2,21 @@
 
 const path = require("node:path");
 
-function createBuildConfig({ outputRoot, stagingRoot }) {
-  const trial = process.env.PA_TRIAL_BUILD === "1";
+// Electron derives the default userData directory from the product name.
+function desktopIdentity(env = process.env) {
+  if (env.PA_TRIAL_BUILD !== "1") {
+    return { appId: "com.personal-ai-organization.desktop", productName: "Personal AI Organization" };
+  }
+  if (env.PA_DAILY_PREVIEW === "1") {
+    return { appId: "com.personal-ai-organization.atelier.daily", productName: "Atelier Daily", packageName: "atelier-daily" };
+  }
+  return { appId: "com.personal-ai-organization.atelier.preview", productName: "Atelier Preview", packageName: "atelier-preview" };
+}
+
+function createBuildConfig({ outputRoot, stagingRoot, identity = desktopIdentity() }) {
   return {
-    appId: trial ? "com.personal-ai-organization.atelier.preview" : "com.personal-ai-organization.desktop",
-    productName: trial ? "Atelier Preview" : "Personal AI Organization",
+    appId: identity.appId,
+    productName: identity.productName,
     asar: true,
     directories: {
       output: path.resolve(outputRoot),
@@ -44,8 +54,10 @@ function createBuildConfig({ outputRoot, stagingRoot }) {
         { target: "dir", arch: ["x64"] },
         { target: "zip", arch: ["x64"] },
       ],
-      executableName: trial ? "Atelier Preview" : "Personal AI Organization",
-      signAndEditExecutable: false,
+      executableName: identity.productName,
+      ...(identity.packageName === "atelier-daily"
+        ? { icon: path.join(__dirname, "icon.png"), signExecutable: false }
+        : { signAndEditExecutable: false }),
     },
     npmRebuild: false,
     buildDependenciesFromSource: false,
@@ -54,4 +66,5 @@ function createBuildConfig({ outputRoot, stagingRoot }) {
 
 module.exports = {
   createBuildConfig,
+  desktopIdentity,
 };

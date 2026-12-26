@@ -2,7 +2,7 @@
   "name": "personal-agent-workspace",
   "private": true,
   "license": "MIT",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "engines": {
     "node": ">=24.0.0"
@@ -19,7 +19,7 @@
     "dsh:install": "npm ci --prefix packages/execution/dsh-runtime --omit=optional --ignore-scripts --no-fund --no-audit",
     "desktop:package": "node apps/desktop/package-resources.mjs",
     "test:atelier": "playwright test tests/product/atelier-flow.spec.ts tests/product/workspace-flow.spec.ts --grep Atelier --workers=1",
-    "test:browser": "playwright test tests/product/workspace-flow.spec.ts tests/product/atelier-flow.spec.ts tests/product/composer-flow.spec.ts tests/product/message-reading.spec.ts tests/product/review-page.spec.ts tests/product/review-feedback.spec.ts tests/product/reading-position.spec.ts tests/product/execution-preview.spec.ts tests/product/screen-flow.spec.ts tests/product/timeline-page.spec.ts tests/product/delegation-flow.spec.ts tests/product/plan-supervision.spec.ts --workers=1"
+    "test:browser": "playwright test tests/product/workspace-flow.spec.ts tests/product/atelier-flow.spec.ts tests/product/composer-flow.spec.ts tests/product/message-reading.spec.ts tests/product/review-page.spec.ts tests/product/review-feedback.spec.ts tests/product/reading-position.spec.ts tests/product/execution-preview.spec.ts tests/product/screen-flow.spec.ts tests/product/timeline-page.spec.ts tests/product/delegation-flow.spec.ts tests/product/plan-supervision.spec.ts tests/product/space-management-flow.spec.ts tests/product/backup-restore-flow.spec.ts --workers=1"
   },
   "dependencies": {
     "marked": "18.4.2",

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -11,6 +11,8 @@ import {
   DEFAULT_DSH_NATIVE_BINDING,
   DEFAULT_DSH_PROFILE_PATH,
   DshBackend,
+  EXPECTED_DSH_VERSION,
+  resolveDshBin,
 } from "../../packages/execution/dsh-backend.ts";
 import {
   getBackendCapabilities,
@@ -127,11 +129,45 @@ test("DshBackend isolates DSH_HOME per role, scrubs secret env, supports resume,
   }
 });
 
+test("DSH discovery prefers local then npm prefix and AppData, ignoring PATH and relative prefixes", {
+  skip: process.platform !== "win32",
+}, t => {
+  const root = makeTempDir("pa-dsh-discovery-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const local = join(root, "local.js");
+  const stage = (prefix: string) => {
+    const dir = join(prefix, "node_modules", "@deepseek-ai", "dsh");
+    mkdirSync(join(dir, "lib"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({
+      name: "@deepseek-ai/dsh", version: EXPECTED_DSH_VERSION, bin: { dsh: "lib/bin.js" },
+    }));
+    const bin = join(dir, "lib", "bin.js");
+    writeFileSync(bin, "throw new Error('untrusted entry');");
+    return bin;
+  };
+  const prefix = join(root, "custom npm");
+  const global = stage(prefix);
+  const roaming = stage(join(root, "npm"));
+  assert.equal(resolveDshBin({ PATH: prefix, NPM_CONFIG_PREFIX: "." }, local), local);
+  assert.equal(resolveDshBin({ APPDATA: root }, local), roaming);
+  assert.equal(resolveDshBin({ APPDATA: root, npm_config_prefix: prefix }, local), global);
+  assert.equal(resolveDshBin({ NPM_CONFIG_PREFIX: prefix }, local), global);
+  const rejected = new DshBackend({ dshBin: global }).getRuntimeStatus();
+  assert.equal(rejected.available, false);
+  assert.match(rejected.reason ?? "", /校验未通过/);
+  assert.equal(rejected.reason?.includes(root), false);
+  writeFileSync(local, "");
+  assert.equal(resolveDshBin({ NPM_CONFIG_PREFIX: prefix, APPDATA: root }, local), local);
+});
+
 test("DshBackend timeout terminates only the active child and missing profile/entry disables availability", async () => {
   const base = makeTempDir("pa-dsh-timeout-");
   try {
     const missing = new DshBackend({ dshBin: join(base, "nonexistent.js") });
-    assert.equal(missing.getStatus().available, false);
+    const missingStatus = missing.getStatus();
+    assert.equal(missingStatus.available, false);
+    assert.match(missingStatus.reason ?? "", /可选组件/);
+    assert.equal(missingStatus.reason?.includes(base), false);
 
     const tracePath = join(base, "trace-timeout.jsonl");
     const backend = new DshBackend({
@@ -270,7 +306,12 @@ test("DSH-F01 round-003: readiness rejects plain-text and wrong-version dshBin a
     assert.match(swappedRes.stderr ?? "", /SHA-256 mismatch/i);
 
     if (existsSync(DEFAULT_DSH_BIN)) {
-      const prodStatus = new DshBackend().getRuntimeStatus();
+      const production = new DshBackend({ connection: () => ({}) });
+      const passive = production.getStatus();
+      assert.equal(passive.available, false);
+      assert.equal(passive.runtimeAvailable, true);
+      assert.match(passive.reason ?? "", /探测/);
+      const prodStatus = production.getRuntimeStatus();
       assert.equal(prodStatus.available, true, prodStatus.reason ?? "expected DSH backend available");
       assert.equal(prodStatus.version, "0.2.2-rc.5");
     }

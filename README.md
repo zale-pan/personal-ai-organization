@@ -42,7 +42,25 @@ node apps/local-server/main.ts
 
 打开要修改的项目文件夹，在**成员设置**中为成员选择后端和模型，检查连接。使用 Codex CLI 时，请先在本机安装并登录。需要独立验收时，指定两位不同的成员分别担任实施人和审核人。
 
-使用 DeepSeek Harness 时，在 Windows x64 上运行 `npm run dsh:install` 安装独立运行时，然后在成员设置里配置 DeepSeek 官方 API 密钥。探测成功代表能读取模型列表，实际生成还取决于账号权限和余额。
+**DeepSeek Harness（DSH）是可选组件。** 桌面包不包含 DSH，也不会自动下载。普通 DeepSeek API、OpenAI API、Codex 和 AGY 都能独立使用。保存 DeepSeek API 密钥不会自动探测 DSH。
+
+<details>
+<summary>自行安装 DeepSeek Harness（Windows x64）</summary>
+
+仅在需要为成员选择 DeepSeek Harness 时安装。已有兼容版本 `@deepseek-ai/dsh@0.2.2-rc.5` 的用户可以先在设置中探测。Atelier 优先使用本地锁文件对应的安装目录，再检查 `NPM_CONFIG_PREFIX` 和 `%APPDATA%\npm`，并校验版本、入口和原生依赖。
+
+尚未安装或校验未通过时，请准备好 Node.js 24 和 npm，按当前使用方式选择一项。
+
+- **从源码运行**，在仓库根目录运行 `npm run dsh:install`。
+- **使用桌面包**，在包含应用程序的目录打开 PowerShell，按随附的锁文件安装。
+
+```powershell
+npm ci --prefix .\resources\server\packages\execution\dsh-runtime --omit=optional --ignore-scripts --no-fund --no-audit
+```
+
+在 **应用设置 → 成员与模型 → 管理模型连接** 中保存 DeepSeek 官方 API 密钥，再点击 **DeepSeek Harness** 旁的 **探测**。探测成功代表可以读取模型列表，实际生成还取决于账号权限和余额。
+
+</details>
 
 <details>
 <summary>在外观设置中调整主题与密度</summary>

@@ -18,12 +18,32 @@ const {
   validateRecentRecordRequest,
 } = require("../../apps/desktop/main.cjs");
 const { DesktopServiceHost, verifyPackagedResources, sha256File } = require("../../apps/desktop/service-host.cjs");
+const { createBuildConfig, desktopIdentity } = require("../../apps/desktop/build-config.cjs");
 const {
   DesktopCredentialsStore,
   CREDENTIALS_FILENAME,
   validateCredentialSaveRequest,
   validateCredentialClearRequest,
 } = require("../../apps/desktop/credentials-store.cjs");
+
+test("daily preview has a separate desktop identity only when both preview flags are enabled", () => {
+  const normal = desktopIdentity({});
+  const preview = desktopIdentity({ PA_TRIAL_BUILD: "1" });
+  const daily = desktopIdentity({ PA_TRIAL_BUILD: "1", PA_DAILY_PREVIEW: "1" });
+  assert.deepEqual(desktopIdentity({ PA_DAILY_PREVIEW: "1" }), normal);
+  assert.equal(normal.productName, "Personal AI Organization");
+  assert.equal(preview.productName, "Atelier Preview");
+  assert.equal(preview.packageName, "atelier-preview");
+  assert.equal(daily.productName, "Atelier Daily");
+  assert.equal(daily.packageName, "atelier-daily");
+  assert.equal(new Set([normal.appId, preview.appId, daily.appId]).size, 3);
+  for (const identity of [normal, preview, daily]) {
+    const config = createBuildConfig({ outputRoot: "out", stagingRoot: "stage", identity });
+    assert.equal(config.productName, identity.productName);
+    assert.equal(config.win.executableName, identity.productName);
+    assert.equal(config.appId, identity.appId);
+  }
+});
 
 test("navigation guard allows only exact loopback service origin and rejects remote or file URLs", () => {
   const origin = "http://127.0.0.1:43210";

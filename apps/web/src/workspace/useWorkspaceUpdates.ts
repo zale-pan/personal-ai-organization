@@ -11,8 +11,8 @@ interface Refresh {
 interface Options {
   token: string;
   bound: boolean;
-  poll: boolean;
-  running: boolean;
+  collaborating: boolean;
+  queueActive: boolean;
   busy: () => boolean;
   snapshotSeq: () => number | undefined;
   readState: () => Promise<void>;
@@ -31,6 +31,10 @@ function combine(a: Refresh | undefined, b: Refresh): Refresh {
 export function useWorkspaceUpdates(options: Options) {
   const latest = useRef(options);
   latest.current = options;
+  const sawJob = useRef(false);
+  useEffect(() => {
+    if (options.queueActive) sawJob.current = true;
+  }, [options.queueActive]);
   const [connected, setConnected] = useState(false);
   const { token } = options;
   useEffect(() => {
@@ -40,6 +44,7 @@ export function useWorkspaceUpdates(options: Options) {
     }
     let stopped = false;
     let live = false;
+    let lastSync = performance.now();
     let seenReady = false;
     let seenSeq: number | undefined;
     let pending: Refresh | undefined;
@@ -63,8 +68,10 @@ export function useWorkspaceUpdates(options: Options) {
       if (change.seq !== undefined && change.seq <= (reads.snapshotSeq() ?? -1)) return;
       running = true;
       try {
-        if (change.scope === "state" || !reads.bound) await reads.readState();
-        else await reads.readWorkbench();
+        if (change.scope === "state" || !reads.bound) {
+          await reads.readState();
+          lastSync = performance.now();
+        } else await reads.readWorkbench();
       } finally {
         running = false;
         schedule();
@@ -74,9 +81,10 @@ export function useWorkspaceUpdates(options: Options) {
     const disconnect = connectSse({
       token,
       onStatusChange(active) {
-        if (stopped) return;
-        live = active;
-        setConnected(active);
+        // Headers alone don't guarantee that subscription events can reach us.
+        if (stopped || active) return;
+        live = false;
+        setConnected(false);
       },
       onEvent(frame) {
         if (stopped || !["ready", "state-changed", "queue-changed"].includes(frame.event)) return;
@@ -84,6 +92,8 @@ export function useWorkspaceUpdates(options: Options) {
         try { data = JSON.parse(frame.data); } catch { data = null; }
         const seq = typeof data?.seq === "number" && Number.isSafeInteger(data.seq) ? data.seq : undefined;
         if (frame.event === "ready") {
+          live = true;
+          setConnected(true);
           // Subscription and the initial snapshot can complete in either order.
           if (seenReady) invalidate({ scope: "state" });
           else if (seq !== undefined) invalidate({ scope: "state", seq });
@@ -103,11 +113,20 @@ export function useWorkspaceUpdates(options: Options) {
       if (latest.current.bound) invalidate({ scope: "state" });
     };
     window.addEventListener("online", online);
-    // A queue event can precede the final plan transaction. Do not rely on
-    // the queue alone while a collaboration is still in flight.
+    // The server watches both queue transitions and collaboration commits.
+    // An idle live stream needs only a bounded catch-up for a lost final event.
+    // A queue job may finish before the plan transaction, so check once soon
+    // after it ends if the collaboration still looks active.
     const fallback = setInterval(() => {
-      const { bound, poll, running } = latest.current;
-      if (bound && (poll || (running && !live))) invalidate({ scope: "state" });
+      const reads = latest.current;
+      if (running || reads.busy()) return;
+      const settled = sawJob.current && !reads.queueActive;
+      sawJob.current = reads.queueActive;
+      if (!reads.bound || !(reads.queueActive || reads.collaborating)) {
+        lastSync = performance.now();
+        return;
+      }
+      if (!live || settled || performance.now() - lastSync >= 30_000) invalidate({ scope: "state" });
     }, 2000);
     return () => {
       stopped = true;

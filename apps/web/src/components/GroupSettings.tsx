@@ -339,6 +339,7 @@ export interface SpaceEntry {
 export interface SpaceSnapshot {
   projectId: string;
   entries: SpaceEntry[];
+  cleanupCandidateIds: string[];
   totals: {
     registeredPathBytes: number;
     logicalReferencedBytes: number;

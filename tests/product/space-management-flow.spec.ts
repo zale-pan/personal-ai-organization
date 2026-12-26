@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import fs from "node:fs";
 import { join, resolve } from "node:path";
 import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts";
@@ -25,6 +25,133 @@ function makeRoot(): string {
   fs.mkdirSync(root, { recursive: true });
   return fs.mkdtempSync(join(root, "browser-space-"));
 }
+
+async function showStorage(page: Page, advanced = true) {
+  await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  const toggle = page.getByRole("switch", { name: "开发者模式" });
+  if ((await toggle.getAttribute("aria-checked") === "true") !== advanced) await toggle.click();
+  await page.getByRole("tab", { name: "数据与备份", exact: true }).click();
+  if (advanced) await page.locator("summary", { hasText: "存储空间与清理" }).click();
+}
+
+test("one-click cleanup estimates eligible resources, leaves retained data alone and resumes a partial result", async ({ page }) => {
+  const base = makeRoot();
+  const store = WorkspaceStore.initialize(join(base, "project"), "Cache", []);
+  const task = draftTask(store, "Cache", "cache-task");
+  const round = draftRound(store, task.id, "Cache", "cache-round");
+  const scope = { projectId: store.projectId, taskId: task.id, roundId: round.id };
+  const summaries = new RoundSummaryStore(store);
+  summaries.writeSummary({
+    ...scope, operationId: "cache-summary", expectedVersion: 0,
+    summary: { result: "verified", changes: "Ready", validation: "Pass", importantDefects: "None", remaining: "Cleanup", limitations: "None" },
+  });
+  const resources = new ResourceStore(store);
+  const dir = (name: string) => join(store.dataPath, "runtime", name);
+  for (const name of ["ready", "retry", "held", "missing"]) {
+    fs.mkdirSync(dir(name), { recursive: true });
+    fs.writeFileSync(join(dir(name), name + ".log"), "data");
+    const record = resources.register({
+      ...scope, operationId: "register-" + name, kind: "temporary", producerId: name, path: ".personal-agent/runtime/" + name,
+      consumer: { taskId: task.id, roundId: round.id, consumerId: name, reason: "cache", releaseCondition: "closed", nextTrigger: "review" },
+    });
+    resources.markMaterialized(record.resourceId);
+  }
+  fs.rmSync(dir("missing"), { recursive: true });
+  const lifecycle: LifecycleProvider = {
+    readRound: () => {
+      const { version, path, contentHash } = summaries.getSummary(round.id).locator;
+      return {
+        ...scope, version: 1, verdict: "verified", permission: "closed", adoption: "applied",
+        summary: { version, path, contentHash }, activeInputs: [], unresolvedPins: [], releasableConsumerIds: ["ready", "retry", "missing"],
+      };
+    },
+  };
+  const host: WorkspaceHost = { store, lifecycle, autoDiscoverEnabled: false };
+  const token = "one-click-test";
+  const server = await startServer(host, { token, staticDir: resolve(process.env.PA_BUILD_DIR!) });
+  const released: string[] = [];
+  const original = fs.unlinkSync;
+  try {
+    page.on("request", request => {
+      if (request.url().endsWith("/api/storage/release")) released.push(request.postDataJSON().consumerId);
+    });
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.goto(server.url);
+    await showStorage(page, false);
+    const card = page.getByRole("region", { name: "space-cleanup-simple" });
+    await expect(card).toContainText("已登记文件 12 B · 预计可清理 2 项 · 暂保留 1 项 · 文件缺失 1 项");
+    expect(released).toEqual([]);
+    fs.unlinkSync = (file) => {
+      if (String(file).includes(".cleanup-quarantine") && String(file).endsWith("retry.log")) {
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
+      return original(file);
+    };
+    await card.getByRole("button", { name: "一键清理缓存" }).click();
+    await expect(card.getByRole("status")).toContainText("已清理 1 项（4 B），还有 1 项未完成");
+    expect(released.sort()).toEqual(["ready", "retry"]);
+    fs.unlinkSync = original;
+    await card.getByRole("button", { name: "继续清理" }).click();
+    await expect(card.getByRole("status")).toContainText("已清理 2 项");
+    await expect(card).toContainText("已登记文件 4 B · 暂无可清理缓存 · 暂保留 1 项 · 文件缺失 1 项");
+    await expect(card.getByRole("button", { name: "一键清理缓存" })).toBeDisabled();
+    expect(fs.readFileSync(join(dir("held"), "held.log"), "utf8")).toBe("data");
+  } finally {
+    fs.unlinkSync = original;
+    await server.close();
+    host.store?.close();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("one-click cleanup caps plans at 100 and reports the next batch from the fresh snapshot", async ({ page }) => {
+  const base = makeRoot();
+  const store = WorkspaceStore.initialize(join(base, "project"), "Cache batches", []);
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "cleanup-limit-test";
+  const server = await startServer(host, { token, staticDir: resolve(process.env.PA_BUILD_DIR!) });
+  try {
+    const state = await page.request.get(`${server.url}/api/state`, { headers: { "x-pa-token": token } });
+    const { workspaceBinding } = await state.json();
+    let ids = Array.from({ length: 116 }, (_, i) => "item-" + i);
+    const batches: number[] = [];
+    let planned: string[] = [];
+    await page.route("**/api/storage/*", route => {
+      switch (new URL(route.request().url()).pathname) {
+        case "/api/storage/manage":
+          return route.fulfill({ json: { workspaceBinding, projectId: store.projectId, cleanupCandidateIds: ids,
+            entries: ids.map(resourceId => ({ resourceId, presence: "present", consumers: [] })),
+            totals: { registeredPathBytes: ids.length }, operations: [] } });
+        case "/api/storage/plan":
+          planned = route.request().postDataJSON().resourceIds;
+          batches.push(planned.length);
+          return route.fulfill({ json: { status: "ready", operationId: "plan", planId: "batch", planHash: "hash",
+            targets: planned.map(resourceId => ({ resourceId })) } });
+        case "/api/storage/execute":
+          ids = ids.filter(id => !planned.includes(id));
+          return route.fulfill({ json: { status: "cleaned", cleanedResourceIds: planned,
+            remaining: [], cost: { logicalDeletedBytes: planned.length } } });
+        default: return route.abort();
+      }
+    });
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.goto(server.url);
+    await showStorage(page, false);
+    const card = page.getByRole("region", { name: "space-cleanup-simple" });
+    const clean = card.getByRole("button", { name: "一键清理缓存" });
+    await expect(card).toContainText("预计可清理 116 项 · 每次最多 100 项");
+    await clean.click();
+    await expect(card.getByRole("status")).toContainText("已清理 100 项（100 B），还有 16 项可继续清理");
+    await clean.click();
+    await expect(card.getByRole("status")).toHaveText("已清理 16 项（16 B）");
+    expect(batches).toEqual([100, 16]);
+    await expect(clean).toBeDisabled();
+  } finally {
+    await server.close();
+    host.store?.close();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
 
 test("browser space management workflow across viewports and read-only restore", async ({ page }) => {
   const buildDir = process.env.PA_BUILD_DIR;
@@ -105,8 +232,7 @@ test("browser space management workflow across viewports and read-only restore",
     await page.getByRole("button", { name: "连接" }).click();
 
     await expect(page.getByRole("heading", { name: "UI Space Workspace" })).toBeVisible();
-    await page.getByRole("button", { name: "群设置", exact: true }).click();
-    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
+    await showStorage(page);
     await expect(page.getByRole("heading", { name: "空间管理" })).toBeVisible();
 
     await page.getByRole("button", { name: "刷新空间统计", exact: true }).click();
@@ -179,20 +305,16 @@ test("browser space management workflow across viewports and read-only restore",
       targetRoot: roTarget,
     });
 
-    await page.getByLabel("restore-target").fill(roTarget);
-    await page.locator("summary", { hasText: "高级恢复参数" }).click();
-    await page.getByLabel("backup-path").fill(bk.backupPath);
-    await page.getByLabel("backup-manifest-hash").fill(bk.manifestHash);
     await page.evaluate(async ({ tok, path }) => {
-      await fetch("/api/workspace", {
+      const response = await fetch("/api/workspace", {
         method: "POST",
         headers: { "content-type": "application/json", "x-pa-token": tok },
         body: JSON.stringify({ path }),
       });
+      if (!response.ok) throw new Error(await response.text());
     }, { tok: token, path: roTarget });
     await page.reload();
-    await page.getByRole("button", { name: "群设置", exact: true }).click();
-    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
+    await showStorage(page);
     await expect(page.getByRole("button", { name: "生成清理计划", exact: true })).toBeDisabled();
     await expect(page.getByRole("button", { name: "确认清理", exact: true })).toBeDisabled();
     await expect(page.getByRole("button", { name: "继续清理", exact: true })).toBeDisabled();
@@ -200,6 +322,7 @@ test("browser space management workflow across viewports and read-only restore",
   } finally {
     await server.close();
     host.store?.close();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -288,8 +411,7 @@ test("D02-F05: browser recovers pending cleanup across reload, handles multi-op 
     }, token);
 
     await page.goto(server.url);
-    await page.getByRole("button", { name: "群设置", exact: true }).click();
-    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
+    await showStorage(page);
     await page.getByRole("button", { name: "刷新空间统计", exact: true }).click();
     await page.getByRole("button", { name: "释放引用 c-ui-rel-1" }).click();
     await expect(page.getByRole("button", { name: "释放引用 c-ui-rel-1" })).toBeHidden();
@@ -317,7 +439,8 @@ test("D02-F05: browser recovers pending cleanup across reload, handles multi-op 
     }
 
     // Intercept malformed locator check on reload -> blocked without auto recovery
-    await page.route("**/api/state", async (route) => {
+    const stateRoute = /\/api\/state(?:\?|$)/;
+    await page.route(stateRoute, async (route) => {
       const resp = await route.fetch();
       const json = await resp.json();
       if (Array.isArray(json.spaceOperations) && json.spaceOperations.length > 0) {
@@ -326,14 +449,13 @@ test("D02-F05: browser recovers pending cleanup across reload, handles multi-op 
       await route.fulfill({ response: resp, json });
     });
     await page.reload();
-    await page.getByRole("button", { name: "群设置", exact: true }).click();
-    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
+    await showStorage(page);
     await expect(page.locator(".space-result-region [role='alert']")).toContainText("恢复定位信息损坏");
     await expect(page.getByRole("button", { name: "继续清理", exact: true })).toBeDisabled();
-    await page.unroute("**/api/state");
+    await page.unroute(stateRoute);
 
     // Multiple recoverable operations require explicit selection
-    await page.route("**/api/state", async (route) => {
+    await page.route(stateRoute, async (route) => {
       const resp = await route.fetch();
       const json = await resp.json();
       if (Array.isArray(json.spaceOperations) && json.spaceOperations.length === 1) {
@@ -346,19 +468,17 @@ test("D02-F05: browser recovers pending cleanup across reload, handles multi-op 
       await route.fulfill({ response: resp, json });
     });
     await page.reload();
-    await page.getByRole("button", { name: "群设置", exact: true }).click();
-    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
+    await showStorage(page);
     await expect(page.getByLabel("recovery-operation-select")).toBeVisible();
     await expect(page.getByRole("button", { name: "继续清理", exact: true })).toBeDisabled();
     const firstOptionVal = await page.locator("select[aria-label='recovery-operation-select'] option").nth(1).getAttribute("value");
     await page.getByLabel("recovery-operation-select").selectOption(firstOptionVal!);
     await expect(page.getByRole("button", { name: "继续清理", exact: true })).toBeEnabled();
-    await page.unroute("**/api/state");
+    await page.unroute(stateRoute);
 
     // Clean reload with single valid backend locator enables 继续清理 and completes cleanup
     await page.reload();
-    await page.getByRole("button", { name: "群设置", exact: true }).click();
-    await page.getByRole("tab", { name: "备份与空间", exact: true }).click();
+    await showStorage(page);
     const continueBtn = page.getByRole("button", { name: "继续清理", exact: true });
     await expect(continueBtn).toBeEnabled();
     await continueBtn.click();
@@ -368,5 +488,6 @@ test("D02-F05: browser recovers pending cleanup across reload, handles multi-op 
   } finally {
     await server.close();
     host.store?.close();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
   }
 });

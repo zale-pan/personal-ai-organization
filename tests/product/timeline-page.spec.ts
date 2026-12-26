@@ -655,11 +655,14 @@ test("changing conversation aborts slow pages and switching viewer drops private
   });
 });
 
-test("coalesces workbench events, recovers a sequence gap, and reuses project-wide reads during switches", async ({ page }) => {
+async function controlEvents(page: Page) {
   await page.addInitScript(() => {
     const request = window.fetch.bind(window);
+    let offline = false;
+    window.addEventListener("test-reconnect", () => { offline = false; });
     window.fetch = (input, init) => {
       if (input !== "/api/events") return request(input, init);
+      if (offline) return Promise.resolve(new Response(null, { status: 503 }));
       return Promise.resolve(new Response(new ReadableStream({
         start(controller) {
           const push = ({ event, seq, scope }: { event: string; seq: number; scope: string }) => {
@@ -667,12 +670,22 @@ test("coalesces workbench events, recovers a sequence gap, and reuses project-wi
               "event: " + event + "\ndata: " + JSON.stringify({ seq, scope }) + "\n\n",
             ));
           };
-          window.addEventListener("test-seq", event => push((event as CustomEvent).detail));
+          const forward = (event: Event) => push((event as CustomEvent).detail);
+          window.addEventListener("test-seq", forward);
+          window.addEventListener("test-disconnect", () => {
+            offline = true;
+            window.removeEventListener("test-seq", forward);
+            controller.close();
+          }, { once: true });
           push({ event: "ready", seq: 0, scope: "state" });
         },
       }), { headers: { "content-type": "text/event-stream" } }));
     };
   });
+}
+
+test("coalesces workbench events, recovers a sequence gap, and reuses project-wide reads during switches", async ({ page }) => {
+  await controlEvents(page);
   const paths: string[] = [];
   page.on("request", req => paths.push(new URL(req.url()).pathname));
   await withTimeline(page, async store => {
@@ -702,5 +715,67 @@ test("coalesces workbench events, recovers a sequence gap, and reuses project-wi
     await expect(scroll).toContainText("恢复后读取");
     expect(paths.filter(path => path === "/api/state")).toHaveLength(1);
     await expect(project).toHaveValue("断线也要保留");
+  });
+});
+
+test("a pending review uses push, catches a late final commit and recovers offline", async ({ page }) => {
+  await page.clock.install();
+  await controlEvents(page);
+  let reads = 0;
+  let running = true;
+  let reviewing = true;
+  await page.route("**/api/state?**", async route => {
+    reads++;
+    const response = await route.fetch();
+    const state = await response.json();
+    // Keep an unrelated plan in progress without starting a model or a real job.
+    if (reviewing) state.collaboration.plans = [{
+      planId: "review", version: 1, state: "review_pending", title: "校对", sourceMessageId: "elsewhere",
+    }];
+    if (running) state.queue = [{ id: "review-job", state: "running" }];
+    await route.fulfill({ response, json: state });
+  });
+  await withTimeline(page, async store => {
+    const scroll = page.locator(".messages.stream-scroll");
+    const publish = (body: string) => store.sendMessage({ conversationId: "default", author: "owner", body });
+    reads = 0;
+    await page.clock.runFor(8_000);
+    expect(reads).toBe(0);
+
+    running = false;
+    publish("队列已结束");
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("test-seq", {
+      detail: { event: "queue-changed", seq: 1, scope: "state" },
+    })));
+    await expect(scroll).toContainText("队列已结束");
+    expect(reads).toBe(1);
+    publish("收尾事务稍后写入");
+    await page.clock.runFor(2_200);
+    await expect(scroll).toContainText("收尾事务稍后写入");
+    expect(reads).toBe(2);
+
+    // A review can outlive the job. A lost event is eventually observed
+    // even if the stream stays open, without frequent full snapshots.
+    await page.clock.runFor(12_000);
+    expect(reads).toBe(2);
+    publish("漏发的通知");
+    await page.clock.runFor(20_500);
+    await expect(scroll).toContainText("漏发的通知");
+    expect(reads).toBe(3);
+
+    await page.evaluate(() => window.dispatchEvent(new Event("test-disconnect")));
+    reviewing = false;
+    publish("断线期间");
+    await page.clock.runFor(2_200);
+    await expect(scroll).toContainText("断线期间");
+    expect(reads).toBe(4);
+    // With no active work, only the reconnect can reveal this change.
+    publish("重连后同步");
+    await page.evaluate(() => window.dispatchEvent(new Event("test-reconnect")));
+    await page.clock.runFor(5_500);
+    await expect(scroll).toContainText("重连后同步");
+    expect(reads).toBe(5);
+    await page.clock.runFor(35_000);
+    expect(reads).toBe(5);
   });
 });
