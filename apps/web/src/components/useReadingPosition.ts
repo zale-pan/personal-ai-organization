@@ -2,10 +2,11 @@ import { useLayoutEffect, useRef, useState } from "react";
 
 import { useDensity } from "../theme.ts";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
+import { useIncomingReplies } from "./useIncomingReplies.ts";
 
 type Jump = "有新消息" | "有新动态" | "回到最新" | null;
 type ReadingOrigin = {
-  scope: string; anchor: string; offset: number; jump: Jump;
+  scope: string; anchor: string; offset: number; jump: Jump; match?: string;
   state: "saved" | "returning" | "failed";
 };
 type Bookmark = {
@@ -52,6 +53,8 @@ export function useReadingPosition(
   onFollowingChange: (following: boolean) => void,
   unreadEntry?: string,
   pendingLayout?: string,
+  total = messages,
+  pending = false,
 ) {
   // No message bodies or scroll state on disk. Closing the timeline drops the cache.
   const density = useDensity();
@@ -155,10 +158,14 @@ export function useReadingPosition(
         : saved.top;
     }
     let next = saved.jump;
-    if (!paged && latest && latest !== saved.latest && messages >= saved.messages) next = "有新消息";
-    else if (!paged && entries > saved.entries && next !== "有新消息") next = "有新动态";
+    // The member reply action owns its own cursor, including while the
+    // reader is on an older page. Don't leave a second notice on return.
+    if (!paged && latest && latest !== saved.latest && messages >= saved.messages) {
+      const last = paging?.tail.at(-1);
+      if (!pending && latest !== paging?.own.id && !(last?.id === latest && last.roleId)) next = "有新消息";
+    } else if (!paged && !pending && entries > saved.entries && next !== "有新消息") next = "有新动态";
     remember(next);
-  }, [scope, active, entries, messages, latest, first, density, pageRevision, latestRequest, paging?.error, onFollowingChange, unreadEntry, pendingLayout]);
+  }, [scope, active, entries, messages, latest, first, density, pageRevision, latestRequest, paging?.error, onFollowingChange, unreadEntry, pendingLayout, pending]);
 
   // The viewport and its content can resize independently of message count
   // (composer growth, sidebar toggles, wrapping or a member status update).
@@ -206,19 +213,29 @@ export function useReadingPosition(
   const hasNewer = !!paging?.after;
   useLayoutEffect(() => {
     setOrigin(undefined);
+    const viewport = scrollRef.current;
+    if (!viewport) return;
+    const release = () => { delete viewport.dataset.readingMatch; };
+    const abort = new AbortController();
+    for (const name of ["wheel", "pointerdown", "keydown"]) {
+      viewport.addEventListener(name, release, { passive: true, signal: abort.signal });
+    }
+    return () => { abort.abort(); release(); };
   }, [scope, active, latestRequest]);
   useLayoutEffect(() => {
     if (!reader || !active) return;
     reader.current = () => {
       const viewport = scrollRef.current;
       if (!viewport?.clientHeight || scope !== current.current) return;
+      const match = viewport.dataset.readingMatch;
+      delete viewport.dataset.readingMatch;
       // If already following the end, the existing latest action is enough.
       if (!hasNewer && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 12) return;
       const entry = firstVisibleEntry(viewport);
       if (!entry?.anchor) return;
       const { anchor, offset } = entry;
       const label = bookmarks.current.get(scope)?.jump ?? null;
-      setOrigin(saved => saved ?? { scope, anchor, offset, jump: label, state: "saved" });
+      setOrigin(saved => saved ?? { scope, anchor, offset, jump: label, match, state: "saved" });
     };
     return () => { reader.current = null; };
   }, [reader, scope, active, hasNewer]);
@@ -245,6 +262,8 @@ export function useReadingPosition(
       setOrigin({ ...point, state: "failed" });
       return;
     }
+    if (point.match) viewport.dataset.readingMatch = point.match;
+    else delete viewport.dataset.readingMatch;
     viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - point.offset;
     row.tabIndex = -1;
     row.focus({ preventScroll: true });
@@ -253,8 +272,10 @@ export function useReadingPosition(
   }, [point, paging?.busy]);
   function latestPage() {
     setOrigin(undefined);
+    if (scrollRef.current) delete scrollRef.current.dataset.readingMatch;
     if (paging?.after) paging.latestPage();
     else scrollToBottom();
   }
-  return { scrollRef, handleScroll, latestPage, jump, origin: point?.state, returnToOrigin };
+  const replies = useIncomingReplies(scope, active && !!jump, total, paging, locate, scrollRef);
+  return { scrollRef, handleScroll, latestPage, jump, origin: point?.state, returnToOrigin, replies };
 }

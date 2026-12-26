@@ -1,0 +1,42 @@
+.task-messages {
+  width: min(510px, 100% - 28px);
+  padding: 0;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--rule-hair);
+  background: var(--paper-elevated);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-drawer);
+  font: 400 14px/1.5 var(--font-sans);
+}
+.task-messages::backdrop { background: var(--bg-backdrop); }
+.task-messages header, .task-message > span:first-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.task-messages header { padding: 10px 14px 10px 18px; border-bottom: 1px solid var(--rule-hair); }
+.task-messages strong { margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-messages header button { flex: none; }
+.task-messages [role="status"] { padding: 20px 18px; color: var(--ink-secondary); }
+.task-messages-list { max-height: 60dvh; overflow: auto; overscroll-behavior: contain; padding: 5px; }
+.task-messages .task-message {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-ctrl);
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  padding: 10px 13px;
+}
+.task-message > span:first-child { color: var(--ink-secondary); font-size: 13px; margin-bottom: 3px; }
+.task-message time { flex: none; }
+.task-message > span:last-child {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.task-messages .task-message:is(:hover, :focus-visible) { background: var(--bg-pane-active); }

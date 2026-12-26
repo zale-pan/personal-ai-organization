@@ -47,6 +47,32 @@ function mentionAt(value: string, cursor: number): MentionRange | null {
   return match ? { start: cursor - match[2].length - 1, end: cursor, query: match[2] } : null;
 }
 
+type NamedMember = ComposerRole & { label: string };
+
+// Only an address at the start of the request is a likely missed recipient.
+// A pasted name never becomes a routing instruction without an explicit choice.
+function unresolvedAddress(body: string, members: NamedMember[], selected: string[], literal: string[]) {
+  let start = body.length - body.trimStart().length;
+  while (body[start] === "@" || body[start] === "＠") {
+    const text = body.slice(start + 1);
+    let name = "";
+    for (const member of members) {
+      for (const label of [member.label, member.name]) {
+        if (label.length <= name.length || !text.startsWith(label)) continue;
+        const suffix = text.slice(label.length);
+        if (/^(?:$|[\s，。；！？、：,!?;:]|\.(?![a-z0-9]))/i.test(suffix) && !suffix.startsWith("://")) name = label;
+      }
+    }
+    if (!name) return;
+    const end = start + 1 + name.length;
+    const choices = members.filter(member => member.name === name || member.label === name);
+    if (!literal.includes(name) && !choices.some(member => selected.includes(member.id) && member.label === name)) {
+      return { start, end, name, choices };
+    }
+    start = end + /^[\s，、,]*/.exec(body.slice(end))![0].length;
+  }
+}
+
 async function encodeFile(file: File) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   // Encode in multiples of three to keep padding at the end of the payload.
@@ -68,6 +94,7 @@ export function ChatComposer({
   projectId = "",
   conversationId = null,
   tasks = [],
+  onTaskMessages,
   targetScope,
   boardEntry,
   onTarget,
@@ -97,6 +124,7 @@ export function ChatComposer({
   projectId?: string;
   conversationId?: string | null;
   tasks?: { id: string; label: string; status?: string }[];
+  onTaskMessages: (id: string) => void;
   targetScope: string;
   boardEntry?: { taskId?: string };
   onTarget: (target: { scope: string; id?: string }) => void;
@@ -165,7 +193,12 @@ export function ChatComposer({
     return () => { sendScopeRef.current = null; };
   }, [sendScope]);
 
-  const [menu, setMenu] = useState<MentionRange | null>(null);
+  const [menuRange, setMenu] = useState<MentionRange | null>(null);
+  const [literal, setLiteral] = useState<string[]>([]);
+  const correction = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (literal.length) setLiteral([]);
+  }, [draft, choice, workMode, body]);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreButton = useRef<HTMLButtonElement>(null);
   const [active, setActive] = useState(0);
@@ -199,13 +232,15 @@ export function ChatComposer({
   const groupIssue = direct ? null : discussionGroupIssue(
     members.filter(m => selected.includes(m.id)).map(m => m.backend || m.agentConfig),
   );
-  const blocked = taskMissing || modePending || missing !== null || (direct ? !directExecution : !!groupIssue);
+  const address = !direct && !disabled ? unresolvedAddress(body, members, selected, literal) : undefined;
+  const blocked = taskMissing || modePending || missing !== null || !!address || (direct ? !directExecution : !!groupIssue);
   const pin = JSON.stringify([directExecution, groupIssue]);
   const pinRef = useRef(pin);
   useLayoutEffect(() => { pinRef.current = pin; }, [pin]);
   const candidates = selected.length >= limit ? [] : members.filter(member => !selected.includes(member.id) &&
-    (!menu?.query || [member.label, member.model, member.agentConfig, member.kind].join(" ")
-      .toLowerCase().includes(menu.query.toLowerCase())));
+    (!menuRange?.query || [member.label, member.model, member.agentConfig, member.kind].join(" ")
+      .toLowerCase().includes(menuRange.query.toLowerCase())));
+  const menu = address && !candidates.length ? null : menuRange;
   const current = active < candidates.length ? active : 0;
 
   useLayoutEffect(() => {
@@ -291,12 +326,32 @@ export function ChatComposer({
     setActive(0);
   };
 
+  const confirmAddress = (member?: NamedMember) => {
+    if (!address) return;
+    setMenu(null);
+    if (member) {
+      const before = body.slice(0, address.start);
+      const prefix = before && !/\s$/.test(before) ? before + " " : before;
+      const value = prefix + "@" + member.label + body.slice(address.end);
+      edit({ body: value, selected: [...new Set([...validMentions(value), member.id])] });
+    } else {
+      setLiteral([...literal, address.name]);
+    }
+    area.current?.focus({ preventScroll: true });
+  };
+
   const addMention = (member: typeof members[number], range: MentionRange | null) => {
     setMenu(null);
     area.current?.focus();
     if (selected.includes(member.id)) return;
     if (selected.length >= limit) {
       setError(mentionLimitText + "。请先移除一位。");
+      return;
+    }
+    // Picking from the toolbar or inspector also resolves the existing
+    // address instead of inserting a second copy at the caret.
+    if ((!range || range.start === range.end) && address?.choices.includes(member)) {
+      confirmAddress(member);
       return;
     }
     const before = body.slice(0, range?.start ?? body.length);
@@ -467,6 +522,7 @@ export function ChatComposer({
 
           {(tasks.length > 0 || taskMissing) && !switching && <TaskChoice key={choiceKey}
             tasks={tasks} value={workTaskId ?? ""} unavailable={taskMissing}
+            onTaskMessages={onTaskMessages}
             disabled={disabled} overlayOpen={overlayOpen} onChoose={chooseTask}
             focusComposer={() => area.current?.focus({ preventScroll: true })} />}
 
@@ -515,6 +571,17 @@ export function ChatComposer({
               </button>
             </div>
           )}
+          {address && !menu && (
+            <div ref={correction} className="composer-address" role="group" aria-label="确认提及"
+              onKeyDown={event => { if (event.repeat && event.key === "Enter") event.preventDefault(); }}>
+              {selected.length >= limit ? <span>{mentionLimitText}</span> : address.choices.map(member => (
+                <button type="button" key={member.id} title={"提及 @" + member.label}
+                  onClick={() => confirmAddress(member)}>提及 @{member.label}</button>
+              ))}
+              <button type="button" title={"不提及 @" + address.name + "，按普通文字处理"}
+                onClick={() => confirmAddress()}>仅作文字</button>
+            </div>
+          )}
           <div className="composer-input-row">
             <textarea
               ref={area} className="composer-input" rows={1}
@@ -551,6 +618,7 @@ export function ChatComposer({
                 } else if (event.key === "Enter" && !event.shiftKey) {
                   event.preventDefault();
                   if (menu) setMenu(null);
+                  else if (address) correction.current?.querySelector("button")?.focus();
                   else void submit();
                 } else if (menu && ["Home", "End", "ArrowLeft", "ArrowRight", "Tab"].includes(event.key)) {
                   setMenu(null);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { RunQueue } from "../../packages/execution/run-queue.ts";
+import { resumeFailure } from "../../packages/execution/resume-receipt.ts";
 import { recoveryFixture } from "./fixtures/discussion-recovery.ts";
 
 async function interrupted(at: "after_job_enqueue" | "after_job_terminal") {
@@ -103,6 +104,47 @@ test("an unknown turn cannot be replayed, even after process clearance and owner
   }
 });
 
+test("native writer conflict retires only the local session and waits for a single manual rebuild", async () => {
+  assert.equal(resumeFailure("thread abc already has an active writer"), "occupied");
+  assert.equal(resumeFailure("database is locked"), "occupied");
+  assert.equal(resumeFailure("failed to acquire rollout lock"), "occupied");
+  assert.equal(resumeFailure("request timed out"), "unavailable");
+  assert.equal(resumeFailure("thread not found on native store"), "missing");
+  const f = await recoveryFixture({ scenario: "resume-active-writer" });
+  try {
+    const first = await f.wait(await f.send("青梅"));
+    assert.equal(first.state, "completed");
+    const id = await f.send("继续上次讨论");
+    const failed = await f.wait(id);
+    assert.equal(failed.state, "failed");
+    assert.deepEqual(failed.recovery, { action: "rebuild", resumeFailure: "occupied" });
+    const step = failed.steps![0];
+    assert.equal(step.sessionId, first.steps![0].sessionId);
+    const db = f.store.db;
+    const session = db.prepare("SELECT status,native_available FROM agent_sessions WHERE id=?").get(step.sessionId!);
+    assert.equal(session?.status, "closed");
+    assert.equal(session?.native_available, 1);
+    assert.equal(db.prepare("SELECT 1 FROM agent_attempts WHERE job_id=?").get(step.jobId!), undefined);
+    const path = "collaboration/discussions/" + id + "/resume";
+    const retry = { requestId: "once", expectedRevision: failed.revision, rebuildSession: true };
+    await f.post(path, { ...retry, rebuildSession: false }, 409);
+    db.exec("SAVEPOINT bad");
+    try {
+      db.exec("UPDATE requests SET result='{}' WHERE key LIKE 'codex-resume-rejected:%'");
+      assert.equal(f.collab.getDiscussion(id).recovery, undefined);
+    } finally { db.exec("ROLLBACK TO bad; RELEASE bad"); }
+    assert.equal(f.requests().length, 1);
+    await f.post(path, retry);
+    await f.post(path, retry);
+    const done = await f.wait(id);
+    assert.equal(done.state, "completed");
+    assert.equal(done.steps![0].id, step.id);
+    assert.notEqual(done.steps![0].sessionId, step.sessionId);
+    assert.equal(done.completedTurns, 1);
+    assert.equal(f.requests().length, 2);
+  } finally { await f.close(); }
+});
+
 test("member chat rebuilds only an undelivered rejected resume, in its original slot and scope", async () => {
   const f = await recoveryFixture();
   try {
@@ -115,6 +157,7 @@ test("member chat rebuilds only an undelivered rejected resume, in its original 
     const id = await f.send("结合上一条资料回答");
     const failed = await f.wait(id);
     assert.equal(failed.recovery?.action, "rebuild");
+    assert.equal(failed.recovery?.resumeFailure, "missing");
     assert.equal(failed.completedTurns, 0);
     const step = failed.steps!.at(-1)!;
     const resume = (overrides: object, status: number) => f.post("collaboration/discussions/" + id + "/resume", {

@@ -860,7 +860,7 @@ export class WorkspaceStore {
         throw new CollaborationError("invalid_input", "所选任务不属于当前对话");
       }
       const members = this.listRoles();
-      const allowed = members.filter(member => conversationTaskLinks(this, member.id).some(link =>
+      const allowed = members.filter(member => conversationTaskLinks(this, member.id, { anchorsOnly: true }).some(link =>
         link.conversationId === resolvedConversationId && link.taskId === workTaskId)).map(member => member.id);
       if ([...mentions, ...audience].some(id => !allowed.includes(id)) || (members.length && !allowed.length)) {
         throw new CollaborationError("forbidden", "所选成员无权查看当前任务");
@@ -1392,8 +1392,10 @@ export class WorkspaceStore {
     // Re-check at write time: while the user edits a digest, a public message
     // may have been bound to a task in another window. This also covers shared
     // sources that have no single task in the viewer's graph projection.
-    const bound = input.publicSelection && sourceMessageIds.length
-      ? new Set(conversationTaskLinks(this).map(link => link.messageId)) : undefined;
+    const ambiguous = new Set<string>();
+    const links = input.taskId !== undefined || (input.publicSelection && sourceMessageIds.length)
+      ? conversationTaskLinks(this, undefined, { ambiguousReplies: ambiguous }).filter(link => link.conversationId === fromConv.id) : [];
+    const bound = input.publicSelection ? new Set([...links.map(link => link.messageId), ...ambiguous]) : undefined;
     let audience: string[] = [];
     for (const id of sourceMessageIds) {
       const row = this.db.prepare("SELECT conversation_id, audience, author, body FROM messages WHERE id = ?").get(id);
@@ -1410,12 +1412,11 @@ export class WorkspaceStore {
       }
     }
     if (input.taskId !== undefined) {
-      const links = conversationTaskLinks(this).filter(link => link.conversationId === fromConv.id);
       const selected = links.filter(link => link.taskId === input.taskId);
       if (!selected.length) throw new CollaborationError("invalid_input", "所选任务不属于来源对话");
       const other = new Set(links.map(link => link.messageId));
       for (const link of selected) other.delete(link.messageId);
-      if (sourceMessageIds.some(id => other.has(id))) {
+      if (sourceMessageIds.some(id => other.has(id) || ambiguous.has(id))) {
         throw new CollaborationError("invalid_input", "交接内容包含其他任务的消息，请分开流转");
       }
     }

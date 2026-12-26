@@ -447,6 +447,7 @@ export interface QueueJob {
   errorCode: string | null;
   errorMessage: string | null;
   unknownAcknowledged?: boolean;
+  unknownLiveCleared?: boolean;
   createdAt: string;
   updatedAt: string;
   finishedAt: string | null;

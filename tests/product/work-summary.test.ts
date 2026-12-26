@@ -54,6 +54,19 @@ test("one action per round survives duplicate chat links and role filtering", ()
   assert.deepEqual(query({ rounds: [round] }), []);
 });
 
+test("interrupted reviews need both a matched process check and consent before closure", () => {
+  const review = { ...job, id: "review", state: "interrupted_unknown", unknownLiveCleared: true };
+  const interrupted = { ...round, state: "unknown", reviewJobId: review.id };
+  const input = { plans: [plan], rounds: [interrupted], jobs: [job, review], queueAcknowledgedIds: [review.id] };
+  assert.equal(query(input)[0].label, "中断已确认 · 待收尾");
+  assert.equal(query(input)[0].jobId, review.id);
+  assert.equal(query({ ...input, queueAcknowledgedIds: [job.id] })[0].label, "待确认中断");
+  assert.equal(query({ ...input, jobs: [{ ...review, unknownLiveCleared: false }] })[0].label, "待核实");
+  assert.equal(query({ ...input, jobs: [{ ...review, taskId: "other" }] })[0].label, "待核实");
+  assert.equal(query({ ...input, jobs: [{ ...review, id: job.id }], queueAcknowledgedIds: [job.id] })[0].label, "待核实");
+  assert.equal(query({ ...input, rounds: [{ ...interrupted, closure: { status: "complete" } }] })[0].label, "已收尾");
+});
+
 test("old plans and retry parents cannot keep actionable cards or duplicate their jobs", () => {
   const rejected = { ...plan, version: 0, state: "rejected", title: "历史版本" };
   const parent = { ...round, state: "failed", failureReason: "obsolete" };

@@ -79,6 +79,10 @@ const name = "atelier-message";
 
 export function highlightMessage(message: HTMLElement, query: string) {
   message.classList.add("at-found");
+  // The outline can close and reopen independently. Keep just the row id
+  // on its mounted stream, separate from the transient text highlight.
+  const stream = message.closest<HTMLElement>(".stream-scroll");
+  if (stream && message.dataset.entryId) stream.dataset.readingMatch = message.dataset.entryId;
   const request = message.querySelector<HTMLDetailsElement>(
     ".timeline-review-request, .msg-agent-body > details, .msg-system-card > details",
   );

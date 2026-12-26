@@ -33,6 +33,10 @@
   font: 500 13px/1.5 var(--font-sans);
 }
 .masthead-main .reading-return { color: var(--ink-secondary); background: transparent; }
+.masthead-main .incoming-name { max-width: 7em; overflow: hidden; text-overflow: ellipsis; }
+@container chat (max-width: 760px) {
+  .masthead-main .incoming-name { display: none; }
+}
 .masthead-main :is(.new-msg-pill, .reading-return):hover { background: var(--paper-ground); }
 .masthead-main :is(.new-msg-pill, .reading-return):focus-visible {
   outline: 2px solid var(--seal-line);
@@ -250,6 +254,18 @@
   font-weight: 600;
 }
 .proof-entry .msg-agent-name svg { flex: none; }
+.proof-entry .message-task-name {
+  max-width: min(20ch, 34cqi);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: 400 13px/1.5 var(--font-sans);
+  color: var(--ink-secondary);
+}
+.proof-entry .message-task-name:is(:hover, :focus-visible) { color: var(--seal-text); text-decoration: underline; }
 :root:not([data-theme="dark"]) .proof-entry .msg-agent-row .msg-agent-name { color: var(--seal-text); }
 .proof-entry .msg-agent-meta .role-model-pill {
   overflow: hidden;

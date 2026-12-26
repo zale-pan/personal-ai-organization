@@ -14,6 +14,7 @@ import { summarizeWork } from "../../packages/graph/work-summary.ts";
 import { reviewSuccessors } from "../../packages/memory/review-links.ts";
 import {
   buildProjection,
+  chatTaskHeading,
   isRoundVisibleToViewer,
   readSummaryLocatorMetadata,
   type ObservedSummaryFailure,
@@ -1504,7 +1505,9 @@ async function dispatchChatMentions(
     const trigger = host.store.getMessage(message.id);
     const instruction = contextMessageBody(host.store, trigger.id, trigger.body, uniqueMentions[0], visibility);
     const history = chatHistory(host.store, trigger, visibility);
-    const promptBody = recentChatText(history, MAX_AGENT_PROMPT_UTF8_BYTES - Buffer.byteLength(instruction), "discussion") + instruction;
+    const budget = MAX_AGENT_PROMPT_UTF8_BYTES - Buffer.byteLength(instruction);
+    const heading = chatTaskHeading(host.store, trigger.id, visibility, budget);
+    const promptBody = heading + recentChatText(history, budget - Buffer.byteLength(heading), "discussion") + instruction;
     const jobs: string[] = [];
     const messageId = message.id;
     for (const target of targets) {
@@ -1919,6 +1922,26 @@ function readSseStateSnapshot(host: WorkspaceHost): SseStateSnapshot | null {
     "SELECT total_changes() AS local, (SELECT data_version FROM pragma_data_version) AS external",
   ).get()!;
   return { queueFingerprint: stamp, stateFingerprint: `${stamp}:${version.local}:${version.external}` };
+}
+
+// A Codex turn can persist progress and a final answer as separate rows.
+// Annotate only rows in the visible tail which have a matching attempt.
+// Legacy imports and messages without an attempt keep normal reply behavior.
+function annotateProgress(store: WorkspaceStore, messages: ReturnType<WorkspaceStore["listMessages"]>) {
+  const turns = messages.flatMap(m => m.source ? [m.source.turnId] : []);
+  if (!turns.length || !store.hasTable("agent_attempts")) return messages;
+  // There is no session/turn index on older databases. Read the project
+  // index once per page rather than joining the whole history per message.
+  const rows = store.db.prepare(
+    "SELECT session_id, turn_id, attempt, result_message_id FROM agent_attempts " +
+    "WHERE project_id = ? AND turn_id IN (SELECT value FROM json_each(?))",
+  ).all(store.projectId, JSON.stringify(turns));
+  const results = new Map(rows.map(row => [JSON.stringify([row.session_id, row.turn_id, row.attempt]), row.result_message_id]));
+  return messages.map(m => {
+    if (!m.source) return m;
+    const key = JSON.stringify([m.source.sessionId, m.source.turnId, m.source.attempt]);
+    return results.has(key) && results.get(key) !== m.id ? { ...m, progress: true } : m;
+  });
 }
 
 function hasActiveWorkForRole(store: WorkspaceStore, roleId: string): boolean {
@@ -2453,7 +2476,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           handoffs,
           directBuilds: projectBuilds.filter(build => build.conversationId === activeConversationId),
           taskFilePaths: roleId ? undefined : boardFilePaths(projectBuilds, activeConversationId),
-          messages: page?.messages ?? reading.listMessages(roleId, activeOnly ? activeConversationId : requestedConvId),
+          messages: page ? annotateProgress(reading, page.messages) : reading.listMessages(roleId, activeOnly ? activeConversationId : requestedConvId),
           sendReceipts: page?.sendReceipts,
           messagePage: page?.messagePage,
           tasks: taskLabels ? tasks.filter(task => taskLabels.has(task.id))

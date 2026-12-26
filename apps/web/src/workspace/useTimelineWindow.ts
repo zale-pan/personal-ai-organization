@@ -57,6 +57,9 @@ export function useTimelineWindow({ api, viewer, conversationId, binding, messag
   const [busy, setBusy] = useState<Direction>();
   const [error, setError] = useState("");
   const [goLatest, setGoLatest] = useState(0);
+  // A confirmed POST can update the tail before the next event snapshot.
+  // Keep only the most recent local id in this mounted conversation.
+  const own = useMemo(() => ({ id: "" }), [scope]);
   // Outline and find live outside the message stream. Let the mounted reader
   // take a position snapshot just before either of them navigates.
   const originReader = useRef<(() => void) | null>(null);
@@ -161,6 +164,8 @@ export function useTimelineWindow({ api, viewer, conversationId, binding, messag
     search: latest.hasMore ? search : undefined,
     paging: {
       busy, error, pageRevision, goLatest, seeking, firstUnread, markOrigin, originReader,
+      tail: latest.messages, viewer, closeSearch, own,
+      acknowledgeOwn: (id: string) => { own.id = id; },
       finishReturn: () => { closeSearch(); setReturned(n => n + 1); },
       before: current.hasMore ? () => load("before", current.messages[0].id) : undefined,
       after: current.hasNewer ? () => load("after", current.messages.at(-1)!.id) : undefined,

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { RunQueue } from "../../packages/execution/run-queue.ts";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -336,6 +338,114 @@ outRl.on("line", (line) => {
     },
   };
 }
+
+test("a fenced implementation before spawn requires matching process evidence and separate acknowledgement", async t => {
+  const h = await createDevHarness();
+  const store = h.host.store!;
+  const { db } = store;
+  const queue = h.host.queue!;
+  const interrupted = new RunQueue(store, { backends: [h.host.codex!], onStage(stage) {
+    if (stage === "before_spawn") throw new Error("simulate hard exit");
+  } });
+  try {
+    const { plan } = await h.createApprovedPlan();
+    const { workspaceBinding } = h;
+    const frozen = (await h.api("POST", "/api/development/rounds", {
+      workspaceBinding, requestId: "interrupted-freeze", planId: plan.planId, version: plan.version,
+      fingerprint: plan.fingerprint, commands: h.defaultCommands,
+    })).json;
+    const stopped = t.mock.method(queue, "startNext", async () => {
+      await assert.rejects(interrupted.startNext(), /simulate hard exit/);
+      h.host.developmentLoop!.reconcileOnOpen();
+    });
+    await h.api("POST", "/api/development/rounds/" + frozen.id + "/dispatch", {
+      workspaceBinding, requestId: "interrupted-dispatch", expectedRevision: frozen.revision, manifestHash: frozen.manifestHash,
+    });
+    const current = () => h.host.developmentLoop!.getRound(frozen.id as string);
+    for (let i = 0; i < 100 && current().state !== "unknown"; i++) await new Promise(r => setTimeout(r, 30));
+    assert.equal(current().state, "unknown");
+    const id = current().jobId!;
+    const runId = queue.get(id).runId!;
+    const files = join(store.dataPath, "runs", runId);
+    const recover = async () => (await h.api("POST", "/api/queue/" + id + "/recover", { workspaceBinding })).json;
+    const blocked = async () => {
+      const job = await recover();
+      assert.equal(job.state, "interrupted_unknown");
+      assert.equal(job.unknownLiveCleared, false);
+      assert.equal(job.ownerToken, null);
+      assert.equal(queue.isUnknownAcknowledged(id), false);
+      assert.equal(current().writePermission, false);
+    };
+    await blocked(); // The original owner is still alive.
+    const exited = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+    assert.equal(exited.status, 0);
+    db.prepare("UPDATE run_queue_jobs SET owner_pid=? WHERE id=?").run(exited.pid, id);
+    await blocked(); // Mismatched attempt owner.
+    db.prepare("UPDATE run_queue_attempts SET owner_pid=? WHERE job_id=?").run(exited.pid, id);
+    db.prepare("UPDATE runs SET owner_pid=? WHERE id=?").run(exited.pid, runId);
+    const command = readFileSync(join(files, "command.json"), "utf8");
+    writeFileSync(join(files, "command.json"), JSON.stringify({ ...JSON.parse(command), ownerToken: "wrong" }));
+    await blocked();
+    writeFileSync(join(files, "command.json"), command);
+    writeFileSync(join(files, "stdout.bin"), "");
+    await blocked(); // The adapter may have started its subprocess.
+    rmSync(join(files, "stdout.bin"));
+    const checked = await recover();
+    assert.equal(checked.unknownLiveCleared, true);
+    assert.equal(checked.state, "interrupted_unknown");
+    assert.equal(queue.attempts(id)[0].state, "interrupted_unknown");
+    assert.equal(queue.isUnknownAcknowledged(id), false);
+    assert.equal(current().writePermission, false);
+    stopped.mock.restore();
+    await assert.rejects(queue.startNext(), /unacknowledged/);
+    const providers = h.host.developmentLoop!.providerStore;
+    const reviewer = providers.listSessions().find(session => session.purpose === "planning" &&
+      session.candidateId === current().candidateId)!;
+    assert.ok(reviewer);
+    const close = async () => {
+      const result = await h.api("POST", "/api/development/rounds/" + frozen.id +
+        (current().closure.operationId ? "/close/recover" : "/close"), {
+        workspaceBinding, requestId: "close-stopped", confirmed: true,
+        expectedRevision: current().revision, manifestHash: current().manifestHash,
+      });
+      assert.equal(result.status, 200);
+      return current().closure;
+    };
+    assert.equal((await close()).status, "blocked");
+    assert.equal(providers.getSession(reviewer.id)?.status, "active");
+    const ack = await h.api("POST", "/api/queue/" + id + "/acknowledge", {
+      workspaceBinding, requestId: "owner-ack", allowNewExecution: true,
+    });
+    assert.equal(ack.status, 200);
+    assert.equal(queue.isUnknownAcknowledged(id), true);
+    assert.equal(await queue.startNext(), null);
+    assert.equal(queue.attempts(id).length, 1);
+    assert.equal(current().state, "unknown");
+    assert.equal(current().writePermission, false);
+    const resources = new ResourceStore(store);
+    const candidate = resources.list().find(r => r.kind === "candidate" && r.producerId === current().candidateId)!;
+    const ref = { projectId: store.projectId, resourceId: candidate.resourceId };
+    resources.retain({ ...ref, operationId: "retain-inspection", consumer: {
+      consumerId: "external-inspector", taskId: current().taskId, roundId: current().roundId, reason: "owner inspection",
+      releaseCondition: "owner explicitly ended review", nextTrigger: "recover closure",
+    } });
+    assert.ok((await close()).blockedResources.some(r => r.consumerId === "external-inspector"));
+    assert.equal(providers.getSession(reviewer.id)?.status, "active");
+    resources.release({ ...ref, operationId: "end-inspection", consumerId: "external-inspector" });
+    writeFileSync(join(files, "stderr.bin"), "");
+    assert.equal((await close()).status, "blocked");
+    assert.equal(providers.getSession(reviewer.id)?.status, "active");
+    rmSync(join(files, "stderr.bin"));
+    const final = await close();
+    assert.equal(final.status, "complete", JSON.stringify(final.blockedResources));
+    assert.equal(providers.getSession(reviewer.id)?.status, "closed");
+    assert.equal(current().writePermission, false);
+    assert.equal(readFileSync(join(h.root, "input.txt"), "utf8"), "alpha\n");
+  } finally {
+    await interrupted.close();
+    await h.cleanup();
+  }
+});
 
 test("owner stops queued implementation without changing project files or retaining write permission", async (t) => {
   const h = await createDevHarness();

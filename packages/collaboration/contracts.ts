@@ -414,6 +414,7 @@ export interface DiscussionStep {
 export interface Discussion {
   recovery?: {
     action: "rebuild" | "verify" | "acknowledge" | "continue" | "settled" | "changed" | "unavailable" | "busy";
+    resumeFailure?: "occupied" | "missing" | "unavailable";
     jobId?: string;
   };
   id: string;

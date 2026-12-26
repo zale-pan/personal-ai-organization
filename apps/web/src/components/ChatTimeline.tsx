@@ -34,7 +34,7 @@ import {
   type CandidateDiffPreviewData,
   type DevelopmentRoundSummary,
 } from "./DevelopmentRound.tsx";
-import type { DiscussionSummary } from "./GroupSettings.tsx";
+import type { DiscussionSummary, QueueJob } from "./GroupSettings.tsx";
 import { providerStatusLabel } from "./settings/providerStatus.ts";
 import { discussionStateLabel, formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
 import { DiscussionRecovery, recoveryDetail } from "./DiscussionRecovery.tsx";
@@ -190,6 +190,9 @@ export function ChatTimeline({
   conversationId = null,
   conversationTitle,
   focusTaskId,
+  directTasks,
+  taskLabels,
+  onTaskMessages,
   conversationHistory,
   handoffLinks,
   folioNumber = "P.01",
@@ -260,6 +263,9 @@ export function ChatTimeline({
   conversationId?: string | null;
   conversationTitle?: string;
   focusTaskId?: string;
+  directTasks: Map<string, string>;
+  taskLabels: Map<string, string>;
+  onTaskMessages: (id: string) => void;
   conversationHistory?: ReactNode;
   handoffLinks?: HandoffLinks;
   folioNumber?: string;
@@ -277,7 +283,7 @@ export function ChatTimeline({
   plans: PlanSummary[];
   developmentRounds: DevelopmentRoundSummary[];
   directBuilds?: DirectBuildItem[];
-  queueJobs?: Array<{ id: string; state: string }>;
+  queueJobs?: QueueJob[];
   roles: TimelineRole[];
   pair?: { implementationRoleId: string | null; reviewRoleId: string | null };
   messageBindings?: Record<string, { taskId: string; roundId: string; source: string }>;
@@ -458,7 +464,7 @@ export function ChatTimeline({
   // Sending -> failed adds a row without changing the timeline entry count.
   const failures = pendingMessages.filter(item => item.status === "failed")
     .map(item => item.tempId + ":" + (item.savedId ?? "")).join(",");
-  const { scrollRef, handleScroll, latestPage, jump, origin, returnToOrigin } = useReadingPosition(
+  const { scrollRef, handleScroll, latestPage, jump, origin, returnToOrigin, replies } = useReadingPosition(
     readerScope,
     visible && !conversationSwitching,
     entries.length,
@@ -469,7 +475,15 @@ export function ChatTimeline({
     onFollowingChange,
     unread.entry,
     failures,
+    messageTotal,
+    pendingMessages.some(item => item.status === "sending"),
   );
+  const incoming = unread.jump ? undefined : replies;
+  const firstSender = incoming && !incoming.partial && roles.find(role => role.id === incoming.roleId)?.name;
+  const sender = firstSender && firstSender + (incoming?.multiple ? "等" : "");
+  const replyLabel = incoming && (incoming.partial ? "有新回复" : incoming.count + " 条新回复");
+  const replyAction = incoming?.failed ? "重试定位" : incoming?.partial ? "查看新回复" : "查看首条新回复";
+  const replyHint = incoming?.partial ? "（新增超过一页，本次仅检查最近一页）" : "";
 
   // Returning to a thread should preserve its reading position. Offer a jump
   // only while the recovery controls are outside the visible message stream.
@@ -533,7 +547,8 @@ export function ChatTimeline({
   const pairLabel = implementation && reviewer && implementation.id !== reviewer.id
     ? `实施 · ${implementation.name}　独立审核 · ${reviewer.name}` : null;
   // Focus the newest unresolved work item. Never let a past approval act on a later plan.
-  const scoped = focusTaskId ? newestFirst.filter(e => e.data.taskId === focusTaskId) : newestFirst;
+  const scoped = focusTaskId ? newestFirst.filter(e => e.data.taskId === focusTaskId ||
+    (e.kind === "direct_build" && directTasks.get(e.data.id) === focusTaskId)) : newestFirst;
   const latestWork = scoped[0];
   const focus = scoped.find(e => {
     if (e.kind === "plan") return e.data.state !== "rejected" &&
@@ -580,7 +595,16 @@ export function ChatTimeline({
                   <span>{origin === "failed" ? "重试返回" : "返回原处"}</span>
                 </button>
               )}
-              {visible && !conversationSwitching && (jump || paging?.after) && (
+              {incoming ? (
+                <button type="button" className="new-msg-pill incoming-reply" aria-live="polite"
+                  title={(incoming.failed ? "暂时无法定位，点击重试" : replyAction) + replyHint}
+                  aria-label={(sender ? sender + "，" : "") + replyLabel + "，" + replyAction + replyHint}
+                  disabled={incoming.busy} onClick={incoming.open}>
+                  <span aria-hidden="true">↓</span>
+                  {sender && <span className="incoming-name">{sender}</span>}
+                  {incoming.failed ? "重试定位" : replyLabel}
+                </button>
+              ) : visible && !conversationSwitching && (jump || paging?.after) && (
                 <button type="button" className="new-msg-pill" aria-live="polite"
                   title="跳转到最新消息" onClick={latestPage}>
                   <span aria-hidden="true">↓</span>{paging?.after ? "回到最新" : jump}
@@ -817,6 +841,13 @@ export function ChatTimeline({
             const mine = authorLower === "user" || authorLower === "owner";
             const role = message.roleId ? roles.find((item) => item.id === message.roleId) : undefined;
             const binding = messageBindings?.[message.id];
+            const previous = entries[entryIndex - 1];
+            const previousTask = previous?.kind === "message" ? messageBindings?.[previous.data.id]?.taskId : undefined;
+            const taskLabel = binding && taskLabels.size > 1 && previousTask !== binding.taskId
+              ? taskLabels.get(binding.taskId) : undefined;
+            const taskName = taskLabel && binding && <button type="button" className="message-task-name"
+              title={taskLabel} aria-label={"查看任务消息 · " + taskLabel} aria-haspopup="dialog"
+              onClick={() => onTaskMessages(binding.taskId)}>{taskLabel}</button>;
             const timeLabel = formatMessageTime(message.createdAt);
             const allowQuote = quote && !message.audience?.length && authorLower !== "system" &&
               (message.conversationId ?? "default") === (conversationId ?? "default") && !reviewRequests.has(message.id);
@@ -859,6 +890,7 @@ export function ChatTimeline({
                     <div className="msg-user-block">
                       <div className="msg-user-meta">
                         {handoff && navigation.origin(handoff)}
+                        {taskName}
                         <span className="msg-user-byline">我</span>
                         {timeLabel && (
                           <time className="msg-time" dateTime={message.createdAt}>
@@ -981,7 +1013,8 @@ export function ChatTimeline({
                   const sameSender = message.roleId
                     ? prevMsg.roleId === message.roleId
                     : !prevMsg.roleId && prevDisplayAuthor === displayAuthor;
-                  if (sameSender) {
+                  if (sameSender && previousTask === binding?.taskId &&
+                      (prevMsg.audience ?? []).join(",") === (message.audience ?? []).join(",")) {
                     const tCurr = message.createdAt ? new Date(message.createdAt).getTime() : NaN;
                     const tPrev = prevMsg.createdAt ? new Date(prevMsg.createdAt).getTime() : NaN;
                     if (Number.isNaN(tCurr) || Number.isNaN(tPrev) || Math.abs(tCurr - tPrev) <= 5 * 60 * 1000) {
@@ -1008,6 +1041,7 @@ export function ChatTimeline({
                   {!isGroupedContinuation && (
                     <div className="msg-agent-meta">
                       <strong className="msg-agent-name"><SparklesIcon size={15} />{displayAuthor}</strong>
+                      {taskName}
                       {kindLabel && displayAuthor !== kindLabel && (
                         <span className="role-kind-pill tinted">{kindLabel}</span>
                       )}
@@ -1307,6 +1341,9 @@ export function ChatTimeline({
                 onReviewMessage={onReviewMessage}
                 round={round}
                 queueJobs={queueJobs}
+                queueBusy={queueBusy}
+                onRecoverQueueJob={onRecoverQueueJob}
+                onAcknowledgeQueueJob={onAcknowledgeQueueJob}
                 viewer={viewer}
                 readOnly={readOnly}
                 busy={busy}

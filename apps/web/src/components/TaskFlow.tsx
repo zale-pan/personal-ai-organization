@@ -68,6 +68,7 @@ export interface TaskFlowGraph {
   roundDetails?: Record<string, RoundProjectionDetail>;
   taskConversations?: Record<string, string[]>;
   messageBindings?: Record<string, { taskId: string; roundId: string; source: string }>;
+  ambiguousReplyIds?: string[];
 }
 
 // Display labels never overwrite persisted task state or formal verdicts.

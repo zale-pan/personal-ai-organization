@@ -3,7 +3,10 @@ import type { DiscussionSummary } from "./GroupSettings.tsx";
 
 export function recoveryDetail(discussion: DiscussionSummary) {
   switch (discussion.recovery?.action) {
-    case "rebuild": return "原会话已失效，这条消息尚未发出。";
+    case "rebuild":
+      if (discussion.recovery.resumeFailure === "occupied") return "原会话当时被占用，这条消息尚未发出。";
+      if (discussion.recovery.resumeFailure === "missing") return "找不到原会话，这条消息尚未发出。";
+      return "无法接续原会话，这条消息尚未发出。";
     case "verify": return "需要核对上次执行的结果。";
     case "acknowledge": return "进程已停止，执行结果不明。";
     case "settled": return "已确认中断，未重发消息。";

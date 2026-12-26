@@ -709,9 +709,22 @@ test("project chat rebuilds after a transferred private title changes visibility
   }
 });
 
-test("selected work task isolates build and discussion histories, replies and native sessions", async () => {
+async function planFromQuestion(store: WorkspaceStore, collab: CollaborationStore, sourceMessageId: string,
+  title: string, visibility: string[] = [], taskId = store.createDraftTask(title).id) {
   const { createCandidate } = await import("../../packages/workspace/candidates.ts");
   const { createHash } = await import("node:crypto");
+  const round = store.createDraftRound(taskId, title);
+  const candidate = await createCandidate(store, { taskId, roundId: round.id, projectId: store.projectId,
+    inputs: ["x.ts"], exclusions: [], operationId: round.id });
+  await collab.createPlan({ taskId, roundId: round.id, candidateId: candidate.candidateId,
+    sourceMessageId, requestId: "plan-" + round.id, title, body: "NOT_A_CHAT_MESSAGE", visibility,
+    paths: [{path: "x.ts", operation: "modify"}],
+    inputs: [{path: "x.ts", hash: createHash("sha256").update("0").digest("hex")}],
+    acceptance: [{id: "A1", assertion: "ok"}] });
+  return taskId;
+}
+
+test("selected work task isolates build and discussion histories, replies and native sessions", async () => {
   const { buildProjection } = await import("../../packages/graph/projection.ts");
   const dir = createTempTestDir("chat-work-task-");
   writeFileSync(join(dir, "x.ts"), "0");
@@ -749,17 +762,8 @@ test("selected work task isolates build and discussion histories, replies and na
   const tasks: string[] = [];
   try {
     for (const name of ["ALPHA", "BRAVO", "PRIVATE"]) {
-      const task = store.createDraftTask(name);
-      tasks.push(task.id);
-      const round = store.createDraftRound(task.id, name);
-      const candidate = await createCandidate(store, { taskId: task.id, roundId: round.id, projectId: store.projectId,
-        inputs: ["x.ts"], exclusions: [], operationId: name });
       const source = store.sendMessage({ author: "owner", body: name + "_SOURCE" });
-      await collab.createPlan({ taskId: task.id, roundId: round.id, candidateId: candidate.candidateId,
-        sourceMessageId: source.id, requestId: "plan-" + name, title: name, body: name,
-        visibility: name === "PRIVATE" ? ["rev"] : [], paths: [{ path: "x.ts", operation: "modify" }],
-        inputs: [{path: "x.ts", hash: createHash("sha256").update("0").digest("hex")}],
-        acceptance: [{id: "A1", assertion: "ok"}] });
+      tasks.push(await planFromQuestion(store, collab, source.id, "Task " + name, name === "PRIVATE" ? ["rev"] : []));
     }
     const [alpha, bravo, restricted] = tasks;
     const other = store.createConversation({ title: "Other" });
@@ -775,18 +779,21 @@ test("selected work task isolates build and discussion histories, replies and na
       store.sendMessage({ author: "owner", body: "SECRET " + i, workTaskId: alpha, audience: ["rev"] });
     }
     const a = await send("ALPHA_INIT", alpha);
+    assert.match(a, /当前工作任务标题.*"Task ALPHA"/);
     assert.match(a, /ALPHA_SOURCE/);
     assert.doesNotMatch(a, /GENERAL|SECRET|BRAVO|PRIVATE/);
     const b = await send("BRAVO_NEXT", bravo);
+    assert.match(b, /当前工作任务标题.*"Task BRAVO"/);
     assert.match(b, /BRAVO_ONLY/);
     assert.doesNotMatch(b, /GENERAL|SECRET|ALPHA|PRIVATE/);
     const plain = await send("ordinary");
     assert.match(plain, /GENERAL/);
-    assert.doesNotMatch(plain, /ALPHA|BRAVO|PRIVATE|SECRET/);
+    assert.doesNotMatch(plain, /ALPHA|BRAVO|PRIVATE|SECRET|当前工作任务标题/);
     const elsewhere = await send("elsewhere", undefined, "plan", other.id);
     assert.doesNotMatch(elsewhere, /GENERAL|ordinary|ALPHA|BRAVO/);
     assert.equal(store.db.prepare("SELECT COUNT(DISTINCT session_id) AS n FROM agent_attempts").get()?.n, 4);
     const back = await send("ALPHA_RETURN", alpha);
+    assert.match(back, /当前工作任务标题.*"Task ALPHA"/);
     assert.doesNotMatch(back, /GENERAL|SECRET|BRAVO|ordinary|elsewhere|PRIVATE/);
     const sessions = store.db.prepare("SELECT session_id FROM agent_attempts ORDER BY rowid").all();
     assert.equal(sessions[4].session_id, sessions[0].session_id);
@@ -796,8 +803,86 @@ test("selected work task isolates build and discussion histories, replies and na
     assert.ok(names[0].includes("ALPHA_INIT"));
     assert.equal(traceRows.filter(x => x.method === "thread/resume").length, 1);
     const build = await send("build", alpha, "build");
+    assert.match(build, /当前工作任务标题.*"Task ALPHA"/);
     assert.match(build, /ALPHA_INIT/);
     assert.doesNotMatch(build, /GENERAL|SECRET|BRAVO|ordinary|PRIVATE/);
+    // Converting an old ordinary question to a task attaches its official
+    // response via the original step. Its ordinary native thread must retire.
+    const pair = store.db.prepare(
+      "SELECT m.id, s.result_message_id FROM messages m JOIN collaboration_discussions d ON d.trigger_message_id = m.id " +
+      "JOIN collaboration_steps s ON s.discussion_id = d.id WHERE m.body = 'ordinary'",
+    ).get()!;
+    const taskId = await planFromQuestion(store, collab, String(pair.id), "From question");
+    assert.equal(buildProjection(store).messageBindings[String(pair.result_message_id)]?.taskId, taskId);
+    const { sameChatSession } = await import("../../packages/graph/conversation-links.ts");
+    const next = store.sendMessage({ author: "owner", body: "next" });
+    assert.equal(sameChatSession(store, String(sessions[2].session_id), next, ""), false);
+  } finally {
+    await server.close();
+    store.close();
+    cleanup(dir);
+  }
+});
+
+test("API chat keeps a visible task title, but never borrows a shared answer or restricted plan", async () => {
+  const { buildProjection, chatTaskHeading } = await import("../../packages/graph/projection.ts");
+  const { chatHistory } = await import("../../packages/graph/conversation-links.ts");
+  const dir = createTempTestDir("chat-task-api-");
+  writeFileSync(join(dir, "x.ts"), "0");
+  const store = WorkspaceStore.initialize(dir, "Context", [
+    { id: "impl", name: "Impl", kind: "implementation" },
+    { id: "rev", name: "Rev", kind: "review", backend: "deepseek-api", provider: "deepseek-official", model: "deepseek-flash" },
+  ]);
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false, deepSeekApiConfig: {
+    apiKey: "synthetic", baseUrl: "http://127.0.0.1:1",
+    fetchImpl: async () => Response.json({ choices: [{ message: { role: "assistant", content: "OLD_ANSWER" } }],
+      usage: { prompt_tokens: 12, completion_tokens: 1 } }),
+  } };
+  const token = "chat-task-api";
+  const server = await startServer(host, { token });
+  const send = async (body: string, workTaskId?: string) => {
+    const res = await fetch(server.url + "/api/messages", {
+      method: "POST", headers: { origin: server.url, "x-pa-token": token, "content-type": "application/json" },
+      body: JSON.stringify({ body, author: "user", mentions: ["rev"], workTaskId }),
+    });
+    const result = await res.json() as { id: string; dispatch: { jobIds: string[] } };
+    assert.equal(res.status, 201, JSON.stringify(result));
+    const job = result.dispatch.jobIds[0];
+    await waitFor(async () => host.queue!.get(job)?.state, state => state === "succeeded");
+    const row = store.db.prepare("SELECT r.prompt, a.result_message_id FROM agent_requests r JOIN agent_attempts a " +
+      "ON a.agent_request_id = r.id WHERE a.job_id = ? AND a.state = 'succeeded'").get(job)!;
+    return { id: result.id, prompt: String(row.prompt), answerId: String(row.result_message_id) };
+  };
+  try {
+    const collab = new CollaborationStore(store);
+    collab.setConfig({ requestId: "setup", expectedRevision: 0, implementationRoleId: "impl", reviewRoleId: "rev" });
+    const first = await send("第18节 · 给阅读列表增加未读计数");
+    const alpha = await planFromQuestion(store, collab, first.id, "未读计数");
+    const history = (workTaskId?: string, role = "rev") => chatHistory(store,
+      store.sendMessage({ author: "user", body: "next", workTaskId }), [role]).map(m => m.id);
+    assert.ok(history(alpha).includes(first.answerId));
+    assert.ok(!history().includes(first.answerId));
+    assert.equal(buildProjection(store).messageBindings[first.answerId]?.taskId, alpha);
+    const bravo = await planFromQuestion(store, collab, first.id, "Private task", ["impl"]);
+    assert.deepEqual(buildProjection(store).ambiguousReplyIds, [first.answerId]);
+    const limited = buildProjection(store, { viewerRoleId: "rev" });
+    assert.equal(limited.messageBindings[first.answerId], undefined);
+    assert.equal("ambiguousReplyIds" in limited, false);
+    for (const ids of [history(), history(alpha), history(bravo, "impl")]) assert.ok(!ids.includes(first.answerId));
+    const handoff = { fromConversationId: "default", content: "digest", sourceMessageIds: [first.answerId] };
+    assert.throws(() => store.handoffConversation({ ...handoff, taskId: alpha }), { code: "invalid_input" });
+    assert.throws(() => store.handoffConversation({ ...handoff, publicSelection: true }), { code: "forbidden" });
+    for (let i = 0; i < 15; i++) store.sendMessage({ author: "user", body: "prior " + i, workTaskId: alpha });
+    const turn = await send("which task?", alpha);
+    assert.match(turn.prompt, /当前工作任务标题.*"未读计数"/);
+    assert.doesNotMatch(turn.prompt, /第18节|OLD_ANSWER|Private task|NOT_A_CHAT_MESSAGE/);
+    assert.equal(chatTaskHeading(store, turn.id, ["rev"], 8), "");
+    const privateSource = store.sendMessage({ author: "user", body: "restricted", audience: ["impl"] });
+    await planFromQuestion(store, collab, privateSource.id, "未读计数", ["impl"], alpha);
+    assert.equal(chatTaskHeading(store, turn.id, ["rev"]), "");
+    assert.equal(chatTaskHeading(store, turn.id, ["impl", "rev"]), "");
+    assert.match(chatTaskHeading(store, turn.id, ["impl"]), /未读计数/);
+    assert.doesNotMatch((await send("next task?", alpha)).prompt, /当前工作任务标题|restricted|NOT_A_CHAT_MESSAGE/);
   } finally {
     await server.close();
     store.close();

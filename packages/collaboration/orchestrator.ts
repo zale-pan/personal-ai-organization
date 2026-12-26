@@ -1,4 +1,5 @@
 import { chatHistory, sameChatSession } from "../graph/conversation-links.ts";
+import { chatTaskHeading } from "../graph/projection.ts";
 import { currentMemberChat, isMemberChat } from "./discussion-recovery.ts";
 import { randomUUID } from "node:crypto";
 import {
@@ -854,6 +855,8 @@ export class CollaborationOrchestrator {
 
           const triggerMsg = this.store.getMessage(disc.triggerMessageId);
           const memberDir = getMemberDiscussionSessionDirective(this.store, roleId, disc.candidateId);
+          const taskHeading = memberDir.isProjectDiscussion && disc.requestId === "chat-mention-disc:" + triggerMsg.id
+            ? chatTaskHeading(this.store, triggerMsg.id, disc.visibility) : "";
           const rebuilding = skipReuseForRole.delete(roleId) || !!reservedUnqueuedStep?.requestId.startsWith("disc-rebuild-");
           const shouldSkipReuse = rebuilding || memberDir.forceFreshSession;
           const reusableSession = shouldSkipReuse
@@ -874,7 +877,7 @@ export class CollaborationOrchestrator {
                 // Search past the latest binding when switching conversations, but never cross a reset.
                 matchesScope: memberDir.isProjectDiscussion
                   ? (id, gen) => (id === memberDir.preferredSessionId || gen === memberDir.bindingGeneration)
-                    && sameChatSession(this.store, id, triggerMsg)
+                    && sameChatSession(this.store, id, triggerMsg, taskHeading)
                   : undefined,
               });
           const stepId = reservedUnqueuedStep ? reservedUnqueuedStep.id : randomUUID();
@@ -1021,7 +1024,9 @@ export class CollaborationOrchestrator {
           const promptHeader = triggerDeliveredInContext || chatTurn
             ? `${basePromptHeader}\n`
             : `${basePromptHeader}Trigger (${triggerMsg.author}): ${contextMessageBody(this.store, triggerMsg.id, triggerMsg.body, role.id, disc.visibility)}\n\n`;
-          const fullPrompt = promptHeader + delivery.contextText;
+          const requiredPrompt = promptHeader + delivery.contextText;
+          const fullPrompt = taskHeading && Buffer.byteLength(taskHeading + requiredPrompt) <= MAX_AGENT_PROMPT_UTF8_BYTES
+            ? taskHeading + requiredPrompt : requiredPrompt;
           if ((chatTurn && !triggerDeliveredInContext) || Buffer.byteLength(fullPrompt, "utf8") > MAX_AGENT_PROMPT_UTF8_BYTES) {
             const blockReason = reviewingPlan ? "方案、文件范围和验收条件过长，请拆分方案后再送审。"
               : chatTurn ? "本轮消息过长，无法完整发送。请拆成多条消息后重试。"

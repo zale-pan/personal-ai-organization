@@ -60,7 +60,7 @@ import {
   type AgentSessionRecord,
 } from "./provider-store.ts";
 import { DEFAULT_CODEX_MODEL } from "./role-backends.ts";
-import { recordRejectedResume } from "./resume-receipt.ts";
+import { recordRejectedResume, resumeFailure } from "./resume-receipt.ts";
 import { codexSelectionIssue } from "./execution-preview.ts";
 
 const execFileAsync = promisify(execFile);
@@ -236,6 +236,7 @@ interface PendingRpc {
 }
 
 class WorkspaceRoutingTimeout extends Error {}
+class ThreadResumeRejected extends Error {}
 
 class StdioRpcClient {
   readonly child: ChildProcess;
@@ -352,6 +353,8 @@ class StdioRpcClient {
         if (frame.error && req.method === "account/read" && frame.error.code === -32603 &&
             frame.error.message === "workspace routing discovery timed out") {
           req.reject(new WorkspaceRoutingTimeout("Codex 连接工作区超时。尚未发送任务，请检查网络后重试。"));
+        } else if (frame.error && req.method === "thread/resume") {
+          req.reject(new ThreadResumeRejected("thread/resume RPC error (" + frame.error.code + "): " + frame.error.message));
         } else if (frame.error) {
           req.reject(new Error(`${req.method} RPC error (${frame.error.code}): ${frame.error.message}`));
         } else {
@@ -905,8 +908,17 @@ export function createCodexBackend(
         }
       } catch (err) {
         if (existingSession) {
-          providerStore.markSessionUnavailable(existingSession.id);
-          if (request.purpose === "planning") recordRejectedResume(workspace, context);
+          const cause = err instanceof ThreadResumeRejected ? resumeFailure(err.message) : "unavailable";
+          if (cause === "occupied") {
+            // Retire our local binding only. Never touch the native writer,
+            // remove its lock or automatically submit a second turn.
+            try { providerStore.closeSession(existingSession.id); }
+            catch { return await failPreTurn("原会话被占用，无法安全结束本地连接。尚未发送消息。"); }
+          } else {
+            providerStore.markSessionUnavailable(existingSession.id);
+          }
+          if (request.purpose === "planning") recordRejectedResume(workspace, context, cause);
+          if (cause === "occupied") return await failPreTurn("原会话被占用，尚未发送消息。" + (err as Error).message);
         }
         return await failPreTurn(
           existingSession

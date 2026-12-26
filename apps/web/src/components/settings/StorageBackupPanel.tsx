@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { isDesktopPlatform, pickNativeDirectory } from "../../platform.ts";
-import { developmentClosureLabel, developmentStateLabel, type DevelopmentRoundSummary } from "../DevelopmentRound.tsx";
+import { ClosureNotice, developmentClosureLabel, developmentStateLabel, type DevelopmentRoundSummary } from "../DevelopmentRound.tsx";
 import type {
   BackupRestoreLocator,
   PersistedSpaceOperation,
@@ -224,16 +224,7 @@ export function StorageBackupPanel({
                         <div className="meta">
                           收尾：{developmentClosureLabel(closure)} · 清理：{cleanupState === "cleaned" ? "已清理" : "未清理"}
                         </div>
-                        {closure?.lastError && (
-                          <div className="error" role="alert">
-                            收尾阻塞错误（{closure.lastError.code}）：{closure.lastError.message}
-                          </div>
-                        )}
-                        {closure && closure.blockedResources.length > 0 && (
-                          <div className="meta">
-                            阻塞资源：{closure.blockedResources.map((b) => `${b.path} (${b.reason})`).join("；")}
-                          </div>
-                        )}
+                        <ClosureNotice closure={closure} />
                         <div className="button-row btn-row">
                           {canClose && (
                             <button

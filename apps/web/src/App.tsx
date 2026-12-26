@@ -10,6 +10,7 @@ import { ConversationSearch } from "./features/workbench/ConversationSearch.tsx"
 import "./features/workbench/workbench.css";
 import { taskProgressGraph } from "./components/TaskFlow.tsx";
 import { conversationTaskChoices } from "./components/TaskChoice.tsx";
+import { TaskMessages } from "./components/TaskMessages.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatComposer, messageRequest, type ComposerMessage } from "./components/ChatComposer.tsx";
 import { AtelierLogo, MenuIcon, SearchIcon, MoonIcon, PanelRightIcon, SettingsIcon, SunIcon } from "./components/Icons.tsx";
@@ -61,6 +62,7 @@ import type {
   ContextDeliveryProjectionItem,
   ConversationItem,
   Message,
+  MessagePage,
   ModelApiBackendId,
   Run,
   State,
@@ -393,6 +395,7 @@ export function App() {
   } | null>(null);
   const conversationScope = JSON.stringify([bindingKey(state?.workspaceBinding), viewer]);
   const [composerTarget, setComposerTarget] = useState<{ scope: string; id?: string }>();
+  const [historyTaskId, setHistoryTaskId] = useState<string>();
   const returnTarget = boardReturn?.scope === conversationScope &&
     boardReturn.conversationId === activeConversationId ? boardReturn : null;
   useLayoutEffect(() => {
@@ -414,6 +417,7 @@ export function App() {
   // Returning to a conversation may briefly mount the latest page before
   // restoring an older anchor. Only the reader can confirm it followed the end.
   const [followingScope, setFollowingScope] = useState<string | null>(null);
+  useLayoutEffect(() => setHistoryTaskId(undefined), [timeline.scope, board, review]);
   const [readBoundary, setReadBoundary] = useState<{ scope: string; seen: number } | null>(null);
   const onFollowingChange = useCallback((following: boolean) => {
     setFollowingScope(following ? timeline.scope : null);
@@ -1355,6 +1359,7 @@ export function App() {
     if (pendingScopeActive(item)) {
       const { id, conversationId, body, author, roleId, createdAt, attachments } = result;
       if (id && conversationId === item.conversationId && !result.audience?.length) {
+        timeline.paging.acknowledgeOwn(id);
         setState(current => {
           if (!current || current.activeConversationId !== conversationId ||
               bindingKey(current.workspaceBinding) !== bindingKey(item.payload.workspaceBinding) ||
@@ -2986,8 +2991,19 @@ export function App() {
   );
   for (const plan of conversationPlans) activeTaskIds.add(plan.taskId);
   const progressGraph = taskProgressGraph(state.graph, latestPlans, developmentRounds);
-  const taskOptions = conversationTaskChoices((state.graph?.nodes ?? []).filter(n => n.kind === "task" &&
-    links[n.id]?.includes(currentConversationId ?? "default")), linkedWork);
+  const linkedTasks = (state.graph?.nodes ?? []).filter(n => n.kind === "task" &&
+    links[n.id]?.includes(currentConversationId ?? "default"));
+  // Quick changes own an internal execution task. Only a visible, unambiguous
+  // source binding can associate them with the task picked in this chat.
+  const directTasks = new Map<string, string>();
+  for (const build of directBuilds) {
+    const task = state.graph?.messageBindings?.[build.messageId]?.taskId;
+    if (task && build.conversationId === currentConversationId && linkedTasks.some(t => t.id === task)) {
+      directTasks.set(build.id, task);
+    }
+  }
+  const taskOptions = conversationTaskChoices(linkedTasks, linkedWork, directTasks);
+  const taskLabels = new Map(taskOptions.map(t => [t.id, t.label]));
   const targetScope = JSON.stringify([conversationScope, currentConversationId]);
   const focusTaskId = !waitingForConversation && composerTarget?.scope === targetScope &&
     taskOptions.some(t => t.id === composerTarget.id) ? composerTarget.id : undefined;
@@ -3097,7 +3113,7 @@ export function App() {
 
   const work = loadedViewer === viewer ? state.workSummary ?? [] : [];
   const conversationWork = work.filter(w => w.conversations.includes(currentConversationId ?? "default") &&
-    (!focusTaskId || w.taskId === focusTaskId));
+    (!focusTaskId || w.taskId === focusTaskId || (w.kind === "direct" && directTasks.get(w.id) === focusTaskId)));
   const openBoard = (page: Board, restore?: BoardBookmark) => {
     leaveCreation();
     setBoardReturn(null);
@@ -3144,22 +3160,40 @@ export function App() {
   const showAttachedInspector = chatVisible && isBound && isWideViewport && inspectorOpen;
   const showDrawerInspector = chatVisible && isBound && !isWideViewport && mobileInspectorOpen;
   const showInspector = showAttachedInspector || showDrawerInspector;
+  const jumpToMessage = (id?: string) => {
+    if (id) timeline.paging.markOrigin();
+    setMobileInspectorOpen(false);
+    setFindOpen(false);
+    setAnchor(id ? { kind: "msg", id } : null);
+    if (!id) timeline.paging.latestPage();
+    else if (!timeline.messages.some(m => m.id === id)) void timeline.paging.reveal(id);
+  };
   const outline = !waitingForConversation && timeline.messages.length ? {
     scope: timeline.scope + ":" + timeline.returned, messages: timeline.messages, earlier: timeline.earlierQuestions,
     history: !!timeline.paging.before, newer: !!timeline.paging.after, busy: !!timeline.paging.busy,
-    jump: (id?: string) => {
-      if (id) timeline.paging.markOrigin();
-      setMobileInspectorOpen(false);
-      setFindOpen(false);
-      setAnchor(id ? { kind: "msg", id } : null);
-      if (!id) timeline.paging.latestPage();
-      else if (!timeline.messages.some(m => m.id === id)) void timeline.paging.reveal(id);
-    },
+    jump: jumpToMessage,
   } : undefined;
   const activeConversationIndex = currentConversation
     ? Math.max(0, syncedConversations.findIndex((c) => c.id === currentConversation.id))
     : 0;
   const folioNumber = `P.${String(activeConversationIndex + 1).padStart(2, "0")}`;
+  const readTaskMessages = async (taskId: string, signal: AbortSignal, before?: string, limit = 16) => {
+    const params = new URLSearchParams({ taskId, limit: String(limit) });
+    if (before) params.set("before", before);
+    if (viewer !== "owner") params.set("roleId", viewer);
+    if (!currentConversationId || !taskLabels.has(taskId)) throw new Error("任务已不可用。");
+    const result = await api.fetchJson<{
+      conversationId: string; messages: Message[]; workspaceBinding: WorkspaceBinding; messagePage: MessagePage;
+    }>(`/api/conversations/${encodeURIComponent(currentConversationId)}/messages?${params}`, signal);
+    const key = bindingKey(result.workspaceBinding);
+    if (signal.aborted || key !== bindingKey(state.workspaceBinding) || key !== bindingKey(bindingRef.current) ||
+        viewer !== viewerRef.current || result.conversationId !== currentConversationId ||
+        currentConversationId !== activeConversationIdRef.current ||
+        result.messages.some(m => (m.conversationId ?? "default") !== currentConversationId)) {
+      throw new Error("对话或项目已切换，请重新打开。");
+    }
+    return result;
+  };
   const openHandoffDialog = () => {
     if (!currentConversation || waitingForConversation || isRestoredReadOnly) return;
     const hit = lastHandoffHit.current;
@@ -3426,6 +3460,9 @@ export function App() {
               }}/>}
             <ChatTimeline
               focusTaskId={focusTaskId}
+              directTasks={directTasks}
+              taskLabels={taskLabels}
+              onTaskMessages={setHistoryTaskId}
               workspaceKey={bindingKey(state.workspaceBinding)}
               visible={chatVisible}
               workspaceName={state.workspace?.name ?? "当前工作区"}
@@ -3464,7 +3501,8 @@ export function App() {
               developmentRounds={waitingForConversation ? [] : conversationDevRounds}
               onReviewMessage={outline?.jump}
               directBuilds={waitingForConversation ? [] : directBuilds}
-              queueJobs={state.queue}
+              queueJobs={state.queue?.map(job => job.state === "interrupted_unknown" &&
+                state.queueAcknowledgedIds?.includes(job.id) ? { ...job, unknownAcknowledged: true } : job)}
               roles={state.roles ?? []}
               messageBindings={state.graph?.messageBindings}
               viewer={viewer}
@@ -3545,6 +3583,7 @@ export function App() {
           },task) : undefined}
           tasks={taskOptions}
           targetScope={targetScope}
+          onTaskMessages={setHistoryTaskId}
           boardEntry={returnTarget?.conversationId === currentConversationId ? returnTarget?.bookmark : undefined}
           onTarget={setComposerTarget}
           switching={creatingConversation || waitingForConversation || bindingBusy || backupBusy}
@@ -3661,16 +3700,7 @@ export function App() {
           })}
           digestForTask={async (id, signal) => {
             if (handoffDraft.single) return handoffDraft;
-            const params = new URLSearchParams({ taskId: id, limit: "6" });
-            if (viewer !== "owner") params.set("roleId", viewer);
-            const result = await api.fetchJson<{ conversationId: string; messages: Message[]; workspaceBinding: WorkspaceBinding }>(
-              `/api/conversations/${encodeURIComponent(currentConversation.id)}/messages?${params}`, signal,
-            );
-            const key = bindingKey(result.workspaceBinding);
-            if (key !== bindingKey(state.workspaceBinding) || key !== bindingKey(bindingRef.current) ||
-              viewer !== viewerRef.current || result.conversationId !== currentConversation.id) {
-              throw new Error("对话或项目已切换，请重新打开会话流转。");
-            }
+            const result = await readTaskMessages(id, signal, undefined, 6);
             return taskDigest(result.messages, state.roles ?? []);
           }}
           suggestedTaskId={handoffDraft.sourceMessageIds?.length === 1
@@ -3679,6 +3709,11 @@ export function App() {
           onSubmit={submitHandoffAction}
         />
       )}
+      {historyTaskId && taskLabels.has(historyTaskId) && chatVisible && !waitingForConversation &&
+        <TaskMessages key={JSON.stringify([timeline.scope, historyTaskId])}
+          taskId={historyTaskId} label={taskLabels.get(historyTaskId)!} roles={state.roles ?? []}
+          read={readTaskMessages} jump={jumpToMessage} busy={!!timeline.paging.busy}
+          onClose={() => setHistoryTaskId(undefined)} />}
       {shortcutHelpOpen && <ShortcutHelpDialog onClose={() => setShortcutHelpOpen(false)} />}
       {settings && (
         <GroupSettings
