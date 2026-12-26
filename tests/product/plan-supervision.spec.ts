@@ -641,23 +641,28 @@ test("a plan never defaults to the local Codex login and sends the displayed mod
     await route.fulfill({status:409,json:{error:"本机 Codex 模型已变化，请重新选择。",code:"CONFLICT"}});
   });
   await withPlan(page,async (file,calls) => {
-    const editor = await openPlan(page);
-    await editor.getByRole("button",{name:"保存并送审"}).click();
-    const card = page.getByTestId("plan-card");
-    await expect(card).toContainText("审核人建议批准方案。",{timeout:16000});
-    await card.getByRole("button",{name:"托管这份方案"}).click();
-    const panel = card.getByRole("region",{name:"方案托管"});
-    const start = panel.getByRole("button",{name:"开始托管"});
-    await expect(start).toBeDisabled();
-    await expect(panel.getByLabel("托管模型")).toHaveValue("");
-    await expect(panel.getByLabel("托管模型")).toContainText("使用登录账号额度");
-    await panel.getByLabel("托管模型").selectOption("codex-cli");
-    expect(submissions).toHaveLength(0);
-    await start.click();
-    await expect(panel.getByRole("alert")).toContainText("本机 Codex 模型已变化");
-    expect(submissions).toEqual([expect.objectContaining({version:1,backendId:local.backendId,model:local.model})]);
-    expect(calls).toEqual([]);
-    expect(readFileSync(file,"utf8")).toBe("alpha\n");
+    try {
+      const editor = await openPlan(page);
+      await editor.getByRole("button",{name:"保存并送审"}).click();
+      const card = page.getByTestId("plan-card");
+      await expect(card).toContainText("审核人建议批准方案。",{timeout:16000});
+      await card.getByRole("button",{name:"托管这份方案"}).click();
+      const panel = card.getByRole("region",{name:"方案托管"});
+      const start = panel.getByRole("button",{name:"开始托管"});
+      await expect(start).toBeDisabled();
+      await expect(panel.getByLabel("托管模型")).toHaveValue("");
+      await expect(panel.getByLabel("托管模型")).toContainText("使用登录账号额度");
+      await panel.getByLabel("托管模型").selectOption("codex-cli");
+      expect(submissions).toHaveLength(0);
+      await start.click();
+      await expect(panel.getByRole("alert")).toContainText("本机 Codex 模型已变化");
+      expect(submissions).toEqual([expect.objectContaining({version:1,backendId:local.backendId,model:local.model})]);
+      expect(calls).toEqual([]);
+      expect(readFileSync(file,"utf8")).toBe("alpha\n");
+    } finally {
+      // The conflict triggers a provider refresh. Drain it before withPlan closes the server.
+      await page.unrouteAll({ behavior: "wait" });
+    }
   });
 });
 
