@@ -143,6 +143,31 @@ test("settings loads on demand, protects the editor during a slow load and never
   });
 });
 
+test("settings accepts Escape as soon as the lazy panel takes focus", async ({ page }) => {
+  await withWorkspace(page, () => {}, async () => {
+    const open = page.getByRole("button", { name: "应用设置" });
+    // Dispatch on the first committed panel, before passive effects can run.
+    // A second Playwright round-trip can otherwise mask a missing listener.
+    const handled = await open.evaluate(opener => new Promise<boolean>(resolve => {
+      if (!(opener instanceof HTMLButtonElement)) throw new Error("Expected a settings button");
+      const observer = new MutationObserver(() => {
+        const drawer = document.querySelector(".drawer-backdrop");
+        if (!drawer || !drawer.contains(document.activeElement)) return;
+        observer.disconnect();
+        const key = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+        document.activeElement!.dispatchEvent(key);
+        resolve(key.defaultPrevented);
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      opener.focus();
+      opener.click();
+    }));
+    expect(handled).toBe(true);
+    await expect(page.locator(".drawer-backdrop")).toHaveCount(0);
+    await expect(open).toBeFocused();
+  });
+});
+
 test("a failed settings import can be retried without reloading or losing the draft", async ({ page }) => {
   let requests = 0;
   await page.route("**/assets/GroupSettings-*.js", route => ++requests === 1 ? route.abort() : route.continue());

@@ -2902,7 +2902,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
                 status: "blocked",
                 mode: "direct_build",
                 code: "NO_CONFIGURED_ROLE",
-                reason: "当前没有可用的 AI 成员，请先在设置中为至少一个成员配置执行后端",
+                reason: "当前没有可用的 AI 成员，请在成员设置中选择模型服务",
               },
             });
             return;

@@ -862,7 +862,9 @@ export function GroupSettings({
     control.closest(".provider-card")?.scrollIntoView({ block: "nearest" });
   }, [connectionTarget, modelCredentials, credentialsBusy, probeBusy]);
 
-  useEffect(() => {
+  // The lazy panel takes focus in this commit. Attach Escape before paint too,
+  // so the first key cannot land between the loading dialog and its replacement.
+  useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         if (event.defaultPrevented || hasModalAbove || document.querySelector("dialog[open]")) {

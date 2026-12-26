@@ -77,7 +77,7 @@ test("Atelier verifies the direct executor, blocks invalid selections and accoun
     await field.press("Enter");
     await page.getByRole("button", { name: "移除 小林" }).click();
     await expect(preview).toContainText("实施 · 小周");
-    await expect(preview).toContainText("配置执行后端");
+    await expect(preview).toContainText("请先为成员选择模型服务");
     await expect(send).toBeDisabled();
     await preview.getByRole("button", { name: "成员设置" }).click();
     await expect(page.getByRole("tab", { name: "成员与模型" })).toHaveAttribute("aria-selected", "true");

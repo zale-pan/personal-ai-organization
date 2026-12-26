@@ -1,3 +1,11 @@
+.proofing-sheet .direct-build-card {
+  container: result / inline-size;
+  padding: 12px 14px;
+  border: 1px solid var(--rule-hair);
+  border-radius: 10px;
+  background: var(--paper-elevated);
+}
+
 .direct-build-card .direct-build-head {
   padding-bottom: 0;
   border: none;
@@ -10,10 +18,29 @@
   overflow-wrap: anywhere;
 }
 
-.direct-build-card .direct-build-actions { margin-inline-start: auto; }
-.direct-build-card .direct-discard { color: var(--ink-muted); }
-.direct-build-card .direct-discard:hover:not(:disabled) { color: var(--danger); }
+.direct-build-card .direct-build-title { display: inline-flex; gap: 8px; align-items: center; }
+.direct-build-card .direct-build-title svg { flex: none; color: var(--ink-secondary); }
+.direct-build-card .at-warning { font-size: 13px; }
+.direct-build-card .direct-build-actions { margin-inline-start: auto; gap: 8px; }
+.direct-build-card .direct-build-btn { border-radius: 6px; min-height: 32px; }
+.direct-build-card .direct-discard { color: var(--ink-muted); width: 32px; padding: 0; }
+.direct-build-card .direct-discard:is(:hover,:focus-visible,[aria-expanded=true]):not(:disabled) {
+  color: var(--danger);
+  background: var(--err-bg);
+}
+.direct-build-card .direct-preview-toggle {
+  background: var(--bg-recessed);
+  padding-inline: 10px;
+  color: var(--ink-primary);
+}
+.direct-build-card .direct-preview-toggle[aria-expanded=true] { background: var(--bg-pane-active); }
 .direct-build-card .direct-preview-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+@container result (max-width: 505px) {
+  .direct-build-card .direct-build-head { gap: 12px; }
+  .direct-build-card .direct-build-actions { width: 100%; justify-content: flex-end; }
+  .direct-build-card .direct-discard { margin-inline-end: auto; }
+  .direct-build-card .direct-build-title-row { row-gap: 3px; }
+}
 
 .direct-build-card .direct-discard-confirm {
   display: flex;
@@ -24,4 +51,18 @@
 }
 
 .direct-build-card .direct-discard-confirm span { margin-inline-end: auto; }
-.direct-build-card .direct-build-diff-file-head { overflow-wrap: anywhere; }
+.direct-build-card .direct-build-diff-list {
+  max-height: min(42dvh, 420px);
+  padding-inline-end: 4px;
+  scrollbar-width: thin;
+}
+/* All files share one vertical scroll. Unwrapped code keeps horizontal scrolling. */
+.direct-build-diff-list .message-code pre { max-height: none; }
+.direct-build-card .direct-build-diff-file-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-block: 4px;
+  background: var(--paper-elevated);
+  overflow-wrap: anywhere;
+}

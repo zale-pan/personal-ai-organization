@@ -38,11 +38,12 @@ function PreviewCopy({ title, detail, required }: { title: string; detail: strin
     const container = copy.current;
     if (!container || expanded) return;
     const blocks = Array.from(container.querySelectorAll("h2, p"));
+    const previewHeading = container.querySelector("h2");
     // The list title doubles as the preview heading on narrow screens.
     const heading = container.closest("article")?.querySelector(".at-title strong");
     if (heading) blocks.push(heading);
     const measure = () => setClipped(blocks.some(block => {
-      if (!block.clientHeight) return false;
+      if (!block.clientHeight || (block === heading && previewHeading?.clientHeight)) return false;
       if (block.scrollHeight > block.clientHeight + 1) return true;
       // A clamped box may report only the visible height during layout.
       const text = document.createRange();
@@ -210,7 +211,7 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
         const items = rows.filter(row => row.item.group === group);
         if (!items.length) return null;
         return <section className="at-group" key={group}>
-          {!inbox && <h2>{groupLabels[group]} <small>{items.length}</small></h2>}
+          {!inbox && <h2><i className={"at-signal " + group} aria-hidden="true"/>{groupLabels[group]} <small>{items.length}</small></h2>}
           {items.map(({ item, key, title, label, detail, sources, required, job, paths, changes, checkSummary, matchedPath }) => {
             const active = key === selected?.key;
             const primary = item.review ? "审查改动" : item.kind === "plan" ? "查看方案" :
@@ -240,10 +241,6 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
                 <div className="at-preview-page">
                   <div className="at-preview-status">
                     <i className={"at-signal " + group} aria-hidden="true"/>{label}
-                    <button type="button" className="btn btn-ghost at-fold" onClick={event => {
-                      setCollapsed(true);
-                      event.currentTarget.closest("article")?.querySelector<HTMLButtonElement>(".at-title button")?.focus();
-                    }}>收起详情</button>
                   </div>
                   <PreviewCopy title={title} detail={detail} required={required}/>
                   {!!paths.length && <div className="at-paths" aria-label="涉及文件">
@@ -261,6 +258,10 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
                       </button>)}
                   </div>}
                   <div className="at-line at-board-actions">
+                    <button type="button" className="btn btn-ghost at-fold" onClick={event => {
+                      setCollapsed(true);
+                      event.currentTarget.closest("article")?.querySelector<HTMLButtonElement>(".at-title button")?.focus();
+                    }}>收起详情</button>
                     {job && !readOnly && <button type="button" className="btn btn-ghost" disabled={busy}
                       onClick={() => { if (window.confirm("取消当前执行？已写入的项目文件不会自动撤销。")) void onCancel(job.id); }}>取消执行</button>}
                     {item.roundId && item.review && <button type="button" className="btn btn-ghost" onClick={() => onGraph(item)}>任务记录</button>}

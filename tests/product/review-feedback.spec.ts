@@ -241,6 +241,64 @@ test("discard from a filtered inbox confirms only the current review and leaves 
   }
 });
 
+test("latest quick change reveals the first edit without obscuring the toggle or losing the reading position", async ({ page }) => {
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const load = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await load("apps/local-server/http.ts");
+  const { WorkspaceStore } = await load("packages/workspace/project-store.ts");
+  const { createSnapshotCandidate } = await load("packages/workspace/candidates.ts");
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "atelier-preview-"));
+  const text = Array.from({ length: 50 }, (_, n) => "const page = " + n + ";").join("\n");
+  writeFileSync(join(root, "reader.ts"), text);
+  const store = WorkspaceStore.initialize(root, "阅读进度", [
+    { id: "impl", name: "开发", kind: "implementation", backend: "none" },
+  ]);
+  for (let n = 0; n < 12; n++) store.sendMessage({ author: "owner", body: "第 " + n + " 条讨论" });
+  const task = store.createDraftTask("记住阅读进度");
+  const round = store.createDraftRound(task.id, "草稿");
+  const message = store.sendMessage({ author: "owner", body: "调整起始页码" });
+  const candidate = await createSnapshotCandidate(store, {
+    projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: "preview",
+    inputs: ["reader.ts"], exclusions: [],
+  });
+  writeFileSync(join(candidate.sourcePath, "reader.ts"), text.replace("= 4;", "= 100;").replace("= 42;", "= 101;"));
+  const now = new Date().toISOString();
+  store.db.prepare(
+    "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+    " VALUES ('preview',?,'default',?,'impl',?,?,?,'ready',?,?)",
+  ).run(store.projectId, message.id, candidate.candidateId, task.id, round.id, now, now);
+  const token = "isolated-quick-preview";
+  const server = await startServer({ store, autoDiscoverEnabled: false }, { token, staticDir: resolve(PA_BUILD_DIR) });
+  try {
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    const stream = page.locator(".stream-scroll");
+    const position = () => stream.evaluate(el => el.scrollTop);
+    const toggle = page.locator(".direct-preview-toggle");
+    for (const viewport of [{ width: 360, height: 710 }, { width: 1024, height: 700 }]) {
+      await page.setViewportSize(viewport);
+      await page.goto(server.url);
+      await expect(toggle).toBeInViewport({ ratio: 1 });
+      const top = await position();
+      expect(top).toBeGreaterThan(0);
+      await toggle.click();
+      const added = page.locator(".direct-build-diff-list .diff-add").first();
+      await expect(added).toContainText("100");
+      await expect(added).toBeInViewport({ ratio: 0.99 });
+      await expect(toggle).toBeInViewport({ ratio: 1 });
+      await expect(toggle).toBeFocused();
+      await expect(page.locator(".new-msg-pill")).toBeHidden();
+      await toggle.click();
+      await expect(added).toHaveCount(0);
+      await expect.poll(async () => Math.abs(await position() - top)).toBeLessThan(1);
+    }
+  } finally {
+    await server.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});
+
 test("Atelier sends two file comments through local HTTP into a fresh revision plan without applying either candidate", async ({ page }) => {
   test.setTimeout(50_000);
   if (!process.env.PA_TEST_ROOT || !process.env.PA_BUILD_DIR) throw new Error("Requires isolated test root and build");

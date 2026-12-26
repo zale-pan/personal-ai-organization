@@ -9,9 +9,9 @@ const phases: ExecutionPhase[] = ["discussion", "plan_review", "implementation",
 // so it cannot grant API tools write access or apply AGY's formal patch format.
 export function unsupportedReason(role: Role, phase: ExecutionPhase): string | null {
   const backend = role.backend;
-  if (backend === "none") return "请先为成员配置执行后端";
+  if (backend === "none") return "请先为成员选择模型服务";
   if (!["codex-app-server", "deepseek-harness", "agy", "openai-api", "deepseek-api"].includes(backend)) {
-    return "不支持此执行后端，请重新选择";
+    return "暂不支持此模型服务，请重新选择";
   }
   if ((phase === "implementation" || phase === "direct") && role.kind !== "implementation") {
     return "请选择具备实施权限的开发成员";
