@@ -1,6 +1,7 @@
 import "./ChatTimeline.css";
 import { Attachments, type ReadAttachment } from "./Attachments.tsx";
 import { useReadingPosition } from "./useReadingPosition.ts";
+import { ReplyChapters } from "./ReplyChapters.tsx";
 import { useUnreadBoundary } from "./UnreadBoundary.tsx";
 import { useHandoffNavigation, type HandoffLinks } from "./HandoffNavigation.tsx";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
@@ -139,9 +140,11 @@ function formatMessageTime(iso?: string): string {
   return `${hh}:${mm}`;
 }
 
-function AgentReply({ body, submission = isFileSubmission(body) }: { body: string; submission?: boolean }) {
+function AgentReply({ body, submission = isFileSubmission(body), readingKey }: {
+  body: string; submission?: boolean; readingKey: string;
+}) {
   if (submission) return <details><summary>查看提交内容</summary><pre>{body}</pre></details>;
-  return <MessageBody body={body} outline />;
+  return <MessageBody body={body} readingKey={readingKey} outline />;
 }
 
 function reviewRequestStatus(state: string) {
@@ -582,6 +585,8 @@ export function ChatTimeline({
               <h1 className="masthead-title" title={`${mastheadTitle} · ${messageTotal ?? messages.length} 条消息`}>
                 {mastheadTitle}
               </h1>
+              {visible && !conversationSwitching && paging &&
+                <ReplyChapters key={readerScope} stream={scrollRef} paging={paging} />}
               <p className="masthead-sub tabular-nums">
                 {workspaceName} · {messageTotal ?? messages.length} 条 · {roles.length} 人
                 {latestMessageTime ? ` · ${latestMessageTime}` : ""}
@@ -793,7 +798,7 @@ export function ChatTimeline({
                       <span className="msg-user-mark" aria-hidden="true">我</span>
                     </div>
                     <div className="msg-user-body">
-                      <MessageBody body={pm.body} />
+                      <MessageBody body={pm.body} readingKey={readerScope + ":" + entry.id} />
                     </div>
                     {pm.attachments && pm.attachments.length > 0 && (
                       <div className="attach-row">
@@ -904,7 +909,7 @@ export function ChatTimeline({
                         <span className="msg-user-mark" aria-hidden="true">我</span>
                       </div>
                       <div className="msg-user-body" data-can-quote={canQuote || undefined}>
-                        <MessageBody body={displayBody} />
+                        <MessageBody body={displayBody} readingKey={readerScope + ":" + entry.id} />
                       </div>
                       {message.attachments.length > 0 && (
                         <div className="attach-row right">
@@ -968,7 +973,7 @@ export function ChatTimeline({
                       )}
                     </div>
                     <div className="bubble msg-system-card">
-                      <AgentReply body={message.body} />
+                      <AgentReply body={message.body} readingKey={readerScope + ":" + entry.id} />
                       {message.attachments.length > 0 && (
                         <div className="attach-row">
                           <Attachments key={JSON.stringify([workspaceKey, viewer, conversationId, message.id])}
@@ -1061,7 +1066,7 @@ export function ChatTimeline({
                   <div className="bubble msg-agent-card msg-agent-body" data-can-quote={canQuote || undefined}>
                     {entry.planReview && !submission
                       ? <PlanReviewReply raw={entry.planReview.body} canQuote={!!canQuote} />
-                      : <AgentReply body={message.body} submission={submission} />}
+                      : <AgentReply body={message.body} submission={submission} readingKey={readerScope + ":" + entry.id} />}
                     {message.attachments.length > 0 && (
                       <div className="attach-row">
                         <Attachments key={JSON.stringify([workspaceKey, viewer, conversationId, message.id])}

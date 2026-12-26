@@ -5,8 +5,9 @@ import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import { useIncomingReplies } from "./useIncomingReplies.ts";
 
 type Jump = "有新消息" | "有新动态" | "回到最新" | null;
+type BlockAnchor = { index: number; item?: number; offset: number };
 type ReadingOrigin = {
-  scope: string; anchor: string; offset: number; jump: Jump; match?: string;
+  scope: string; anchor: string; offset: number; block?: BlockAnchor; jump: Jump; match?: string;
   state: "saved" | "returning" | "failed";
 };
 type Bookmark = {
@@ -14,6 +15,7 @@ type Bookmark = {
   top: number;
   anchor?: string;
   offset?: number;
+  block?: BlockAnchor;
   following: boolean;
   jump: Jump;
   entries: number;
@@ -23,12 +25,9 @@ type Bookmark = {
   pageRevision: number;
 };
 
-// A stable entry is more useful than a raw scrollTop when text has reflowed.
-// The stream is a vertical list. Avoid walking every message on each scroll.
-function firstVisibleEntry(viewport: HTMLElement) {
-  const children = viewport.firstElementChild?.children;
-  if (!children?.length) return;
-  const top = viewport.getBoundingClientRect().top;
+// Both the message stream and Markdown blocks are vertical lists. Only
+// descend into the row being read, even when a reply spans many screens.
+function firstVisibleIndex(children: HTMLCollection, top: number) {
   let low = 0;
   let high = children.length;
   while (low < high) {
@@ -36,10 +35,51 @@ function firstVisibleEntry(viewport: HTMLElement) {
     if (children[mid].getBoundingClientRect().bottom <= top) low = mid + 1;
     else high = mid;
   }
+  return low;
+}
+
+const prose = ".msg-agent-body > .md-reading";
+// Skip the clipped last line of a previous paragraph. A reading anchor
+// should still expose roughly one line of its content after reflow.
+const visibleLine = 20;
+function visibleBlock(row: Element, top: number): BlockAnchor | undefined {
+  const body = row.querySelector(prose);
+  const line = top + visibleLine;
+  if (!body || body.getBoundingClientRect().top > line) return;
+  const index = firstVisibleIndex(body.children, line);
+  const block = body.children[index];
+  if (!block) return;
+  const item = block.matches("ul, ol, blockquote") ? firstVisibleIndex(block.children, line) : undefined;
+  const target = item === undefined ? block : block.children[item];
+  if (!target) return;
+  return { index, item, offset: target.getBoundingClientRect().top - top };
+}
+
+export function firstVisibleRow(viewport: HTMLElement, top: number) {
+  const children = viewport.firstElementChild?.children;
+  if (!children?.length) return;
+  let low = firstVisibleIndex(children, top);
   while (low < children.length && !children[low].hasAttribute("data-entry-id")) low++;
-  const entry = children[low];
+  return children[low];
+}
+
+function firstVisibleEntry(viewport: HTMLElement) {
+  const top = viewport.getBoundingClientRect().top;
+  const entry = firstVisibleRow(viewport, top);
   if (!entry) return;
-  return { anchor: entry.getAttribute("data-entry-id") ?? undefined, offset: entry.getBoundingClientRect().top - top };
+  const offset = entry.getBoundingClientRect().top - top;
+  return { anchor: entry.getAttribute("data-entry-id") ?? undefined, offset,
+    block: offset < 0 ? visibleBlock(entry, top) : undefined };
+}
+
+function alignReading(viewport: HTMLElement, row: HTMLElement, offset: number, block?: BlockAnchor) {
+  const parent = block && row.querySelector(prose)?.children[block.index];
+  const target = block?.item === undefined ? parent : parent?.children[block.item];
+  const box = (target ?? row).getBoundingClientRect();
+  // After widening a window the old offset may be longer than the entire
+  // paragraph. Keep its final line visible in that case.
+  const desired = target && block ? Math.max(block.offset, Math.min(0, visibleLine - box.height)) : offset;
+  viewport.scrollTop += box.top - viewport.getBoundingClientRect().top - desired;
 }
 
 export function useReadingPosition(
@@ -135,7 +175,7 @@ export function useReadingPosition(
       return;
     }
     const paged = !returning && saved.pageRevision !== pageRevision;
-    if (returning || paged || saved.first !== first || saved.density !== density) {
+    if (returning || paged || saved.first !== first || saved.density !== density || size.current.width !== viewport.clientWidth) {
       const anchor = saved.anchor && viewport.querySelector<HTMLElement>(
         '[data-entry-id="' + CSS.escape(saved.anchor) + '"]',
       );
@@ -153,9 +193,8 @@ export function useReadingPosition(
         return;
       }
       restoring.current = null;
-      viewport.scrollTop = anchor && saved.offset !== undefined
-        ? viewport.scrollTop + anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top - saved.offset
-        : saved.top;
+      if (anchor && saved.offset !== undefined) alignReading(viewport, anchor, saved.offset, saved.block);
+      else viewport.scrollTop = saved.top;
     }
     let next = saved.jump;
     // The member reply action owns its own cursor, including while the
@@ -189,7 +228,7 @@ export function useReadingPosition(
         if (rewrapped && saved.anchor && saved.offset !== undefined) {
           const row = locate(saved.anchor);
           if (row) {
-            viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - saved.offset;
+            alignReading(viewport, row, saved.offset, saved.block);
             saved.top = viewport.scrollTop;
           }
         }
@@ -233,9 +272,9 @@ export function useReadingPosition(
       if (!hasNewer && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 12) return;
       const entry = firstVisibleEntry(viewport);
       if (!entry?.anchor) return;
-      const { anchor, offset } = entry;
+      const { anchor, offset, block } = entry;
       const label = bookmarks.current.get(scope)?.jump ?? null;
-      setOrigin(saved => saved ?? { scope, anchor, offset, jump: label, match, state: "saved" });
+      setOrigin(saved => saved ?? { scope, anchor, offset, block, jump: label, match, state: "saved" });
     };
     return () => { reader.current = null; };
   }, [reader, scope, active, hasNewer]);
@@ -264,7 +303,7 @@ export function useReadingPosition(
     }
     if (point.match) viewport.dataset.readingMatch = point.match;
     else delete viewport.dataset.readingMatch;
-    viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - point.offset;
+    alignReading(viewport, row, point.offset, point.block);
     row.tabIndex = -1;
     row.focus({ preventScroll: true });
     remember(jump === "有新消息" ? jump : point.jump);
@@ -274,7 +313,10 @@ export function useReadingPosition(
     setOrigin(undefined);
     if (scrollRef.current) delete scrollRef.current.dataset.readingMatch;
     if (paging?.after) paging.latestPage();
-    else scrollToBottom();
+    else {
+      paging?.onNavigate();
+      scrollToBottom();
+    }
   }
   const replies = useIncomingReplies(scope, active && !!jump, total, paging, locate, scrollRef);
   return { scrollRef, handleScroll, latestPage, jump, origin: point?.state, returnToOrigin, replies };

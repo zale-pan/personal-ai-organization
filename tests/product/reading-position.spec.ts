@@ -618,3 +618,282 @@ test("member identity colors survive collisions, renaming and both reading theme
     await page.unrouteAll({ behavior: "wait" });
   });
 });
+
+test("long replies keep the visible paragraph or list item across reflow, return and conversation changes", async ({ page }) => {
+  await withWorkspace(page, store => {
+    store.renameConversation("default", "深度阅读");
+    const other = store.createConversation({ title: "临时讨论" });
+    store.sendMessage({ conversationId: other.id, author: "owner", body: "另一处的讨论" });
+    store.addRole({ id: "review", name: "明鉴", kind: "review", agentConfig: "none", backend: "none" });
+    const section = "河岸的草木随季节变色，水位下降时能看见旧时的石阶。".repeat(6);
+    const body = [
+      "## 山间的早晨",
+      ...Array.from({ length: 16 }, (_, i) => "段落 " + i + " · " + section),
+      "## 河畔漫步",
+      Array.from({ length: 24 }, (_, i) => "- 路标 " + i + " · " + section).join("\n"),
+      "## 暮色归途",
+      "末尾的检索目标",
+    ].join("\n\n");
+    store.sendMessage({ conversationId: "default", author: "明鉴", roleId: "review", body });
+  }, async () => {
+    const nav = page.getByLabel("对话列表", { exact: true });
+    await nav.getByText("深度阅读", { exact: true }).click();
+    const stream = page.locator(".messages.stream-scroll");
+    const paragraph = stream.locator(".md-reading > p").filter({ hasText: "段落 13 ·" });
+    const item = stream.locator(".md-reading > ul > li").filter({ hasText: "路标 14 ·" });
+    const offset = (target: typeof paragraph) => target.evaluate(el =>
+      el.getBoundingClientRect().top - el.closest(".messages")!.getBoundingClientRect().top);
+    const read = async (target: typeof paragraph, y = -8) => {
+      await target.evaluate((el, desired) => {
+        const viewport = el.closest(".messages")!;
+        viewport.scrollTop += el.getBoundingClientRect().top - viewport.getBoundingClientRect().top - desired;
+      }, y);
+      await expect(page.locator(".new-msg-pill")).toBeVisible();
+      await expect.poll(async () => Math.abs(await offset(target) - y)).toBeLessThan(2);
+    };
+    const stillReading = async (target: typeof paragraph, y = -8) => {
+      await expect.poll(async () => Math.abs(await offset(target) - y)).toBeLessThan(2);
+      await expect(target).toBeInViewport();
+    };
+    await page.setViewportSize({ width: 1460, height: 780 });
+    await read(paragraph, 18);
+    for (const width of [750, 590, 390]) {
+      await page.setViewportSize({ width, height: 780 });
+      await stillReading(paragraph, 18);
+    }
+    await read(item);
+    await page.setViewportSize({ width: 1330, height: 780 });
+    await stillReading(item);
+    await page.getByRole("button", { name: "隐藏右侧栏" }).click();
+    await stillReading(item);
+    await page.keyboard.press("Control+f");
+    const search = page.getByRole("searchbox", { name: "消息关键词" });
+    await expect(search).toBeVisible();
+    await search.fill("末尾的检索目标");
+    await expect(stream.getByText("末尾的检索目标", { exact: true })).toBeInViewport();
+    await search.press("Escape");
+    await page.setViewportSize({ width: 720, height: 740 });
+    await page.getByRole("button", { name: "返回原处" }).click();
+    await stillReading(item);
+    await expect(stream.locator(".proof-entry:focus")).toHaveCount(1);
+    await page.setViewportSize({ width: 1366, height: 780 });
+    await stillReading(item);
+    await nav.getByText("临时讨论", { exact: true }).click();
+    await expect(stream).toContainText("另一处的讨论");
+    await page.getByRole("button", { name: "应用设置", exact: true }).click();
+    await page.getByRole("tab", { name: "外观", exact: true }).click();
+    await page.getByRole("group", { name: "界面密度" }).getByRole("button", { name: "舒展" }).click();
+    await page.keyboard.press("Escape");
+    await nav.getByText("深度阅读", { exact: true }).click();
+    await stillReading(item);
+  });
+});
+
+test("chapter picker follows the current long reply, jumps by keyboard and returns to the same paragraph", async ({ page }, info) => {
+  await withWorkspace(page, store => {
+    store.renameConversation("default", "山间札记");
+    const other = store.createConversation({ title: "旁注" });
+    store.sendMessage({ conversationId: other.id, author: "owner", body: "无章节的普通对话" });
+    store.addRole({ id: "review", name: "明鉴", kind: "review", agentConfig: "none", backend: "none" });
+    const body = Array.from({ length: 20 }, (_, i) =>
+      "## 第" + (i + 1) + "节 · 核对不同章节的阅读进度与返回位置\n\n" +
+      "这条旧路通向山谷上方的一处湖泊。".repeat(5) + "\n\n原处 " + (i + 1) + " · " +
+      "雨后的碎石路穿过一片枫林。".repeat(7)).join("\n\n");
+    store.sendMessage({ conversationId: "default", author: "明鉴", roleId: "review", body });
+    for (let i = 0; i < 10; i++) store.sendMessage({ conversationId: "default", author: "owner", body: "尾声 " + i });
+  }, async () => {
+    const nav = page.getByLabel("对话列表", { exact: true });
+    await nav.getByText("山间札记", { exact: true }).click();
+    const stream = page.locator(".messages.stream-scroll");
+    const trigger = page.getByRole("button", { name: /跳转回复章节/ });
+    const menu = page.getByRole("menu", { name: "回复章节" });
+    const here = stream.locator(".md-reading > p").filter({ hasText: "原处 13 ·" });
+    const offset = () => here.evaluate(el => el.getBoundingClientRect().top - el.closest(".messages")!.getBoundingClientRect().top);
+    await stream.evaluate(el => { el.scrollTop = 0; });
+    await expect(stream.locator(".timeline-outline")).toBeInViewport();
+    await expect(trigger).toHaveCount(0);
+    await here.evaluate(el => {
+      const viewport = el.closest(".messages")!;
+      viewport.scrollTop += el.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 18;
+    });
+    await expect(trigger).toHaveAccessibleName(/第13节/);
+    const before = await offset();
+    await trigger.press("Enter");
+    const current = menu.locator('[aria-current="location"]');
+    await expect(current).toBeFocused();
+    await expect(current).toContainText("第13节");
+    await page.screenshot({ path: info.outputPath("reply-chapters.png") });
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(menu).toBeHidden();
+    await trigger.click();
+    await expect(menu).toBeVisible();
+    await page.getByTestId("message-body").click();
+    await expect(menu).toBeHidden();
+    await trigger.press("ArrowDown");
+    await expect(current).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    const heading = stream.getByRole("heading", { name: /第14节/ });
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport();
+    await expect(trigger).toHaveAccessibleName(/第14节/);
+    await page.getByRole("button", { name: "返回原处" }).click();
+    await expect.poll(offset).toBeCloseTo(before, 0);
+    await expect(trigger).toHaveAccessibleName(/第13节/);
+    await page.setViewportSize({ width: 390, height: 780 });
+    await expect(trigger).toBeVisible();
+    await expect(trigger.locator("span")).toBeHidden();
+    await trigger.click();
+    await expect(current).toBeInViewport();
+    await page.screenshot({ path: info.outputPath("reply-chapters-narrow.png") });
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 320, height: 620 });
+    await expect(page.locator(".masthead-title")).toBeInViewport();
+    await expect(page.locator(".new-msg-pill")).toBeInViewport();
+    expect(await page.locator(".proofing-masthead").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await page.setViewportSize({ width: 1366, height: 780 });
+    await trigger.click();
+    await expect(menu).toBeVisible();
+    await nav.getByText("旁注", { exact: true }).click();
+    await expect(stream).toContainText("无章节的普通对话");
+    await expect(menu).toHaveCount(0);
+    await expect(trigger).toHaveCount(0);
+  });
+});
+
+test("chapter picker works while following the last reply and closes across replies and resizing", async ({ page }) => {
+  await withWorkspace(page, store => {
+    store.addRole({ id: "review", name: "明鉴", kind: "review", agentConfig: "none", backend: "none" });
+    for (const part of ["上册", "下册"]) {
+      const body = Array.from({ length: 12 }, (_, i) =>
+        "## " + part + "第" + (i + 1) + "节\n\n" + "海边的木屋里有一张手绘的航海图。".repeat(i >= 10 ? 1 : 13)).join("\n\n");
+      store.sendMessage({ author: "明鉴", roleId: "review", body });
+    }
+  }, async store => {
+    const stream = page.locator(".messages.stream-scroll");
+    const trigger = page.getByRole("button", { name: /跳转回复章节/ });
+    const menu = page.getByRole("menu", { name: "回复章节" });
+    const gap = () => stream.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+    await expect.poll(gap).toBeLessThan(2);
+    await expect(trigger).toHaveAccessibleName(/下册/);
+    // Both short final sections fit at the bottom. Choosing either of them
+    // changes the active chapter without causing a scroll event.
+    await expect(trigger).not.toHaveAccessibleName(/下册第1[12]节/);
+    for (const chapter of ["下册第12节", "下册第11节"]) {
+      await trigger.click();
+      await menu.getByRole("menuitem", { name: chapter, exact: true }).click();
+      await expect(trigger).toHaveAccessibleName("跳转回复章节，当前为" + chapter);
+      await expect.poll(gap).toBeLessThan(2);
+      await trigger.click();
+      const selected = menu.getByRole("menuitem", { name: chapter, exact: true });
+      await expect(selected).toHaveAttribute("aria-current", "location");
+      await expect(selected).toBeFocused();
+      await page.keyboard.press("Escape");
+    }
+    await stream.evaluate(el => { el.scrollTop -= 48; });
+    await expect(trigger).not.toHaveAccessibleName(/下册第1[12]节/);
+    await page.locator(".new-msg-pill").click();
+    await expect.poll(gap).toBeLessThan(2);
+    await expect(trigger).not.toHaveAccessibleName(/下册第1[12]节/);
+    await trigger.click();
+    await expect(menu).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 720 });
+    await expect(menu).toBeHidden();
+    await expect.poll(gap).toBeLessThan(2);
+    await expect(page.locator(".reading-return")).toHaveCount(0);
+    await trigger.click();
+    await menu.getByRole("menuitem", { name: "下册第3节", exact: true }).click();
+    await expect(stream.getByRole("heading", { name: "下册第3节", exact: true })).toBeFocused();
+    await expect(page.locator(".reading-return")).toHaveCount(0);
+    await expect(trigger).toHaveAccessibleName(/下册第3节/);
+    await trigger.click();
+    await menu.getByRole("menuitem", { name: "下册第12节", exact: true }).click();
+    await expect(trigger).toHaveAccessibleName(/下册第12节/);
+    await page.getByRole("button", { name: "返回原处" }).click();
+    await expect(trigger).toHaveAccessibleName(/下册第3节/);
+    await trigger.click();
+    await expect(menu).toBeVisible();
+    await stream.getByRole("heading", { name: "上册第5节", exact: true })
+      .evaluate(el => el.scrollIntoView({ block: "start" }));
+    await expect(trigger).toHaveAccessibleName(/上册第5节/);
+    await expect(menu).toBeHidden();
+    await trigger.click();
+    await expect(menu.getByRole("menuitem", { name: /下册/ })).toHaveCount(0);
+    await expect(menu.getByRole("menuitem", { name: /上册/ })).toHaveCount(12);
+    await page.keyboard.press("Escape");
+    await page.locator(".new-msg-pill").click();
+    await expect.poll(gap).toBeLessThan(2);
+    store.sendMessage({ author: "明鉴", roleId: "review", body: "阅读结束" });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(stream.getByText("阅读结束", { exact: true })).toBeInViewport();
+    await expect.poll(gap).toBeLessThan(2);
+    await expect(page.locator(".new-msg-pill, .reading-return")).toHaveCount(0);
+  });
+});
+
+test("long code remembers manual folding, wrapping and scroll per block, independently of search", async ({ page }) => {
+  const code = (tag: string) => ["~~~js", ...Array.from({ length: 100 }, (_, i) =>
+    "const row" + i + " = '" + (i === 84 ? tag : "x".repeat(190)) + "';"), "~~~"].join("\n");
+  await withWorkspace(page, store => {
+    store.renameConversation("default", "代码甲");
+    const other = store.createConversation({ title: "代码乙" });
+    store.addRole({ id: "reader", name: "读者", kind: "implementation", agentConfig: "none", backend: "none" });
+    for (const [conversationId, label] of [["default", "甲"], [other.id, "乙"]]) {
+      store.sendMessage({ conversationId, author: "读者", roleId: "reader",
+        body: label + "的示例\n\n" + code("手动定位") + "\n\n" + code("查找第八十五行") });
+    }
+  }, async () => {
+    const nav = page.getByLabel("对话列表", { exact: true });
+    const stream = page.locator(".messages .stream-inner:not(.switching)");
+    const open = async (label: string) => {
+      await nav.getByText("代码" + label, { exact: true }).click();
+      await expect(stream).toContainText(label + "的示例");
+    };
+    const block = stream.locator(".message-code");
+    const button = (index: number) => block.nth(index).locator("button[aria-expanded]");
+    const wrap = block.first().getByRole("button", { name: "自动换行" });
+    const pre = block.first().locator("pre");
+    await open("甲");
+    await button(0).click();
+    await wrap.click();
+    const position = await pre.evaluate(el => {
+      el.scrollTop = 1450;
+      el.scrollLeft = 125;
+      return [el.scrollTop, el.scrollLeft];
+    });
+    expect(position[0]).toBeGreaterThan(1000);
+    expect(position[1]).toBe(125);
+    await open("乙");
+    await expect(button(0)).toHaveAttribute("aria-expanded", "false");
+    await expect(wrap).toHaveAttribute("aria-pressed", "true");
+    await open("甲");
+    await expect(button(0)).toHaveAttribute("aria-expanded", "true");
+    await expect(wrap).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(() => pre.evaluate(el => [el.scrollTop, el.scrollLeft])).toEqual(position);
+    await expect(button(1)).toHaveAttribute("aria-expanded", "false");
+    await page.keyboard.press("Control+f");
+    const search = page.getByRole("searchbox", { name: "消息关键词" });
+    await search.fill("查找第八十五行");
+    await expect(button(1)).toHaveAttribute("aria-expanded", "true");
+    await search.press("Escape");
+    await expect(button(1)).toHaveAttribute("aria-expanded", "false");
+    await expect(button(0)).toHaveAttribute("aria-expanded", "true");
+    // Searching inside an already expanded fence moves the inner scroller
+    // temporarily. Escape should return to the position the reader chose.
+    await page.keyboard.press("Control+f");
+    await search.fill("手动定位");
+    await expect.poll(() => pre.evaluate(el => [el.scrollTop, el.scrollLeft])).not.toEqual(position);
+    await search.press("Escape");
+    await expect.poll(() => pre.evaluate(el => [el.scrollTop, el.scrollLeft])).toEqual(position);
+    await button(0).click();
+    await open("乙");
+    await open("甲");
+    await expect(button(0)).toHaveAttribute("aria-expanded", "false");
+    await expect(button(1)).toHaveAttribute("aria-expanded", "false");
+    await expect(wrap).toHaveAttribute("aria-pressed", "false");
+    await page.reload();
+    await open("甲");
+    await expect(wrap).toHaveAttribute("aria-pressed", "true");
+  });
+});

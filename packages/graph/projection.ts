@@ -327,6 +327,48 @@ function hasColumn(store: WorkspaceStore, tableName: string, colName: string): b
   return cols.some((c) => c.name === colName);
 }
 
+// Timeline reads need only bindings, not plan bodies, run logs or round
+// resources. Preserve the graph's unique owner rule and the handoff dialog's
+// exception for an original question used as the source of multiple plans.
+export function taskTimelineMessageIds(
+  store: WorkspaceStore, taskId: string, conversationId: string, viewerRoleId?: string,
+): string[] {
+  const hidden = hiddenDirectTasks(store, viewerRoleId);
+  const ordinaryTasks = hasColumn(store, "tasks", "container_kind")
+    ? " WHERE COALESCE(container_kind, 'standard') != 'system_project_discussion'" : "";
+  const tasks = new Set(store.db.prepare("SELECT id FROM tasks" + ordinaryTasks).all()
+    .map(row => String(row.id)).filter(id => !hidden.has(id)));
+  if (!tasks.has(taskId)) return [];
+  const selected = new Set<string>(), other = new Set<string>(), ambiguousReplies = new Set<string>();
+  const bind = (id: string, owner: string) => {
+    if (tasks.has(owner)) (owner === taskId ? selected : other).add(id);
+  };
+  for (const link of conversationTaskLinks(store, viewerRoleId, { ambiguousReplies })) {
+    if (link.conversationId === conversationId) bind(link.messageId, link.taskId);
+  }
+  // Legacy reviews may have a manifest result but no surviving agent attempt.
+  if (hasColumn(store, "development_rounds", "manifest_json") && hasTable(store, "collaboration_plans")) {
+    for (const row of store.db.prepare(
+      "SELECT d.task_id, p.visibility_json, json_extract(d.manifest_json, '$.reviewResultMessageId') AS message_id " +
+      "FROM development_rounds d JOIN collaboration_plans p ON p.plan_id=d.plan_id AND p.version=d.plan_version " +
+      "WHERE d.project_id=? AND json_valid(d.manifest_json)",
+    ).all(store.projectId)) {
+      if (typeof row.message_id === "string" && isVisibleToViewer(row.visibility_json, viewerRoleId)) {
+        bind(row.message_id.trim(), String(row.task_id));
+      }
+    }
+  }
+  if (other.size && hasColumn(store, "collaboration_plans", "source_message_id")) {
+    for (const row of store.db.prepare(
+      "SELECT source_message_id, visibility_json FROM collaboration_plans WHERE project_id=? AND task_id=?",
+    ).all(store.projectId, taskId)) {
+      if (isVisibleToViewer(row.visibility_json, viewerRoleId)) other.delete(String(row.source_message_id));
+    }
+  }
+  // The page query enforces the message audience and conversation again.
+  return [...selected].filter(id => !other.has(id) && !ambiguousReplies.has(id));
+}
+
 export function buildProjection(store: WorkspaceStore, options?: BuildProjectionOptions): Projection {
   const viewerRoleId = options?.viewerRoleId;
   const nodes: GraphNode[] = [];

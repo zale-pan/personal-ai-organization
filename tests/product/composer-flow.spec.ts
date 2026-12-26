@@ -352,6 +352,222 @@ test("task messages keep adjacent replies distinct, page back and preserve the c
   }, false, store => { db = store; seedTaskChat(store); });
 });
 
+test("task message search filters the whole task, locates deep matches and keeps draft and keyboard focus local", async ({ page }, info) => {
+  let db!: WorkspaceStore;
+  await withWorkspace(page, async () => {
+    const chat = page.getByLabel("对话列表", { exact: true }).getByText("阅读列表", { exact: true });
+    await chat.click();
+    const a = await addTask(page, "书签同步");
+    const b = await addTask(page, "无障碍设计");
+    const reply = (workTaskId: string, body: string) => db.sendMessage({
+      author: "impl", roleId: "impl", conversationId: "default", workTaskId, body,
+    });
+    const old = reply(a, "合并记录。\n\n".repeat(42) + "仅在 **Merge(42)** 时更新。\n\n" + "后续记录。\n\n".repeat(42));
+    reply(a, "检查上一段冲突。\n\n本项签收代号为**栖湖白鹭**。最后检查标题顺序。\n\n### 14 · 下一段");
+    reply(a, "### 15 · 蓝色书签\n\n确认这一段的记录。");
+    reply(a, "~~~txt\n### 示例代码 **保留**\n~~~");
+    db.sendMessage({ author: "owner", workTaskId: a, conversationId: "default", body: "# 用户原文 **保留**" });
+    db.sendMessage({ author: "user", workTaskId: a, conversationId: "default", body: "[方案评审] 已发送 (v1)\n内部生成指令" });
+    const file = db.sendMessage({ author: "owner", workTaskId: a, conversationId: "default", body: "查看附件",
+      attachments: [{ name: "备份".repeat(19) + "归档(8).TXT", mime: "text/plain", bytes: Buffer.from("附件正文不可查") }] });
+    for (let i = 0; i < 18; ++i) reply(a, "回查批次 " + i);
+    for (let i = 0; i < 110; ++i) db.sendMessage({ author: "owner", conversationId: "default", body: "其他记录 " + i });
+    reply(b, "无障碍设计中也有 Merge(42) 和回查批次");
+    const near = reply(a, "等我核对后再开始");
+    for (let i = 0; i < 10; ++i) db.sendMessage({ author: "owner", conversationId: "default", body: "其他项目描述 " + i });
+    await page.reload();
+    await chat.click();
+    const picker = page.getByLabel("当前任务", { exact: true });
+    const field = page.getByTestId("message-body");
+    const row = (id: string) => page.locator('[data-entry-id="msg:' + id + '"]');
+    await picker.selectOption(a);
+    await field.fill("这条草稿暂时不发");
+    await row(near.id).evaluate(el => el.scrollIntoView({ block: "center" }));
+    await expect(row(old.id)).toHaveCount(0);
+    const open = page.getByRole("button", { name: "本任务消息", exact: true });
+    const dialog = page.getByRole("dialog", { name: "本任务消息 · 书签同步" });
+    const input = dialog.getByRole("searchbox", { name: "搜索本任务消息" });
+    const items = dialog.locator(".task-message");
+    const requests: string[] = [];
+    const unexpected: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let fail = true;
+    page.on("request", request => {
+      const { pathname, searchParams } = new URL(request.url());
+      const query = searchParams.get("taskQuery");
+      if (query) requests.push(query);
+      if (pathname.includes("/api/objects/") || (request.method() === "POST" && pathname.endsWith("/messages"))) {
+        unexpected.push(pathname);
+      }
+    });
+    await page.route("**/api/conversations/default/messages?*", async route => {
+      const query = new URL(route.request().url()).searchParams.get("taskQuery");
+      if (query === "核对") await gate;
+      if (query === "等我" && fail) {
+        fail = false;
+        await route.fulfill({ status: 503, json: { error: "offline" } });
+      } else await route.continue();
+    });
+    await open.click();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveAttribute("maxlength", "256");
+    await expect(items).toHaveCount(16);
+    await input.dispatchEvent("compositionstart");
+    await input.fill("hui");
+    await input.press("Enter");
+    await page.waitForTimeout(220);
+    expect(requests).toEqual([]);
+    await input.fill("回查批次");
+    await input.dispatchEvent("compositionend");
+    await expect(items.locator("mark")).toHaveCount(16);
+    await expect(items.first()).toContainText("回查批次 17");
+    await dialog.getByRole("button", { name: "更早" }).click();
+    await expect(items).toHaveCount(2);
+    await expect(items.last()).toContainText("回查批次 0");
+    await expect(input).toHaveValue("回查批次");
+    await input.press("ArrowDown");
+    await expect(items.first()).toBeFocused();
+    await page.keyboard.press("Control+f");
+    await expect(input).toBeFocused();
+    expect(await input.evaluate((el: HTMLInputElement) => el.value.slice(el.selectionStart!, el.selectionEnd!))).toBe("回查批次");
+    await input.fill("附件正文不可查");
+    await expect(dialog.getByText("没有匹配的消息")).toBeVisible();
+    await expect(dialog.getByText("较新")).toHaveCount(0);
+    await input.fill("等我");
+    await dialog.getByRole("button", { name: "重试" }).click();
+    await expect(items).toHaveCount(1);
+    await input.fill("栖湖白鹭");
+    await expect(items.locator("mark")).toHaveText("栖湖白鹭");
+    await expect(items.first().locator(":scope > span:last-child")).toHaveText("本项签收代号为栖湖白鹭。最后检查标题顺序。");
+    await input.fill("蓝色书签");
+    await expect(items.locator("mark")).toHaveText("蓝色书签");
+    await expect(items.first()).not.toContainText("###");
+    await input.fill("示例代码");
+    await expect(items.first()).toContainText("### 示例代码 **保留**");
+    await input.fill("用户原文");
+    await expect(items.first()).toContainText("# 用户原文 **保留**");
+    await input.fill("内部生成指令");
+    await expect(items.first()).toContainText("已发送");
+    await expect(items.first()).not.toContainText("内部生成指令");
+    const pending = page.waitForRequest(r => new URL(r.url()).searchParams.get("taskQuery") === "核对");
+    await input.fill("核对");
+    await input.press("Enter");
+    await pending;
+    await input.fill("merge(42)");
+    release();
+    await expect(items).toHaveCount(1);
+    await expect(items.locator("mark")).toHaveText("Merge(42)");
+    await expect(items.first()).toContainText("仅在");
+    const contrast = () => items.locator("mark").first().evaluate(el => {
+      const { color, backgroundColor } = getComputedStyle(el);
+      const luminance = (rgb: string) => rgb.match(/\d+/g)!.slice(0, 3).reduce((sum, channel, index) => {
+        const n = Number(channel) / 255;
+        return sum + [0.2126, 0.7152, 0.0722][index] * (n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4);
+      }, 0);
+      const light = luminance(color), dark = luminance(backgroundColor);
+      return (Math.max(light, dark) + 0.05) / (Math.min(light, dark) + 0.05);
+    });
+    expect(await contrast()).toBeGreaterThanOrEqual(4.5);
+    await page.screenshot({ path: info.outputPath("task-search.png") });
+    await input.press("Escape");
+    await expect(input).toHaveValue("");
+    await input.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator(".at-search")).toHaveCount(0);
+    await open.click();
+    await input.fill("merge(42)");
+    await input.press("Enter");
+    await expect(row(old.id)).toHaveClass(/at-highlighted/);
+    await expect.poll(() => page.evaluate(() => {
+      const hit = CSS.highlights.get("atelier-message")?.values().next().value;
+      const box = document.querySelector(".stream-scroll")!.getBoundingClientRect();
+      const rect = (hit as Range | undefined)?.getBoundingClientRect();
+      return rect && rect.top >= box.top && rect.bottom <= box.bottom ? hit?.toString() : "";
+    })).toBe("Merge(42)");
+    await page.getByRole("button", { name: "返回原处" }).click();
+    await expect(row(near.id)).toBeInViewport();
+    await expect.poll(() => page.evaluate(() => CSS.highlights.has("atelier-message"))).toBe(false);
+    await page.getByTitle("切换到浅色主题").click();
+    await page.setViewportSize({ width: 360, height: 720 });
+    await open.click();
+    await input.fill("归档(8).txt");
+    await expect(items.locator("mark")).toHaveText("归档(8).TXT");
+    await expect(items.locator("mark")).toBeInViewport();
+    expect(await contrast()).toBeGreaterThanOrEqual(4.5);
+    await page.screenshot({ path: info.outputPath("task-search-file.png") });
+    await input.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(row(file.id).locator(".attachment-name.at-file-match")).toBeInViewport();
+    await expect(picker).toHaveValue(a);
+    await expect(field).toHaveValue("这条草稿暂时不发");
+    expect(unexpected).toEqual([]);
+    await picker.selectOption(b);
+    await open.click();
+    await expect(page.getByRole("searchbox", { name: "搜索本任务消息" })).toHaveValue("");
+    await expect(page.locator(".task-message").first()).toContainText("无障碍设计中也有");
+    await page.keyboard.press("Escape");
+    await page.unrouteAll({ behavior: "wait" });
+  }, false, store => { db = store; seedTaskChat(store); });
+});
+
+test("task message search releases its hit on chapter, outline and same-page latest jumps", async ({ page }) => {
+  let db!: WorkspaceStore;
+  await withWorkspace(page, async () => {
+    const chat = page.getByLabel("对话列表", { exact: true }).getByText("阅读列表", { exact: true });
+    await chat.click();
+    const workTaskId = await addTask(page, "整理章节");
+    const code = "~~~txt\n" + "坐标记录\n".repeat(30) + "栖云坐标\n~~~";
+    const body = Array.from({ length: 18 }, (_, i) =>
+      "## 第" + (i + 1) + "节\n\n" + "这段是章节内容。\n\n".repeat(5) + (i === 10 ? code : "")).join("\n\n");
+    db.sendMessage({ author: "impl", roleId: "impl", conversationId: "default", workTaskId, body });
+    await page.reload();
+    await chat.click();
+    await page.getByLabel("当前任务", { exact: true }).selectOption(workTaskId);
+    const stream = page.locator(".stream-scroll");
+    const heading = (n: number) => stream.getByRole("heading", { name: "第" + n + "节", exact: true });
+    const trigger = page.getByRole("button", { name: /跳转回复章节/ });
+    const codeToggle = stream.locator(".message-code button[aria-expanded]");
+    const highlighted = () => page.evaluate(() => CSS.highlights.has("atelier-message"));
+    const search = async () => {
+      await page.getByRole("button", { name: "本任务消息", exact: true }).click();
+      const input = page.getByRole("searchbox", { name: "搜索本任务消息" });
+      await input.fill("栖云坐标");
+      await input.press("Enter");
+      await expect(stream.locator(".at-found.at-highlighted")).toHaveCount(1);
+      await expect(codeToggle).toHaveAttribute("aria-expanded", "true");
+      await expect.poll(highlighted).toBe(true);
+    };
+    const released = async () => {
+      await expect(stream.locator(".at-found, .at-highlighted")).toHaveCount(0);
+      await expect(codeToggle).toHaveAttribute("aria-expanded", "false");
+      await expect.poll(highlighted).toBe(false);
+    };
+    await heading(13).evaluate(el => el.scrollIntoView({ block: "start" }));
+    await expect(trigger).toHaveAccessibleName(/第13节/);
+    await search();
+    await trigger.click();
+    await page.getByRole("menuitem", { name: "第1节", exact: true }).click();
+    await released();
+    await expect(heading(1)).toBeInViewport();
+    await page.getByRole("button", { name: "返回原处" }).click();
+    await expect(trigger).toHaveAccessibleName(/第13节/);
+
+    await search();
+    const outline = stream.locator(".timeline-outline");
+    await outline.locator("summary").click();
+    expect(await highlighted()).toBe(true);
+    await outline.getByRole("button", { name: "第14节", exact: true }).click();
+    await released();
+    await expect(heading(14)).toBeInViewport();
+
+    await search();
+    await page.getByTitle("跳转到最新消息").click();
+    await released();
+    await expect(stream.locator(".md-reading > p").last()).toBeInViewport();
+  }, false, store => { db = store; seedTaskChat(store); });
+});
+
 test("bound quick changes keep their execution ID and follow the visible source across pages", async ({ page }) => {
   let db!: WorkspaceStore;
   await withWorkspace(page, async () => {
