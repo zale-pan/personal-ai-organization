@@ -227,6 +227,21 @@ test("empty projects support attached and modal inspectors; header, messages and
     const input = page.getByTestId("message-body");
     await expect(panel.getByRole("button", { name: "添加第一位 AI 成员" })).toBeVisible();
     await expect(page.locator(".studio-hero .btn-primary")).toHaveCount(1);
+    await expect(page.locator(".studio-hero .onboarding-title")).toHaveText("今天想做点什么？");
+    await expect(page.locator(".studio-hero .studio-fold")).toBeInViewport({ ratio: 1 });
+    // An empty chat shares the reading pane with the real composer.
+    const editor = page.locator(".composer-editor");
+    const spare = () => editor.evaluate(el => el.closest(".chat")!.getBoundingClientRect().bottom -
+      el.getBoundingClientRect().bottom);
+    const spaceBeforeDraft = await spare();
+    expect(spaceBeforeDraft).toBeGreaterThan(80);
+    const draft = "整理部分章节\n".repeat(40);
+    await input.fill(draft);
+    await expect.poll(spare).toBeLessThan(spaceBeforeDraft - 20);
+    await expect(editor).toBeInViewport({ ratio: 0.99 });
+    await expect(input).toHaveValue(draft);
+    await input.clear();
+    await expect.poll(spare).toBeGreaterThanOrEqual(spaceBeforeDraft - 1);
     await expect(page.locator(".at-count:visible")).toHaveCount(0);
     const starters = page.locator(".studio-scenario-card");
     await expect(starters).toHaveCount(4);

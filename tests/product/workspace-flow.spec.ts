@@ -2,11 +2,82 @@ import { expect, test } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { WorkspaceHost } from "../../apps/local-server/http.ts";
 
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
 test.use({ launchOptions: executablePath ? { executablePath } : {} });
 const candidateTest = resolve(import.meta.dirname) === resolve("tests/product");
 test.skip(!candidateTest, "frozen package input copies are not product tests");
+
+test("desktop navigation can be hidden without losing reading, search, or narrow drawer access", async ({ page }) => {
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const local = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await local("apps/local-server/http.ts");
+  const { WorkspaceStore } = await local("packages/workspace/project-store.ts");
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "sidebar-"));
+  const store = WorkspaceStore.initialize(root, "装订室", []);
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "navigation-fixture";
+  store.renameConversation("default", "阅读笔记");
+  for (let i = 0; i < 24; i++) store.sendMessage({ author: "owner", body: "正文第 " + i + " 段" });
+  for (let i = 0; i < 42; i++) store.createConversation({ title: "校样 " + i });
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  try {
+    await page.setViewportSize({ width: 1320, height: 740 });
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.goto(server.url);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const left = page.locator(".sidebar-fixed");
+    const active = left.locator(".nav-conv-row.active");
+    const search = left.getByRole("searchbox");
+    await search.fill("阅读笔记");
+    await search.press("Enter");
+    await expect(active).toContainText("阅读笔记");
+    await expect(active).toBeInViewport({ ratio: 1 });
+    await expect(button("新建")).toBeInViewport({ ratio: 1 });
+    const input = page.getByTestId("message-body");
+    await input.fill("继续核对第十五段");
+    const anchor = page.locator(".stream-scroll").getByText("正文第 14 段", { exact: true });
+    await anchor.evaluate(el => el.scrollIntoView({ block: "center" }));
+    await expect(page.locator(".new-msg-pill")).toBeVisible();
+    await input.dispatchEvent("keydown", { key: "b", ctrlKey: true, isComposing: true });
+    await expect(left).toBeVisible();
+    await input.press("Control+b");
+    await expect(left).toBeHidden();
+    await expect(button("显示左侧栏")).toHaveAttribute("aria-pressed", "false");
+    await expect(input).toBeFocused();
+    await expect(anchor).toBeInViewport();
+    await button("隐藏右侧栏").click();
+    await expect(page.getByLabel("会话详情", { exact: true })).toBeHidden();
+    await page.keyboard.press("Control+k");
+    await expect(search).toBeFocused();
+    await search.fill("阅读笔记");
+    await search.press("Enter");
+    await expect(active).toBeInViewport({ ratio: 1 });
+    await button("隐藏左侧栏").click();
+    await page.setViewportSize({ width: 390, height: 710 });
+    await button("项目导航").click();
+    const drawer = page.getByRole("dialog", { name: "项目与工作区导航" });
+    await expect(drawer).toBeVisible();
+    await page.setViewportSize({ width: 1320, height: 740 });
+    await expect(drawer).toBeHidden();
+    await expect(button("显示左侧栏")).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 710 });
+    await expect(drawer).toBeHidden();
+    await page.setViewportSize({ width: 1320, height: 740 });
+    await button("显示左侧栏").click();
+    await expect(input).toHaveValue("继续核对第十五段");
+    await expect(left).toBeVisible();
+  } finally {
+    await server.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});
 
 test("Atelier handoff shares one task across two conversations, appends a round and retires drafts", async ({ page }) => {
   const configured = process.env.PA_TEST_ROOT;

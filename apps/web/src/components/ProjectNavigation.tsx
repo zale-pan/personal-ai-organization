@@ -34,6 +34,20 @@ function PinIcon({ filled = false }: { filled?: boolean }) {
   </svg>;
 }
 
+// Leave the full status in the accessible name even in the condensed list.
+function WorkMark({ group, label }: { group: WorkSummary["group"]; label: string }) {
+  return <small className={"at-nav-status " + group} title={label}>
+    <svg width="15" height="15" viewBox="0 0 20 20" stroke="currentColor" fill="none" strokeWidth="1.6"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {group === "attention" ? <path d="M10 2.5 17.5 10 10 17.5 2.5 10Z M10 7.4V10m0 2.4v.1" />
+        : group === "running" ? <path d="M3 9v3m4.6-7v10m4.8-12v14M17 7v6" />
+        : group === "queued" ? <path d="M4 3h12M4 17h12M5 3c0 5 3 5 5 7-2 2-5 2-5 7m10-14c0 5-3 5-5 7 2 2 5 2 5 7" />
+        : <path d="M5 2.5h7l3.5 3.6v11.4H5z M8 9.5h4m-4 3.5h2" />}
+    </svg>
+    <span>{label}</span>
+  </small>;
+}
+
 interface RoleSummary {
   id: string;
   name: string;
@@ -49,6 +63,7 @@ export function ProjectNavigation({
   binding, canRead, api, onMessage, readingScope, onReadBoundary,
   open,
   pinned = false,
+  collapsed = false,
   searchFocusSeq = 0,
   bound = true,
   currentName,
@@ -88,6 +103,7 @@ export function ProjectNavigation({
   onWork: (item: WorkSummary, matchedPath?: string, searchEntry?: ReviewSearchEntry) => void;
   open: boolean;
   pinned?: boolean;
+  collapsed?: boolean;
   searchFocusSeq?: number;
   bound?: boolean;
   currentName: string;
@@ -207,7 +223,7 @@ export function ProjectNavigation({
     });
   }, [recentProjects, bound, currentRoot, normalizedQuery]);
 
-  const term = composing || !bound || (!pinned && !open) ? "" : searchQuery.trim();
+  const term = composing || !bound || collapsed || (!pinned && !open) ? "" : searchQuery.trim();
   // Use the same viewer-scoped snapshot as the board. Build its index only
   // while searching, and reuse it across keystrokes and result expansion.
   const searching = !!term;
@@ -315,6 +331,19 @@ export function ProjectNavigation({
   useEffect(() => {
     if (kbdIndex >= 0) drawerRef.current?.querySelector(".kbd-active")?.scrollIntoView({block:"nearest"});
   }, [kbdIndex, normalizedQuery, body.pending, cursors, taskLimit]);
+
+  // A jump from search or history may select a conversation far outside
+  // the visible list. Don't move the entire panel or steal keyboard focus.
+  useLayoutEffect(() => {
+    if (page !== "chat" || normalizedQuery || onlyUnread || collapsed || (!pinned && !open)) return;
+    const list = drawerRef.current?.querySelector<HTMLElement>(".nav-conv-list");
+    const row = list?.querySelector<HTMLElement>(".nav-conv-row.active");
+    if (!list || !row) return;
+    const { top, bottom } = list.getBoundingClientRect();
+    const rect = row.getBoundingClientRect();
+    if (rect.top < top) list.scrollTop += rect.top - top;
+    else if (rect.bottom > bottom) list.scrollTop += rect.bottom - bottom;
+  }, [activeConversationId, normalizedQuery, onlyUnread, open, page, pinned, collapsed]);
 
   const showMessage = (hit: MessageHit) => {
     setSearchQuery("");
@@ -664,7 +693,10 @@ export function ProjectNavigation({
       {bound && <div className="at-nav">
         {!readOnly && <button type="button" className="at-start-chat" aria-label="新建"
           title={`新建对话 (${formatShortcut("N")})`} disabled={convBusy || !onCreateConversation}
-          onClick={()=>void handleCreateConversation()}><PlusIcon/> 新对话</button>}
+          onClick={()=>void handleCreateConversation()}>
+          <PlusIcon/> 新对话
+          <kbd aria-hidden="true">{formatShortcut("N")}</kbd>
+        </button>}
         <button type="button" aria-current={page==="inbox"?"page":undefined} onClick={()=>{onBoard("inbox");closeIfOverlay();}}>
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M3 14l4-10h10l4 10v5H3zM3 14h5l2 2h4l2-2h5"/></svg>
           待我处理 <span aria-hidden="true" hidden={!count} className="at-count hot">{count}</span></button>
@@ -673,21 +705,20 @@ export function ProjectNavigation({
       </div>}
       {bound && (!normalizedQuery || filteredConversations.length > 0 || onlyUnread) && (
         <div className="nav-section nav-conv-section" aria-label="对话列表区域">
-          <div className="nav-section-head"><span>{conversationGroups[0] ?? "项目对话"}</span>
-            {marks.unread.size > 0 && <button type="button" className="nav-unread-filter"
-              aria-pressed={onlyUnread} title={onlyUnread ? "显示全部对话" : "只看有新消息的对话"}
-              onClick={() => { setOnlyUnread(!onlyUnread); setKbdIndex(-1); }}>
-              {onlyUnread ? "显示全部" : marks.unread.size + " 个未读"}
-            </button>}
-          </div>
           {marks.temporary && marks.pins.length > 0 && <span className="meta" role="status">本机存储不可用，置顶只在本次打开时有效。</span>}
           <div className="nav-conv-list" aria-label="对话列表">
+            <div className="nav-section-head"><span>{conversationGroups[0] ?? "项目对话"}</span>
+              {marks.unread.size > 0 && <button type="button" className="nav-unread-filter"
+                aria-pressed={onlyUnread} title={onlyUnread ? "显示全部对话" : "只看有新消息的对话"}
+                onClick={() => { setOnlyUnread(!onlyUnread); setKbdIndex(-1); }}>
+                {onlyUnread ? "显示全部" : marks.unread.size + " 个未读"}
+              </button>}
+            </div>
             {filteredConversations.length === 0 ? (
               <p className="meta nav-recent-empty">无匹配对话</p>
             ) : filteredConversations.map((conv, idx) => {
               const isActive = page === "chat" && conv.id === activeConversationId;
               const status = work.find(w=>w.conversations.includes(conv.id) && w.group!=="done");
-              const statusLabel = status && workProgressText(status).label;
               const isEditing = editingConvId === conv.id;
               const isConfirmingDelete = confirmDeleteConvId === conv.id;
               const isKbdActive = idx === kbdIndex;
@@ -768,11 +799,11 @@ export function ProjectNavigation({
                         {isPinned && <span className="nav-pin-mark" title="已置顶"><PinIcon filled /></span>}
                         {hasDraft ? <span className="nav-draft-mark" title="有未发送的草稿" aria-hidden="true">
                           <PencilIcon size={13} />
-                        </span> : !isPinned && status && <i className={"at-signal "+status.group} title={statusLabel} aria-hidden="true"/>}
+                        </span> : null}
                         <span className="nav-conv-title" title={conv.title}>
                           {conv.title}
                         </span>
-                        {status && <small className="at-nav-status">{statusLabel}</small>}
+                        {status && <WorkMark group={status.group} label={workProgressText(status).label} />}
                         {unread && <span className="nav-unread-dot" title={unread + " 条新消息"} aria-hidden="true"/>}
                       </button>
                       {!readOnly && !isConfirmingDelete && <button className="nav-conv-more" type="button"
@@ -887,7 +918,7 @@ export function ProjectNavigation({
 
   if (pinned) {
     return (
-      <aside ref={drawerRef} className="sidebar-fixed" aria-label="项目与工作区导航">
+      <aside ref={drawerRef} hidden={collapsed} className="sidebar-fixed" aria-label="项目与工作区导航">
         {navBody}
       </aside>
     );

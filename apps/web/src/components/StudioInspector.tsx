@@ -198,7 +198,7 @@ export function StudioInspector({
             aria-label={"定位提问 " + samePrompt.label} onClick={() => outline.jump(samePrompt.id)}>原提问</button>}
           <button type="button" className="inspector-link-btn" onClick={e=>onOpenTasks(e.currentTarget)}>全部任务</button>
         </header>
-        <div className="inspector-status">
+        <div className={"inspector-status " + focus.group}>
           <i className={"at-signal "+focus.group} aria-hidden="true" />
           <strong>{rejection ? "独立验收 · 未通过" : activity || progress.label}</strong>
         </div>
@@ -291,6 +291,7 @@ export function StudioInspector({
                       </span>
                       <span
                         className={`signal inspector-signal ${dotClass === "warn" ? "signal-warn" : ""}`}
+                        data-active={role.providerStatus === "running" && role.configValid !== false || undefined}
                         title={statusText}
                       >
                         <span

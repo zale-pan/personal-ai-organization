@@ -229,6 +229,8 @@ export function App() {
   const [draftTaskId, setDraftTaskId] = useState<string>();
   const [anchor, setAnchor] = useState<{ kind: string; id: string; scope?: string; taskQuery?: string } | null>(null);
   const [navOpen, setNavOpen] = useState(false);
+  const [navCollapsed, setNavCollapsed] = useState(false);
+  const navToggle = useRef<HTMLButtonElement>(null);
   const [navSearchFocusSeq, setNavSearchFocusSeq] = useState(0);
   const [isDesktopViewport, setIsDesktopViewport] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 960 : true,
@@ -751,7 +753,10 @@ export function App() {
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(min-width: 960px)");
-    const update = () => setIsDesktopViewport(mq.matches);
+    const update = () => {
+      setIsDesktopViewport(mq.matches);
+      if (mq.matches) setNavOpen(false);
+    };
     update();
     mq.addEventListener("change", update);
     return () => mq.removeEventListener("change", update);
@@ -890,6 +895,7 @@ export function App() {
     canCreateConversation: boolean;
     find: () => void;
     toggleNav: () => void;
+    toggleDesktopNav?: () => void;
     toggleSettings: () => void;
     toggleWorkMode: () => void;
     toggleShortcutHelp: () => void;
@@ -939,6 +945,12 @@ export function App() {
       if (!event.shiftKey && key === "k") {
         event.preventDefault();
         handlers.toggleNav();
+        return;
+      }
+      if (!event.shiftKey && key === "b" && event.keyCode !== 229 && handlers.toggleDesktopNav &&
+          !handlers.settingsOpen && (!isEditable || isComposerInput || target?.classList.contains("nav-search-input"))) {
+        event.preventDefault();
+        if (!event.repeat) handlers.toggleDesktopNav();
         return;
       }
 
@@ -3087,6 +3099,11 @@ export function App() {
       : hasConversationActiveQueueJob ? "执行队列任务正在运行…" : "";
   const showTimelineActivity = Boolean(activityStatusText && !hasActiveDirectBuild && !activeDiscussion);
 
+  const chatVisible = !board && !review;
+  const toggleDesktopNav = isBound && chatVisible && isDesktopViewport ? () => {
+    if (!navCollapsed && document.activeElement?.closest(".sidebar-fixed")) navToggle.current?.focus();
+    setNavCollapsed(value => !value);
+  } : undefined;
   shortcutHandlersRef.current = {
     hasDialogModal: Boolean(draftMessage || handoffDraft || shortcutHelpOpen || mobileInspectorOpen),
     navOpen: !isDesktopViewport && navOpen,
@@ -3094,6 +3111,7 @@ export function App() {
     canEditWorkspace: Boolean(isBound && !isRestoredReadOnly),
     canCreateConversation,
     find: () => { if (isBound && !board && !review) setFindOpen(true); },
+    toggleDesktopNav,
     toggleNav: () => {
       if (!isBound) {
         if (desktopMode) document.querySelector<HTMLButtonElement>(".unbound-open-pill")?.focus();
@@ -3101,6 +3119,7 @@ export function App() {
         return;
       }
       if (isDesktopViewport) {
+        if (chatVisible) setNavCollapsed(false);
         setNavSearchFocusSeq((prev) => prev + 1);
       } else {
         setNavOpen((prev) => !prev);
@@ -3173,7 +3192,6 @@ export function App() {
     setPlanEdit(nextEdit);
     setDraftTaskId(taskId); setRevision(rev); setDraftMessage(message);
   };
-  const chatVisible = !board && !review;
   const showAttachedInspector = chatVisible && isBound && isWideViewport && inspectorOpen;
   const showDrawerInspector = chatVisible && isBound && !isWideViewport && mobileInspectorOpen;
   const showInspector = showAttachedInspector || showDrawerInspector;
@@ -3243,6 +3261,18 @@ export function App() {
           >
             <MenuIcon size={15} />
           </button>
+          {toggleDesktopNav && <button
+            ref={navToggle}
+            type="button"
+            className={`header-action-btn icon-only${!navCollapsed ? " is-active" : ""}`}
+            aria-pressed={!navCollapsed}
+            aria-label={navCollapsed ? "显示左侧栏" : "隐藏左侧栏"}
+            title={`${navCollapsed ? "显示" : "隐藏"}左侧栏 (${formatShortcut("B")})`}
+            aria-keyshortcuts="Control+B Meta+B"
+            onClick={toggleDesktopNav}
+          >
+            <PanelRightIcon className="panel-left-icon" />
+          </button>}
           <WorkbenchBrand />
           {viewer === "owner" && !isRestoredReadOnly && <AssistantButton
             onSession={setPlanSession}
@@ -3358,6 +3388,7 @@ export function App() {
           onBoard={openBoard}
           open={navOpen}
           pinned={isDesktopViewport}
+          collapsed={chatVisible && isDesktopViewport && navCollapsed}
           searchFocusSeq={navSearchFocusSeq}
           bound={isBound}
           currentName={isBound ? (state.workspace?.name ?? "当前工作区") : "未打开项目"}

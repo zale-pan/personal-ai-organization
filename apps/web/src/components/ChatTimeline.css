@@ -117,34 +117,51 @@
   .at-workspace .masthead-main:has(.reading-return) { gap: 3px; }
 }
 
-.timeline-invite {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: 12px;
-  line-height: 1.65;
-  text-align: center;
-  color: var(--ink-secondary);
-  font-size: 14px;
+/* Share spare height above the introduction and below the actual composer.
+   As the draft grows, the spacer disappears first, then the intro can scroll. */
+.chat:has(> .proofing-stage-col[data-start])::after {
+  content: "";
+  flex: 1.25 1 0;
 }
-
+.chat .proofing-stage-col[data-start],
+.chat .proofing-stage-col[data-start] .messages.stream-scroll {
+  flex: 1 1 auto;
+}
+.chat .proofing-stage-col[data-start] .messages.stream-scroll {
+  display: flex;
+  flex-direction: column;
+}
+.at-workspace .chat .proofing-stage-col[data-start] .stream-inner {
+  min-height: auto;
+  margin-block: auto 0;
+  flex: none;
+}
+.proof-empty-entry .proof-empty-sheet {
+  padding: 0;
+  max-width: none;
+}
+.proof-empty-entry .proof-empty-sheet .studio-hero { max-width: 680px; gap: 13px; }
+.proof-empty-sheet .studio-hero-head { gap: 9px; }
+.proof-empty-sheet .studio-fold { color: var(--ink-muted); }
+.timeline-invite { display: flex; justify-content: center; }
 .timeline-invite .onboarding-config-btn {
-  min-height: 38px;
+  min-height: 36px;
   padding-inline: 14px;
-  font-size: 14px;
+  font-size: 13px;
+  border-radius: 20px;
 }
 
 .proof-empty-sheet .studio-hero .onboarding-title {
-  font: 600 clamp(20px, 3cqi, 24px)/1.45 var(--font-sans);
-  letter-spacing: normal;
+  max-width: 100%;
+  font: 600 clamp(21px, 4cqi, 29px)/1.4 var(--font-serif);
+  letter-spacing: .01em;
+  /* The full-width question mark already carries a right half-space. */
+  padding-left: .5em;
 }
 .proof-empty-sheet .studio-hero .onboarding-tagline {
   font-size: 14px;
   line-height: 1.65;
 }
-.proof-empty-sheet .studio-hero-head { gap: 6px; }
-.proof-empty-sheet .studio-hero { gap: 17px; }
 .proof-empty-sheet .studio-hero-members {
   min-width: 0;
   max-height: 8rem;
@@ -154,21 +171,57 @@
 .proof-empty-sheet .studio-hero-members:empty { display: none; }
 .proof-empty-sheet .onboarding-member-pill {
   min-width: 0;
-  min-height: 30px;
-  border-color: var(--rule-hair);
+  min-height: 32px;
+  padding: 4px 11px 4px 5px;
+  font-size: 13px;
+  border-radius: 18px;
 }
+.proof-empty-sheet .studio-hero-members .onboarding-member-pill {
+  border-color: var(--rule-hair);
+  background: var(--paper-elevated);
+  color: var(--agent-tone, var(--ink-secondary));
+}
+.proof-empty-sheet .studio-hero-members .onboarding-member-pill:hover:not(:disabled) {
+  border-color: currentColor;
+  background: color-mix(in srgb, currentColor 6%, var(--paper-surface));
+}
+.proof-empty-sheet .onboarding-member-pill .member-mark { flex: none; }
+.proof-empty-sheet .onboarding-member-status { font: 400 12px/1.4 var(--font-sans); white-space: nowrap; }
 .proof-empty-sheet .onboarding-member-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.proof-empty-sheet .studio-hero .onboarding-prompts { max-width: 560px; margin-top: 4px; }
-.proof-empty-sheet .studio-hero .studio-scenario-card { padding: 13px 16px; gap: 4px; }
-.proof-empty-sheet .studio-hero .studio-scenario-label { font-weight: 550; }
+.proof-empty-sheet .studio-hero .onboarding-prompts {
+  width: min(100%, 596px);
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: 2px 15px;
+  margin-top: 3px;
+  border: 0;
+}
+.proof-empty-sheet .studio-hero .onboarding-prompts .studio-scenario-card {
+  flex-direction: row;
+  align-items: center;
+  border: 0;
+  border-radius: 8px;
+  padding: 10px 14px;
+  gap: 10px;
+  min-width: 0;
+}
+.proof-empty-sheet .studio-hero .studio-scenario-label { flex: none; font-weight: 550; }
 .proof-empty-sheet .studio-scenario-card .studio-scenario-icon { color: var(--seal-text); }
-.proof-empty-sheet .studio-scenario-card .studio-scenario-preview { padding-left: 21px; }
+.proof-empty-sheet .studio-scenario-card .studio-scenario-preview {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-muted);
+}
+.proof-empty-sheet .studio-scenario-card .onboarding-prompt-arrow { margin-inline-start: auto; opacity: 0; }
+.proof-empty-sheet .studio-hero .studio-scenario-card:is(:focus-visible, :hover):not(:disabled) {
+  background: var(--bg-pane-hover);
+}
 .proof-empty-sheet .studio-scenario-card:is(:focus-visible, :hover) .onboarding-prompt-arrow {
-  opacity: 1;
+  opacity: .85;
   color: var(--seal-text);
 }
 
@@ -177,12 +230,6 @@
 }
 
 @media (max-width: 679px) {
-  .proof-empty-sheet .studio-hero {
-    gap: 14px;
-  }
-  .proof-empty-sheet .timeline-invite {
-    gap: 8px;
-  }
   .proof-empty-sheet .timeline-invite .onboarding-config-btn {
     min-height: 42px;
   }
@@ -204,20 +251,22 @@
     white-space: nowrap;
   }
 }
-@container chat (max-width: 520px) {
-  .proof-empty-sheet .studio-hero .onboarding-prompts { grid-template-columns: minmax(0,1fr); }
-  .proof-empty-sheet .studio-hero .studio-scenario-card {
-    padding: 9px 10px;
-    gap: 2px;
-    border-right: none;
-  }
-  .proof-empty-sheet .studio-hero .studio-scenario-card + .studio-scenario-card {
-    border-top: 1px solid var(--rule-hair);
+@container chat (max-width: 698px) {
+  .proof-empty-sheet .studio-hero .onboarding-prompts { max-width: 390px; gap: 4px 8px; }
+  .proof-empty-sheet .studio-scenario-card .studio-scenario-preview { display: none; }
+  .proof-empty-sheet .studio-hero .onboarding-prompts .studio-scenario-card {
+    gap: 6px;
+    background: var(--bg-recessed);
+    padding-inline: 12px;
   }
 }
-@media (max-height: 620px) {
-  .proof-empty-sheet .studio-hero { gap: 10px; }
-  .proof-empty-sheet .studio-hero .studio-scenario-card { padding-block: 6px; }
+@media (max-height: 690px) {
+  .proof-empty-entry .proof-empty-sheet .studio-hero { gap: 6px; }
+  .proof-empty-sheet .studio-fold { width: 76px; height: 50px; }
+  .proof-empty-sheet .studio-hero .onboarding-prompts .studio-scenario-card { padding-block: 7px; }
+}
+@media (max-height: 600px) {
+  .proof-empty-sheet .studio-fold { display: none; }
 }
 
 .timeline-outline {
@@ -312,6 +361,22 @@
 
 .proof-entry .msg-user-block { max-width: min(48em, 91%); min-width: 0; }
 .proof-entry .msg-user-body { min-width: 0; }
+:root[data-theme="dark"] .at-workspace .proofing-sheet .msg-user-body {
+  background: color-mix(in srgb, var(--paper-elevated), #f2bd96 6%);
+  box-shadow: inset 0 0 0 1px rgb(255 218 186 / .09);
+}
+:root[data-theme="dark"] .proof-entry .msg-agent-body {
+  color: color-mix(in srgb, var(--ink-primary) 91%, var(--ink-secondary));
+}
+.proof-entry .msg-agent-body .md-reading {
+  --timeline-leading: 1.74;
+  line-height: 1.8;
+}
+.proof-entry .md-reading :not(pre) > code {
+  margin: 0;
+  padding-inline: .2em;
+  background: var(--bg-pane-hover);
+}
 .proof-entry :is(.msg-user-meta, .msg-agent-meta) {
   min-width: 0;
   flex-wrap: wrap;
@@ -340,6 +405,21 @@
 .proof-entry .message-task-name:is(:hover, :focus-visible) { color: var(--seal-text); text-decoration: underline; }
 .proof-entry .msg-agent-meta .msg-agent-name.role-identity { color: var(--agent-tone, var(--ink-primary)); }
 .proof-entry .msg-agent-row .msg-agent-meta { gap: 4px 10px; }
+/* In a wide chat the stamp can sit in the margin without reducing the
+   code or prose measure. Small panes keep it inline with the byline. */
+@container chat (min-width: 820px) {
+  .proof-entry .msg-agent-row .msg-agent-col { position: relative; }
+  .proof-entry .msg-agent-row .msg-agent-name { font-size: 14px; }
+  .proof-entry .msg-agent-row .member-mark { position: absolute; left: -30px; }
+  .proof-entry .msg-agent-row:not(.is-grouped) .msg-agent-col::before {
+    content: "";
+    position: absolute;
+    inset: 32px auto 4px -20px;
+    max-height: 96px;
+    width: 1px;
+    background: linear-gradient(color-mix(in srgb, var(--agent-tone, var(--ink-muted)) 42%, transparent), transparent);
+  }
+}
 .proof-entry .msg-agent-meta :is(.role-model-pill, .msg-time) { font-weight: 400; }
 .proof-entry .msg-agent-meta .role-model-pill {
   overflow: hidden;

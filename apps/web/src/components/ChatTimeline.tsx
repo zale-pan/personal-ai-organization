@@ -2,6 +2,7 @@ import "./ChatTimeline.css";
 import { Attachments, type ReadAttachment } from "./Attachments.tsx";
 import { useReadingPosition } from "./useReadingPosition.ts";
 import { ReplyChapters } from "./ReplyChapters.tsx";
+import { FoldedSheet, MemberMark } from "./StudioMarks.tsx";
 import { useUnreadBoundary } from "./UnreadBoundary.tsx";
 import { useHandoffNavigation, type HandoffLinks } from "./HandoffNavigation.tsx";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
@@ -573,7 +574,8 @@ export function ChatTimeline({
         : null;
 
   return (
-    <div className={`proofing-stage-col ${hasBanner ? "has-banner" : ""}`}>
+    <div className={`proofing-stage-col ${hasBanner ? "has-banner" : ""}`}
+      data-start={entries.length === 0 && !conversationSwitching && !readOnly ? true : undefined}>
       <div className="proofing-pinned-head">
         <div className="proofing-pinned-inner">
           <header className="proofing-masthead compact-context-header" aria-label="当前对话">
@@ -674,7 +676,8 @@ export function ChatTimeline({
             <div className="empty center-blank proof-empty-sheet">
               <div className="onboarding-card studio-hero">
                 <div className="onboarding-head studio-hero-head">
-                  <h2 className="onboarding-title">{readOnly ? "暂无消息" : "从哪里开始？"}</h2>
+                  {!readOnly && <FoldedSheet />}
+                  <h2 className="onboarding-title">{readOnly ? "暂无消息" : "今天想做点什么？"}</h2>
                   {(readOnly || !roles.length) && (
                     <p className="onboarding-tagline">
                       {readOnly ? "当前项目只读。" : "添加 AI 成员一起讨论，或先记下想法。"}
@@ -715,10 +718,7 @@ export function ChatTimeline({
                             }
                           }}
                         >
-                          <span
-                            className={isReady ? "sig-queued" : "sig-unknown"}
-                            aria-hidden="true"
-                          />
+                          <MemberMark kind={role.kind} />
                           <span className="onboarding-member-name">{memberName(role.id, "@" + role.name)}</span>
                           {!isReady && <span className="onboarding-member-status">{statusLabel}</span>}
                         </button>
@@ -751,14 +751,12 @@ export function ChatTimeline({
                         disabled={readOnly}
                         onClick={() => onPickStarterPrompt?.(item.prompt)}
                       >
-                        <span className="studio-scenario-top">
-                          <span className="studio-scenario-label">
-                            <ScenarioIcon size={14} className="studio-scenario-icon" />
-                            <span>{item.label}</span>
-                          </span>
-                          <span className="onboarding-prompt-arrow" aria-hidden="true">→</span>
+                        <span className="studio-scenario-label">
+                          <ScenarioIcon size={16} className="studio-scenario-icon" />
+                          <span>{item.label}</span>
                         </span>
                         <span id={starterId + item.id} className="studio-scenario-preview">{item.summary}</span>
+                        <span className="onboarding-prompt-arrow" aria-hidden="true">→</span>
                       </button>
                     );
                   })}
@@ -1049,7 +1047,7 @@ export function ChatTimeline({
                 <div className="msg-agent-col">
                   {!isGroupedContinuation && (
                     <div className="msg-agent-meta">
-                      <strong className="msg-agent-name role-identity"><SparklesIcon size={15} />{displayAuthor}</strong>
+                      <strong className="msg-agent-name role-identity"><MemberMark kind={role?.kind} />{displayAuthor}</strong>
                       {taskName}
                       {kindLabel && displayAuthor !== kindLabel && (
                         <span className="role-kind-pill tinted">{kindLabel}</span>
