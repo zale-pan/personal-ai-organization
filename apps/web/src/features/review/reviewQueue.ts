@@ -12,7 +12,7 @@ export type ReviewQueueEntry = {
 
 // Review links also exist on historical results, failures and partial writes.
 // Only pending decisions belong here. The full review still authorizes writes.
-function pending(item: WorkSummary): item is WorkSummary & { kind: ReviewKind } {
+export function pending(item: WorkSummary): item is WorkSummary & { kind: ReviewKind } {
   return (item.kind === "direct" || item.kind === "round") && !!item.id && !!item.taskId &&
     item.review === true && item.group === "attention" && item.label === "待采纳" && !item.supersededByPlanId;
 }
@@ -44,6 +44,16 @@ export function reviewNeighbors(
   current: { kind: ReviewKind; id: string },
   work: readonly WorkSummary[],
 ): ReviewNeighbors | undefined {
+  return reviewRoute(queue, current, work)?.neighbors;
+}
+
+export type ReviewChoice = { entry: ReviewQueueEntry; ordinal: number };
+
+export function reviewRoute(
+  queue: readonly ReviewQueueEntry[],
+  current: { kind: ReviewKind; id: string },
+  work: readonly WorkSummary[],
+): { neighbors: ReviewNeighbors; choices: ReviewChoice[] } | undefined {
   const key = current.kind + ":" + current.id;
   const original = queue.findIndex(entry => entry.key === key);
   if (original < 0) return;
@@ -59,15 +69,21 @@ export function reviewNeighbors(
   const eligible = (entry: ReviewQueueEntry) => tasks.get(entry.key) === entry.taskId;
   // Keep the open review in its original slot after a decision. It remains
   // navigable, but only a still-pending anchor counts towards the work left.
-  const remaining = queue.filter(entry => entry === anchor || eligible(entry));
-  const index = remaining.indexOf(anchor);
-  return {
+  const choices: ReviewChoice[] = [];
+  let index = 0;
+  queue.forEach((entry, i) => {
+    if (!eligible(entry) || entry === anchor) return;
+    if (i < original) index++;
+    choices.push({ entry, ordinal: i + 1 });
+  });
+  const neighbors = {
     ordinal: original + 1,
     size: queue.length,
-    pendingCount: remaining.length - (eligible(anchor) ? 0 : 1),
+    pendingCount: choices.length + (eligible(anchor) ? 1 : 0),
     position: index + 1,
-    total: remaining.length,
-    ...(index > 0 ? { previous: remaining[index - 1] } : {}),
-    ...(index + 1 < remaining.length ? { next: remaining[index + 1] } : {}),
+    total: choices.length + 1,
+    ...(index > 0 ? { previous: choices[index - 1].entry } : {}),
+    ...(index < choices.length ? { next: choices[index].entry } : {}),
   };
+  return { neighbors, choices };
 }

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CodeBlock } from "./MessageBody.tsx";
 import { ChangeSummary, receiptFiles } from "./ChangeSummary.tsx";
 import { commandLabel } from "./reviewCriteria.ts";
-import { checkSummary } from "./roundProgress.ts";
+import { checkSummary, missingEntryScript } from "./roundProgress.ts";
 import { reviewDecision, reviewDecisionLabel, reviewFailureText } from "./reviewMessage.ts";
 import type { QueueJob } from "./GroupSettings.tsx";
 import { roundInterruption } from "../../../../packages/graph/work-summary.ts";
@@ -33,6 +33,7 @@ export interface DevelopmentCheckSummary {
   id: string;
   argv: string[];
   cwd: string;
+  resolvedCwd?: string;
   fingerprint: string;
   startedAt: string;
   completedAt: string;
@@ -533,6 +534,8 @@ export function DevelopmentRound({
   const submittedFiles = files.map(file => ({
     path: file.path, status: file.operation === "add" ? "added" as const : "modified" as const,
   }));
+  const missingScript = pending && isOwner && !readOnly && round.state === "failed" &&
+    !round.closure?.operationId && !round.applyHistory && files.length > 0 && missingEntryScript(checks);
   const written = appliedPaths.length > 0;
   const resultFiles = written ? receiptFiles(submittedFiles, appliedPaths) : submittedFiles;
   const priorStatus = rejection ? "上次验收未通过"
@@ -569,6 +572,9 @@ export function DevelopmentRound({
         : !rejection.reason && <span>未找到本轮验收原文。</span>}
     </div>}
     {checks.length > 0 && <div className="round-check-summary">{checkSummary(checks)}</div>}
+    {missingScript && <div className="round-rejection"><p>
+      副本缺少 <code>{missingScript}</code>。请在「审查改动」中提交返修，把脚本加入参考文件。
+    </p></div>}
   </>;
 
   return (

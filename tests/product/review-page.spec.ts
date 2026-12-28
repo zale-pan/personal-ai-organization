@@ -311,6 +311,7 @@ test("a known baseline conflict takes precedence over a stale file without losin
   await expect(alert).toHaveCount(1);
   await expect(alert.getByRole("listitem")).toHaveText(file.path);
   await expect(alert).not.toContainText("刷新审查");
+  await expect(button("标为已看")).toBeDisabled();
   await expect(button("采纳改动")).toHaveCount(0);
   await expect(button("添加批注")).toHaveCount(0);
   for (const [phase, label] of [["partial", "部分文件已写入"], ["available", "已采纳"], ["reverted", "已回退"]] as const) {
@@ -327,6 +328,32 @@ test("a known baseline conflict takes precedence over a stale file without losin
   await expect(status).toHaveText("待刷新");
   await expect(alert).toContainText("审查版本不一致");
   await expect(button("采纳改动")).toHaveCount(0);
+});
+
+test("an unreadable conflict only blocks new marks on its own file", async ({ page }) => {
+  const data = snapshot();
+  const [changed, unaffected] = data.files;
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const progress = page.locator(".rv-progress");
+  await page.setViewportSize({ width: 1300, height: 780 });
+  await open(page, data);
+  await button("标为已看").press("Enter");
+  await expect(progress).toHaveText("我已看 1 / 2");
+  changed.diff = "";
+  changed.unavailableReason = "项目中的原文件已变化，无法核对原始差异。";
+  data.conflicts = [changed.path];
+  await button("刷新审查").click();
+  await expect(page.locator(".rv-status")).toHaveText("存在冲突");
+  await button("已看").press("Space");
+  await expect(button("标为已看")).toBeDisabled();
+  await expect(progress).toHaveText("我已看 0 / 2");
+  await button("下一未看 →").press("Enter");
+  await expect(button(unaffected.path)).toHaveAttribute("aria-current", "true");
+  await button("标为已看").press("Enter");
+  await expect(progress).toHaveText("我已看 1 / 2");
+  await page.getByRole("navigation", { name: "变更文件" }).getByRole("button", { name: changed.path }).click();
+  await expect(button("标为已看")).toBeDisabled();
+  await expect(progress).toHaveText("我已看 1 / 2");
 });
 
 test("complete review keeps the preview for oversized files and retries failed reads", async ({ page }) => {
@@ -1028,6 +1055,44 @@ test("continuous review keeps the task title and keyboard route at 320px in both
   });
   await expect(queue).toHaveCount(0);
   await expect(button("← 返回")).toBeVisible();
+});
+
+test("continuous review jumps by ordinal with focus and unsent comments intact", async ({ page }) => {
+  const data = snapshot();
+  const entries = Array.from({ length: 14 }, (_, i) => "review=round-" + (i + 1));
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await page.setViewportSize({ width: 1260, height: 785 });
+  await open(page, data, "?" + entries.join("&"));
+  await page.route("**/api/reviews/round/round-14?*", route => route.fulfill({
+    json: { ...data, id: "round-14", title: "尾章" },
+  }));
+  await button("批注新文件第 11 行").click();
+  await page.getByLabel("行批注").fill("还没有决定");
+  await button("完成批注").click();
+  await button("专注审查").click();
+  const picker = button("切换待审任务");
+  await picker.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "切换待审任务" });
+  await expect(dialog.getByRole("searchbox")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(dialog.getByRole("button", { name: /审阅 round-2/ })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeFocused();
+  await expect(button("退出专注")).toBeVisible();
+  await picker.click();
+  await page.setViewportSize({ width: 320, height: 652 });
+  await dialog.getByRole("searchbox").fill("14");
+  await expect(dialog.getByRole("button", { name: /审阅/ })).toHaveCount(1);
+  expect(await dialog.evaluate(e => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".rv-head h2")).toHaveText("尾章");
+  await expect(page.locator(".rv-head h2")).toBeFocused();
+  await expect(button("退出专注")).toBeVisible();
+  await picker.click();
+  await dialog.getByRole("searchbox").fill("round-1");
+  await dialog.getByRole("button", { name: /审阅 round-1 / }).click();
+  await expect(page.locator(".rv-head h2")).toHaveText(data.title);
+  await expect(button("提交返修 · 1")).toBeVisible();
 });
 
 test("continuous review clears submitted notes only after a lost response is verified", async ({ page }) => {

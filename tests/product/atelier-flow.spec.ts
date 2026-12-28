@@ -991,6 +991,88 @@ test("returning from the assistant or a hidden window keeps the first unseen rep
   }
 });
 
+test("continuous review opens the same file across conversations and directs conflicts back to the source", async ({ page }) => {
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const local = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await local("apps/local-server/http.ts");
+  const { WorkspaceStore } = await local("packages/workspace/project-store.ts");
+  const { createSnapshotCandidate } = await local("packages/workspace/candidates.ts");
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "review-overlap-"));
+  const store = WorkspaceStore.initialize(root, "笔记", [
+    { id: "impl", name: "编辑", kind: "implementation", backend: "none" },
+  ]);
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "review-overlap";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  try {
+    const second = store.createConversation({ title: "附录" }).id;
+    const shared = "shared.txt";
+    writeFileSync(join(root, shared), "original");
+    for (const [id, conversationId, title, day] of [
+      ["opening", "default", "开篇", "03"], ["extra", "default", "独立项", "02"], ["end", second, "尾章", "01"],
+    ]) {
+      const task = store.createDraftTask("Direct Build: " + title);
+      const round = store.createDraftRound(task.id, title);
+      const message = store.sendMessage({ author: "owner", body: title, conversationId });
+      const candidate = await createSnapshotCandidate(store, {
+        projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: id, inputs: [shared], exclusions: [],
+      });
+      writeFileSync(join(candidate.sourcePath, "base-" + id + ".txt"), title);
+      if (id !== "extra") writeFileSync(join(candidate.sourcePath, shared), title);
+      const date = "2026-12-" + day;
+      store.db.prepare(
+        "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+        " VALUES (?,?,?,?,'impl',?,?,?,'ready',?,?)",
+      ).run(id, store.projectId, conversationId, message.id, candidate.candidateId, task.id, round.id, date, date);
+    }
+    const writes: string[] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && /\/(apply|discard|feedback)$/.test(request.url()))
+        writes.push(new URL(request.url()).pathname);
+    });
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.setViewportSize({ width: 1380, height: 820 });
+    await page.goto(server.url);
+    await button("项目任务").click();
+    await page.locator(".at-review-start").click();
+    await button(shared).click();
+    const active = page.locator('.rv-files [aria-current="true"]');
+    await button("查看同文件改动：尾章").click();
+    await expect(page.locator(".rv-head h2")).toHaveText("尾章");
+    await expect(active).toHaveAttribute("title", shared);
+    await button("base-end.txt").click();
+    await button("切换待审任务").click();
+    await page.getByRole("dialog").getByRole("button", { name: /开篇/ }).click();
+    await expect(active).toHaveAttribute("title", shared);
+    await button("查看同文件改动：尾章").click();
+    await expect(active).toHaveAttribute("title", shared);
+    await button("查看同文件改动：开篇").click();
+    await button("采纳改动").click();
+    await expect(page.getByRole("dialog")).toContainText("另有 1 项待审改动");
+    expect(writes).toEqual([]);
+    await button("确认采纳").click();
+    await expect(page.locator(".rv-status")).toHaveText("已采纳");
+    await button("切换待审任务").click();
+    await page.getByRole("dialog").getByRole("button", { name: /尾章/ }).click();
+    await expect(page.locator(".rv-status")).toHaveText("存在冲突");
+    await expect(button("采纳改动")).toHaveCount(0);
+    await button("回原对话").click();
+    await expect(page.locator(".masthead-title")).toHaveText("附录");
+    await expect(page.locator('[data-entry-id="direct-build:end"]')).toBeInViewport();
+    expect(readFileSync(join(root, shared), "utf8")).toBe("开篇");
+    expect(writes).toEqual(["/api/direct-builds/opening/apply"]);
+  } finally {
+    await server.close();
+    await host.developmentLoop?.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});
+
 test("returning to Atelier combines only unseen work and opens a changed file without losing the draft", async ({ page }) => {
   test.setTimeout(60_000);
   const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;

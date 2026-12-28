@@ -643,6 +643,36 @@ test.describe("touch message controls", () => {
   });
 });
 
+test("closing find returns to the composer without stealing the next project search", async ({ page }) => {
+  await withProject(page, async () => {
+    const composer = page.getByTestId("message-body");
+    const local = page.getByRole("searchbox", { name: "消息关键词" });
+    const project = page.getByLabel("搜索对话或项目");
+    await composer.fill("待发草稿");
+    await page.keyboard.press("Control+f");
+    await expect(local).toBeFocused();
+    await local.press("Escape");
+    await expect(composer).toBeFocused();
+
+    await page.keyboard.press("Control+f");
+    await expect(local).toBeFocused();
+    // Both key events land before the browser paints. An unguarded deferred
+    // return from Escape would move the next input back into the draft.
+    await local.evaluate(async input => {
+      const options = { bubbles: true, cancelable: true };
+      input.dispatchEvent(new KeyboardEvent("keydown", { ...options, key: "Escape" }));
+      await Promise.resolve();
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { ...options, key: "k", ctrlKey: true }));
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    });
+    await expect(local).toHaveCount(0);
+    await expect(project).toBeFocused();
+    await page.keyboard.insertText("行程 2 ·");
+    await expect(project).toHaveValue("行程 2 ·");
+    await expect(composer).toHaveValue("待发草稿");
+  });
+});
+
 test("handoff starts at the visible search result and keeps historical, latest and edited messages separate", async ({ page }) => {
   await withProject(page, async store => {
     store.renameConversation("default", "行程");

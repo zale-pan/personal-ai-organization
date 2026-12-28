@@ -27,6 +27,7 @@ import { discussionGroupIssue } from "../../packages/contracts/review.ts";
 import { requireReviewOwner, reviewGet, reviewPost } from "./routes/reviews.ts";
 import { messageLimit, readProjectMessages, readTimeline } from "./routes/timeline.ts";
 import { delegationRoute } from "./routes/delegations.ts";
+import { boardFilePaths } from "./board-file-paths.ts";
 import {
   applyDirectBuild,
   discardDirectBuild,
@@ -1635,32 +1636,6 @@ async function dispatchChatMentions(
   }
 }
 
-// Keep file search consistent when the owner opens the board from another
-// conversation. Reuse the existing scans, omit content and skip active rows,
-// whose paths are already in directBuilds. Prefer recent changes on large projects.
-function boardFilePaths(builds: Awaited<ReturnType<typeof listDirectBuilds>>, activeConversationId: string) {
-  const index: Record<string, { updatedAt: string; paths: string[] }> = Object.create(null);
-  let remaining = 128 * 1024;
-  let entries = 0;
-  for (let i = builds.length - 1; i >= 0 && remaining > 0 && entries < 256; i--) {
-    const build = builds[i];
-    if (build.conversationId === activeConversationId || !build.files.length) continue;
-    const paths: string[] = [];
-    for (const { path } of build.files.slice(0, 64)) {
-      if (!path || path.length > 1024) continue;
-      const bytes = Buffer.byteLength(path);
-      if (bytes > remaining) break;
-      remaining -= bytes;
-      paths.push(path);
-    }
-    if (paths.length) {
-      index[build.id] = { updatedAt: build.updatedAt, paths };
-      entries++;
-    }
-  }
-  return index;
-}
-
 function listWorkspaceCandidates(store: WorkspaceStore, viewerRounds?: ReturnType<typeof buildProjection>["roundDetails"]): Array<{
   candidateId: string;
   taskId: string;
@@ -2484,7 +2459,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
           activeConversationId,
           handoffs,
           directBuilds: projectBuilds.filter(build => build.conversationId === activeConversationId),
-          taskFilePaths: roleId ? undefined : boardFilePaths(projectBuilds, activeConversationId),
+          taskFilePaths: roleId ? undefined : boardFilePaths(projectBuilds, activeConversationId, reading, graph.nodes),
           messages: page ? annotateProgress(reading, page.messages) : reading.listMessages(roleId, activeOnly ? activeConversationId : requestedConvId),
           sendReceipts: page?.sendReceipts,
           messagePage: page?.messagePage,

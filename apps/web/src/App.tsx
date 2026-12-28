@@ -7,7 +7,8 @@ import type { ReviewDraft, ReviewKind } from "../../../packages/contracts/review
 import type { WorkSummary } from "../../../packages/graph/work-summary.ts";
 import { ReviewPage, type ReviewSession } from "./features/review/DeferredReview.tsx";
 import type { ReviewSearchEntry } from "./features/review/ReviewPage.tsx";
-import { reviewNeighbors, type ReviewQueueEntry } from "./features/review/reviewQueue.ts";
+import { reviewRoute, type ReviewQueueEntry } from "./features/review/reviewQueue.ts";
+import { outcomeIndex } from "./features/review/outcomeIndex.ts";
 import { ExecutionPreview, planAccessIssue, usePlanReadiness } from "./features/workbench/ExecutionPreview.tsx";
 import { ConversationSearch } from "./features/workbench/ConversationSearch.tsx";
 import { highlightMessage } from "./features/workbench/messageHighlight.ts";
@@ -405,6 +406,8 @@ export function App() {
   const boardBookmark = useRef<BoardBookmark | null>(null);
   const latestWork = useRef(state?.workSummary);
   useLayoutEffect(() => { latestWork.current = state?.workSummary; }, [state?.workSummary]);
+  const inspecting = !!review && viewer === "owner" && loadedViewer === viewer;
+  const outcomes = useMemo(() => inspecting && state ? outcomeIndex(state) : undefined, [inspecting, state]);
   useLayoutEffect(() => {
     if (!review?.sequence || review.sequence.source.page !== board) return;
     const { source, entries } = review.sequence;
@@ -413,7 +416,7 @@ export function App() {
     const index = source.order.indexOf(entry.key);
     // Restore the original file/preview only on its own row. The other
     // entries share the board filters and scroll anchor, not that file.
-    if (index >= 0) boardBookmark.current = index === source.index ? source :
+    boardBookmark.current = index < 0 || index === source.index ? source :
       { ...source, index, taskId: entry.taskId, focus: "row", preview: undefined };
   }, [board, review]);
   const [draftIds, setDraftIds] = useState<ReadonlySet<string>>(new Set());
@@ -3244,21 +3247,26 @@ export function App() {
     setAnchor({kind:item.kind==="direct"?"direct-build":item.kind==="discussion"?"disc":item.kind,id:item.id});
   };
   const sequence = review?.sequence;
-  const neighbors = sequence && review && board === sequence.source.page && !isRestoredReadOnly && !loadError &&
-    ownsReview(sequence.binding) ? reviewNeighbors(sequence.entries, review, work) : undefined;
-  const continuous = sequence && review && neighbors ? {
-    ...neighbors, focused: sequence.focused, revisionKey: sequence.revisionKey,
+  const route = sequence && review && board === sequence.source.page && !isRestoredReadOnly && !loadError &&
+    ownsReview(sequence.binding) ? reviewRoute(sequence.entries, review, work) : undefined;
+  const continuous = sequence && review && route ? {
+    ...route.neighbors, choices: route.choices, focused: sequence.focused, revisionKey: sequence.revisionKey,
     onFocusedChange: (focused: boolean) => {
       if (reviewVisit.current?.source === sequence.source) reviewVisit.current.focused = focused;
     },
-    move: (entry: ReviewQueueEntry, focused: boolean) => {
+    move: (entry: ReviewQueueEntry, focused: boolean, sharedPath?: string) => {
       // A queued keyboard or click callback may outlive its original card.
       // Recheck against the latest committed project and work projection.
       const visit = reviewVisit.current;
       if (!ownsReview(sequence.binding) || !latestWork.current || visit?.source !== sequence.source) return;
-      const live = reviewNeighbors(sequence.entries, review, latestWork.current);
-      if (entry !== live?.next && entry !== live?.previous) return;
-      const initialPath = visit.opened.has(entry.key) ? undefined : entry.initialPath;
+      const live = reviewRoute(sequence.entries, review, latestWork.current);
+      if (!live?.choices.some(choice => choice.entry === entry)) return;
+      if (sharedPath) {
+        const peers = outcomes?.files.get(outcomes.pathKey(sharedPath))?.items;
+        if (!peers?.some(item => item.key === review.kind + ":" + review.id) ||
+            !peers.some(item => item.key === entry.key && item.path === sharedPath)) return;
+      }
+      const initialPath = sharedPath ?? (visit.opened.has(entry.key) ? undefined : entry.initialPath);
       setReview(current => current !== review ? current : {
         kind: entry.kind, id: entry.id, initialPath,
         sequence: { ...sequence, focused, revisionKey: undefined },
@@ -3514,7 +3522,18 @@ export function App() {
             <button type="button" className="btn btn-ghost" onClick={clearErrors}>关闭</button></div>}
           {review && state.workspaceBinding && viewer==="owner" ?
             <ReviewPage key={review.kind+review.id} {...review} session={reviewSession.current} continuous={continuous}
-              onOpened={recordOpenedReview}
+              onOpened={recordOpenedReview} outcomes={loadError || isRestoredReadOnly ? undefined : outcomes}
+              openSource={snapshot => {
+                const id = snapshot.conversationId;
+                if (!id || !snapshot.sourceMessageId || !state.workspaceBinding || !ownsReview(state.workspaceBinding) ||
+                    loadError || waitingForConversation || !conversations.some(c => c.id === id && !c.archivedAt) ||
+                    !work.some(w => w.kind === snapshot.kind && w.id === snapshot.id && w.conversations.includes(id))) return;
+                return () => {
+                  if (!state.workspaceBinding || !ownsReview(state.workspaceBinding)) return;
+                  selectConversationAction(id, false, boardBookmark.current);
+                  setAnchor({ kind: snapshot.kind === "direct" ? "direct-build" : "round", id: snapshot.id });
+                };
+              }}
               conversation={waitingForConversation ? undefined : {
                 id: currentConversationId ?? "default", messages: timeline.messages, roles: state.roles,
                 directBuilds, rounds: developmentRounds, plans: state.collaboration?.plans,
@@ -3611,8 +3630,12 @@ export function App() {
               total={activeMessageCount}
               close={() => {
                 lastHandoffHit.current = captureHandoffHit(timeline.scope);
+                const closingFocus = document.activeElement;
                 setFindOpen(false);
-                requestAnimationFrame(focusComposer);
+                requestAnimationFrame(() => {
+                  // A later shortcut (e.g. Ctrl+K) may already own the keyboard.
+                  if (document.activeElement === document.body || document.activeElement === closingFocus) focusComposer();
+                });
               }}/>}
             <ChatTimeline
               focusTaskId={focusTaskId}

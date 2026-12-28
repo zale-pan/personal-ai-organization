@@ -7,6 +7,7 @@ import { FoldedSheet } from "../../components/StudioMarks.tsx";
 import { formatShortcut } from "../../platform.ts";
 import { boardRows, filterLabels, groupLabels, groups, matchRows } from "./boardRows.ts";
 import { reviewQueue, type ReviewQueueEntry } from "../review/reviewQueue.ts";
+import { OutcomeOverview, type OverviewPosition } from "./OutcomeOverview.tsx";
 import "./TaskBoard.css";
 
 export type Board = "tasks" | "inbox";
@@ -23,6 +24,7 @@ export interface BoardBookmark {
   focus: { conversation: string } | { file: string } | "detail" | "row";
   review: boolean;
   preview?: ReadingPosition;
+  overview?: OverviewPosition;
 }
 
 const taskMarks = {
@@ -229,7 +231,8 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
       if (target.dataset.boardKey === selected?.key && !collapsed) target.scrollIntoView({ block: "nearest" });
     }
   };
-  const remember = (item: WorkSummary, key: string, focus: BoardBookmark["focus"], review = false) => {
+  const remember = (item: WorkSummary, key: string, focus: BoardBookmark["focus"], review = false,
+    overview?: OverviewPosition) => {
     const list = body.current;
     if (!list) return;
     const buttons = Array.from(list.querySelectorAll<HTMLButtonElement>("[data-board-key]"));
@@ -237,7 +240,7 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
     const detail = trigger?.closest("article")?.querySelector<HTMLElement>(".at-preview");
     bookmark.current = trigger ? {
       page, search, filter, group: item.group, taskId: item.taskId, index: buttons.indexOf(trigger), focus,
-      review,
+      review, overview,
       preview: detail ? { ...positions.get(key), top: detail.scrollTop,
         pathsTop: detail.querySelector(".at-paths")?.scrollTop } : positions.get(key),
       order: buttons.map(button => button.dataset.boardKey!),
@@ -266,8 +269,10 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
           : '[data-board-chat="' + CSS.escape(saved.focus.conversation) + '"]';
       }
       const control = (selector && preview?.querySelector<HTMLButtonElement>(selector)) || target;
-      control.focus({ preventScroll: true });
-      control.scrollIntoView({ block: "nearest" });
+      if (!list.closest(".at-task-board")?.querySelector(".at-outcomes[open]")) {
+        control.focus({ preventScroll: true });
+        control.scrollIntoView({ block: "nearest" });
+      }
     } else field.current?.focus();
   }, [saved]);
   return <section className="at-board at-task-board" aria-label={inbox ? "待我处理" : "项目任务"}>
@@ -277,18 +282,26 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
         {inbox ? <button type="button" onClick={() => onBoard("tasks")}>全部任务</button> :
           <button type="button" onClick={() => onBoard("inbox")}>待我处理{count > 0 && <> <span>{count}</span></>}</button>}
       </div>
-      {firstReview && <button type="button" className="at-review-start" title="按当前顺序逐项审查改动"
-        onClick={() => {
-          remember(firstReview.item, firstReview.key, "row", true);
-          onWork(firstReview.item, queue[0].initialPath, queue);
-        }}>
-        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6"
-          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="6" y="2.5" width="11" height="12.5" rx="2"/>
-          <path d="M3 6v9.5a2 2 0 0 0 2 2h8M8.8 8.9l1.8 1.8 3.6-3.8"/>
-        </svg>
-        连续审查 <span>{queue.length}</span>
-      </button>}
+      <div className="at-batch-actions">
+        <OutcomeOverview state={state} all={all} queue={queue} saved={saved?.overview} onReview={(entry, entries, position) => {
+          const row = rows.find(r => r.key === entry.key && r.item.taskId === entry.taskId);
+          if (!row) return;
+          remember(row.item, entry.key, "row", true, position);
+          onWork(row.item, entry.initialPath, entries.length > 1 ? entries : undefined);
+        }}/>
+        {firstReview && <button type="button" className="at-review-start" title="按当前顺序逐项审查改动"
+          onClick={() => {
+            remember(firstReview.item, firstReview.key, "row", true);
+            onWork(firstReview.item, queue[0].initialPath, queue);
+          }}>
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6"
+            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="6" y="2.5" width="11" height="12.5" rx="2"/>
+            <path d="M3 6v9.5a2 2 0 0 0 2 2h8M8.8 8.9l1.8 1.8 3.6-3.8"/>
+          </svg>
+          连续审查 <span>{queue.length}</span>
+        </button>}
+      </div>
       {readOnly && <span className="at-readonly">只读</span>}
       <button type="button" className="btn btn-ghost" aria-label="任务图" title="任务图" onClick={()=>onGraph()}><TasksIcon /><span>任务图</span></button>
       <button type="button" className="btn btn-ghost" onClick={()=>onChat()}>返回对话</button>

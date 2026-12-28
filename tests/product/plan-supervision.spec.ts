@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { WorkspaceHost } from "../../apps/local-server/http.ts";
-import { projectFile, projectFiles } from "../../apps/web/src/features/workbench/projectFiles.ts";
+import { checkScriptPath, missingCheckScripts, projectFile, projectFiles } from "../../apps/web/src/features/workbench/projectFiles.ts";
 import { suggestedPaths } from "../../apps/web/src/features/delegation/assistant.ts";
 
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
@@ -28,6 +28,78 @@ test("absolute file inputs are converted only below the active root with exact p
     "file:///D:/日记 Space/Summer/Note.md",root+"/file:part","'"+root+"/foo",
   ]) expect(projectFile(root,value).error, value).toBeTruthy();
   expect(suggestedPaths("修改 D:\\其他目录\\index.txt")).toEqual([]);
+});
+
+test("check script hints respect working directories and skip ambiguous or already included inputs", () => {
+  expect(checkScriptPath(["node.exe", ".\\verify.cjs", "--quiet"], "tools\\test")).toBe("tools/test/verify.cjs");
+  expect(checkScriptPath(["python3", "检查 1.py"])).toBe("检查 1.py");
+  for (const arg of ["", "-e", "-m", "--test", "--require=check.js", "https://example.org/check.js", "/tmp/check.js",
+    "..\\verify.cjs", "x/../check.js", "C:\\verify.js", "\\\\share\\verify.cjs", ".git/check.js", "test/*.js", "check.txt"]) {
+    expect(checkScriptPath(["node", arg, "verify.cjs"]), arg).toBeUndefined();
+  }
+  for (const cwd of ["../tools", "C:\\scripts", "/tmp", "http://example.org"]) {
+    expect(checkScriptPath(["node", "verify.cjs"], cwd), cwd).toBeUndefined();
+  }
+  expect(checkScriptPath(["npm", "check.js"])).toBeUndefined();
+  const check = { executable: "node", args: "verify.cjs\n--quiet", cwd: "tools" };
+  expect(missingCheckScripts("D:\\work", [check, check], [], ["tool"])).toEqual(["tools/verify.cjs", undefined]);
+  expect(missingCheckScripts("D:\\work", [check], [], ["TOOLS"])).toEqual([undefined]);
+  expect(missingCheckScripts("/work", [check], [], ["TOOLS"])).toEqual(["tools/verify.cjs"]);
+  expect(missingCheckScripts("/work", [check], ["tools/verify.cjs"], [])).toEqual([undefined]);
+});
+
+test("adding a missing check script is explicit, read-only and preserved across a lost save acknowledgement", async ({ page }) => {
+  await withPlan(page, async (file, calls) => {
+    writeFileSync(join(dirname(file), "verify.cjs"), "console.log('ok');\n");
+    const editor = await openPlan(page);
+    await editor.getByRole("button", { name: "添加自动化检查" }).click();
+    await editor.getByLabel("可执行程序").fill("node");
+    const args = editor.getByLabel("参数（每行一个）");
+    const add = editor.getByRole("button", { name: "添加为只读参考" });
+    await args.fill("--test\nverify.cjs");
+    await expect(add).toHaveCount(0);
+    await args.fill("verify.cjs");
+    const hint = editor.getByText("副本可能缺少", { exact: false });
+    await expect(hint).toBeVisible();
+    await expect(args).toBeFocused();
+    await expect(args).toHaveAccessibleDescription("副本可能缺少 verify.cjs");
+    expect((await hint.boundingBox())!.y).toBeLessThan((await args.boundingBox())!.y);
+    await expect(editor.getByPlaceholder("每行一个已有文件或目录")).toHaveCount(0);
+    const save = editor.getByRole("button", { name: "保存方案", exact: true });
+    await expect(save).toBeEnabled();
+    await editor.getByLabel("工作目录").fill("scripts");
+    await expect(editor.getByText("scripts/verify.cjs", { exact: true })).toBeVisible();
+    await editor.getByLabel("工作目录").fill(".");
+    await add.click();
+    const references = editor.getByPlaceholder("每行一个已有文件或目录");
+    await expect(references).toHaveValue("verify.cjs");
+    await expect(references).toBeFocused();
+    await expect(add).toHaveCount(0);
+    await expect(editor.getByLabel("文件路径 1")).toHaveValue("input.txt");
+    await expect(editor.getByLabel("文件路径 2")).toHaveCount(0);
+
+    const requests: string[] = [];
+    await page.route("**/api/collaboration/plans", async route => {
+      const request = route.request().postDataJSON();
+      requests.push(request.requestId);
+      expect(request.paths).toEqual([{ path: "input.txt", operation: "modify" }]);
+      expect(request.inputs.map((input: {path: string}) => input.path).sort()).toEqual(["input.txt", "verify.cjs"]);
+      if (requests.length === 1) {
+        const saved = await route.fetch();
+        expect(saved.ok()).toBe(true);
+        await route.abort();
+      } else await route.continue();
+    });
+    await save.click();
+    await expect(editor.locator(".plan-dialog-error")).toContainText("不会自动送审");
+    await expect(references).toBeDisabled();
+    await expect(add).toHaveCount(0);
+    await editor.getByRole("button", { name: "重试保存" }).click();
+    await expect(editor).toHaveCount(0);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toBe(requests[0]);
+    expect(calls).toHaveLength(0);
+  });
 });
 
 test("plan scope and one-off file authorization show relative paths and block another project", async ({page}) => {
