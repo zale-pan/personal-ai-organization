@@ -5,9 +5,27 @@ import { pathToFileURL } from "node:url";
 import type { State } from "../../apps/web/src/types.ts";
 import type { WorkspaceHost } from "../../apps/local-server/http.ts";
 import type { ReviewFeedback, ReviewSnapshot } from "../../packages/contracts/review.ts";
+import { missingEntryScript } from "../../apps/web/src/components/roundProgress.ts";
 
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
 test.use({ launchOptions: executablePath ? { executablePath } : {} });
+
+test("only missing node entry scripts yield a project-relative reference suggestion", () => {
+  const cwd = "D:\\local\\candidate\\source\\tools";
+  const stderr = "Error: Cannot find module '" + cwd + "\\verify.cjs'\r\n" +
+    "    at node:internal/... {\r\n  code: 'MODULE_NOT_FOUND',\r\n  requireStack: []\r\n}\r\n";
+  const check = { argv: ["node.exe", ".\\verify.cjs"], exitCode: 1, cwd: "tools", resolvedCwd: cwd, stderr };
+  expect(missingEntryScript([check])).toBe("tools/verify.cjs");
+  expect(missingEntryScript([{ ...check, argv: ["node", "verify.cjs"], cwd: ".", resolvedCwd: "/sandbox",
+    stderr: stderr.replace(cwd + "\\", "/sandbox/") }])).toBe("verify.cjs");
+  for (const override of [
+    { stderr: "exit code 1" }, { exitCode: 0 }, { resolvedCwd: "" },
+    { stderr: stderr.replace("[]", "['lib.cjs']") }, { stderr: stderr.replace("verify.cjs", "v-verify.cjs") },
+    { stderr: stderr.replace(cwd, cwd + "\\node_modules") }, { stderr: stderr.replace(cwd + "\\verify.cjs", "verify.cjs") },
+    { argv: ["node", "-r", "verify.cjs"] }, { argv: ["node", "other.cjs", "verify.cjs"] },
+    { argv: ["node", cwd + "\\verify.cjs"] }, { argv: ["node", "../verify.cjs"] },
+  ]) expect(missingEntryScript([{ ...check, ...override }])).toBeUndefined();
+});
 
 test("task board finds visible task titles, states and cross-conversation files and restores filters and focus", async ({ page }) => {
   test.setTimeout(60_000);
@@ -74,6 +92,12 @@ test("task board finds visible task titles, states and cross-conversation files 
     const task = page.locator('[data-work-id="days"]');
     const search = page.getByRole("searchbox", { name: "筛选任务" });
     const filter = button("待处理");
+    const overview = page.getByRole("dialog", { name: "成果总览" });
+    await page.getByRole("button", { name: /成果总览/ }).click();
+    await expect(overview).toContainText("9 项待采纳 · 9 个文件");
+    await expect(overview).not.toContainText("旧版目录");
+    await expect(overview).not.toContainText("多项任务改了同一文件");
+    await page.keyboard.press("Escape");
     await expect(task.locator("strong")).toHaveText(title);
     await expect(task).not.toContainText("Direct Build");
     await page.keyboard.press("Control+k");
@@ -90,6 +114,7 @@ test("task board finds visible task titles, states and cross-conversation files 
     }
     await search.fill("src/map.txt");
     await expect(rows).toHaveCount(1);
+    await expect(page.locator(".at-outcome-trigger")).toHaveCount(0);
     await expect(rows).toContainText("地图路线");
     await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
     await expect(search).toBeFocused();
@@ -133,6 +158,113 @@ test("task board finds visible task titles, states and cross-conversation files 
     await page.screenshot({ path: test.info().outputPath("board-mobile.png"), animations: "disabled" });
     expect(await page.locator(".at-board,.at-board-body,.at-row").evaluateAll(nodes =>
       nodes.filter(n => n.scrollWidth > n.clientWidth + 1).length)).toBe(0);
+  } finally {
+    await server.close();
+    await host.developmentLoop?.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("outcome overview narrows review to the shared file, explicitly includes filtered tasks and restores focus", async ({ page }) => {
+  test.setTimeout(60_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const local = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await local("apps/local-server/http.ts");
+  const { WorkspaceStore } = await local("packages/workspace/project-store.ts");
+  const { createSnapshotCandidate } = await local("packages/workspace/candidates.ts");
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "board-outcomes-"));
+  const store = WorkspaceStore.initialize(root, "书摘", [
+    { id: "editor", name: "校订", kind: "implementation", backend: "none" },
+  ]);
+  const shared = "labels.cjs";
+  const extra = "one-" + "正文".repeat(18) + ".txt";
+  store.renameConversation("default", "书摘整理");
+  writeFileSync(join(root, shared), "before");
+  const other = store.createConversation({ title: "附录" }).id;
+  for (const [id, title, conversationId] of [
+    ["one", "整理标题", "default"], ["two", "未读徽标", other], ["three", "阅读时间", "default"],
+  ]) {
+    const detail = "只改指定的文件";
+    const task = store.createDraftTask("Direct Build: " + title + " " + detail);
+    const round = store.createDraftRound(task.id, "整理");
+    const message = store.sendMessage({ author: "owner", body: title + "\n" + detail, conversationId });
+    const candidate = await createSnapshotCandidate(store, {
+      projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: id, inputs: [shared], exclusions: [],
+    });
+    if (id !== "three") writeFileSync(join(candidate.sourcePath, shared), title);
+    writeFileSync(join(candidate.sourcePath, id === "one" ? extra : id + ".txt"), title);
+    store.db.prepare(
+      "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+      " VALUES (?,?,?,?,'editor',?,?,?,'ready','2026-12-01','2026-12-01')",
+    ).run(id, store.projectId, conversationId, message.id, candidate.candidateId, task.id, round.id);
+  }
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "board-outcome";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  try {
+    const decisions: string[] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && /\/(apply|discard|feedback)$/.test(request.url())) decisions.push(request.url());
+    });
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.setViewportSize({ width: 1240, height: 780 });
+    await page.goto(server.url);
+    await page.getByRole("button", { name: "项目任务", exact: true }).click();
+    const search = page.getByRole("searchbox", { name: "筛选任务" });
+    const trigger = page.locator(".at-outcome-trigger");
+    const overview = page.getByRole("dialog", { name: "成果总览" });
+    const openShared = overview.getByRole("button", { name: /审查这 2 项/ });
+    const active = page.locator('.rv-files [aria-current="true"]');
+    const back = page.getByRole("button", { name: "← 返回" });
+    await expect(trigger).toContainText("1 个文件有多项改动");
+    await page.screenshot({ path: test.info().outputPath("overview-start.png") });
+    await trigger.press("Enter");
+    await expect(overview).toContainText("3 项待采纳 · 4 个文件");
+    await expect(overview).toContainText("快速修改 · 未独立验收");
+    await expect(openShared).toContainText("labels.cjs");
+    await expect(openShared).not.toContainText("只改指定");
+    await expect(openShared).not.toContainText("阅读时间");
+    await page.screenshot({ path: test.info().outputPath("overview-wide.png") });
+    const file = overview.getByRole("button", { name: "审查 整理标题 的 " + extra });
+    await file.click();
+    await expect(active).toHaveAttribute("title", extra);
+    await back.click();
+    await expect(file).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await search.fill("整理标题");
+    await expect(page.locator(".at-review-start")).toHaveCount(0);
+    await trigger.click();
+    await expect(overview).toContainText("1 项待采纳 · 2 个文件");
+    await expect(openShared).toContainText("包含筛选外的 1 项");
+    await openShared.click();
+    await expect(active).toHaveAttribute("title", shared);
+    await expect(page.locator(".rv-head h2")).toHaveText("整理标题");
+    await page.getByRole("button", { name: "下一个任务：未读徽标" }).click();
+    await expect(active).toHaveAttribute("title", shared);
+    await expect(page.locator(".rv-head h2")).toHaveText("未读徽标");
+    await back.click();
+    await expect(openShared).toBeFocused();
+    await expect(search).toHaveValue("整理标题");
+    await page.keyboard.press("Escape");
+    await search.fill("not-in-these-results");
+    await expect(trigger).toHaveCount(0);
+    await search.fill("");
+    await expect(trigger).toBeVisible();
+    await expect(overview).toHaveCount(0);
+    await page.setViewportSize({ width: 320, height: 644 });
+    await page.evaluate(() => document.documentElement.dataset.theme = "light");
+    await trigger.click();
+    await expect(openShared).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("overview-narrow.png"), animations: "disabled" });
+    expect(await page.locator(".at-head, .at-outcomes, .at-outcomes-body").evaluateAll(nodes =>
+      nodes.filter(node => node.scrollWidth > node.clientWidth + 1).length)).toBe(0);
+    expect(decisions).toEqual([]);
+    expect(readFileSync(join(root, shared), "utf8")).toBe("before");
   } finally {
     await server.close();
     await host.developmentLoop?.close();
