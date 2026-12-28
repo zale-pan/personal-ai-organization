@@ -1073,6 +1073,109 @@ test("continuous review opens the same file across conversations and directs con
   }
 });
 
+test("conflict recovery preserves the original task across chats, cancellation and another project change", async ({ page }) => {
+  test.setTimeout(60_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const local = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await local("apps/local-server/http.ts");
+  const { WorkspaceStore } = await local("packages/workspace/project-store.ts");
+  const { createSnapshotCandidate } = await local("packages/workspace/candidates.ts");
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "review-recover-"));
+  const store = WorkspaceStore.initialize(root, "相册", [
+    { id: "impl", name: "编辑", kind: "implementation", backend: "none" },
+  ]);
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "review-recover";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  try {
+    const chat = store.createConversation({ title: "统计" }).id;
+    const file = "album.txt";
+    writeFileSync(join(root, file), "起始内容");
+    let origin: { taskId: string; sourceMessageId: string } | undefined;
+    for (const [id, conversationId, title, day] of [
+      ["captions", "default", "图片说明", "03"], ["counter", chat, "照片计数", "02"],
+    ]) {
+      const task = store.createDraftTask("Direct Build: " + title);
+      const round = store.createDraftRound(task.id, title);
+      const message = store.sendMessage({ author: "owner", body: title, conversationId });
+      if (id === "counter") origin = { taskId: task.id, sourceMessageId: message.id };
+      const candidate = await createSnapshotCandidate(store, {
+        projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: id, inputs: [file], exclusions: [],
+      });
+      writeFileSync(join(candidate.sourcePath, file), title);
+      const date = "2026-12-" + day;
+      store.db.prepare(
+        "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+        " VALUES (?,?,?,?,'impl',?,?,?,'ready',?,?)",
+      ).run(id, store.projectId, conversationId, message.id, candidate.candidateId, task.id, round.id, date, date);
+    }
+    const writes: string[] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && /\/(apply|discard|feedback|resolve|plans|candidates|rounds|messages|review)$/.test(request.url()))
+        writes.push(new URL(request.url()).pathname);
+    });
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.setViewportSize({ width: 1380, height: 820 });
+    await page.goto(server.url);
+    await button("项目任务").click();
+    await page.locator(".at-review-start").click();
+    await button("查看同文件改动：照片计数").click();
+    await button("批注新文件第 1 行").click();
+    await page.getByLabel("行批注").fill("不计入隐藏照片");
+    await button("查看同文件改动：图片说明").click();
+    await button("采纳改动").click();
+    await button("确认采纳").click();
+    await expect(page.locator(".rv-status")).toHaveText("已采纳");
+    await button("下一个任务：照片计数").click();
+    await expect(page.locator(".rv-conflict-head")).toHaveText("项目当前上次 AI 副本");
+    await expect(page.locator(".rv-delete")).toContainText("图片说明");
+    await expect(page.locator(".rv-add")).toContainText("照片计数");
+    await expect(page.locator(".rv-scroll .rv-annotation")).toHaveCount(0);
+    const dialog = page.getByRole("dialog", { name: "按最新版重做" });
+    const body = dialog.getByLabel("方案内容");
+    await button("按最新版重做").press("Enter");
+    await expect(body).toHaveValue(/照片计数[\s\S]*不计入隐藏照片/);
+    await expect(dialog.getByLabel("归属任务")).toHaveValue(origin!.taskId);
+    await expect(dialog.getByLabel("归属任务")).toBeDisabled();
+    await expect(dialog.getByLabel("归属任务").locator("option:checked")).toHaveText("照片计数");
+    expect(await body.evaluate(el => el.clientHeight)).toBeGreaterThan(180);
+    await expect(dialog.getByLabel("文件路径 1")).not.toBeEditable();
+    await expect(dialog.getByLabel("文件操作 1")).toBeDisabled();
+    await expect(button("添加文件")).toHaveCount(0);
+    await body.fill((await body.inputValue()) + "\n注意空相册");
+    await page.keyboard.press("Escape");
+    await expect(button("继续重做")).toBeFocused();
+    await button("继续重做").click();
+    await expect(body).toHaveValue(/注意空相册/);
+    writeFileSync(join(root, file), "图片说明 v2");
+    await button("保存方案").click();
+    await expect(dialog.getByRole("alert")).toContainText("刷新审查");
+    await dialog.getByRole("button", { name: "刷新审查" }).click();
+    await expect(page.locator(".rv-delete")).toContainText("图片说明 v2");
+    await expect(button("继续重做")).toHaveCount(0);
+    expect(writes).toEqual(["/api/direct-builds/captions/apply", "/api/reviews/direct/counter/resolve"]);
+    await button("按最新版重做").click();
+    await expect(body).toHaveValue(/不计入隐藏照片/);
+    const plan = page.waitForRequest(request => request.url().endsWith("/api/collaboration/plans") && request.method() === "POST");
+    await button("保存方案").click();
+    expect((await plan).postDataJSON()).toMatchObject({ ...origin, reviewSource: { kind: "direct", id: "counter" } });
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator(".rv-status")).toHaveText("已转入返修");
+    await expect(button("按最新版重做")).toHaveCount(0);
+    expect(writes.slice(2)).toEqual(["/api/reviews/direct/counter/resolve", "/api/rounds", "/api/candidates", "/api/collaboration/plans"]);
+    expect(readFileSync(join(root, file), "utf8")).toBe("图片说明 v2");
+  } finally {
+    await server.close();
+    await host.developmentLoop?.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});
+
 test("returning to Atelier combines only unseen work and opens a changed file without losing the draft", async ({ page }) => {
   test.setTimeout(60_000);
   const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;

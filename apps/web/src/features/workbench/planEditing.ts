@@ -42,6 +42,8 @@ interface PlanProgress {
 export interface PlanEdit {
   key: string;
   conversation: string;
+  /** A project-wide review may be opened while a different chat is active. */
+  openedFrom?: string;
   scope: string;
   fields?: PlanFields;
   progress?: PlanProgress;

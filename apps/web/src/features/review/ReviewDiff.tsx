@@ -127,7 +127,7 @@ function CommentEditor({ comment, lines, acceptance, disabled, onChange, onClose
 }
 
 export function ReviewDiff({ file, lines, comments, onComments, acceptance, enabled, locked, positions, positionReader, cursors, onProgress, previous,
-  controls, choosing, onChoice, full = false, split = false, revision = false }: {
+  controls, choosing, onChoice, full = false, split = false, revision = false, recovery = false }: {
   file: ReviewFile;
   lines: ReviewDiffLine[];
   comments: ReviewComment[];
@@ -146,6 +146,7 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
   full?: boolean;
   split?: boolean;
   revision?: boolean;
+  recovery?: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const previousPanel = useRef<HTMLDetailsElement>(null);
@@ -284,7 +285,9 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
         <summary>上轮批注</summary>
         <PreviousComment note={previous} />
       </details>}
-      {split && available && <div className="rv-split-head">
+      {recovery && available ? <div className="rv-split-head rv-conflict-head" aria-label="只读对比">
+        <span>{!split && "− "}项目当前</span><span>{!split && "+ "}上次 AI 副本</span>
+      </div> : split && available && <div className="rv-split-head">
         <span>{revision ? "返修前" : "原文件"}</span><span>{revision ? "返修后" : "修改后"}</span>
       </div>}
       <div className="rv-scroll" key={positionKey} ref={bindScroll} aria-label="文件差异" role="region" tabIndex={0}

@@ -41,12 +41,13 @@ function CheckResult({ check }: { check: ReviewSnapshot["checks"][number] }) {
   );
 }
 
-export function PreviousComment({ note }: { note: ReviewFollowUpComment }) {
+export function PreviousComment({ note, draft = false }: { note: ReviewFollowUpComment; draft?: boolean }) {
   return (
     <div className="rv-past-comment">
-      <code>上轮{note.side === "old" ? "原文件" : "新文件"}第 {note.line}{note.endLine && note.endLine !== note.line ? "–" + note.endLine : ""} 行</code>
+      {draft && <code>{note.path} · </code>}
+      <code>{draft ? (note.side === "old" ? "原文" : "旧副本") : (note.side === "old" ? "上轮原文件" : "上轮新文件")}第 {note.line}{note.endLine && note.endLine !== note.line ? "–" + note.endLine : ""} 行</code>
       <p>{note.text}</p>
-      {note.acceptanceId && <div className="rv-muted">上轮验收 · {note.acceptanceId}
+      {note.acceptanceId && <div className="rv-muted">{draft ? "验收条件" : "上轮验收"} · {note.acceptanceId}
         {note.assertion && " · " + criterionLabel({ id: note.acceptanceId, assertion: note.assertion })}
       </div>}
     </div>
@@ -61,7 +62,7 @@ interface FollowUpProps {
 
 function FollowUp({ review, onInspect, onCompare }: FollowUpProps) {
   const source = review.followUp;
-  if (!source) return null;
+  if (!source?.comments.length) return null;
   const paths = new Set(review.files.map(file => file.path));
   return (
     <section aria-label="上轮批注">
@@ -80,7 +81,7 @@ function FollowUp({ review, onInspect, onCompare }: FollowUpProps) {
           <PreviousComment note={note} />
           {paths.has(note.path)
             ? <div className="rv-follow-up-actions">
-              {onCompare && <button type="button" className="btn btn-line" onClick={() => onCompare(note)}
+              {onCompare && !source.recoveryToken && <button type="button" className="btn btn-line" onClick={() => onCompare(note)}
                 aria-label={"对比返修前后 · 批注 " + (index + 1) + " · " + note.path}>对比返修前后</button>}
               <button type="button" className="btn btn-ghost" onClick={() => onInspect(note)}
                 aria-label={"查看本轮差异 · 批注 " + (index + 1) + " · " + note.path}>查看本轮差异</button>
@@ -118,7 +119,9 @@ export function ReviewEvidence({ review, context, projectId, notes, onLocate, on
     <>
       {notes.length > 0 && <section aria-label="待提交批注">
         <h3>待提交批注 · {notes.length}</h3>
-        {notes.map((note, index) => <div key={index}>{reference(note)}</div>)}
+        {notes.map((note, index) => review.conflicts.length
+          ? <PreviousComment key={index} note={note} draft />
+          : <div key={index}>{reference(note)}</div>)}
       </section>}
       <section>
         <h3><ShieldIcon /> 验收记录</h3>
@@ -151,18 +154,20 @@ export function ReviewEvidence({ review, context, projectId, notes, onLocate, on
         <h3>返修记录 · {feedback.length}</h3>
         {feedback.map(item => (
           <details key={item.requestId} open={review.supersededByPlanId && feedback.length === 1 ? true : undefined}>
-            <summary>{item.comments.length} 条批注 · {item.digest === review.digest ? "当前版本" : "之前版本"}</summary>
+            <summary>{item.draft.reviewSource?.recoveryToken
+              ? "按最新版重做" + (item.comments.length ? " · " + item.comments.length + " 条批注" : "")
+              : item.comments.length + " 条批注 · " + (item.digest === review.digest ? "当前版本" : "之前版本")}</summary>
             {item.digest !== review.digest && <code>{item.digest}</code>}
             <time className="rv-muted" dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString("zh-CN")}</time>
             {item.comments.map((comment, index) =>
               <div key={index} className="rv-past-comment">
-                {item.digest === review.digest && review.digest && review.files.some(file => file.path === comment.path)
+                {!review.conflicts.length && !item.draft.reviewSource?.recoveryToken && item.digest === review.digest && review.digest && review.files.some(file => file.path === comment.path)
                   ? reference(comment)
                   : <code>{comment.path} · {comment.side === "old" ? "原" : "新"} {comment.line}{comment.endLine && comment.endLine !== comment.line ? "–" + comment.endLine : ""}</code>}
                 {comment.acceptanceId && <code> · {comment.acceptanceId}</code>}
                 <p>{comment.text}</p>
               </div>)}
-            {onRevise && item.digest === review.digest &&
+            {onRevise && !item.draft.reviewSource?.recoveryToken && item.digest === review.digest &&
               <button className="btn btn-line" type="button" onClick={() => onRevise(item.draft)}>打开返修草稿</button>}
           </details>
         ))}

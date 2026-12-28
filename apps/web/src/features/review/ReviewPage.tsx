@@ -25,6 +25,7 @@ export interface ReviewSession {
   seen?: Set<string>;
   comments: ReviewComment[];
   requestId?: string;
+  recoveryToken?: string;
   cleared?: boolean;
 }
 
@@ -49,7 +50,8 @@ export interface ReviewPageProps {
   onOpened?: () => void;
   outcomes?: OutcomeIndex;
   openSource?: (review: ReviewSnapshot) => (() => void) | undefined;
-  onRevise: (draft: ReviewDraft) => void;
+  onRevise: (draft: ReviewDraft, conversationId?: string) => void;
+  refreshKey?: string;
   continuous?: {
     position: number;
     total: number;
@@ -74,6 +76,7 @@ type View = keyof typeof views;
 const operations = {
   apply: ["采纳中", "已采纳"], discard: ["放弃中", "已放弃"],
   rollback: ["回退中", "已回退"], feedback: ["提交中", "已提交返修"],
+  resolve: ["准备重做方案…", "重做方案已准备好"],
 };
 type Operation = keyof typeof operations;
 type Receipt = { operation: Operation; candidate: string; phase: "pending" | "confirmed" | "unknown" | "rejected"; requestId?: string };
@@ -83,9 +86,21 @@ function confirmedIn(snapshot: ReviewSnapshot, receipt: Receipt) {
     case "apply": return snapshot.state === "applied" || ["available", "reverted"].includes(snapshot.applyHistory?.status ?? "");
     case "rollback": return snapshot.applyHistory?.status === "reverted";
     case "discard": return snapshot.state === "discarded";
+    case "resolve":
     case "feedback": return !!snapshot.supersededByPlanId ||
       snapshot.feedback.some(item => item.requestId === receipt.requestId && item.digest === snapshot.digest);
   }
+}
+
+function recoveryDraft(review: ReviewSnapshot, requestId?: string) {
+  if (!review.recovery?.token || !review.conflicts.length || review.closed ||
+      review.supersededByPlanId || review.applyHistory) return;
+  return [...review.feedback].reverse().find(item => {
+    const source = item.draft.reviewSource;
+    return (!requestId || requestId === item.requestId) && item.digest === review.digest &&
+      source?.kind === review.kind && source.id === review.id && source.digest === review.digest &&
+      source.requestId === item.requestId && source.recoveryToken === review.recovery!.token;
+  })?.draft;
 }
 
 function writeLabel(receipt: Receipt) {
@@ -153,7 +168,7 @@ function ReviewDecisionDialog({ review, discard, onCancel, onConfirm, disabled, 
       {fileWarning(file) && <strong> · {fileWarning(file)}</strong>}
     </li>)}</ul>
     {!discard && review.kind === "round" && <p>{evidenceLimit(review)}</p>}
-    {!discard && review.followUp && <p>上轮的 {review.followUp.comments.length} 条批注需自行复核。</p>}
+    {!discard && !!review.followUp?.comments.length && <p>上轮的 {review.followUp.comments.length} 条批注需自行复核。</p>}
     {!discard && <p className="rv-muted">若原文件已有其他改动，系统将停止写入。此操作不会提交或推送 Git。</p>}
     <div className="rv-actions">
       <button type="button" ref={cancel} className="btn btn-line" onClick={onCancel}>取消</button>
@@ -163,12 +178,13 @@ function ReviewDecisionDialog({ review, discard, onCancel, onConfirm, disabled, 
   </dialog>;
 }
 
-function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDiscard, onRollback, onSubmit, focused, onExit, move, ...props }: ReviewPageProps & {
+function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDiscard, onRollback, onSubmit, onReload, focused, onExit, move, ...props }: ReviewPageProps & {
   move: Move;
   review: ReviewSnapshot; scope: string; locked: boolean; onApply: () => void;
   receipt?: Receipt;
   checkpoint: ReviewCheckpoint;
   onDiscard: () => void;
+  onReload: () => void;
   focused: boolean; onExit: () => void;
   onRollback: RollbackHandler;
   onSubmit: (comments: ReviewComment[], session: ReviewSession, onSaved: () => void) => void;
@@ -226,15 +242,24 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
   const [view, setView] = useState<View>();
   const [width, setWidth] = useState(0);
   const [jump, setJump] = useState<ReviewComment>();
-  const fileRead = useReviewFile(review, current?.file, view === "changes", props);
+  const writable = !props.readOnly && props.viewerRoleId === "owner" && props.workspaceBinding.workspaceMode === "read-write";
+  const unresolved = writable && !!review.conflicts.length && !review.applyHistory && !review.closed && !review.supersededByPlanId;
+  const recovery = unresolved && review.digest && review.recovery?.token && review.recovery.paths.length
+    ? review.recovery : undefined;
+  const compareToken = recovery?.paths.includes(path) ? recovery.token : undefined;
+  const changesOnly = !compareToken && view === "changes";
+  // Recovery uses live project lines. Never project the original candidate's
+  // notes, saved cursor or scroll position onto this different comparison.
+  const comparePositions = useMemo(() => new Map<string, number>(), [recovery?.token]);
+  const fileRead = useReviewFile(review, current?.file, changesOnly, props, compareToken);
   const { complete, loading, stale } = fileRead;
   const display = complete ?? current;
   const findAfterLoad = useRef(false);
   const searchable = files.length >= 5;
   const narrow = width <= 675;
   const limited = !focused && width > 940 && width < (searchable ? 1190 : 988);
-  const split = !narrow && (view === "split" || (!view && (!limited || collapsed)));
-  const mode: View = view === "changes" || (!complete && !loading) ? "changes" : split ? "split" : "single";
+  const split = !narrow && (view === "split" || (compareToken ? view !== "single" : !view && (!limited || collapsed)));
+  const mode: View = changesOnly || (!complete && !loading) ? "changes" : split ? "split" : "single";
   const changeView = (next: View) => {
     if (next === "split" && limited) setCollapsed(true);
     if (next !== "changes") fileRead.retry?.();
@@ -271,7 +296,6 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
   const query = searchable ? filter.trim().replaceAll("\\", "/").toLowerCase() : "";
   const matches = query ? files.filter(entry => entry.file.path.toLowerCase().includes(query)) : files;
   const notes = comments.filter(note => note.text.trim());
-  const writable = !props.readOnly && props.viewerRoleId === "owner" && props.workspaceBinding.workspaceMode === "read-write";
   const currentReview = writable && !stale && !review.closed && !review.supersededByPlanId && !review.conflicts.length;
   const sharing = useMemo(() => {
     const counts = new Map<string, number>();
@@ -294,8 +318,8 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
     }) ?? [];
     return { counts, choices };
   }, [props.outcomes, props.continuous, currentReview, review, path]);
-  const source = writable && review.conflicts.length && !review.applyHistory && !review.closed && !review.supersededByPlanId
-    ? props.openSource?.(review) : undefined;
+  const source = unresolved ? props.openSource?.(review) : undefined;
+  const existing = recovery && !notes.length ? recoveryDraft(review) : undefined;
   const canComment = currentReview && review.canFeedback;
   const hasAnchors = canComment && !loading && display && !display.file.binary && !display.file.unavailableReason &&
     display.lines.some(line => line.oldLine != null || line.newLine != null);
@@ -367,12 +391,23 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
   const updateComments = (next: ReviewComment[]) => {
     memory.comments = next.filter(item => item.text.trim());
     memory.requestId = undefined;
+    memory.recoveryToken = undefined;
     if (memory.comments.length) {
       memory.cleared = false;
       props.session?.set(key, memory);
     }
     saver?.changed();
     setComments(next);
+  };
+  const submitNotes = (token?: string) => {
+    if (locked) return;
+    if (!memory.requestId || memory.recoveryToken !== token) memory.requestId = crypto.randomUUID();
+    memory.recoveryToken = token;
+    memory.cleared = false;
+    props.session?.set(key, memory);
+    saver?.changed();
+    void saver?.flush();
+    onSubmit(notes, memory, () => updateComments([]));
   };
   const dismissPicker = () => {
     setPicker(false);
@@ -436,6 +471,7 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
     const count = notes.filter(note => note.path === file.path).length;
     return file.path + (count ? " · " + count + " 条批注" : "") + (seen.has(file.path) ? " · 已看" : "");
   };
+  const warningFor = (file: ReviewFile) => recovery?.paths.includes(file.path) ? "冲突" : fileWarning(file);
   // Only this path is blocked. Leave existing marks removable even when
   // a later edit has made its original comparison unavailable.
   const cannotMark = !seen.has(path) && review.conflicts.includes(path) && !!current &&
@@ -446,21 +482,21 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
         aria-label="选择审查文件" aria-haspopup="dialog" title={path}
         onClick={() => { setFilter(""); setPicker(true); }}>
         <span>{fileOption(current)}</span>
-        {fileWarning(current.file) && <strong>{fileWarning(current.file)}</strong>}
+        {warningFor(current.file) && <strong>{warningFor(current.file)}</strong>}
         <ChevronDownIcon />
       </button> : <select className="rv-file-picker" aria-label="选择审查文件" value={path}
         onChange={event => switchFile(event.target.value, "picker")}>
         {files.map(entry => <option key={entry.file.path} value={entry.file.path}>
-          {fileOption(entry)}{fileWarning(entry.file) && " · " + fileWarning(entry.file)}
+          {fileOption(entry)}{warningFor(entry.file) && " · " + warningFor(entry.file)}
         </option>)}
       </select>}
-      {review.digest && <button type="button" className="btn btn-line rv-mark" aria-pressed={seen.has(path)}
+      {review.digest && !compareToken && <button type="button" className="btn btn-line rv-mark" aria-pressed={seen.has(path)}
         disabled={cannotMark}
         title={cannotMark ? "文件存在冲突，暂时无法核对内容" : seen.has(path) ? "取消此文件的已看标记" : saver
           ? "标记此文件已看，不会采纳改动" : "仅在当前窗口记下已看，不会采纳文件"} onClick={toggle}>
         {seen.has(path) && <CheckIcon />} {seen.has(path) ? "已看" : "标为已看"}
       </button>}
-      {review.digest && files.length > 1 && <button type="button" className="btn btn-ghost rv-next"
+      {review.digest && !recovery && files.length > 1 && <button type="button" className="btn btn-ghost rv-next"
         disabled={!next} onClick={() => { if (next) switchFile(next, "diff"); }}>下一未看 →</button>}
 
   </>;
@@ -499,7 +535,7 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
           {split > 0 && <code>{file.path.slice(0, split)}</code>}
           <span className="rv-file-stat">
             {fileLabel[file.status]}
-            {fileWarning(file) ? " · " + fileWarning(file) : <>
+            {warningFor(file) ? " · " + warningFor(file) : <>
               <span className="rv-positive">+{additions}</span><span className="rv-negative">−{deletions}</span>
             </>}
           </span>
@@ -513,7 +549,7 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
         <span className="rv-status" aria-live="polite">{receipt ? writeLabel(receipt) : stateLabel(review, stale)}</span>
         <span>{review.kind === "direct" ? "快速修改 · 未经独立验收"
           : "按方案实施" + (review.planVersion ? " · 方案 v" + review.planVersion : "")}</span>
-        {files.length > 0 && <span className="rv-progress" role="status" aria-live="polite">
+        {files.length > 0 && !recovery && <span className="rv-progress" role="status" aria-live="polite">
           {review.digest ? "我已看 " + count + " / " + files.length : files.length + " 个文件"}
         </span>}
         {files.length > 0 && !files.some(({ file }) => fileWarning(file)) && <span className="rv-totals">
@@ -522,8 +558,8 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
         </span>}
         {sharing.counts.has(path) && <SameFile key={path} count={sharing.counts.get(path)!}
           choices={sharing.choices} move={move} blocked={locked} />}
-        {fileRead.supported && !stale && <div className="rv-views" role="group" aria-label="差异视图">
-          {(Object.keys(views) as View[]).map(option => (option !== "split" || !narrow) &&
+        {fileRead.supported && !stale && !(compareToken && (narrow || fileRead.warning)) && <div className="rv-views" role="group" aria-label="差异视图">
+          {(Object.keys(views) as View[]).map(option => (option !== "split" || !narrow) && !(compareToken && option === "changes") &&
             <button type="button" key={option} aria-pressed={mode === option}
               disabled={option !== "changes" && !!fileRead.warning && !fileRead.retry}
               onClick={() => changeView(option)}>{views[option]}</button>)}
@@ -538,14 +574,45 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
             setEvidence(!evidence);
           }}>
           {evidence ? <CodeIcon /> : <ShieldIcon />}
-          {evidence ? "文件差异" : review.followUp ? "验收与批注 · " + review.followUp.comments.length : "验收记录"}
+          {evidence ? "文件差异" : review.followUp?.comments.length ? "验收与批注 · " + review.followUp.comments.length : "验收记录"}
         </button>
       </div>
       {fileRead.warning && !(stale && review.conflicts.length) && <div className={stale ? "rv-alert" : "rv-file-warning"} role={stale ? "alert" : "status"}>
         {fileRead.warning}
         {fileRead.retry && <button type="button" className="btn btn-ghost" onClick={fileRead.retry}>重试</button>}
       </div>}
-      {review.conflicts.length > 0 && <div className="rv-alert" role="alert">
+      {recovery ? <div className="rv-alert rv-recovery" role="alert">
+        <div>
+          <strong>{stale ? "项目又有更新，请刷新审查。" : recovery.paths.length === 1
+            ? <><code title={recovery.paths[0]}>{path === recovery.paths[0] ? path :
+                <button type="button" className="rv-conflict-file" onClick={() => switchFile(recovery.paths[0], "diff")}>{recovery.paths[0]}</button>}</code> 已有新改动</>
+            : recovery.paths.length + " 个文件已有新改动"}</strong>
+          <p>{existing ? "已保留重做方案。" :
+            pending ? "将带入 " + notes.length + " 条待提交批注。" : ""}仅供对照，不会覆盖当前文件。</p>
+          {recovery.paths.length > 1 && <details>
+            <summary>查看冲突文件</summary>
+            <ul>{recovery.paths.map(name => <li key={name}>
+              {path !== name && files.some(entry => entry.file.path === name)
+                ? <button type="button" className="rv-conflict-file" onClick={() => switchFile(name, "diff")}>{name}</button>
+                : name}
+            </li>)}</ul>
+          </details>}
+        </div>
+        <div className="rv-actions">
+          {source && <button type="button" className="btn btn-ghost" disabled={locked} onClick={source}>回原对话</button>}
+          {stale ? <button type="button" className="btn btn-primary" disabled={locked}
+            onClick={onReload}>刷新后查看</button> : <button type="button" className="btn btn-primary" aria-disabled={locked}
+            onClick={() => {
+              // Keep the opener focused through the request so the native
+              // dialog can return keyboard users here after cancellation.
+              if (locked) return;
+              if (existing) props.onRevise(existing, review.conversationId);
+              else submitNotes(recovery.token);
+            }}>
+            {existing ? "继续重做" : "按最新版重做"}
+          </button>}
+        </div>
+      </div> : review.conflicts.length > 0 && !review.supersededByPlanId && <div className="rv-alert" role="alert">
         <strong>检测到冲突，无法直接采纳。</strong>
         {source && <button type="button" className="btn btn-line rv-resume" disabled={locked} onClick={source}>回原对话</button>}
         {source && <span>可基于最新内容重新发起修改。</span>}
@@ -573,16 +640,18 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
           <div className="rv-row rv-file-head"><code>{path}</code>{controls}</div>
           <p role="status" className="rv-hint">正在读取完整文件…</p>
         </div> : display ? <ReviewDiff key={path} file={display.file} lines={display.lines} full={!!complete} split={!!complete && split}
-          positions={memory.positions} positionReader={positionReader} cursors={memory.cursors} onProgress={saver?.changed} previous={previous}
+          positions={compareToken ? comparePositions : memory.positions} positionReader={compareToken ? undefined : positionReader}
+          cursors={compareToken ? undefined : memory.cursors} onProgress={compareToken ? undefined : saver?.changed} previous={previous}
+          recovery={!!compareToken && !!complete}
           choosing={Boolean(choosing && hasAnchors)} onChoice={() => setChoosing(false)}
           controls={controls}
-          comments={comments} onComments={updateComments} acceptance={review.acceptance} enabled={canComment} locked={locked} />
+          comments={compareToken ? [] : comments} onComments={updateComments} acceptance={review.acceptance} enabled={canComment} locked={locked} />
           : <div className="rv-hint">没有可显示的文件差异。</div>}
         <aside className="rv-evidence" id="rv-context" aria-label="验收详情">
           <ReviewEvidence review={review} notes={notes} onLocate={locate}
             context={props.conversation} projectId={props.workspaceBinding.projectId}
             onCompare={props.viewerRoleId === "owner" && !locked && !stale ? openComparison : undefined}
-            onRevise={canComment && !locked ? props.onRevise : undefined}
+            onRevise={canComment && !locked ? draft => props.onRevise(draft, review.conversationId) : undefined}
             onInspect={note => {
               // Prior line numbers describe another candidate. Open the file without inventing a line match.
               switchFile(note.path, "diff");
@@ -599,7 +668,8 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
           <span role="status">{decided ? "本次已无待审任务" : "暂无其他待审任务"}</span>
           <button className="btn btn-line" type="button" onClick={props.onBack}>返回列表</button>
         </div> : <div className="rv-guidance">
-          {review.supersededByPlanId ? "新方案已保存，可在验收记录中查阅原批注。"
+          {review.supersededByPlanId ? (review.feedback.some(item => item.comments.length)
+            ? "新方案已保存，可在验收记录中查阅原批注。" : "新方案已保存。")
             : choosing && hasAnchors ? "点选一行，或用 ↑ ↓ 选择行号后按回车。"
             : !writable ? "当前视角只读" : pending && canComment ? notes.length >= 50 ? "已达每批 50 条批注上限。" : "提交后先生成返修方案，确认前不会实施。"
             : review.applyHistory?.status === "available" ? "已保留原文件快照。" : ""}
@@ -612,12 +682,7 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
               setChoosing(!choosing);
             }}><PencilIcon />{choosing ? "取消选行" : "添加批注"}</button>}
           {canComment && pending && <button className="btn btn-primary" type="button" disabled={locked || loading}
-            onClick={() => {
-              memory.requestId ??= crypto.randomUUID();
-              saver?.changed();
-              void saver?.flush();
-              onSubmit(notes, memory, () => updateComments([]));
-            }}>提交返修 · {notes.length}</button>}
+            onClick={() => submitNotes()}>提交返修 · {notes.length}</button>}
           {canApply && <button className="btn btn-primary" type="button" disabled={locked || loading || pending}
             onClick={() => setConfirm("apply")}>采纳改动</button>}
           {review.applyHistory && <RollbackAction key={rollbackKey} kind={review.kind} id={review.id} history={review.applyHistory}
@@ -644,6 +709,8 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
   const [working, setWorking] = useState(false);
   const [receipt, setReceipt] = useState<Receipt>();
   const write = useRef<Receipt | undefined>(undefined);
+  const onRevise = useRef(props.onRevise);
+  useLayoutEffect(() => { onRevise.current = props.onRevise; }, [props.onRevise]);
   const { continuous } = props;
   const showQueue = continuous && (continuous.size ?? continuous.total) > 1 && viewerRoleId === "owner";
   const [focused, setFocused] = useState(continuous?.focused ?? false);
@@ -698,7 +765,7 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
       const next = await fetchJson<ReviewSnapshot>(endpoint + "?viewerRoleId=" + encodeURIComponent(viewerRoleId), controller.signal);
       if (controller.signal.aborted) return;
       if (next.kind !== kind || next.id !== id || next.targetRoot !== workspaceBinding.root
-        || (!next.digest && (next.canApply || next.canFeedback))) {
+        || (!next.digest && (next.canApply || next.canFeedback || next.recovery))) {
         throw new Error("项目或审查版本不一致，请重新打开审查。");
       }
       const sent = write.current;
@@ -708,7 +775,7 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
         if (sent.phase === "confirmed" && !resolved) throw new Error("审查记录尚未更新，请稍后刷新。");
         // A rollback can start from partial writes or conflicts. Seeing them
         // again says nothing about whether that rollback reached the server.
-        const freshConflict = sent.operation !== "rollback" &&
+        const freshConflict = sent.operation !== "rollback" && sent.operation !== "resolve" &&
           (next.conflicts.length > 0 || next.applyHistory?.status === "partial");
         if (sent.phase === "unknown" && !resolved && !manual && !freshConflict) {
           throw new Error("请刷新审查以核对结果。");
@@ -725,6 +792,14 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
       setReceipt(undefined);
       setSnapshot(next);
       setLoadError("");
+      // Even if the POST acknowledgement went missing, the saved record
+      // confirms this attempt. Don't open a draft against a newer baseline.
+      if (sent?.operation === "resolve" && sent.phase !== "rejected" && sent.candidate === next.candidateId &&
+          sent.requestId && confirmedIn(next, sent) && !next.supersededByPlanId) {
+        const draft = recoveryDraft(next, sent.requestId);
+        if (draft) onRevise.current(draft, next.conversationId);
+        else if (next.recovery) setMessage("项目文件又有更新，请按最新版重新生成方案。");
+      }
     } catch (error) {
       if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "无法读取审查记录");
     } finally {
@@ -736,7 +811,7 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
     active.current = true;
     void load();
     return () => { active.current = false; read.current?.abort(); };
-  }, [load, continuous?.revisionKey]);
+  }, [load, continuous?.revisionKey, props.refreshKey]);
 
   const blocked = Boolean(props.busy || loading || working || receipt);
   const { move, moving, moveError } = useReviewMove(continuous, blocked, focused, checkpoint);
@@ -804,18 +879,24 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
     if (result?.status !== "reverted" || result.paths?.length !== paths.length ||
         !paths.every((path, i) => path === result.paths[i])) throw new Error("未能确认回退结果。");
   });
-  const submit = (comments: ReviewComment[], memory: ReviewSession, onSaved: () => void) => perform("feedback", async () => {
-    const result = await postJson<ReviewFeedback>(endpoint + "/feedback", {
-      ...identity, digest: snapshot!.digest, requestId: memory.requestId, comments,
-    });
-    if (result?.digest !== snapshot!.digest || result.requestId !== memory.requestId || !result.draft) {
-      throw new Error("未能确认返修结果。");
-    }
-    await forget();
-    if (!active.current) return;
-    onSaved();
-    props.onRevise(result.draft);
-  }, memory.requestId);
+  const submit = (comments: ReviewComment[], memory: ReviewSession, onSaved: () => void) => {
+    const { requestId, recoveryToken: token } = memory;
+    const action = token ? "resolve" : "feedback";
+    return perform(action, async () => {
+      const result = await postJson<ReviewFeedback>(endpoint + "/" + action, {
+        ...identity, digest: snapshot!.digest, requestId, comments, ...(token && { token }),
+      });
+      if (result?.digest !== snapshot!.digest || result.requestId !== requestId || !result.draft ||
+          (token && result.draft.reviewSource?.recoveryToken !== token)) {
+        throw new Error(token ? "未能确认重做方案，请刷新审查。" : "未能确认返修结果。");
+      }
+      if (token) return; // Wait for the refreshed review to confirm the latest project version.
+      await forget();
+      if (!active.current) return;
+      onSaved();
+      props.onRevise(result.draft, snapshot!.conversationId);
+    }, requestId);
+  };
 
   const back = () => { props.onBack(); props.searchEntry?.restore?.(); };
   return (
@@ -844,7 +925,7 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
       {loading && !snapshot && <p className="rv-hint" role="status">正在读取文件差异…</p>}
       {snapshot && <ReviewSheet key={snapshot.candidateId + ":" + snapshot.digest} {...props} scope={scope} review={snapshot} locked={locked} receipt={receipt}
         focused={focused} onExit={exitFocus} checkpoint={checkpoint} onBack={back} move={move}
-        onApply={apply} onDiscard={discard} onRollback={rollback} onSubmit={submit} />}
+        onApply={apply} onDiscard={discard} onRollback={rollback} onSubmit={submit} onReload={() => { setMessage(""); void load(true); }} />}
     </section>
   );
 }
