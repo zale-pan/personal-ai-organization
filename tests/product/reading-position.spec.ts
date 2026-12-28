@@ -273,7 +273,7 @@ test("Atelier navigates a long reply outline and reports clipboard rejection", a
     store.sendMessage({ roleId: "reader", author: "读者", body });
   }, async () => {
     await page.getByText("回复目录 · 3 节").click();
-    await page.getByRole("button", { name: "中段" }).click();
+    await page.locator(".timeline-outline").getByRole("button", { name: "中段", exact: true }).click();
     const heading = page.getByRole("heading", { name: "中段" });
     await expect(heading).toBeFocused();
     await expect(heading).toBeInViewport();
@@ -777,6 +777,17 @@ test("chapter picker works while following the last reply and closes across repl
     const gap = () => stream.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
     await expect.poll(gap).toBeLessThan(2);
     await expect(trigger).toHaveAccessibleName(/下册/);
+    // The popover is visible before its asynchronous toggle event. Reproduce
+    // a resize in that gap, then exercise a real viewport change below.
+    const opened = await trigger.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      const visible = button.popoverTargetElement?.matches(":popover-open");
+      window.dispatchEvent(new Event("resize"));
+      return visible;
+    });
+    expect(opened).toBe(true);
+    await expect(menu).toBeHidden();
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
     // Both short final sections fit at the bottom. Choosing either of them
     // changes the active chapter without causing a scroll event.
     await expect(trigger).not.toHaveAccessibleName(/下册第1[12]节/);
