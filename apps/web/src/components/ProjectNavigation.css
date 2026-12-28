@@ -129,10 +129,29 @@
   font: 500 12px/1.5 var(--font-sans);
 }
 .nav-unread-filter:hover, .nav-unread-filter[aria-pressed=true] { background: var(--bg-pane-active); }
-.nav-pin-mark, .nav-unread-dot, .nav-draft-mark { flex: none; display: inline-flex; }
+.nav-pin-mark, .nav-unread-count, .nav-draft-mark { flex: none; display: inline-flex; }
 .nav-draft-mark { margin-inline: -2px; color: var(--seal-line); }
 .nav-pin-mark { margin-inline: -3px; color: var(--ink-secondary); }
-.nav-unread-dot { width: 7px; height: 7px; background: var(--seal-line); border-radius: 50%; }
+.nav-unread-count {
+  min-width: 19px;
+  padding: 0 5px;
+  justify-content: center;
+  color: var(--seal-text);
+  background: var(--accent-soft);
+  border-radius: 6px;
+  font: 600 12px/19px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+.at-nav-status.attention svg { fill: var(--warn-bg); }
+@media (prefers-reduced-motion: no-preference) {
+  .at-workspace .at-nav button,
+  .at-workspace .nav-message-results button,
+  .at-workspace .nav-conv-row { transition: background-color 110ms ease-out, color 100ms ease-out; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .at-workspace .nav-conv-row,
+  .at-workspace .nav-conv-actions { transition: none; }
+}
 .at-workspace .nav-conv-row[data-unread] .nav-conv-title { font-weight: 600; color: var(--ink-primary); }
 .nav-conv-more { display: none; }
 /* A mouse-selected chat keeps focus after the pointer leaves. Only keyboard

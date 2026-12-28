@@ -123,6 +123,11 @@
   box-shadow: inset 3px 0 var(--seal-line);
 }
 .at-task-board .at-row[data-active] :is(.at-open, .at-task-kind) { color: var(--seal-text); }
+@media (prefers-reduced-motion: no-preference) {
+  .at-task-board .at-row,
+  .at-task-board .at-row .at-open,
+  .at-task-board .at-groups button { transition: background-color 110ms ease-out, color 100ms ease-out; }
+}
 .at-row[data-state="attention"] .at-meta > span { color: var(--warn); }
 .at-row[data-state="running"] .at-meta > span { color: var(--seal-text); }
 .at-title { flex: 1; min-width: 0; }
