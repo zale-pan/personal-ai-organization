@@ -25,10 +25,9 @@ export function discussionStateLabel(state: string): string {
   }
 }
 
-export function formatDiscussionError(raw: string | null | undefined): string {
-  if (!raw || !raw.trim()) {
-    return "执行未完成，请稍后重试";
-  }
+// Summary surfaces may show only fixed messages, never raw provider output.
+export function knownDiscussionError(raw: string | null | undefined): string | undefined {
+  if (!raw) return;
   const text = raw.trim();
   if (/DSH turn failed \(AUTH\)|Authentication Fails/i.test(text)) {
     return "DeepSeek 未通过身份验证，请检查 API Key";
@@ -49,9 +48,16 @@ export function formatDiscussionError(raw: string | null | undefined): string {
   if (/deepseek-harness\s+is\s+unavailable/i.test(text) || /dsh\s+backend\s+is\s+not\s+configured/i.test(text)) {
     return "DeepSeek Harness 尚未就绪，请在「设置 → 成员与模型」中检查配置";
   }
-  if (/timed?\s*out|timeout/i.test(text)) {
+  if (/timed?\s*out|timed_out/i.test(text)) {
     return "响应超时，请稍后重试";
   }
+}
+
+export function formatDiscussionError(raw: string | null | undefined): string {
+  const text = raw?.trim();
+  if (!text) return "执行未完成，请稍后重试";
+  const known = knownDiscussionError(text);
+  if (known) return known;
 
   // Strip raw UUIDs and empty quotes left behind
   const cleaned = text

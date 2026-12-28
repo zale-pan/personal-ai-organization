@@ -1,5 +1,7 @@
 import { TaskBoard, type Board, type BoardBookmark } from "./features/tasks/TaskBoard.tsx";
 import { AssistantButton, type AssistantEntry } from "./features/delegation/AssistantButton.tsx";
+import { AwaySummary } from "./features/away/AwaySummary.tsx";
+import { useAwaySummary } from "./features/away/useAwaySummary.ts";
 import type { PlanSession } from "./features/delegation/PlanSupervision.tsx";
 import type { ReviewDraft, ReviewKind } from "../../../packages/contracts/review.ts";
 import type { WorkSummary } from "../../../packages/graph/work-summary.ts";
@@ -219,6 +221,7 @@ export function App() {
   const [desktopBootstrapping, setDesktopBootstrapping] = useState(desktopMode);
   const [board, setBoard] = useState<Board | null>(null);
   const [assistant, setAssistant] = useState<AssistantEntry | null>(null);
+  const [awayOpen, setAwayOpen] = useState(false);
   const [planSession, setPlanSession] = useState<PlanSession>();
   type ReviewTarget = { kind: ReviewKind; id: string; initialPath?: string };
   const [review, setReview] = useState<(ReviewTarget & { back?: ReviewTarget; searchEntry?: ReviewSearchEntry }) | null>(null);
@@ -1033,7 +1036,7 @@ export function App() {
     }
   };
 
-  const sseConnected = useWorkspaceUpdates({
+  const { connected: sseConnected, catchUp, caughtUp } = useWorkspaceUpdates({
     token,
     bound: isBoundWorkspace,
     queueActive: hasActiveQueueJob,
@@ -1043,6 +1046,8 @@ export function App() {
     readState: () => load(),
     readWorkbench: refreshWorkbench,
   });
+  const away = useAwaySummary(isBoundWorkspace && loadedViewer === viewer && !loadError ? state : null,
+    viewer, catchUp, caughtUp);
 
   const refreshCapabilitiesAndCredentials = useCallback(async (activeToken = tokenRef.current) => {
     if (!activeToken) return;
@@ -3288,6 +3293,16 @@ export function App() {
             </span>
           )}
         </div>
+        {!opening && !bindingBusy && !waitingForConversation && !draftMessage && !handoffDraft &&
+          <AwaySummary key={bindingKey(state.workspaceBinding)} items={away.items} onOpenChange={setAwayOpen}
+            onOpen={(item, path) => {
+              if (viewerRef.current !== "owner" || isRestoredReadOnly || openingWorkspace.current ||
+                  bindingKey(bindingRef.current) !== bindingKey(state.workspaceBinding) ||
+                  bindingRef.current?.root !== state.workspaceBinding?.root || !work.includes(item.work) ||
+                  (path !== undefined && !item.paths.includes(path)) || !away.dismiss(item)) return;
+              openWork(item.work, true, undefined, path);
+            }}
+            onDismiss={() => away.dismiss()} />}
         <div className="atelier-topbar-right">
           {!sseConnected && (
             <span className="header-offline-pill" role="status">
@@ -3353,7 +3368,7 @@ export function App() {
           }}
           readingScope={chatVisible && loadedViewer === viewer && !waitingForConversation ? timeline.scope : undefined}
           onReadBoundary={setReadBoundary}
-          unobscured={chatVisible && !findTarget && !waitingForConversation && !settings && !assistant && !showDrawerInspector &&
+          unobscured={chatVisible && !findTarget && !waitingForConversation && !settings && !assistant && !awayOpen && !showDrawerInspector &&
             !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft}
           following={followingScope === timeline.scope && !timeline.paging.busy && !timeline.paging.after}
           draftIds={viewer === "owner" ? draftIds : undefined}
@@ -3520,7 +3535,7 @@ export function App() {
                 } : undefined}
                 conversations={conversations} current={currentConversationId}
                 switching={waitingForConversation}
-                blocked={!chatVisible || !!assistant || settings || shortcutHelpOpen || !!draftMessage || !!handoffDraft ||
+                blocked={!chatVisible || !!assistant || awayOpen || settings || shortcutHelpOpen || !!draftMessage || !!handoffDraft ||
                   (!isDesktopViewport && navOpen) || showDrawerInspector || bindingBusy || backupBusy || creatingConversation}
                 onSelect={selectConversationAction}
               />}
