@@ -58,6 +58,7 @@ interface ActiveEntry {
   ownerToken: string;
   runId: string;
   handle: BackendHandle;
+  windowsJobPinned: boolean;
   finishPromise: Promise<void>;
   closing: boolean;
   settled: boolean;
@@ -842,6 +843,7 @@ export class RunQueue {
       ownerToken,
       runId,
       handle,
+      windowsJobPinned: pinRecord?.pinned === true,
       closing: false,
       settled: false,
       finishPromise: Promise.resolve(),
@@ -884,27 +886,26 @@ export class RunQueue {
     cmdFingerprint: string,
     result: BackendResult,
   ): Promise<void> {
-    if (!this.workspace.db.isOpen) {
-      return;
-    }
     const activeEntry = this.active.get(jobId);
-    const current = this.workspace.db.prepare(
-      "SELECT * FROM run_queue_jobs WHERE id = ? AND project_id = ?",
-    ).get(jobId, this.workspace.projectId) as Record<string, unknown> | undefined;
-    if (
-      !current ||
-      current.attempt !== attempt ||
-      current.owner_token !== ownerToken ||
-      !["starting", "running"].includes(String(current.state))
-    ) {
-      if (activeEntry?.attempt === attempt && activeEntry.ownerToken === ownerToken) {
-        this.active.delete(jobId);
-      }
+    const sameEntry = activeEntry?.attempt === attempt && activeEntry.ownerToken === ownerToken && activeEntry.runId === runId;
+    const ownedJob = () => this.workspace.db.isOpen ? this.workspace.db.prepare(
+      "SELECT * FROM run_queue_jobs WHERE id = ? AND project_id = ? AND attempt = ? AND owner_token = ? " +
+      "AND run_id = ? AND state IN ('starting', 'running')",
+    ).get(jobId, this.workspace.projectId, attempt, ownerToken, runId) : undefined;
+    let current = ownedJob();
+    if (current && sameEntry && activeEntry.windowsJobPinned && result.state !== "interrupted_unknown") {
+      // The helper writes job-state.json and job-empty.json after the child
+      // exits. Allow its bounded drain before a terminal job unlocks backup.
+      await waitAndInspectQueueJobLiveStatus(this.workspace.dataPath, current, { ignoreSelfOwnerPid: true });
+      current = ownedJob();
+    }
+    if (!current) {
+      if (sameEntry) this.active.delete(jobId);
       return;
     }
 
     if (result.state === "interrupted_unknown") {
-      if (activeEntry?.attempt === attempt && activeEntry.ownerToken === ownerToken) {
+      if (sameEntry) {
         this.active.delete(jobId);
         this.unknownHandles.set(jobId, {
           jobId,
@@ -918,7 +919,7 @@ export class RunQueue {
       return;
     }
 
-    if (activeEntry?.attempt === attempt && activeEntry.ownerToken === ownerToken) {
+    if (sameEntry) {
       this.active.delete(jobId);
     }
 

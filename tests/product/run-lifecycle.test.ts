@@ -475,6 +475,88 @@ test("RunQueue recovers crash windows safely, rejects stale events, and cancels 
   }
 });
 
+test("Windows waits for the monitor's final job-state write before publishing a completed run",
+  { skip: process.platform !== "win32" }, async t => {
+    const path = root();
+    const store = WorkspaceStore.initialize(join(path, "project"), "Monitor handoff");
+    const task = store.createDraftTask("Monitor handoff");
+    const round = store.createDraftRound(task.id, "round-001");
+    const paused = join(path, "monitor-paused");
+    const release = join(path, "release-monitor");
+    let child: ReturnType<typeof spawn> | undefined;
+    let complete!: () => void;
+    const finished = new Promise<void>(resolve => { complete = resolve; });
+    const queue = new RunQueue(store, { backends: [{
+      id: "controlled", version: "1",
+      async start() {
+        child = spawn(process.execPath, ["-e", "process.stdin.resume(); setTimeout(() => process.exit(1), 20000).unref()"],
+          { windowsHide: true, stdio: ["pipe", "ignore", "ignore"] });
+        return {
+          sessionId: "controlled-turn", pid: child.pid,
+          finished: finished.then(() => ({ state: "succeeded" as const, exitCode: 0, endReason: "done" })),
+          async cancel() { child?.stdin?.end(); return { confirmed: false }; },
+          async probe() { return { running: pidAlive(child?.pid), identityConfirmed: true }; },
+        };
+      },
+    }] });
+    const job = queue.submit({
+      taskId: task.id, roundId: round.id, backend: "controlled", backendVersion: "1", requestId: "monitor-test",
+    });
+    const waitUntil = async (condition: () => boolean) => {
+      const deadline = Date.now() + 8_000;
+      while (!condition() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+      assert.ok(condition());
+    };
+    // Pause the real helper after the process tree exits. Neither the job
+    // records nor the backup reader are modified. Unhook on the first match.
+    const write = fs.writeFileSync;
+    const stopHook = (): void => { hook.mock.restore(); syncBuiltinESMExports(); };
+    const hook = t.mock.method(fs, "writeFileSync", (file: fs.PathOrFileDescriptor,
+      data: string | NodeJS.ArrayBufferView, options?: fs.WriteFileOptions) => {
+      if (typeof file === "string" && file.endsWith("\\pin-monitor.ps1") && typeof data === "string") {
+        stopHook();
+        const finalWrite = "Sync-JobState ([int[]]@()) $true";
+        assert.ok(data.includes(finalWrite));
+        data = data.replace(finalWrite, () => [
+          `[System.IO.File]::WriteAllText('${paused.replaceAll("'", "''")}', 'ready')`,
+          "$until = [DateTime]::UtcNow.AddSeconds(12)",
+          `while ((-not [System.IO.File]::Exists('${release.replaceAll("'", "''")}')) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 10 }`,
+          finalWrite,
+        ].join("\n"));
+      }
+      write(file, data, options);
+    });
+    syncBuiltinESMExports();
+    let monitorPid: number | undefined;
+    try {
+      await queue.startNext();
+      const artifacts = join(store.dataPath, "runs", queue.get(job.id).runId!);
+      const pin = JSON.parse(readFileSync(join(artifacts, "job-pin.json"), "utf8"));
+      monitorPid = pin.pinPid;
+      assert.equal(pin.pinned, true);
+      child!.stdin!.end();
+      await waitUntil(() => existsSync(paused));
+      assert.equal(pidAlive(pin.childPid), false);
+      complete();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(queue.get(job.id).state, "running");
+      assert.equal(existsSync(join(artifacts, "result.json")), false);
+      writeFileSync(release, "");
+      await waitUntil(() => queue.get(job.id).state === "succeeded");
+      assert.equal(JSON.parse(readFileSync(join(artifacts, "job-state.json"), "utf8")).empty, true);
+      assert.equal(JSON.parse(readFileSync(join(artifacts, "job-empty.json"), "utf8")).pinPid, monitorPid);
+    } finally {
+      stopHook();
+      writeFileSync(release, "");
+      child?.stdin?.end();
+      complete();
+      await queue.close();
+      store.close();
+      if (monitorPid) await waitUntil(() => !pidAlive(monitorPid));
+      rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
 test("Windows releases the detached pre-start monitor after a failed pipe connection",
   { skip: process.platform !== "win32" }, async t => {
     const path = root();
