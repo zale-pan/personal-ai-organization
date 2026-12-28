@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import type { State } from "../../types.ts";
 import type { WorkSummary, WorkGroup } from "../../../../../packages/graph/work-summary.ts";
 import { PendingApprovalsCard } from "../../components/settings/PendingApprovalsCard.tsx";
-import { CheckIcon, CodeIcon, SearchIcon, TasksIcon } from "../../components/Icons.tsx";
+import { BuildIcon, CheckIcon, CodeIcon, PlanIcon, RadioIcon, SearchIcon, TasksIcon, UsersIcon } from "../../components/Icons.tsx";
+import { FoldedSheet } from "../../components/StudioMarks.tsx";
 import { formatShortcut } from "../../platform.ts";
 import { boardRows, filterLabels, groupLabels, groups, matchRows } from "./boardRows.ts";
 import "./TaskBoard.css";
@@ -19,6 +20,16 @@ export interface BoardBookmark {
   offset: number;
   focus?: { conversation: string } | "detail" | "row";
   previewTop?: number;
+}
+
+const taskMarks = {
+  plan: PlanIcon, round: CodeIcon, direct: BuildIcon,
+  task: TasksIcon, job: RadioIcon, discussion: UsersIcon,
+};
+
+function Changes({ change }: { change: string }) {
+  const delta = /^(\+\d+) (−\d+)$/.exec(change);
+  return delta ? <span className="at-delta"><span>{delta[1]}</span> <span>{delta[2]}</span></span> : <span>{change}</span>;
 }
 
 function Updated({ value }: { value: string }) {
@@ -96,7 +107,10 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
   const inbox = page === "inbox";
   const all = useMemo(() => boardRows(state), [state]);
   const categories = groups.filter(group => group === filter || all.some(row => row.item.group === group));
-  const rows = matchRows(all, search, inbox ? "attention" : filter);
+  // Count matches across categories so changing the filter is predictable.
+  const matches = matchRows(all, search, inbox ? "attention" : undefined);
+  const byGroup = new Map(groups.map(group => [group, matches.filter(row => row.item.group === group)]));
+  const rows = filter ? byGroup.get(filter)! : matches;
   const pending = state.agentApprovals?.filter(a => a.state === "pending").length ?? 0;
   const count = all.filter(row => row.item.group === "attention").length + pending;
   const selected = rows.find(row => row.key === selection) ?? rows[0];
@@ -184,9 +198,9 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
   return <section className="at-board at-task-board" aria-label={inbox ? "待我处理" : "项目任务"}>
     <header className="at-head">
       <div className="at-switch">
-        {inbox ? <h1>待我处理</h1> :
-          <button type="button" onClick={() => onBoard("inbox")}>待我处理 {count || ""}</button>}
-        {inbox ? <button type="button" onClick={() => onBoard("tasks")}>全部任务</button> : <h1>项目任务</h1>}
+        <h1>{inbox ? "待我处理" : "项目任务"}</h1>
+        {inbox ? <button type="button" onClick={() => onBoard("tasks")}>全部任务</button> :
+          <button type="button" onClick={() => onBoard("inbox")}>待我处理{count > 0 && <> <span>{count}</span></>}</button>}
       </div>
       {readOnly && <span className="at-readonly">只读</span>}
       <button type="button" className="btn btn-ghost" aria-label="任务图" title="任务图" onClick={()=>onGraph()}><TasksIcon /><span>任务图</span></button>
@@ -198,6 +212,7 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
           autoComplete="off" spellCheck={false} onKeyDown={navigate}
           onChange={event => { select(); setSearch(event.target.value); body.current?.scrollTo(0, 0); }}
           placeholder="搜索任务、状态、对话或文件" />
+        {!search && <kbd aria-hidden="true">{formatShortcut("F")}</kbd>}
       </label>
       {!inbox && (categories.length > 1 || filter) && <div className="at-groups" role="group" aria-label="按状态筛选">
         {[undefined, ...categories].map(group => <button type="button" key={group ?? "all"}
@@ -205,7 +220,10 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
             select();
             setFilter(group);
             body.current?.scrollTo(0, 0);
-          }}>{group ? filterLabels[group] : "全部"}</button>)}
+          }}>
+          {group ? filterLabels[group] : "全部"}
+          <span aria-hidden="true">{group ? byGroup.get(group)!.length : matches.length}</span>
+        </button>)}
       </div>}
     </div>
     {pending > 0 && <div className="at-approvals">
@@ -215,21 +233,24 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
     <div className="at-board-layout" data-split={!!rows.length || undefined}>
       <div className="at-board-body" ref={body}>
       {!rows.length && (!pending || filtered) && <div className="at-empty">
-        {filtered ? <SearchIcon size={22}/> : <CheckIcon size={22}/>}
+        {filtered ? <SearchIcon size={26}/> : inbox ? <CheckIcon size={26}/> : <FoldedSheet />}
         <h2>{filtered ? "未找到匹配项" : inbox ? "暂时没有需要你处理的事项" : "项目还没有任务"}</h2>
         {filtered ? <button className="btn btn-soft" onClick={reset}>{filter ? "清除筛选" : "清除搜索"}</button> :
          !readOnly && <button className="btn btn-soft" disabled={!onNew} onClick={onNew}>从新对话开始</button>}
       </div>}
       {groups.map(group => {
-        const items = rows.filter(row => row.item.group === group);
+        if (filter && group !== filter) return null;
+        const items = byGroup.get(group)!;
         if (!items.length) return null;
         return <section className="at-group" key={group}>
           {!inbox && <h2><i className={"at-signal " + group} aria-hidden="true"/>{groupLabels[group]} <small>{items.length}</small></h2>}
           {items.map(({ item, key, title, label, detail, sources, required, job, paths, changes, checkSummary, matchedPath }) => {
             const active = key === selected?.key;
+            const Mark = taskMarks[item.kind];
             const primary = item.review ? "审查改动" : item.kind === "plan" ? "查看方案" :
               item.kind === "task" || item.kind === "job" || !sources.length ? "查看详情" : "定位对话";
-            return <article key={key} data-work-id={item.id} className="at-row" data-active={active || undefined}>
+            return <article key={key} data-work-id={item.id} className="at-row" data-active={active || undefined}
+              data-state={group}>
               <div className="at-title">
                 <button type="button" title={title} aria-pressed={active} onKeyDown={navigate}
                   onClick={event => {
@@ -237,6 +258,7 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
                     const trigger = event.currentTarget;
                     requestAnimationFrame(() => trigger.scrollIntoView({ block: "nearest" }));
                   }}>
+                  <Mark className="at-task-kind" size={16} />
                   <strong>{title}</strong>
                   <span className="at-meta">
                     <span>{label}</span>
@@ -249,25 +271,34 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
                 onFocus={event => {
                   // A pointer press must not move the row before click on narrow screens.
                   if (event.currentTarget.matches(":focus-visible")) select(key);
-                }} onClick={() => open(item, key)}>→</button>
+                }} onClick={() => open(item, key)}>
+                <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+                  strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 10h13m-5-5 5 5-5 5" />
+                </svg>
+              </button>
               {active && <section className="at-preview" aria-label="任务详情" data-collapsed={collapsed || undefined}>
                 <div className="at-preview-page">
                   <div className="at-preview-status">
-                    <i className={"at-signal " + group} aria-hidden="true"/>{label}
+                    <span><i className={"at-signal " + group} aria-hidden="true"/>{label}</span>
                   </div>
                   <PreviewCopy title={title} detail={detail} required={required}/>
                   {!!paths.length && <div className="at-paths" aria-label="涉及文件">
+                    <div className="at-paths-title">涉及文件 <span>{paths.length}</span></div>
                     {paths.map(path => <div key={path} data-found={path === matchedPath || undefined}>
                       <CodeIcon size={15}/><code>{path}</code>
-                      {changes.has(path) && <span>{changes.get(path)}</span>}
+                      {changes.has(path) && <Changes change={changes.get(path)!} />}
                     </div>)}
                   </div>}
-                  {checkSummary && <p>{checkSummary}</p>}
+                  {checkSummary && <p className="at-check-summary">{checkSummary}</p>}
                   {sources.length > 0 && <div className="at-references">
                     {sources.map(({ id, name }, index) =>
                       <button type="button" key={id} data-board-chat={id} title={name}
                         onClick={() => { remember(item, key, { conversation: id }); onChat(id); }}>
-                        <span aria-hidden="true">↗</span>
+                        <svg width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" fill="none"
+                          strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M3 2.5h10a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H7L3.5 14v-2.5H3A1.5 1.5 0 0 1 1.5 10V4A1.5 1.5 0 0 1 3 2.5ZM5 6h6M5 8.5h3" />
+                        </svg>
                         {index === 0 ? "原对话" : "关联对话"}{name !== title && " · " + name}
                       </button>)}
                   </div>}
