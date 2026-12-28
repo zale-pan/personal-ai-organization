@@ -529,7 +529,17 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     expect(await round.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await round.screenshot({ path: test.info().outputPath("verified-narrow.png") });
     await page.setViewportSize({ width: 390, height: 540 });
-    await page.locator(".messages.stream-scroll").evaluate(el => { el.scrollTop = 0; });
+    const stream = page.locator(".messages.stream-scroll");
+    // Let the timeline finish following the end at its new size before
+    // simulating a reader scrolling up. The resize can otherwise undo it.
+    await stream.evaluate(el => new Promise<void>(resolve => {
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(el);
+    }));
+    await stream.evaluate(el => { el.scrollTop = 0; });
     const header = page.locator(".proofing-masthead");
     await expect(header.locator(".new-msg-pill")).toBeInViewport({ ratio: 1 });
     await expect(header.locator(".masthead-title")).toBeInViewport({ ratio: 1 });
