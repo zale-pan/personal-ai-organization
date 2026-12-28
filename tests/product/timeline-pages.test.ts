@@ -77,6 +77,50 @@ test("handoff replay survives lost responses and reopen without duplicating an e
   assert.equal(store.listConversationHandoffs().length, 3);
 });
 
+test("same-millisecond sends follow insertion order per conversation through replay and pagination", async t => {
+  const { store } = await fixture(t);
+  const other = store.createConversation({ title: "旁注" }).id;
+  const wall = Date.parse("2026-01-31T23:59:59.999Z");
+  t.mock.timers.enable({ apis: ["Date"], now: wall });
+  const question = store.sendMessage({ author: "owner", body: "原文是否保留？" });
+  const input = { author: "甲", roleId: "one", body: "已保留。", requestId: "reply-once",
+    attachments: [{ name: "原稿.txt", mime: "text/plain", bytes: Buffer.from("原稿") }] };
+  const reply = store.sendMessage(input);
+  assert.equal(Date.parse(reply.createdAt), wall + 1);
+  assert.equal(store.getConversation("default")!.updatedAt, reply.createdAt);
+  assert.equal(store.db.prepare("SELECT created_at FROM attachments WHERE message_id=?").get(reply.id)?.created_at,
+    reply.createdAt);
+  assert.equal(store.sendMessage({ conversationId: other, author: "owner", body: "旁注" }).createdAt, question.createdAt);
+  assert.deepEqual(store.sendMessage(input), reply);
+  const next = store.sendMessage({ author: "owner", body: "请继续。" });
+  assert.equal(Date.parse(next.createdAt), wall + 2);
+  const latest = store.listMessagePage({ conversationId: "default", limit: 2 })!;
+  assert.deepEqual(latest.messages, [reply, next]);
+  assert.deepEqual(store.listMessagePage({ conversationId: "default", limit: 2,
+    before: latest.messagePage.before })!.messages, [question]);
+  assert.deepEqual(store.listMessagePage({ conversationId: "default", limit: 2, after: reply.id })!.messages, [next]);
+  t.mock.timers.tick(20);
+  assert.equal(Date.parse(store.sendMessage({ author: "owner", body: "追上时钟" }).createdAt), wall + 20);
+});
+
+test("a future outlier cannot drag new messages beyond the one-second ordering window", async t => {
+  const { store } = await fixture(t);
+  const wall = Date.parse("2026-06-01T00:00:00.000Z");
+  t.mock.timers.enable({ apis: ["Date"], now: wall });
+  const seed = store.db.prepare(
+    "INSERT INTO messages(id,conversation_id,author,body,created_at) VALUES (?,?,'owner','旧记录',?)",
+  );
+  seed.run("old", null, new Date(wall).toISOString());
+  seed.run("future", "default", new Date(wall + 86_400_000).toISOString());
+  const send = () => Date.parse(store.sendMessage({ author: "owner", body: "新记录" }).createdAt);
+  assert.equal(send(), wall + 1);
+  seed.run("near-cap", "default", new Date(wall + 999).toISOString());
+  assert.equal(send(), wall + 1000);
+  assert.equal(send(), wall + 1000);
+  assert.equal(Date.parse(store.getMessage("old").createdAt), wall);
+  assert.equal(Date.parse(store.getMessage("future").createdAt), wall + 86_400_000);
+});
+
 test("100 x 100 timeline reads one visible window, batches attachments and seeks by (created_at, id)", async t => {
   const { store, get } = await fixture(t);
   const db = store.db;

@@ -804,6 +804,33 @@ export class WorkspaceStore {
     return join(this.dataPath, "objects", digest);
   }
 
+  // Called after INSERT so this savepoint already owns the write lock. Only
+  // the new row can move, preserving existing (created_at, id) cursors.
+  private orderNewMessage(id: string, conversation: string, stamp: string): string {
+    const wall = Date.parse(stamp);
+    const ceiling = wall + 1000;
+    const end = new Date(ceiling).toISOString();
+    const tail = this.db.prepare(
+      "SELECT created_at FROM messages WHERE conversation_id IS ? AND created_at BETWEEN ? AND ? " +
+      "AND id <> ? ORDER BY created_at DESC LIMIT 1",
+    );
+    const latest = (key: string | null) => {
+      const time = tail.get(key, stamp, end, id)?.created_at;
+      if (typeof time !== "string") return -Infinity;
+      const ms = Date.parse(time);
+      return Number.isFinite(ms) && new Date(ms).toISOString() === time ? ms : -Infinity;
+    };
+    // Two bounded index seeks keep legacy NULL rows in the default thread.
+    let previous = latest(conversation);
+    if (conversation === DEFAULT_CONVERSATION_ID) previous = Math.max(previous, latest(null));
+    if (previous < wall) return stamp;
+    // Ignore distant future timestamps after a clock reset. At saturation
+    // keep the existing ID tie-break rather than drifting further ahead.
+    const ordered = new Date(Math.min(previous + 1, ceiling)).toISOString();
+    this.db.prepare("UPDATE messages SET created_at = ? WHERE id = ?").run(ordered, id);
+    return ordered;
+  }
+
   sendMessage(input: MessageInput): Message {
     this.assertWritable("sendMessage");
     const audience = normalizeStringArray(input.audience, "audience", { allowEmpty: true, unique: true });
@@ -881,7 +908,7 @@ export class WorkspaceStore {
       return { ...attachment, digest };
     });
     const messageId = randomUUID();
-    const createdAt = now();
+    let createdAt = now();
     const hasConvCol = this.hasMessageConversationIdColumn();
     try {
       this.db.exec("SAVEPOINT send_message");
@@ -904,6 +931,7 @@ export class WorkspaceStore {
           input.source?.attempt ?? null,
           createdAt,
         );
+        createdAt = this.orderNewMessage(messageId, resolvedConversationId, createdAt);
       } else {
         this.db.prepare(
           "INSERT INTO messages (id, role_id, author, body, audience, mentions, request_id, agent_session_id, agent_turn_id, agent_item_id, agent_attempt, created_at) " +
