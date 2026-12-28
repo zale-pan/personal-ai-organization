@@ -31,10 +31,11 @@ import { recentChatText } from "../memory/chat-history.ts";
 import { contextMessageBody } from "../memory/context.ts";
 import { requireCurrentReview } from "../memory/review-links.ts";
 import { scanCandidateDirectoryFiles } from "../workspace/apply-verified.ts";
-import { buildCandidateDiffPreview, reviewDigest, type CandidateDiffStatus } from "../workspace/candidate-diff.ts";
+import { buildCandidateDiffPreview, directCandidateOperation, reviewDigest, type CandidateDiffStatus } from "../workspace/candidate-diff.ts";
 import {
   createSnapshotCandidate,
   getCandidate,
+  inspectCandidate,
   WorkspaceError,
   type CandidateBaseline,
 } from "../workspace/candidates.ts";
@@ -494,8 +495,8 @@ async function driveDirectBuildJob(params: {
     if (!store.db.isOpen) return;
 
     const currentRow = store.db
-      .prepare("SELECT state FROM direct_builds WHERE id = ? AND project_id = ?")
-      .get(buildId, store.projectId) as { state?: string } | undefined;
+      .prepare("SELECT state,candidate_id FROM direct_builds WHERE id = ? AND project_id = ?")
+      .get(buildId, store.projectId);
     if (!currentRow || currentRow.state !== "running") {
       return;
     }
@@ -531,12 +532,24 @@ async function driveDirectBuildJob(params: {
         });
         summaryMessageId = posted.id;
       }
+      // Unlike a verified round, a quick edit has no submission manifest.
+      // Bind its bytes once before making it visible as ready. An unavailable
+      // preview must not later become an unverified recovery source.
+      const candidateId = String(currentRow.candidate_id);
+      let digest: string | null = null;
+      try {
+        const copy = inspectCandidate(store, candidateId);
+        if (!copy.materialsCleaned) {
+          const scan = scanCandidateDirectoryFiles(copy.sourcePath);
+          if (!scan.unsafePaths.length) digest = reviewDigest("direct", buildId, copy, scan);
+        }
+      } catch { /* Preserve the ordinary review's unavailable-file handling. */ }
       store.db
         .prepare(
-          "UPDATE direct_builds SET state = 'ready', summary_message_id = ?, updated_at = ? " +
-            "WHERE id = ? AND project_id = ? AND state = 'running'",
+          "UPDATE direct_builds SET state = 'ready', ready_digest = ?, summary_message_id = ?, updated_at = ? " +
+            "WHERE id = ? AND project_id = ? AND candidate_id = ? AND state = 'running'",
         )
-        .run(summaryMessageId, ts, buildId, store.projectId);
+        .run(digest, summaryMessageId, ts, buildId, store.projectId, candidateId);
       onStateChanged?.("direct_build_ready");
     } else {
       let errorMessage =
@@ -631,7 +644,7 @@ async function createDirectBuild(input: StartDirectBuildInput): Promise<DirectBu
     projectId: store.projectId,
     taskId: task.id,
     roundId: round.id,
-    operationId: `direct-build-cand:${buildId}`,
+    operationId: directCandidateOperation(buildId),
     inputs: topLevelInputs,
     exclusions: [],
   });

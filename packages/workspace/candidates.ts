@@ -632,7 +632,7 @@ function baselineMatchesScope(baseline: CandidateBaseline, scope: ScannedScope):
   );
 }
 
-function ensureWorkspacesRoot(workspace: WorkspaceStore): string {
+function ensureWorkspacesRoot(workspace: WorkspaceStore, create = true): string {
   const workspacesRoot = join(workspace.dataPath, "workspaces");
   try {
     assertContained(workspace.root, workspace.dataPath);
@@ -640,7 +640,7 @@ function ensureWorkspacesRoot(workspace: WorkspaceStore): string {
   } catch (error) {
     throw new WorkspaceError("PATH_UNSAFE", error instanceof Error ? error.message : String(error));
   }
-  if (workspace.workspaceMode !== "restored-read-only") {
+  if (create && workspace.workspaceMode !== "restored-read-only") {
     mkdirSync(workspacesRoot, { recursive: true });
   } else if (!existsSync(workspacesRoot)) {
     return workspacesRoot;
@@ -1272,9 +1272,19 @@ export async function getCandidate(
   workspace: WorkspaceStore,
   candidateId: string,
 ): Promise<CandidateRecord> {
+  return readCandidate(workspace, candidateId, true);
+}
+
+// Safe to call inside a review transaction. Do not create directories, repair
+// an interrupted snapshot, or start a nested transaction during revalidation.
+export function inspectCandidate(workspace: WorkspaceStore, candidateId: string): CandidateRecord {
+  return readCandidate(workspace, candidateId, false);
+}
+
+function readCandidate(workspace: WorkspaceStore, candidateId: string, reconcile: boolean): CandidateRecord {
   assertWorkspaceIntact(workspace);
   const validId = validateCandidateId(candidateId);
-  const workspacesRoot = ensureWorkspacesRoot(workspace);
+  const workspacesRoot = ensureWorkspacesRoot(workspace, reconcile);
   const candidateDir = join(workspacesRoot, validId);
   const sourcePath = join(candidateDir, "source");
   const metadataPath = join(candidateDir, "metadata.json");
@@ -1325,7 +1335,7 @@ export async function getCandidate(
     };
   }
 
-  const stored = reconcileCandidateState(workspace, rawStored);
+  const stored = reconcile ? reconcileCandidateState(workspace, rawStored) : rawStored;
 
   if (stored.state !== "ready" && stored.metadataSha256 === null && !existsSync(metadataPath)) {
     throw new WorkspaceError("INCOMPLETE", `candidate is not ready (state=${stored.state})`);

@@ -71,10 +71,10 @@ async function freeze(api: Awaited<ReturnType<typeof serve>>, collab: Collaborat
   return request("/api/development/rounds", { ...selected, requestId: "freeze-" + plan.planId, planId: plan.planId }, 201);
 }
 
-async function fixture(store: WorkspaceStore, audience = ["dev", "review"]) {
+async function fixture(store: WorkspaceStore, audience = ["dev", "review"], body = "整理阅读页") {
   const task = store.createDraftTask("排版");
   const round = store.createDraftRound(task.id, "初版");
-  const message = store.sendMessage({ author: "owner", body: "整理阅读页", audience });
+  const message = store.sendMessage({ author: "owner", body, audience });
   const candidate = await createSnapshotCandidate(store, {
     projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: "review-test",
     inputs: ["input.txt"], exclusions: [],
@@ -236,6 +236,127 @@ for (const partial of [false, true]) test("discard checks project, owner, digest
     assert.equal(readFileSync(original, "utf8"), "alpha\n");
     assert.equal(readFileSync(copy, "utf8"), "beta\n");
   } finally { await api.close(); }
+});
+
+test("direct conflict recovery binds the original notes and the fresh copy, without applying or dispatching", async t => {
+  const root = createTempTestDir("review-recover-direct-");
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const store = project(root);
+  const requirement = "整理阅读页\n" + "长要求".repeat(600) + "最后一条也要保留";
+  const { candidate, taskId, roundId, messageId } = await fixture(store, ["dev", "review"], requirement);
+  store.db.prepare(
+    "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+    " VALUES ('b',?,'default',?,'dev',?,?,?,'ready','2026-12-01','2026-12-01')",
+  ).run(store.projectId, messageId, candidate.candidateId, taskId, roundId);
+  const original = join(root, "input.txt");
+  const copy = join(candidate.sourcePath, "input.txt");
+  writeFileSync(copy, "old proposal\n");
+  const { request, owner, close } = await serve(store);
+  const url = "/api/reviews/direct/b";
+  const read = (): Promise<ReviewSnapshot> => request(url + "?viewerRoleId=owner");
+  const plans = "/api/collaboration/plans";
+  const resolve = url + "/resolve";
+  const freshCopy = async (operationId: string) => createSnapshotCandidate(store, {
+    projectId: store.projectId, taskId, roundId: store.createDraftRound(taskId, operationId).id,
+    operationId, inputs: ["input.txt"], exclusions: [],
+  });
+  try {
+    const { digest, recovery } = await read();
+    assert.equal(recovery, undefined);
+    const data = { ...owner, requestId: "recover", digest, comments: [] };
+    await request(resolve, { ...data, token: "forged" }, 409);
+    const prior = { path: "input.txt", side: "old", line: 1, text: "保留旧样式" };
+    const local = { ...prior, side: "new", text: "检查排版" };
+    await request(url + "/feedback", { ...data, requestId: "prior", comments: [prior] });
+    const obsolete = await freshCopy("before-edit");
+    writeFileSync(original, "another task\n");
+    const review = await read();
+    assert.equal(review.canApply, false);
+    assert.equal(review.canFeedback, false);
+    assert.equal(review.digest, digest);
+    assert.deepEqual(review.recovery?.paths, ["input.txt"]);
+    const token = review.recovery!.token;
+    const file = url + "?viewerRoleId=owner&file=input.txt&digest=" + digest;
+    const compare = file + "&recoveryToken=" + token;
+    await request(file, undefined, 409);
+    const compared: ReviewFileResponse = await request(compare);
+    assert.equal(compared.recoveryToken, token);
+    assert.equal(compared.digest, digest);
+    assert.equal(compared.candidateId, candidate.candidateId);
+    assert.match(compared.file.diff, /\n-another task\n\+old proposal/);
+    await request(compare.replace("viewerRoleId=owner", "viewerRoleId=other"), undefined, 403);
+    await request(compare + "&file=input.txt", undefined, 400);
+    await request(compare + "&feedbackId=prior", undefined, 400);
+    await request(compare + "&recoveryToken=" + token, undefined, 400);
+    await request(compare.replace("input.txt", "..%2Finput.txt"), undefined, 400);
+    await request(compare.replace("input.txt", "other.txt"), undefined, 404);
+    await request(compare.replace(digest, "other"), undefined, 409);
+    await request(compare.replace(token, "other"), undefined, 409);
+    const input = { ...data, token, comments: [prior, local] };
+    await request(resolve, { ...input, viewerRoleId: "dev" }, 403);
+    await request(resolve + "?roleId=dev", input, 403);
+    await request(resolve, { ...input, workspaceBinding: null }, 409);
+    await request(resolve, { ...input, digest: "forged" }, 409);
+    await request(resolve, { ...input, token: "forged" }, 409);
+    await request(resolve, { ...input, requestId: "prior" }, 409);
+    await request(url + "/feedback", input, 400);
+    await request(url + "/feedback", { ...data, comments: [prior] }, 409);
+    for (const invalid of [{ path: "other.txt" }, { side: "other" }, { line: 0 }, { acceptanceId: "forged" }]) {
+      await request(resolve, { ...input, comments: [{ ...local, ...invalid }] }, 400);
+    }
+    writeFileSync(copy, "changed candidate\n");
+    await request(compare, undefined, 409);
+    await request(resolve, input, 409);
+    writeFileSync(copy, "old proposal\n");
+    writeFileSync(original, "another edit\n");
+    const stale = await request(compare, undefined, 409);
+    assert.doesNotMatch(JSON.stringify(stale), /another edit|old proposal/);
+    await request(resolve, input, 409);
+    assert.notEqual((await read()).recovery?.token, token);
+    writeFileSync(original, "another task\n");
+    const feedback: ReviewFeedback = await request(resolve, input);
+    assert.deepEqual(await request(resolve, input), feedback);
+    await request(resolve, { ...input, comments: [] }, 409);
+    assert.deepEqual(feedback.comments.map(c => c.text), [prior.text, local.text]);
+    const { reviewSource, title, body, paths, visibility, acceptance } = feedback.draft;
+    assert.equal(reviewSource.recoveryToken, token);
+    assert.ok(body.includes(requirement));
+    assert.match(body, /旧版批注.*仅供参考/);
+    assert.doesNotMatch(body, /old proposal|another task/);
+    assert.equal(reviewSuccessors(store).size, 0);
+    assert.equal((await read()).state, "ready");
+    const next = await freshCopy("after-edit");
+    const plan = { workspaceBinding: owner.workspaceBinding, reviewSource, sourceMessageId: messageId,
+      requestId: "new-plan", title, body, paths, visibility, taskId, roundId: next.roundId, candidateId: next.candidateId,
+      acceptance: acceptance.map(assertion => ({ id: "A1", assertion })),
+      inputs: [{ path: "input.txt", hash: sha256Hex("another task\n") }] };
+    await request(plans, { ...plan, candidateId: obsolete.candidateId, roundId: obsolete.roundId,
+      inputs: [{ path: "input.txt", hash: sha256Hex("alpha\n") }] }, 409);
+    await request(plans, { ...plan, reviewSource: { ...reviewSource, recoveryToken: undefined } }, 409);
+    await request(plans, { ...plan, reviewSource: { ...reviewSource, requestId: "prior" } }, 409);
+    await request(plans, { ...plan, visibility: [] }, 403);
+    await request(plans, { ...plan, paths: [{ path: "input.txt", operation: "delete" }] }, 409);
+    writeFileSync(original, "second edit\n");
+    await request(plans, plan, 409);
+    const refreshed = await read();
+    const recovered: ReviewFeedback = await request(resolve, { ...data, token: refreshed.recovery!.token, requestId: "updated" });
+    assert.deepEqual(recovered.comments, feedback.comments);
+    writeFileSync(original, "another task\n");
+    assert.equal(reviewSuccessors(store).size, 0);
+    const saved: PlanVersion = await request(plans, plan, 201);
+    assert.equal(saved.state, "draft");
+    assert.deepEqual(await request(plans, plan, 201), saved);
+    await request(plans, { ...plan, requestId: "duplicate" }, 409);
+    const old = await read();
+    assert.equal(old.supersededByPlanId, saved.planId);
+    assert.equal(old.recovery, undefined);
+    assert.equal(old.canApply, false);
+    await request(compare, undefined, 409);
+    await request(resolve, input, 409);
+    assert.equal(readFileSync(original, "utf8"), "another task\n");
+    assert.equal(readFileSync(copy, "utf8"), "old proposal\n");
+    assert.equal(readFileSync(join(next.sourcePath, "input.txt"), "utf8"), "another task\n");
+  } finally { await close(); }
 });
 
 test("multi-file direct feedback is private, durable, idempotent and tied to complete candidate bytes", async t => {
@@ -470,6 +591,123 @@ test("a closed revision compares both linked proposals after reopening, never la
     await request(control + "/rollback", { ...owner, confirmed: true, paths: ["input.txt"] });
     await request(compare, undefined, 409);
   } finally { await close(); }
+});
+
+for (const annotated of [false, true]) test("round conflict recovery preserves references and criteria " +
+    (annotated ? "with distinctly numbered notes on consecutive proposals" : "with no notes and an embedded preamble"), async t => {
+  const root = createTempTestDir("review-recover-round-");
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const store = project(root);
+  const taskId = store.createDraftTask("排版").id;
+  const sourceMessageId = store.sendMessage({ author: "owner", body: "修改阅读页", audience: [] }).id;
+  const original = join(root, "input.txt");
+  const reference = join(root, "reference.txt");
+  writeFileSync(reference, "reference\n");
+  const copy = (operationId: string) => createSnapshotCandidate(store, {
+    projectId: store.projectId, taskId, roundId: store.createDraftRound(taskId, operationId).id,
+    operationId, inputs: ["input.txt", "reference.txt"], exclusions: [],
+  });
+  const candidate = await copy("original");
+  const collab = new CollaborationStore(store);
+  collab.setConfig({ expectedRevision: 0, requestId: "roles", implementationRoleId: "dev",
+    reviewRoleId: "review", discussionRoleId: null });
+  const inputs = () => ["input.txt", "reference.txt"].map(path => ({ path, hash: sha256Hex(readFileSync(join(root, path))) }));
+  const plan = await collab.createPlan({
+    requestId: "plan", taskId, roundId: candidate.roundId, candidateId: candidate.candidateId, sourceMessageId,
+    title: "排版", body: "修改为 alpha-verified，参考最新样式",
+    paths: [{ path: "input.txt", operation: "modify" }], inputs: inputs(),
+    acceptance: [{ id: "A1", assertion: "[独立审查] 改为 alpha-verified" }], visibility: ["dev", "review"],
+  });
+  const api = await serve(store);
+  const { request, owner, workspaceBinding } = api;
+  try {
+    const frozen = await freeze(api, collab, plan);
+    const control = "/api/development/rounds/" + frozen.id;
+    const url = "/api/reviews/round/" + frozen.id;
+    const read = (): Promise<ReviewSnapshot> => request(url + "?viewerRoleId=owner");
+    const input = { ...owner, expectedRevision: frozen.revision, manifestHash: frozen.manifestHash, confirmed: true };
+    const run = await request(control + "/execute", input);
+    assert.equal(run.state, "verified", run.failureReason);
+    writeFileSync(original, "other task\n");
+    const review = await read();
+    assert.deepEqual(review.recovery?.paths, ["input.txt"]);
+    await request(control + "/apply", {
+      ...input, requestId: "apply", expectedRevision: review.revision, reviewDigest: review.digest,
+    }, 409);
+    const failed = await read();
+    assert.equal(failed.state, "apply_conflict");
+    assert.ok(failed.recovery?.token);
+    assert.notEqual(failed.recovery.token, review.recovery?.token);
+    const note = { path: "input.txt", side: "new", line: 1, text: "保留页眉" };
+    const action = { ...owner, digest: failed.digest, token: failed.recovery.token,
+      comments: annotated ? [note] : [], requestId: "resolve" };
+    const compare = url + "?viewerRoleId=owner&file=input.txt&digest=" + action.digest + "&recoveryToken=" + action.token;
+    assert.match((await request(compare)).file.diff, /\n-other task\n\+alpha-verified/);
+    await request(compare.replace("input.txt", "reference.txt"), undefined, 404);
+    await request(url + "/resolve", { ...action, token: review.recovery?.token }, 409);
+    writeFileSync(reference, "changed\n");
+    await request(compare, undefined, 409);
+    await request(url + "/resolve", action, 409);
+    writeFileSync(reference, "reference\n");
+    const feedback: ReviewFeedback = await request(url + "/resolve", action);
+    assert.deepEqual(feedback.comments.map(c => c.text), action.comments.map(c => c.text));
+    const { draft } = feedback;
+    assert.deepEqual(draft.paths, plan.paths);
+    assert.deepEqual(draft.references, ["reference.txt"]);
+    assert.deepEqual(draft.acceptance, plan.acceptance.map(a => a.assertion));
+    assert.ok(draft.body.includes(plan.body));
+    if (!annotated) assert.doesNotMatch(draft.body, /旧版批注/);
+    const next = await copy("recover");
+    const proposal = { workspaceBinding, taskId, sourceMessageId, requestId: "proposal",
+      roundId: next.roundId, candidateId: next.candidateId, title: draft.title, body: draft.body,
+      reviewSource: draft.reviewSource, visibility: draft.visibility, paths: draft.paths,
+      inputs: inputs(), acceptance: plan.acceptance };
+    await request("/api/collaboration/plans", { ...proposal, inputs: proposal.inputs.slice(0, 1) }, 409);
+    const revision = await request("/api/collaboration/plans", proposal, 201);
+    assert.equal(revision.state, "draft");
+    assert.equal((await read()).supersededByPlanId, revision.planId);
+    const versions = "/api/collaboration/plans/" + revision.planId + "/versions";
+    const { sourceMessageId: source, reviewSource, ...fields } = proposal;
+    const supplement = "新增要求：保留今天修改的样式。";
+    const editedBody = annotated ? draft.body.replace("保留页眉", "保留页眉及背景") : "引用上个版本：\n" + draft.body;
+    const edit = { ...fields, expectedVersion: 1, requestId: "edit", body: editedBody + "\n" + supplement };
+    await request(versions, { ...edit, inputs: inputs().slice(0, 1) }, 409);
+    await request(versions, { ...edit, paths: [{ path: "reference.txt", operation: "modify" }] }, 409);
+    const other = await copy("unrelated");
+    await request(versions, { ...edit, candidateId: other.candidateId, roundId: other.roundId }, 409);
+    const edited = await request(versions, edit, 201);
+    const nextRound = await freeze(api, collab, edited);
+    const nextUrl = "/api/reviews/round/" + nextRound.id;
+    const revised: ReviewSnapshot = await request(nextUrl + "?viewerRoleId=owner");
+    assert.equal(revised.followUp?.recoveryToken, action.token);
+    assert.deepEqual(revised.followUp?.comments.map(c => c.text), action.comments.map(c => c.text));
+    assert.equal(revised.canApply, false);
+    assert.equal(readFileSync(original, "utf8"), "other task\n");
+    assert.equal(readFileSync(join(next.sourcePath, "input.txt"), "utf8"), "other task\n");
+    const executed = await request("/api/development/rounds/" + nextRound.id + "/execute", {
+      ...owner, expectedRevision: nextRound.revision, manifestHash: nextRound.manifestHash, confirmed: true,
+    });
+    assert.equal(executed.state, "verified", executed.failureReason);
+    writeFileSync(original, "another task\n");
+    const again: ReviewSnapshot = await request(nextUrl + "?viewerRoleId=owner");
+    assert.ok(again.recovery?.token);
+    const repeated: ReviewFeedback = await request(nextUrl + "/resolve", {
+      ...owner, digest: again.digest, requestId: "repeat", token: again.recovery.token,
+      comments: annotated ? [{ ...note, text: "核对页脚" }] : [],
+    });
+    assert.equal(repeated.draft.title, draft.title);
+    if (annotated) {
+      assert.ok(repeated.draft.body.includes(plan.body));
+      assert.ok(repeated.draft.body.includes(supplement));
+      assert.equal(repeated.draft.body.match(/请在最新项目副本/g)?.length, 1);
+      assert.match(repeated.draft.body, /更早版本[^\n]*\n1\. input\.txt 修改后 第 1 行 保留页眉及背景/);
+      assert.match(repeated.draft.body, /本次[^\n]*\n2\. input\.txt 修改后 第 1 行 核对页脚/);
+      assert.equal(repeated.draft.body.match(/旧版批注 · 本次/g)?.length, 1);
+    } else {
+      assert.ok(repeated.draft.body.endsWith(edit.body), "a quoted preamble must remain part of the user's text");
+    }
+    assert.equal(readFileSync(original, "utf8"), "another task\n");
+  } finally { await api.close(); }
 });
 
 for (const action of ["adopt", "revise"]) test("approved round rejects stale evidence before " + action, async () => {

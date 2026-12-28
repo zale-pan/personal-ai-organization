@@ -13,7 +13,11 @@ import {
   type CandidateChange,
 } from "./candidates.ts";
 import { scanCandidateDirectoryFiles } from "./apply-verified.ts";
-import { candidateApplication } from "./apply-history.ts";
+import { assertApplyPath, candidateApplication } from "./apply-history.ts";
+
+// The operation is also recorded in immutable candidate metadata. Legacy
+// copies predate ready_digest and cannot be retrospectively sealed.
+export const directCandidateOperation = (id: string) => "direct-build-cand:v2:" + id;
 
 // Hash the complete files, not the rendered (possibly truncated or binary) diff.
 // Binding the owner prevents a confirmation from one round authorizing another.
@@ -120,7 +124,8 @@ export function readSafeWorkspaceFile(
   rootDir: string,
   relPath: string,
   maxInputFileBytes: number,
-  expectedHash?: string,
+  // null requests a strict read of the current file without a prior hash.
+  expectedHash?: string | null,
 ): SafeFileReadResult {
   const segments = validateSafeRelativePath(relPath);
   if (fs.lstatSync(rootDir).isSymbolicLink()) {
@@ -166,13 +171,20 @@ export function readSafeWorkspaceFile(
       if (!st.isFile()) {
         throw new WorkspaceError("PATH_UNSAFE", `expected regular file at ${relPath}`);
       }
-      if (expectedHash && st.nlink !== 1) {
+      if (expectedHash !== undefined && st.nlink !== 1) {
         throw new CollaborationError("stale_version", "无法安全核对文件。");
       }
       const totalSize = st.size;
       const toRead = Math.min(totalSize, maxInputFileBytes);
       const fd = fs.openSync(current, "r");
       try {
+        if (expectedHash !== undefined) {
+          const opened = fs.fstatSync(fd);
+          if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== st.dev ||
+              opened.ino !== st.ino || opened.size !== totalSize) {
+            throw new CollaborationError("stale_version", "无法安全核对文件。");
+          }
+        }
         // A complete read below already checks the same bytes for NULs.
         const probeSize = totalSize > maxInputFileBytes ? Math.min(totalSize, BINARY_PROBE_BYTES) : 0;
         if (probeSize > 0) {
@@ -190,8 +202,10 @@ export function readSafeWorkspaceFile(
           offset += n;
         }
         const slice = buf.subarray(0, offset);
-        if (expectedHash && totalSize <= maxInputFileBytes) {
-          if (sha256Hex(slice) !== expectedHash) {
+        if (expectedHash !== undefined && totalSize <= maxInputFileBytes) {
+          const final = fs.fstatSync(fd);
+          if (offset !== totalSize || final.size !== totalSize || final.nlink !== 1 || final.mtimeMs !== st.mtimeMs ||
+              (expectedHash !== null && sha256Hex(slice) !== expectedHash)) {
             throw new CollaborationError("stale_version", "文件已变化，请刷新审查。");
           }
           if (slice.includes(0) || !isUtf8(slice)) {
@@ -213,6 +227,17 @@ export function readSafeWorkspaceFile(
     }
   }
   return { exists: false, binary: false, truncatedInput: false, text: "" };
+}
+
+// Recovery binds both sides to complete, round-trippable text. Never expose
+// the live file bytes as a substitute for the lost baseline or as a review.
+export function reviewTextDigest(root: string, path: string, expectedHash: string | null): string | undefined {
+  assertApplyPath(path);
+  const file = readSafeWorkspaceFile(root, path, DEFAULT_MAX_INPUT_FILE_BYTES, expectedHash);
+  if (!file.exists || file.binary || file.truncatedInput || /[\x00-\x08\x0e-\x1f]/.test(file.text)) return;
+  const lines = file.text.split(/\r\n?|\n/, FULL_CONTEXT_LINES + 2);
+  if (lines.length > FULL_CONTEXT_LINES + 1 || (lines.length > FULL_CONTEXT_LINES && lines.at(-1))) return;
+  return expectedHash ?? sha256Hex(file.text);
 }
 
 function previewBytes(bytes: Uint8Array | null, limit: number): SafeFileReadResult {
@@ -539,6 +564,15 @@ function fullContextFile(path: string, status: CandidateDiffStatus, before: Safe
   }
   const lines = formatUnifiedDiff(path, status, before.text, after.text, Infinity);
   return lines.length > FULL_CONTEXT_LINES + 3 ? tooLarge : { ...file, diff: lines.join("\n") };
+}
+
+// Called only after the owner and both digests have been checked. Unlike a
+// revision comparison, the left side is the current working file.
+export function conflictFileDiff(path: string, project: string, liveHash: string, copy: string, proposalHash: string) {
+  assertApplyPath(path);
+  const live = readSafeWorkspaceFile(project, path, DEFAULT_MAX_INPUT_FILE_BYTES, liveHash);
+  const proposal = readSafeWorkspaceFile(copy, path, DEFAULT_MAX_INPUT_FILE_BYTES, proposalHash);
+  return fullContextFile(path, "modified", live, proposal);
 }
 
 // Compare the two verified proposed versions, never a reconstructed patch or the live project.

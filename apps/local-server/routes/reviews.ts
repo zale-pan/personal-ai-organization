@@ -21,7 +21,7 @@ export function requireReviewOwner(url: URL, viewer: unknown) {
   }
 }
 
-export async function reviewGet(loop: DevelopmentLoopController, url: URL, response: ServerResponse) {
+export async function reviewGet(loop: DevelopmentLoopController, url: URL, response: ServerResponse, isActive: () => boolean) {
   const match = url.pathname.match(/^\/api\/reviews\/(round|direct)\/([^/]+)$/);
   if (!match) throw new CollaborationError("not_found", "未找到指定的审查记录");
   requireReviewOwner(url, url.searchParams.get("viewerRoleId"));
@@ -29,13 +29,39 @@ export async function reviewGet(loop: DevelopmentLoopController, url: URL, respo
   const id = decodePathParam(match[2], "id");
   const query = url.searchParams;
   const compare = query.has("previousDigest") || query.has("feedbackId");
-  if (compare || query.has("file") || query.has("digest")) {
+  if (compare || query.has("recoveryToken") || query.has("file") || query.has("digest")) {
     const path = query.get("file"), digest = query.get("digest");
     if (!path || !digest || query.getAll("file").length !== 1 || query.getAll("digest").length !== 1) {
       throw new CollaborationError("invalid_input", "请指定一个变更文件和审查版本。");
     }
     try { validateRelativeFilePath(path, "变更文件"); }
     catch { throw new CollaborationError("invalid_input", "文件路径无效。"); }
+    if (query.has("recoveryToken")) {
+      const recoveryToken = query.get("recoveryToken");
+      if (!recoveryToken || compare || query.getAll("recoveryToken").length !== 1 ||
+          query.getAll("viewerRoleId").length !== 1 || query.size !== 4) {
+        throw new CollaborationError("invalid_input", "请指定一个冲突文件和对应的项目版本。");
+      }
+      // Read the whole review, including every conflict and reference. This
+      // comparison must never make the ordinary full-file route available.
+      try {
+        const { snapshot, compareConflict } = await readReview(loop, kind, id);
+        if (!isActive() || digest !== snapshot.digest || recoveryToken !== snapshot.recovery?.token) {
+          throw new CollaborationError("stale_version", "请刷新审查。");
+        }
+        if (!snapshot.recovery.paths.includes(path)) throw new CollaborationError("not_found", "未找到该冲突文件。");
+        const file = compareConflict(recoveryToken, path);
+        return json(response, 200, { id, kind, candidateId: snapshot.candidateId, digest, recoveryToken, file } satisfies ReviewFileResponse);
+      } catch (error) {
+        if (error instanceof CollaborationError && error.code === "forbidden") {
+          throw new CollaborationError("forbidden", "无权查看该文件。");
+        }
+        if (error instanceof CollaborationError && error.code === "not_found") {
+          throw new CollaborationError("not_found", "未找到该冲突文件。");
+        }
+        throw new CollaborationError("stale_version", "项目文件或副本已变化，请刷新审查后再对比。");
+      }
+    }
     if (compare) {
       const previousDigest = query.get("previousDigest"), feedbackId = query.get("feedbackId");
       if (kind !== "round" || !previousDigest || !feedbackId ||
@@ -165,10 +191,19 @@ export async function reviewPost(host: WorkspaceHost, loop: DevelopmentLoopContr
     json(response, 200, preview);
     return;
   }
-  const match = url.pathname.match(/^\/api\/reviews\/(round|direct)\/([^/]+)\/feedback$/);
+  const match = url.pathname.match(/^\/api\/reviews\/(round|direct)\/([^/]+)\/(feedback|resolve)$/);
   if (!match) throw new CollaborationError("not_found", "未找到指定的审查记录");
+  const resolve = match[3] === "resolve";
   const body = validateAllowedJsonBody(data,
-    ["workspaceBinding", "viewerRoleId", "requestId", "digest", "comments"], "保存批注");
-  const feedback = await saveFeedback(loop, match[1] === "round" ? "round" : "direct", decodePathParam(match[2], "id"), body);
+    ["workspaceBinding", "viewerRoleId", "requestId", "digest", "comments", ...(resolve ? ["token"] : [])],
+    resolve ? "按最新版重做" : "保存批注");
+  const feedback = await saveFeedback(loop, match[1] === "round" ? "round" : "direct", decodePathParam(match[2], "id"), body, {
+    resolve,
+    assertActive() {
+      if (host.store !== loop.store || !bindingsEqual(getBinding(), body.workspaceBinding)) {
+        throw new CollaborationError("stale_version", "项目已切换，请刷新审查。");
+      }
+    },
+  });
   json(response, 200, feedback);
 }

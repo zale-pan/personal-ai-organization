@@ -19,6 +19,8 @@ import { CODEX_BACKEND_ID } from "../../packages/execution/codex-protocol.ts";
 import { ProviderStore } from "../../packages/execution/provider-store.ts";
 import { RunQueue } from "../../packages/execution/run-queue.ts";
 import { OPENAI_API_BACKEND_ID } from "../../packages/execution/role-backends.ts";
+import { scanCandidateDirectoryFiles } from "../../packages/workspace/apply-verified.ts";
+import { directCandidateOperation, reviewDigest } from "../../packages/workspace/candidate-diff.ts";
 import { getCandidate } from "../../packages/workspace/candidates.ts";
 import { DEFAULT_CONVERSATION_ID, WorkspaceStore } from "../../packages/workspace/project-store.ts";
 import { createTempTestDir } from "./test-root.ts";
@@ -749,6 +751,8 @@ test("long project turns keep the full current instruction, skip acknowledged ec
       assert.equal(await send(exact(directHistoryBudget("", false) + 1), "build", buildId), null);
     }
     assert.equal(count(), previous);
+    const ready = store.db.prepare("SELECT id,ready_digest FROM direct_builds WHERE state='ready'").get();
+    assert.match(String(ready?.ready_digest), /^[a-f0-9]{64}$/);
     const backup = await createBackup(store, {
       projectId: store.projectId, operationId: "chat-bk", destinationRoot: backups, includeProjectPaths: ["x.ts"],
     });
@@ -758,6 +762,7 @@ test("long project turns keep the full current instruction, skip acknowledged ec
     const restored = WorkspaceStore.open(targetRoot);
     try {
       assert.equal(restored.workspaceMode, "restored-read-only");
+      assert.deepEqual(restored.db.prepare("SELECT id,ready_digest FROM direct_builds WHERE state='ready'").get(), ready);
       assert.deepEqual(restored.db.prepare("SELECT bytes, truncated, text FROM context_snapshots ORDER BY rowid DESC LIMIT 1").get(), snapshot);
     } finally { restored.close(); }
   } finally {
@@ -1035,9 +1040,14 @@ test("DSH quick changes write validated files only to the candidate and reject a
         body: JSON.stringify({ author: "user", body: safe ? "edit input.txt" : "edit input.txt outside-probe", mode: "build" }) });
       const { dispatch } = await res.json() as { dispatch: { candidateId: string; directBuildId: string } };
       await waitForActiveDirectBuilds();
-      const { sourcePath } = await getCandidate(store, dispatch.candidateId);
-      const build = store.db.prepare("SELECT state, error_message FROM direct_builds WHERE id = ?").get(dispatch.directBuildId);
+      const candidate = await getCandidate(store, dispatch.candidateId);
+      const { sourcePath } = candidate;
+      const build = store.db.prepare("SELECT state,error_message,ready_digest FROM direct_builds WHERE id = ?").get(dispatch.directBuildId);
       assert.equal(build?.state, safe ? "ready" : "failed", String(build?.error_message));
+      assert.equal(candidate.operationId, directCandidateOperation(dispatch.directBuildId));
+      if (safe) {
+        assert.equal(build?.ready_digest, reviewDigest("direct", dispatch.directBuildId, candidate, scanCandidateDirectoryFiles(sourcePath)));
+      } else assert.equal(build?.ready_digest, null);
       const req = store.db.prepare("SELECT prompt FROM agent_requests WHERE candidate_id = ?").get(dispatch.candidateId);
       assert.match(String(req?.prompt), /"content":"initial"/);
       assert.doesNotMatch(String(req?.prompt), /UNRELATED_PRIVATE_SOURCE/);
