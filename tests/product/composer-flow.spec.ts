@@ -1137,6 +1137,150 @@ test("Atelier accepts 100 KiB attachments, rejects oversized requests and preser
   });
 });
 
+test("expanded editing preserves the selection, prefers mentions and IME, and sends only on an explicit shortcut", async ({ page }) => {
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const draft = "第一段正文\n" + "这段内容需要反复核对。\n".repeat(36) + "结尾";
+    const sent: Array<{ body: string; mentions: string[] }> = [];
+    page.on("request", req => {
+      if (req.method() === "POST" && req.url().endsWith("/api/messages")) sent.push(req.postDataJSON());
+    });
+    await field.fill(draft);
+    const compact = await field.evaluate(el => el.clientHeight);
+    await field.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(1, 3, "backward"));
+    await button("展开编辑").click();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue(draft);
+    expect(await field.evaluate((el: HTMLTextAreaElement) =>
+      [el.selectionStart, el.selectionEnd, el.selectionDirection])).toEqual([1, 3, "backward"]);
+    expect(await field.evaluate(el => el.clientHeight)).toBeGreaterThan(compact + 110);
+    await expect(page.getByText(/Enter 换行 · (Ctrl\+|⌘)Enter 发送/)).toBeVisible();
+    await field.press("Control+End");
+    await field.press("Enter");
+    await expect(field).toHaveValue(draft + "\n");
+    await field.dispatchEvent("compositionstart");
+    await field.dispatchEvent("keydown", { key: "Enter", ctrlKey: true, isComposing: true });
+    await field.dispatchEvent("keydown", { key: "Escape", isComposing: true });
+    await field.dispatchEvent("compositionend");
+    await field.dispatchEvent("keydown", { key: "Enter", ctrlKey: true, keyCode: 229 });
+    await expect(button("收起编辑")).toBeVisible();
+    await page.keyboard.insertText("@校");
+    const suggestions = page.getByRole("listbox", { name: "mention-candidates" });
+    await expect(suggestions).toBeInViewport();
+    await field.press("Escape");
+    await expect(suggestions).toHaveCount(0);
+    await expect(button("收起编辑")).toBeVisible();
+    await page.keyboard.insertText("对");
+    await field.press("Enter");
+    await expect(button("移除 校对员")).toBeVisible();
+    const bottomGap = () => field.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+    await expect.poll(bottomGap).toBeLessThanOrEqual(2);
+    await field.press("Escape");
+    await expect.poll(bottomGap).toBeLessThanOrEqual(2);
+    await expect(field).toBeFocused();
+    await expect(button("展开编辑")).toBeVisible();
+    await expect(field).toHaveValue(draft + "\n@校对员 ");
+    expect(sent).toEqual([]);
+    await button("展开编辑").click();
+    await field.press("Control+Enter");
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0].body).toBe(draft + "\n@校对员 ");
+    expect(sent[0].mentions).toEqual(["review"]);
+    await expect(field).toHaveValue("");
+    await expect(button("展开编辑")).toBeVisible();
+    await field.fill("普通输入");
+    await field.press("Enter");
+    await expect.poll(() => sent.length).toBe(2);
+    expect(sent[1].body).toBe("普通输入");
+  });
+});
+
+test("expanded editing follows Ctrl+End across Escape and viewport changes but respects a manual scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 1380, height: 852 });
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const expand = page.getByRole("button", { name: "展开编辑" });
+    const distance = () => field.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+    await field.fill("原草稿\n" + "检查读者列表的时间、标题、标记和封面。\n".repeat(40) + "最后一行");
+    await expand.click();
+    await field.press("Control+Home");
+    await field.press("Control+End");
+    await field.press("Escape");
+    await expect.poll(distance).toBeLessThanOrEqual(2);
+    await expand.click();
+    await page.setViewportSize({ width: 963, height: 612 });
+    await expect.poll(distance).toBeLessThanOrEqual(2);
+    await field.press("Escape");
+    await expect.poll(distance).toBeLessThanOrEqual(2);
+    await expand.click();
+    // Click while the manual scroll event is still pending, with the caret
+    // at the end. The scroll position should win over the caret on collapse.
+    await field.evaluate((el: HTMLTextAreaElement) => {
+      el.scrollTop = 110;
+      el.closest(".composer-input-row")!.querySelector<HTMLButtonElement>("button")!.click();
+    });
+    await expect(expand).toBeVisible();
+    await expect.poll(() => field.evaluate(el => Math.abs(el.scrollTop - 110))).toBeLessThanOrEqual(2);
+    await expand.click();
+    await expect.poll(() => field.evaluate(el => Math.abs(el.scrollTop - 110))).toBeLessThanOrEqual(2);
+    await field.press("Control+End");
+    await field.press("Escape");
+    await expect.poll(distance).toBeLessThanOrEqual(2);
+  });
+});
+
+test("expanded editing fits tight screens and keeps task, quote and attachment with their own conversation", async ({ page }) => {
+  test.setTimeout(60_000);
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const nav = page.getByLabel("对话列表", { exact: true });
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const quote = page.getByLabel("引用内容", { exact: true });
+    const task = page.getByLabel("当前任务", { exact: true });
+    await nav.getByText("阅读列表", { exact: true }).click();
+    const taskId = await addTask(page, "核对输入和输出");
+    await task.selectOption(taskId);
+    const text = "原来的需求\n".repeat(27);
+    await field.fill(text);
+    await page.getByLabel("attachment", { exact: true }).setInputFiles({
+      name: "参考文档.md", mimeType: "text/markdown", buffer: Buffer.from("原文"),
+    });
+    await page.locator(".msg-user-right").filter({ hasText: "检查可用性" })
+      .getByRole("button", { name: "引用", exact: true }).press("Enter");
+    await expect(quote).toHaveValue("检查可用性");
+    await button("展开编辑").click();
+    await field.press("Control+End");
+    for (const [width, height] of [[390, 620], [320, 540], [840, 390], [320, 360], [1350, 830]]) {
+      await page.setViewportSize({ width, height });
+      await expect(button("发送")).toBeInViewport({ ratio: 1 });
+      await expect(button("收起编辑")).toBeInViewport({ ratio: 1 });
+      await expect(field).toBeInViewport({ ratio: 0.98 });
+      await expect.poll(() => field.evaluate(el =>
+        el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
+      await expect.poll(() => page.locator(".composer-editor").evaluate(el =>
+        el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    }
+    await button("收起编辑").click();
+    await expect(field).toHaveValue(text);
+    await expect(task).toHaveValue(taskId);
+    await expect(quote).toHaveValue("检查可用性");
+    await expect(button("移除附件 参考文档.md")).toBeVisible();
+    await button("展开编辑").click();
+    await nav.getByText("其他对话", { exact: true }).click();
+    await expect(field).toHaveValue("");
+    await expect(button("展开编辑")).toBeVisible();
+    await expect(quote).toHaveCount(0);
+    await expect(button("移除附件 参考文档.md")).toHaveCount(0);
+    await nav.getByText("阅读列表", { exact: true }).click();
+    await expect(field).toHaveValue(text);
+    await expect(task).toHaveValue(taskId);
+    await expect(quote).toHaveValue("检查可用性");
+    await expect(button("移除附件 参考文档.md")).toBeVisible();
+    await expect(button("展开编辑")).toBeVisible();
+  }, false, seedTaskChat);
+});
+
 test("Atelier member completion respects the caret and IME, ignores email, and fits a narrow screen", async ({ page }) => {
   await withWorkspace(page, async () => {
     const field = page.getByTestId("message-body");
