@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   parseReviewDiff, type ReviewComment, type ReviewDraft, type ReviewFeedback, type ReviewFile,
   type ReviewFollowUpComment, type ReviewKind, type ReviewSnapshot,
@@ -7,6 +7,8 @@ import { CheckIcon, ChevronDownIcon, CloseIcon, CodeIcon, PanelRightIcon, Pencil
 import { reviewDecisionLabel } from "../../components/reviewMessage.ts";
 import { RollbackAction, type RollbackHandler } from "../../components/RollbackAction.tsx";
 import type { WorkspaceBinding } from "../../types.ts";
+import type { DraftFlushResult } from "../../platform.ts";
+import type { ReviewQueueEntry } from "./reviewQueue.ts";
 import { ReviewDiff, type ReviewCursor } from "./ReviewDiff.tsx";
 import { ReviewEvidence, evidenceLimit } from "./ReviewEvidence.tsx";
 import { RevisionCompareDialog } from "./RevisionCompareDialog.tsx";
@@ -44,6 +46,15 @@ export interface ReviewPageProps {
   onRefresh: () => Promise<void>;
   onBack: () => void;
   onRevise: (draft: ReviewDraft) => void;
+  continuous?: {
+    position: number;
+    total: number;
+    previous?: ReviewQueueEntry;
+    next?: ReviewQueueEntry;
+    move: (entry: ReviewQueueEntry, focused: boolean) => void;
+    focused?: boolean;
+    revisionKey?: string;
+  };
   session?: Map<string, ReviewSession>;
   conversation?: ReviewContext;
 }
@@ -63,7 +74,8 @@ function confirmedIn(snapshot: ReviewSnapshot, receipt: Receipt) {
     case "apply": return snapshot.state === "applied" || ["available", "reverted"].includes(snapshot.applyHistory?.status ?? "");
     case "rollback": return snapshot.applyHistory?.status === "reverted";
     case "discard": return snapshot.state === "discarded";
-    case "feedback": return !!snapshot.supersededByPlanId || snapshot.feedback.some(item => item.requestId === receipt.requestId);
+    case "feedback": return !!snapshot.supersededByPlanId ||
+      snapshot.feedback.some(item => item.requestId === receipt.requestId && item.digest === snapshot.digest);
   }
 }
 
@@ -73,13 +85,14 @@ function writeLabel(receipt: Receipt) {
   return receipt.phase === "unknown" ? "结果待核对" : "待刷新";
 }
 
-function stateLabel(review: ReviewSnapshot) {
+function stateLabel(review: ReviewSnapshot, stale: boolean) {
   if (review.applyHistory?.status === "reverted") return "已回退";
   if (review.applyHistory?.status === "partial") return "部分文件已写入";
   if (review.applyHistory?.status === "available" || review.state === "applied") return "已采纳";
   if (review.supersededByPlanId) return "已转入返修";
   if (review.closed) return "已收尾";
   if (review.conflicts.length) return "存在冲突";
+  if (stale) return "待刷新";
   if (review.canApply) return "待采纳";
   if (review.state === "failed" && review.kind === "round") {
     if (review.checks.some(check => check.exitCode !== 0)) return "自动化检查未通过";
@@ -139,9 +152,77 @@ function ReviewDecisionDialog({ review, discard, onCancel, onConfirm, disabled }
   </dialog>;
 }
 
-function ReviewSheet({ review, scope, locked, receipt, onApply, onDiscard, onRollback, onSubmit, focused, onExit, ...props }: ReviewPageProps & {
+type ReviewCheckpoint = RefObject<(() => Promise<DraftFlushResult>) | undefined>;
+
+function ReviewNavigation({ queue, focused, blocked, moving, checkpoint, onMoving, onError }: {
+  queue: NonNullable<ReviewPageProps["continuous"]>;
+  focused: boolean;
+  blocked: boolean;
+  moving: boolean;
+  checkpoint: ReviewCheckpoint;
+  onMoving: (moving: boolean) => void;
+  onError: (message: string) => void;
+}) {
+  const latest = useRef({ queue, blocked, focused });
+  useLayoutEffect(() => { latest.current = { queue, blocked, focused }; });
+  const pending = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => pending.current?.abort(), []);
+  const dialog = () => document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], .rv-page .rollback-confirm');
+  async function go(direction: "previous" | "next", button: HTMLButtonElement) {
+    const target = queue[direction];
+    if (!target || pending.current || moving || blocked || dialog()) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    onError("");
+    onMoving(true);
+    // A delayed disk write must not redirect someone who moved elsewhere.
+    const cancel = (event: Event) => {
+      if (event.target instanceof Node && !button.contains(event.target)) controller.abort();
+    };
+    const options = { capture: true, signal: controller.signal };
+    document.addEventListener("pointerdown", cancel, options);
+    document.addEventListener("focusin", cancel, options);
+    try {
+      const result = await checkpoint.current?.();
+      const current = latest.current;
+      const entry = current.queue[direction];
+      if (controller.signal.aborted || !button.isConnected || current.blocked || dialog() ||
+          entry?.key !== target.key || entry.taskId !== target.taskId || entry.initialPath !== target.initialPath) return;
+      if (result && !result.ok) {
+        onError(result.error || "未能保存审阅批注，请重试。");
+        return;
+      }
+      current.queue.move(entry, current.focused);
+    } finally {
+      controller.abort();
+      pending.current = null;
+      onMoving(false);
+    }
+  }
+  const action = (direction: "previous" | "next") => {
+    const entry = queue[direction];
+    const label = direction === "previous" ? "上一个任务" : "下一个任务";
+    const title = entry ? label + "：" + entry.title : label;
+    const icon = <ChevronDownIcon size={15} />;
+    return <button type="button" disabled={!entry || blocked} aria-disabled={moving || undefined} aria-label={title} title={title}
+      onKeyDown={event => {
+        if ((event.repeat || event.nativeEvent.isComposing) && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+      }}
+      onClick={event => { if (event.detail < 2) void go(direction, event.currentTarget); }}>
+      {direction === "previous" && icon}<span>{label}</span>{direction === "next" && icon}
+    </button>;
+  };
+  return <div className="rv-queue" role="group" aria-label="连续审查">
+    {action("previous")}
+    <span role="status" aria-label={"任务 " + queue.position + " / " + queue.total}>{queue.position} / {queue.total}</span>
+    {action("next")}
+  </div>;
+}
+
+function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDiscard, onRollback, onSubmit, focused, onExit, ...props }: ReviewPageProps & {
   review: ReviewSnapshot; scope: string; locked: boolean; onApply: () => void;
   receipt?: Receipt;
+  checkpoint: ReviewCheckpoint;
   onDiscard: () => void;
   focused: boolean; onExit: () => void;
   onRollback: RollbackHandler;
@@ -153,6 +234,18 @@ function ReviewSheet({ review, scope, locked, receipt, onApply, onDiscard, onRol
     ?? { path: "", positions: new Map(), comments: [] });
   const { path, index, seen, next, count, toggle, select, saver, positionReader } = useReviewProgress(review, props, memory);
   const [comments, setComments] = useState(memory.comments);
+  useLayoutEffect(() => {
+    checkpoint.current = saver?.flush;
+    return () => { checkpoint.current = undefined; };
+  }, [checkpoint, saver]);
+  useLayoutEffect(() => {
+    // A lost POST response can still be confirmed by the next read. Never
+    // clear a later edit or someone else's feedback on the same candidate.
+    if (!memory.requestId || !review.feedback.some(item =>
+      item.requestId === memory.requestId && item.digest === review.digest)) return;
+    void clearReview(review, props, memory);
+    setComments([]);
+  }, [review, memory]);
   const [evidence, setEvidence] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [previous, setPrevious] = useState<ReviewFollowUpComment>();
@@ -429,7 +522,7 @@ function ReviewSheet({ review, scope, locked, receipt, onApply, onDiscard, onRol
   return (
     <>
       <div className="rv-meta">
-        <span className="rv-status" aria-live="polite">{receipt ? writeLabel(receipt) : stale ? "待刷新" : stateLabel(review)}</span>
+        <span className="rv-status" aria-live="polite">{receipt ? writeLabel(receipt) : stateLabel(review, stale)}</span>
         <span>{review.kind === "direct" ? "快速修改 · 未经独立验收"
           : "按方案实施" + (review.planVersion ? " · 方案 v" + review.planVersion : "")}</span>
         {files.length > 0 && <span className="rv-progress" role="status" aria-live="polite">
@@ -458,7 +551,7 @@ function ReviewSheet({ review, scope, locked, receipt, onApply, onDiscard, onRol
           {evidence ? "文件差异" : review.followUp ? "验收与批注 · " + review.followUp.comments.length : "验收记录"}
         </button>
       </div>
-      {fileRead.warning && <div className={stale ? "rv-alert" : "rv-file-warning"} role={stale ? "alert" : "status"}>
+      {fileRead.warning && !(stale && review.conflicts.length) && <div className={stale ? "rv-alert" : "rv-file-warning"} role={stale ? "alert" : "status"}>
         {fileRead.warning}
         {fileRead.retry && <button type="button" className="btn btn-ghost" onClick={fileRead.retry}>重试</button>}
       </div>}
@@ -552,7 +645,18 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
   const [working, setWorking] = useState(false);
   const [receipt, setReceipt] = useState<Receipt>();
   const write = useRef<Receipt | undefined>(undefined);
-  const [focused, setFocused] = useState(false);
+  const { continuous } = props;
+  const [focused, setFocused] = useState(continuous?.focused ?? false);
+  const checkpoint = useRef<ReviewCheckpoint["current"]>(undefined);
+  const [moving, setMoving] = useState(false);
+  const [moveError, setMoveError] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  const focusAfterMove = useRef(continuous?.focused !== undefined);
+  useLayoutEffect(() => {
+    if (!focusAfterMove.current || loading) return;
+    focusAfterMove.current = false;
+    if (document.activeElement === document.body) heading.current?.focus({ preventScroll: true });
+  }, [loading]);
   const focusToggle = useRef<HTMLButtonElement>(null);
   const refreshSource = useRef<HTMLButtonElement | null>(null);
   // Disabling the refresh button drops keyboard focus. Restore it only if
@@ -603,7 +707,10 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
       if (sent && sent.candidate === next.candidateId) {
         const resolved = confirmedIn(next, sent);
         if (sent.phase === "confirmed" && !resolved) throw new Error("审查记录尚未更新，请稍后刷新。");
-        const freshConflict = next.conflicts.length > 0 || next.applyHistory?.status === "partial";
+        // A rollback can start from partial writes or conflicts. Seeing them
+        // again says nothing about whether that rollback reached the server.
+        const freshConflict = sent.operation !== "rollback" &&
+          (next.conflicts.length > 0 || next.applyHistory?.status === "partial");
         if (sent.phase === "unknown" && !resolved && !manual && !freshConflict) {
           throw new Error("请刷新审查以核对结果。");
         }
@@ -630,9 +737,10 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
     active.current = true;
     void load();
     return () => { active.current = false; read.current?.abort(); };
-  }, [load]);
+  }, [load, continuous?.revisionKey]);
 
-  const locked = Boolean(props.busy || loading || working || loadError || receipt);
+  const blocked = Boolean(props.busy || loading || working || receipt);
+  const locked = Boolean(blocked || moving || loadError);
   const identity = { workspaceBinding, viewerRoleId };
   const perform = async (operation: Operation, action: () => Promise<string | void>, requestId?: string) => {
     if (locked || !snapshot || !active.current || write.current) return;
@@ -654,10 +762,10 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
     } finally {
       if (active.current) {
         await load();
-        setWorking(false);
         if (active.current) await props.onRefresh().catch(() => {
           if (active.current) setMessage(previous => previous || "请刷新工作台以查看最新状态。");
         });
+        if (active.current) setWorking(false);
       }
     }
   };
@@ -710,11 +818,14 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
   }, memory.requestId);
 
   return (
-    <section className={"rv-page" + (focused ? " rv-focused" : "")} aria-label="审查改动" aria-busy={working || loading}>
+    <section className={"rv-page" + (focused ? " rv-focused" : "")} aria-label="审查改动" aria-busy={working || loading || moving}>
       <header className="rv-row rv-head">
         <button ref={props.searchEntry?.focusBack} type="button" className="btn btn-ghost" disabled={working}
           onClick={() => { props.onBack(); props.searchEntry?.restore?.(); }}>← 返回</button>
-        <h2 title={snapshot?.title}>{snapshot?.title || "审查改动"}</h2>
+        <h2 ref={heading} tabIndex={-1} title={snapshot?.title}>{snapshot?.title || "审查改动"}</h2>
+        {continuous && continuous.total > 1 && viewerRoleId === "owner" &&
+          <ReviewNavigation queue={continuous} focused={focused} blocked={blocked} moving={moving}
+            checkpoint={checkpoint} onMoving={setMoving} onError={setMoveError} />}
         {snapshot && <button type="button" className="btn btn-line rv-focus-toggle" ref={focusToggle}
           aria-pressed={focused} title={focused ? "退出专注审查（Esc）" : "收起导航和验收栏，展开文件差异"}
           onClick={() => setFocused(!focused)}>
@@ -722,17 +833,18 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
             <path d={focused ? "M1 5H5V1M11 1V5H15M1 11H5V15M11 15V11H15" : "M1 6V1H6M10 1H15V6M1 10V15H6M10 15H15V10"} />
           </svg>{focused ? "退出专注" : "专注审查"}
         </button>}
-        <button type="button" className="btn btn-ghost" disabled={loading || working} aria-label="刷新审查"
+        <button type="button" className="btn btn-ghost" disabled={loading || working || moving} aria-label="刷新审查"
           title="刷新审查" onClick={event => {
             if (document.activeElement === event.currentTarget) refreshSource.current = event.currentTarget;
             setMessage("");
             void load(true);
-          }}><RefreshIcon />{receipt && loadError && "刷新审查"}</button>
+          }}><RefreshIcon />{receipt && loadError && <span>刷新审查</span>}</button>
       </header>
+      {moveError && continuous && continuous.total > 1 && <div className="rv-alert" role="alert">{moveError}</div>}
       {(loadError || message) && <div className="rv-alert" role="alert">{[message, loadError].filter(Boolean).join(" ")}</div>}
       {loading && !snapshot && <p className="rv-hint" role="status">正在读取文件差异…</p>}
       {snapshot && <ReviewSheet key={snapshot.candidateId + ":" + snapshot.digest} {...props} scope={scope} review={snapshot} locked={locked} receipt={receipt}
-        focused={focused} onExit={exitFocus}
+        focused={focused} onExit={exitFocus} checkpoint={checkpoint}
         onApply={apply} onDiscard={discard} onRollback={rollback} onSubmit={submit} />}
     </section>
   );

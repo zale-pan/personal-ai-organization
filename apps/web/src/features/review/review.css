@@ -29,6 +29,33 @@
 .rv-head { padding: 10px var(--rv-pad) 4px; }
 .rv-head h2 { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .rv-head .btn:first-child { margin-left: -8px; }
+.rv-queue {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 3px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.rv-queue > span { font-variant-numeric: tabular-nums; color: var(--ink-secondary); }
+.rv-queue button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 3px 7px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  font: inherit;
+  border-radius: var(--radius-ctrl);
+}
+.rv-queue button:first-child svg { transform: rotate(90deg); }
+.rv-queue button:last-child svg { transform: rotate(-90deg); }
+.rv-queue button[aria-disabled="true"] { cursor: progress; }
+.rv-queue button:hover:enabled:not([aria-disabled="true"]) { background: var(--bg-surface-hover); }
 .rv-meta {
   padding: 2px var(--rv-pad) 12px;
   flex-wrap: wrap;
@@ -457,6 +484,8 @@
 }
 @container review (max-width: 940px) {
   .rv-page > * { --rv-pad: 14px; }
+  .rv-queue button span { display: none; }
+  .rv-queue > span::before { content: "任务 "; }
   .rv-totals { display: none; }
   .rv-reference { min-height: 44px; }
   .rv-grid { grid-template-columns: minmax(0, 1fr); }
@@ -498,6 +527,10 @@
   .rv-scroll { margin-inline: 0; border-inline: 0; border-radius: 0; }
   .rv-head { gap: 5px; padding-block: 6px 3px; }
   .rv-head h2 { font-size: 14px; }
+  .rv-head:has(.rv-queue) { flex-wrap: wrap; column-gap: 1px; }
+  .rv-head:has(.rv-queue) h2 { order: 1; flex-basis: 100%; }
+  .rv-head:has(.rv-queue) [aria-label="刷新审查"] span { display: none; }
+  .rv-queue { gap: 1px; margin-inline: auto; }
   .rv-head .btn, .rv-foot .btn, .rv-meta .btn { padding-inline: 6px; font-size: 12px; }
   .rv-meta { gap: 4px 7px; padding-bottom: 6px; }
   .rv-meta:has(.rv-progress) { display: grid; grid-template-columns: auto 1fr auto; }

@@ -6,6 +6,7 @@ import { BuildIcon, CheckIcon, CodeIcon, PlanIcon, RadioIcon, SearchIcon, TasksI
 import { FoldedSheet } from "../../components/StudioMarks.tsx";
 import { formatShortcut } from "../../platform.ts";
 import { boardRows, filterLabels, groupLabels, groups, matchRows } from "./boardRows.ts";
+import { reviewQueue, type ReviewQueueEntry } from "../review/reviewQueue.ts";
 import "./TaskBoard.css";
 
 export type Board = "tasks" | "inbox";
@@ -92,7 +93,7 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
   readOnly: boolean;
   busy: boolean;
   decide: Parameters<typeof PendingApprovalsCard>[0]["onDecideApproval"];
-  onWork: (item: WorkSummary, initialPath?: string) => void;
+  onWork: (item: WorkSummary, initialPath?: string, queue?: ReviewQueueEntry[]) => void;
   onChat: (id?:string)=>void;
   onGraph: (item?:WorkSummary)=>void;
   onCancel: (id:string)=>Promise<void>;
@@ -132,6 +133,8 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
     return { matches, byGroup };
   }, [all, search, inbox]);
   const rows = filter ? byGroup.get(filter)! : matches;
+  const queue = useMemo(() => canReview && !readOnly ? reviewQueue(rows) : [], [canReview, readOnly, rows]);
+  const firstReview = queue.length > 1 ? rows.find(row => row.key === queue[0].key) : undefined;
   const pending = state.agentApprovals?.filter(a => a.state === "pending").length ?? 0;
   const count = all.filter(row => row.item.group === "attention").length + pending;
   const selected = rows.find(row => row.key === selection) ?? rows[0];
@@ -274,6 +277,18 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
         {inbox ? <button type="button" onClick={() => onBoard("tasks")}>全部任务</button> :
           <button type="button" onClick={() => onBoard("inbox")}>待我处理{count > 0 && <> <span>{count}</span></>}</button>}
       </div>
+      {firstReview && <button type="button" className="at-review-start" title="按当前顺序逐项审查改动"
+        onClick={() => {
+          remember(firstReview.item, firstReview.key, "row", true);
+          onWork(firstReview.item, queue[0].initialPath, queue);
+        }}>
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="6" y="2.5" width="11" height="12.5" rx="2"/>
+          <path d="M3 6v9.5a2 2 0 0 0 2 2h8M8.8 8.9l1.8 1.8 3.6-3.8"/>
+        </svg>
+        连续审查 <span>{queue.length}</span>
+      </button>}
       {readOnly && <span className="at-readonly">只读</span>}
       <button type="button" className="btn btn-ghost" aria-label="任务图" title="任务图" onClick={()=>onGraph()}><TasksIcon /><span>任务图</span></button>
       <button type="button" className="btn btn-ghost" onClick={()=>onChat()}>返回对话</button>
@@ -326,7 +341,8 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
             const open = (focus: "row" | "detail" | { file: string }) => {
               remember(item, key, focus, reviewable);
               const path = typeof focus === "object" ? focus.file : matchedPath;
-              onWork(item, reviewable && path ? path : undefined);
+              onWork(item, reviewable && path ? path : undefined,
+                firstReview && queue.some(entry => entry.key === key) ? queue : undefined);
             };
             const primary = reviewable ? "审查改动" : item.kind === "plan" ? "查看方案" :
               item.kind === "task" || item.kind === "job" || !sources.length ? "查看详情" : "定位对话";

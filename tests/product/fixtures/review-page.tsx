@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { ReviewPage, type ReviewSession } from "../../../apps/web/src/features/review/ReviewPage.tsx";
+import type { ReviewQueueEntry } from "../../../apps/web/src/features/review/reviewQueue.ts";
 import type { ReviewContext } from "../../../apps/web/src/features/review/ReviewConversation.tsx";
 import "../../../apps/web/src/styles.css";
 
@@ -17,7 +18,22 @@ const post = <T,>(path: string, data: unknown) => json<T>(path, undefined, data)
 function render() {
   const params = new URLSearchParams(location.search);
   const context = params.get("conversation");
-  root.render(<ReviewPage id={params.get("id") ?? "round-1"} kind={params.has("direct") ? "direct" : "round"}
+  const id = params.get("id") ?? "round-1";
+  const queue: ReviewQueueEntry[] = params.getAll("review").map(id => ({
+    id, key: "round:" + id, kind: "round", taskId: "task-" + id, title: "审阅 " + id,
+  }));
+  const index = queue.findIndex(item => item.id === id);
+  root.render(<ReviewPage id={id} kind={params.has("direct") ? "direct" : "round"}
+    continuous={index < 0 ? undefined : {
+      position: index + 1, total: queue.length, previous: queue[index - 1], next: queue[index + 1],
+      focused: params.has("focused") ? params.get("focused") === "true" : undefined,
+      move(entry, focused) {
+        params.set("id", entry.id);
+        params.set("focused", String(focused));
+        history.replaceState(null, "", "?" + params);
+        render();
+      },
+    }}
     conversation={context ? JSON.parse(context) as ReviewContext : undefined}
     viewerRoleId={params.get("viewer") ?? "owner"} readOnly={params.has("readOnly")} session={session}
     workspaceBinding={binding} fetchJson={json} postJson={post} onRefresh={async () => {}}
