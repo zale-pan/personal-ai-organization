@@ -54,6 +54,7 @@ const VALID_ACK_KEYS = new Set(["requestId", "allowNewExecution"]);
 
 interface ActiveEntry {
   jobId: string;
+  driven: boolean;
   attempt: number;
   ownerToken: string;
   runId: string;
@@ -106,6 +107,8 @@ export class RunQueue {
   // An automatic start belongs only to a fresh @mention in this process.
   // Never infer it from a persisted request ID, a recovered job or its backend.
   private readonly chatStarts = new Map<string, () => boolean>();
+  private readonly drivers = new Map<string, () => boolean>();
+  private startingChatId?: string;
   private chatWake?: NodeJS.Timeout;
   private startingChat = Promise.resolve();
   private chatsStopped = false;
@@ -437,7 +440,9 @@ export class RunQueue {
             continue;
           }
           // Never call unqualified startNext: a manual FIFO head must remain queued.
-          await this.startNext(id);
+          this.startingChatId = id;
+          try { await this.startNext(id); }
+          finally { this.startingChatId = undefined; }
           break;
         }
       }).catch((error: unknown) => {
@@ -457,8 +462,44 @@ export class RunQueue {
     this.chatStarts.clear();
   }
 
-  async startNext(expectedJobId?: string): Promise<QueueJob | null> {
+  // A fresh, explicitly submitted agent job may wait for earlier live drivers
+  // on this queue. Never drain the database, revive a prior attempt, or claim
+  // any other job. Manual heads and unknown effects keep the normal gates.
+  async startDriven(id: string, active: () => boolean, onRegistered?: () => Promise<void>): Promise<QueueJob | null> {
+    if (this.closed || this.chatsStopped || !this.workspace.db.isOpen || this.drivers.has(id)) return null;
+    const initial = this.get(id);
+    if (!initial.agentRequestId || initial.state !== "queued" || initial.attempt !== 0) return null;
+    let registered = false;
+    const allowed = () => registered && !this.closed && !this.chatsStopped && this.workspace.db.isOpen && active();
+    this.drivers.set(id, allowed);
+    try {
+      if (onRegistered) await onRegistered();
+      registered = true;
+      while (allowed()) {
+        const job = this.get(id);
+        if (job.state !== "queued" || job.attempt !== 0) return job;
+        const head = this.workspace.db.prepare(
+          "SELECT id FROM run_queue_jobs WHERE project_id = ? AND state IN ('queued','starting','running') " +
+          "ORDER BY sequence, id LIMIT 1",
+        ).get(this.workspace.projectId);
+        const first = String(head?.id);
+        if (first === id || !(this.drivers.has(first) || this.active.get(first)?.driven ||
+            this.chatStarts.has(first) || this.startingChatId === first)) {
+          return await this.startNext(id);
+        }
+        // The head may run for minutes. Limit synchronous database checks
+        // while queued. The claim and spawn gates both re-check authority.
+        await new Promise(resolve => setTimeout(resolve, 120));
+      }
+      return null;
+    } finally {
+      this.drivers.delete(id);
+    }
+  }
+
+  async startNext(expectedJobId?: string, source?: "manual"): Promise<QueueJob | null> {
     this.workspace.assertWritable("RunQueue.startNext");
+    if (expectedJobId !== undefined) assertBoundedString(expectedJobId, "expectedJobId");
     if (this.closed) {
       throw new QueueError("RESOURCE_BUSY", "queue instance is closed");
     }
@@ -559,6 +600,11 @@ export class RunQueue {
       }
 
       const jobId = String(nextRow.id);
+      const driver = this.drivers.get(jobId);
+      if (source === "manual" && (driver || this.chatStarts.has(jobId))) {
+        throw new QueueError("RESOURCE_BUSY", "此项正在自动排队，无需手动启动。");
+      }
+      if (driver && (Number(nextRow.attempt) !== 0 || !driver())) return null;
       const backendId = String(nextRow.backend);
       const backendVersion = String(nextRow.backend_version);
       const backendImpl = this.backends.get(`${backendId}\0${backendVersion}`);
@@ -588,6 +634,7 @@ export class RunQueue {
 
       return {
         job: this.rowToJob(this.getJobRow(jobId)),
+        driver,
         backendImpl,
         attempt,
         ownerToken,
@@ -761,13 +808,14 @@ export class RunQueue {
     let handle: BackendHandle;
     let pinRecord: BoundJobPinRecord | null = null;
     try {
-      if (chatAuthorized) {
+      const authorized = chatAuthorized ?? claimed.driver;
+      if (authorized) {
         const current = this.getJobRow(job.id);
         if (current.state !== "starting" || current.attempt !== attempt || current.owner_token !== ownerToken) {
           await preStartMonitor?.abort();
           return this.rowToJob(current);
         }
-        if (this.closed || this.chatsStopped || !chatAuthorized()) {
+        if (this.closed || this.chatsStopped || !authorized()) {
           await preStartMonitor?.abort();
           return rejectBeforeSpawn("项目已关闭、成员配置已变化或不再有权读取消息，请核对后重新发送。", true);
         }
@@ -839,6 +887,7 @@ export class RunQueue {
 
     const entry: ActiveEntry = {
       jobId: job.id,
+      driven: !!(chatAuthorized || claimed.driver),
       attempt,
       ownerToken,
       runId,

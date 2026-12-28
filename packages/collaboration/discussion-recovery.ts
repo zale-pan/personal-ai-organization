@@ -9,7 +9,8 @@ export function isMemberChat(d: Discussion) {
   return d.requestId === "chat-mention-disc:" + d.triggerMessageId;
 }
 
-export function currentMemberChat(store: WorkspaceStore, d: DiscussionWithFrozenConfigs) {
+export function currentMemberChat(store: WorkspaceStore, d: DiscussionWithFrozenConfigs,
+  mode: "resume" | "dispatch" = "resume") {
   const scope = getActiveProjectDiscussionScope(store);
   if (!scope || scope.taskId !== d.taskId || scope.roundId !== d.roundId || scope.candidateId !== d.candidateId ||
       d.participantConfigs?.length !== d.participantRoleIds.length || !store.getMessageAudience(d.triggerMessageId)) return false;
@@ -21,7 +22,7 @@ export function currentMemberChat(store: WorkspaceStore, d: DiscussionWithFrozen
       (active.jobId ? boundJob(store, d, active)?.state !== "queued" : active.state !== "reserved"))) return false;
   return !!chat && !chat.archivedAt && d.participantRoleIds.every((roleId, i) => {
     const participant = d.participantConfigs?.[i];
-    return participant?.roleId === roleId && currentDiscussionMember(store, participant) &&
+    return participant?.roleId === roleId && currentDiscussionMember(store, participant, mode) &&
       d.visibility.includes(roleId) && canReceiveChat(store, d.triggerMessageId, roleId);
   });
 }

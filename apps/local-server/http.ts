@@ -1795,8 +1795,17 @@ async function handleQueuePost(
     return true;
   }
   if (pathname === "/api/queue/start") {
-    assertExactRequestFields(data, [], "queue start request");
-    const started = await queue.startNext();
+    const supplied = Object.hasOwn(data, "expectedJobId");
+    assertExactRequestFields(data, supplied ? ["expectedJobId"] : [], "queue start request");
+    const expected = data.expectedJobId;
+    if (supplied && (typeof expected !== "string" || !expected.trim())) {
+      throw new QueueError("INVALID_INPUT", "请指定要启动的队列项。");
+    }
+    const started = await queue.startNext(typeof expected === "string" ? expected : undefined, "manual");
+    if (supplied && !started) {
+      json(response, 409, { error: "队首已变化，请刷新执行队列后再操作。", code: "QUEUE_HEAD_CHANGED" });
+      return true;
+    }
     json(response, 200, started);
     return true;
   }

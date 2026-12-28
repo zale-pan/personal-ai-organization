@@ -161,12 +161,19 @@ test("queue HTTP routes enforce bindings, explicit dispatch, strict inputs, and 
     });
     assert.equal(forgedEvent.status, 404);
 
-    const started = await fetch(`${server.url}/api/queue/start`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ workspaceBinding: state.workspaceBinding }),
+    const start = (options: Record<string, unknown>) => fetch(`${server.url}/api/queue/start`, {
+      method: "POST", headers,
+      body: JSON.stringify({ workspaceBinding: state.workspaceBinding, ...options }),
     });
+    for (const expectedJobId of [null, "", "  ", 1, {}, ["job"], "bad\nvalue"]) {
+      assert.equal((await start({ expectedJobId })).status, 400);
+    }
+    assert.equal((await start({ expectedJobId: job.id, unexpected: true })).status, 400);
+    assert.equal((await start({ expectedJobId: job.id, workspaceBinding: {} })).status, 409);
+    assert.equal(queue.get(job.id).attempt, 0);
+    const started = await start({ expectedJobId: job.id });
     assert.equal(started.status, 200);
+    assert.equal((await started.json()).id, job.id);
 
     let finalState = "queued";
     for (let i = 0; i < 100 && finalState !== "succeeded"; i += 1) {
@@ -187,6 +194,11 @@ test("queue HTTP routes enforce bindings, explicit dispatch, strict inputs, and 
     });
     assert.equal(queuedSecond.status, 201);
     const job2 = await queuedSecond.json() as { id: string };
+    const staleStart = await start({ expectedJobId: job.id });
+    assert.equal(staleStart.status, 409);
+    assert.equal((await staleStart.json()).code, "QUEUE_HEAD_CHANGED");
+    assert.equal(queue.get(job2.id).attempt, 0);
+    assert.equal(queue.get(job2.id).state, "queued");
     const cancelled = await fetch(`${server.url}/api/queue/${job2.id}/cancel`, {
       method: "POST",
       headers,
@@ -194,6 +206,9 @@ test("queue HTTP routes enforce bindings, explicit dispatch, strict inputs, and 
     });
     assert.equal(cancelled.status, 200);
     assert.equal(((await cancelled.json()) as { state: string }).state, "cancelled");
+    const empty = await start({});
+    assert.equal(empty.status, 200);
+    assert.equal(await empty.json(), null);
 
     const switchRes = await fetch(`${server.url}/api/workspace`, {
       method: "POST",
