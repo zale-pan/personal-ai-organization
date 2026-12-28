@@ -7,6 +7,7 @@ import type { ReviewDraft, ReviewKind } from "../../../packages/contracts/review
 import type { WorkSummary } from "../../../packages/graph/work-summary.ts";
 import { ReviewPage, type ReviewSession } from "./features/review/DeferredReview.tsx";
 import type { ReviewSearchEntry } from "./features/review/ReviewPage.tsx";
+import { reviewNeighbors, type ReviewQueueEntry } from "./features/review/reviewQueue.ts";
 import { ExecutionPreview, planAccessIssue, usePlanReadiness } from "./features/workbench/ExecutionPreview.tsx";
 import { ConversationSearch } from "./features/workbench/ConversationSearch.tsx";
 import { highlightMessage } from "./features/workbench/messageHighlight.ts";
@@ -223,7 +224,15 @@ export function App() {
   const [assistant, setAssistant] = useState<AssistantEntry | null>(null);
   const [awayOpen, setAwayOpen] = useState(false);
   const [planSession, setPlanSession] = useState<PlanSession>();
-  type ReviewTarget = { kind: ReviewKind; id: string; initialPath?: string };
+  type BoardReview = {
+    binding: WorkspaceBinding;
+    source: BoardBookmark;
+    entries: ReviewQueueEntry[];
+    visited: ReadonlySet<string>;
+    focused?: boolean;
+    revisionKey?: string;
+  };
+  type ReviewTarget = { kind: ReviewKind; id: string; initialPath?: string; sequence?: BoardReview };
   const [review, setReview] = useState<(ReviewTarget & { back?: ReviewTarget; searchEntry?: ReviewSearchEntry }) | null>(null);
   const reviewSession = useRef(new Map<string, ReviewSession>());
   const [findOpen, setFindOpen] = useState<boolean | {
@@ -380,6 +389,19 @@ export function App() {
     });
   }, [desktopMode]);
   const boardBookmark = useRef<BoardBookmark | null>(null);
+  const latestWork = useRef(state?.workSummary);
+  useLayoutEffect(() => { latestWork.current = state?.workSummary; }, [state?.workSummary]);
+  useLayoutEffect(() => {
+    if (!review?.sequence || review.sequence.source.page !== board) return;
+    const { source, entries } = review.sequence;
+    const entry = entries.find(entry => entry.kind === review.kind && entry.id === review.id);
+    if (!entry) return;
+    const index = source.order.indexOf(entry.key);
+    // Restore the original file/preview only on its own row. The other
+    // entries share the board filters and scroll anchor, not that file.
+    if (index >= 0) boardBookmark.current = index === source.index ? source :
+      { ...source, index, taskId: entry.taskId, focus: "row", preview: undefined };
+  }, [board, review]);
   const [draftIds, setDraftIds] = useState<ReadonlySet<string>>(new Set());
   const flagDraft = useCallback((id: string, present: boolean) => {
     setDraftIds(previous => {
@@ -1714,13 +1736,18 @@ export function App() {
         }
       },
     });
-    if (review) {
+    if (review?.sequence && revision) {
+      // Saving a revision finishes this item's decision. Stay here so the
+      // reviewer can verify the result before choosing another task.
+      setReview(current => current === review && current.sequence
+        ? { ...current, sequence: { ...current.sequence, revisionKey: saved.planId } } : current);
+    } else if (review) {
       const origin = state.workSummary?.find(w=>w.kind===review.kind && w.id===review.id)?.conversations[0];
       if (origin && origin!==currentConversationId) selectConversationAction(origin);
       setReview(null);
       setBoard(null);
     }
-    setAnchor({kind:"plan",id:saved.planId});
+    if (!review?.sequence || !revision) setAnchor({kind:"plan",id:saved.planId});
     if (draft.reviewNow && saved.state === "draft" && viewerRef.current === "owner" &&
         bindingKey(bindingRef.current) === bindingKey(state.workspaceBinding)) {
       await reviewPlanAction(saved, true);
@@ -3141,17 +3168,33 @@ export function App() {
     if (!review || board !== page) boardBookmark.current = restore ?? null;
     setBoard(page); setReview(null); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
   };
-  const openReview = (kind:ReviewKind,id:string,initialPath?:string,back?:ReviewTarget,searchEntry?:ReviewSearchEntry) => {
-    if (viewer !== "owner" || !state.workspaceBinding) return;
+  const ownsReview = (binding: WorkspaceBinding) => viewerRef.current === "owner" && viewer === "owner" &&
+    !openingWorkspace.current && binding.root === bindingRef.current?.root &&
+    bindingKey(binding) === bindingKey(bindingRef.current);
+  const resumeReview = (kind: ReviewKind, id: string) => review && (review.kind !== kind || review.id !== id)
+    ? { kind: review.kind, id: review.id, sequence: review.sequence } : review?.back;
+  const openReview = (kind:ReviewKind,id:string,initialPath?:string,back?:ReviewTarget,searchEntry?:ReviewSearchEntry,
+    sequence?: BoardReview) => {
+    if (!state.workspaceBinding || !ownsReview(state.workspaceBinding)) return;
     leaveCreation();
-    setReview({kind,id,initialPath,back,searchEntry}); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
+    const same = review?.kind === kind && review.id === id;
+    setReview({kind,id,initialPath,back,searchEntry: searchEntry ?? (same && initialPath ? {} : undefined),
+      sequence: sequence ?? (same ? review.sequence : undefined)});
+    setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
   };
   const openGraph = (item?:WorkSummary) => openSettingsFrom(null,{taskId:item?.taskId ?? "",roundId:item?.roundId,tab:"tasks"});
-  const openWork = (item:WorkSummary,fromAssistant = false, origin?: BoardBookmark | null, initialPath?: string) => {
+  const openWork = (item:WorkSummary,fromAssistant = false, origin?: BoardBookmark | null, initialPath?: string,
+    entries?: ReviewQueueEntry[]) => {
     if (item.review && viewer==="owner" && (item.kind==="direct" || item.kind==="round")) {
-      const back = fromAssistant && review && (review.id !== item.id || review.kind !== item.kind)
-        ? {kind:review.kind,id:review.id,initialPath:review.initialPath} : review?.back;
-      openReview(item.kind,item.id,initialPath,back);
+      const back = fromAssistant ? resumeReview(item.kind, item.id) : review?.back;
+      let sequence: BoardReview | undefined;
+      if (entries && origin) {
+        const binding = state.workspaceBinding;
+        if (!binding || binding.workspaceMode !== "read-write" || isRestoredReadOnly || origin.page !== board ||
+            !latestWork.current?.includes(item)) return;
+        sequence = { binding, source: origin, entries, visited: new Set([item.kind + ":" + item.id]) };
+      }
+      openReview(item.kind,item.id,initialPath,back,undefined,sequence);
       return;
     }
     const target = item.conversations.find(id=>id===currentConversationId)
@@ -3166,6 +3209,26 @@ export function App() {
     } else selectConversationAction(target, false, origin);
     setAnchor({kind:item.kind==="direct"?"direct-build":item.kind==="discussion"?"disc":item.kind,id:item.id});
   };
+  const sequence = review?.sequence;
+  const neighbors = sequence && review && board === sequence.source.page && !isRestoredReadOnly && !loadError &&
+    ownsReview(sequence.binding) ? reviewNeighbors(sequence.entries, review, work) : undefined;
+  const continuous = sequence && review && neighbors ? {
+    ...neighbors, focused: sequence.focused, revisionKey: sequence.revisionKey,
+    move: (entry: ReviewQueueEntry, focused: boolean) => {
+      // A queued keyboard or click callback may outlive its original card.
+      // Recheck against the latest committed project and work projection.
+      if (!ownsReview(sequence.binding) || !latestWork.current) return;
+      const live = reviewNeighbors(sequence.entries, review, latestWork.current);
+      if (entry !== live?.next && entry !== live?.previous) return;
+      const visited = new Set(sequence.visited);
+      const initialPath = visited.has(entry.key) ? undefined : entry.initialPath;
+      visited.add(entry.key);
+      setReview(current => current !== review ? current : {
+        kind: entry.kind, id: entry.id, initialPath,
+        sequence: { ...sequence, visited, focused, revisionKey: undefined },
+      });
+    },
+  } : undefined;
   const startPlan = (message:TimelineMessage,taskId?:string,rev?:ReviewDraft) => {
     if (isRestoredReadOnly || viewer!=="owner") { setError("请切换到项目拥有者视角创建方案"); return; }
     if (!currentConversationId || !state.workspaceBinding || (message.conversationId && message.conversationId !== currentConversationId)) {
@@ -3272,7 +3335,7 @@ export function App() {
               return bind(path, name, recent ? recent.projectId ?? null : undefined);
             }}
             onSettings={(opener, connection = "deepseek-api") => openSettingsFrom(opener, { taskId: "", tab: "members", connection })}
-            onReview={id => { setAssistant(null); openReview("direct", id); }}
+            onReview={id => { setAssistant(null); openReview("direct", id, undefined, resumeReview("direct", id)); }}
             inboxCount={pendingApprovalsCount + work.filter(item => item.group === "attention").length}
             rounds={developmentRounds}
             work={work}
@@ -3414,7 +3477,7 @@ export function App() {
           {error && <div role="alert" className="error error-dismissible"><span>{error}</span>
             <button type="button" className="btn btn-ghost" onClick={clearErrors}>关闭</button></div>}
           {review && state.workspaceBinding && viewer==="owner" ?
-            <ReviewPage key={review.kind+review.id} {...review} session={reviewSession.current}
+            <ReviewPage key={review.kind+review.id} {...review} session={reviewSession.current} continuous={continuous}
               conversation={waitingForConversation ? undefined : {
                 id: currentConversationId ?? "default", messages: timeline.messages, roles: state.roles,
                 directBuilds, rounds: developmentRounds, plans: state.collaboration?.plans,
@@ -3429,7 +3492,7 @@ export function App() {
               bookmark={boardBookmark}
               canReview={viewer === "owner" && !!state.workspaceBinding}
               readOnly={isRestoredReadOnly || viewer!=="owner"} busy={collabBusy || queueBusy || codexBusy}
-              decide={decideApproval} onWork={(item, path) => openWork(item, false, boardBookmark.current, path)} onGraph={openGraph}
+              decide={decideApproval} onWork={(item, path, entries) => openWork(item, false, boardBookmark.current, path, entries)} onGraph={openGraph}
               onCancel={cancelQueueJob} onChat={id => selectConversationAction(id ?? currentConversationId ?? "default",
                 false, id ? boardBookmark.current : null)}
               onNew={canCreateConversation ? ()=>void createConversationAction().catch(e=>setError(e.message)) : undefined}/>}

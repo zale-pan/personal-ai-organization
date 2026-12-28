@@ -288,6 +288,43 @@ test("complete review ignores late reads and blocks decisions on a mismatched ve
   await expect(button("采纳改动")).toBeEnabled();
 });
 
+test("a known baseline conflict takes precedence over a stale file without losing write history", async ({ page }) => {
+  const data = snapshot();
+  data.fullFileAvailable = true;
+  const file = data.files[0];
+  const reason = "项目中的原文件已变化，无法核对原始差异。";
+  file.unavailableReason = reason;
+  file.diff = "";
+  data.conflicts = [file.path];
+  const status = page.locator(".rv-status");
+  const alert = page.getByRole("alert");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await open(page, data, "", async (route, path) => {
+    await route.fulfill({ json: { ...completeFile(data, path), digest: "stale" } });
+  });
+  await expect(page.locator(".rv-scroll")).toContainText(reason);
+  await expect(status).toHaveText("存在冲突");
+  await expect(alert).toHaveCount(1);
+  await expect(alert.getByRole("listitem")).toHaveText(file.path);
+  await expect(alert).not.toContainText("刷新审查");
+  await expect(button("采纳改动")).toHaveCount(0);
+  await expect(button("添加批注")).toHaveCount(0);
+  for (const [phase, label] of [["partial", "部分文件已写入"], ["available", "已采纳"], ["reverted", "已回退"]] as const) {
+    data.applyHistory = { status: phase, paths: [file.path] };
+    await button("刷新审查").click();
+    await expect(status).toHaveText(label);
+    await expect(page.locator(".rv-scroll")).toContainText(reason);
+    await expect(status).toHaveText(label);
+    await expect(alert).toHaveCount(1);
+  }
+  data.applyHistory = null;
+  data.conflicts = [];
+  await button("刷新审查").click();
+  await expect(status).toHaveText("待刷新");
+  await expect(alert).toContainText("审查版本不一致");
+  await expect(button("采纳改动")).toHaveCount(0);
+});
+
 test("complete review keeps the preview for oversized files and retries failed reads", async ({ page }) => {
   const data = snapshot();
   data.fullFileAvailable = true;
@@ -780,6 +817,150 @@ test("review separates manual requirements from automation and shows only actual
   await expect(evidence).not.toContainText(data.acceptance[3].assertion);
 });
 
+const twoReviews = "?review=round-1&review=round-2";
+
+test("continuous review waits for the draft, rejects a changed neighbor and cancels a late redirect", async ({ page }) => {
+  const data = snapshot();
+  const writes: DesktopReviewProgress[] = [];
+  let result = Promise.resolve(false);
+  let release!: (ok: boolean) => void;
+  const hold = () => { result = new Promise<boolean>(done => { release = done; }); };
+  await page.exposeFunction("saveReview", async ({ progress }: { progress?: DesktopReviewProgress }) => {
+    if (!progress) return { ok: true };
+    writes.push(progress);
+    return { ok: await result };
+  });
+  await page.addInitScript(() => Object.defineProperty(window, "desktopAPI", { value: {
+    reviewProgress: (value: unknown) => Reflect.get(window, "saveReview")(value),
+  } }));
+  await open(page, data, twoReviews);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const next = button("下一个任务：审阅 round-2");
+  const editor = page.getByLabel("行批注");
+  await button("批注新文件第 11 行").click();
+  await editor.fill("保存失败不能跳走");
+  await next.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("未能在本机保存审阅批注");
+  await expect(next).toBeFocused();
+  await expect(editor).toHaveValue("保存失败不能跳走");
+  expect(writes.at(-1)?.comments[0].text).toBe("保存失败不能跳走");
+
+  hold();
+  await next.press("Enter");
+  await expect(next).toBeDisabled();
+  await page.evaluate(() => {
+    history.replaceState(null, "", "?review=round-1&review=round-3");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  const changed = button("下一个任务：审阅 round-3");
+  await expect(changed).toBeDisabled();
+  release(true);
+  await expect(changed).toBeEnabled();
+  await expect(editor).toHaveValue("保存失败不能跳走");
+  await expect(page).not.toHaveURL(/id=round/);
+
+  hold();
+  await editor.fill("等写入期间我又回来了");
+  await changed.press("Enter");
+  await expect(changed).toBeDisabled();
+  await button("专注审查").focus();
+  release(true);
+  await expect(changed).toBeEnabled();
+  await expect(button("专注审查")).toBeFocused();
+  await expect(editor).toHaveValue("等写入期间我又回来了");
+  await expect(page).not.toHaveURL(/id=round/);
+});
+
+test("continuous review keeps the task title and keyboard route at 320px in both themes", async ({ page }) => {
+  const data = snapshot();
+  data.title = "阅读列表 · " + "LongFileNameWithoutSpaces".repeat(10);
+  await page.setViewportSize({ width: 320, height: 740 });
+  await open(page, data, twoReviews);
+  await page.route("**/api/reviews/round/round-2?*", route => route.fulfill({ json: {
+    ...data, id: "round-2", title: "另一个任务", candidateId: "candidate-2",
+  } }));
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const queue = page.getByRole("group", { name: "连续审查" });
+  const heading = page.locator(".rv-head h2");
+  const next = button("下一个任务：审阅 round-2");
+  await expect(next).toBeEnabled();
+  await expect(next).toHaveAttribute("title", "下一个任务：审阅 round-2");
+  await expect(button("上一个任务")).toBeDisabled();
+  await expect(queue.getByRole("status")).toHaveAccessibleName("任务 1 / 2");
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    await expect(heading).toBeInViewport();
+    await expect(next).toBeInViewport();
+    await expect(queue.getByRole("status")).toBeInViewport({ ratio: 1 });
+    expect(await page.locator(".rv-page, .rv-head, .rv-queue, .rv-queue > span").evaluateAll(elements =>
+      elements.filter(el => el.scrollWidth > el.clientWidth + 1).length)).toBe(0);
+  }
+  await button("专注审查").click();
+  await button("采纳改动").click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await next.evaluate(button => (button as HTMLButtonElement).click());
+  await expect(page).not.toHaveURL(/id=round/);
+  await page.keyboard.press("Escape");
+  await next.press("Enter");
+  await expect(heading).toHaveText("另一个任务");
+  await expect(heading).toBeFocused();
+  await expect(button("退出专注")).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(button("上一个任务：审阅 round-1")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(heading).toHaveText(data.title);
+  await expect(heading).toBeFocused();
+  await page.evaluate(() => {
+    const entries = Array.from({ length: 150 }, (_, i) => "review=" + (i === 120 ? "round-1" : "other-" + i));
+    history.replaceState(null, "", "?" + entries.join("&"));
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await expect(queue.getByRole("status")).toHaveAccessibleName("任务 121 / 150");
+  await expect(queue.getByRole("status")).toBeInViewport({ ratio: 1 });
+  const refreshTop = await button("刷新审查").evaluate(el => el.getBoundingClientRect().top);
+  expect(refreshTop).toBeLessThan(await queue.evaluate(el => el.getBoundingClientRect().bottom));
+  await page.evaluate(() => {
+    history.replaceState(null, "", "?review=round-1");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await expect(queue).toHaveCount(0);
+  await expect(button("← 返回")).toBeVisible();
+});
+
+test("continuous review clears submitted notes only after a lost response is verified", async ({ page }) => {
+  const data = snapshot();
+  await open(page, data, twoReviews);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const next = button("下一个任务：审阅 round-2");
+  const pending = page.getByRole("region", { name: "待提交批注" });
+  let writes = 0;
+  let request = "";
+  await page.route("**/api/reviews/round/round-1/feedback", async route => {
+    writes++;
+    const body = route.request().postDataJSON();
+    request = body.requestId;
+    data.feedback = [{ ...body, requestId: "unrelated", draft: { title: "此前意见" } }];
+    await route.abort();
+  });
+  await button("批注新文件第 11 行").click();
+  await page.getByLabel("行批注").fill("只提交一次");
+  await button("提交返修 · 1").click();
+  await expect(page.locator(".rv-status")).toHaveText("结果待核对");
+  await expect(pending.getByRole("button")).toHaveAttribute("title", "只提交一次");
+  await expect(next).toBeDisabled();
+  data.feedback[0].requestId = request;
+  await button("刷新审查").click();
+  await expect(next).toBeEnabled();
+  await expect(pending).toHaveCount(0);
+  await expect(button("提交返修 · 1")).toHaveCount(0);
+  await expect(page.getByText("返修记录 · 1")).toBeVisible();
+  await button("← 返回").click();
+  await button("重新进入").click();
+  await expect(next).toBeEnabled();
+  await expect(pending).toHaveCount(0);
+  expect(writes).toBe(1);
+});
+
 test("Atelier groups line feedback from two files, links evidence and preserves drafts by candidate", async ({ page }) => {
   const data = snapshot();
   const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -1023,6 +1204,40 @@ test("a confirmed adoption stays confirmed through failed reads, and an unknown 
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect(writes).toBe(2);
 });
+
+for (const [phase, conflict] of [["partial", false], ["partial", true], ["available", true]] as const) {
+  test(`unknown rollback stays locked after an unchanged ${phase} snapshot (conflict: ${conflict})`, async ({ page }) => {
+    const data = snapshot();
+    data.kind = "direct";
+    data.state = phase === "partial" ? "ready" : "applied";
+    data.canApply = data.canFeedback = false;
+    data.applyHistory = { status: phase, paths: data.files.slice(0, phase === "partial" ? 1 : 2).map(f => f.path) };
+    if (conflict) data.conflicts = [data.files[1].path];
+    await open(page, data, "?direct");
+    let writes = 0;
+    await page.route("**/api/development/direct-builds/round-1/rollback", async route => {
+      writes++;
+      expect(route.request().postDataJSON().paths).toEqual(data.applyHistory!.paths);
+      await route.abort("connectionreset");
+    });
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const rollback = button(phase === "partial" ? "回退已写入的文件" : "回退本次采纳");
+    await rollback.click();
+    // The first automatic read succeeds but returns the pre-rollback state.
+    await Promise.all([
+      page.waitForResponse(r => r.url().includes("/api/reviews/direct/round-1?")),
+      button("确认回退").click(),
+    ]);
+    await expect(page.getByText("请刷新审查以核对结果。")).toBeVisible();
+    await expect(page.locator(".rv-status")).toHaveText("结果待核对");
+    await expect(rollback).toHaveCount(0);
+    data.applyHistory.status = "reverted";
+    await button("刷新审查").click();
+    await expect(page.locator(".rv-status")).toHaveText("已回退");
+    await expect(rollback).toHaveCount(0);
+    expect(writes).toBe(1);
+  });
+}
 
 test("Atelier adoption asks for confirmation and surfaces stale versions and baseline conflicts", async ({ page }) => {
   const data = snapshot();

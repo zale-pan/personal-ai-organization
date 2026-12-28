@@ -30,7 +30,7 @@ export async function restoreReview(review: ReviewSnapshot, props: ReviewPagePro
   if (!target || !(review.canFeedback || review.canApply)) return;
   const { progress } = await checkpoint(target);
   if (!progress) return;
-  if (progress.requestId && review.feedback.some(item => item.requestId === progress.requestId)) {
+  if (progress.requestId && review.feedback.some(item => item.requestId === progress.requestId && item.digest === review.digest)) {
     await checkpoint({ ...target, progress: null });
     return;
   }

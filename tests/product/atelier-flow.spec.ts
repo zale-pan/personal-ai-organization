@@ -1166,6 +1166,158 @@ test("returning to Atelier combines only unseen work and opens a changed file wi
   }
 });
 
+test("continuous review keeps filtered order, private drafts, decisions and the actual return target", async ({ page }) => {
+  test.setTimeout(75_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const local = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await local("apps/local-server/http.ts");
+  const { WorkspaceStore } = await local("packages/workspace/project-store.ts");
+  const { createSnapshotCandidate } = await local("packages/workspace/candidates.ts");
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "continuous-review-"));
+  const store = WorkspaceStore.initialize(root, "校对", [
+    { id: "impl", name: "编辑", kind: "implementation", backend: "none" },
+  ]);
+  const appendix = store.createConversation({ title: "附录" }).id;
+  const add = async (id: string, name: string, day: number, conversationId = "default") => {
+    const input = "base-" + id + ".txt";
+    writeFileSync(join(root, input), "original");
+    const task = store.createDraftTask("Direct Build: " + name);
+    const round = store.createDraftRound(task.id, "校对");
+    const message = store.sendMessage({ author: "owner", body: name, conversationId });
+    const candidate = await createSnapshotCandidate(store, {
+      projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: id, inputs: [input], exclusions: [],
+    });
+    writeFileSync(join(candidate.sourcePath, input), "modified");
+    writeFileSync(join(candidate.sourcePath, id === "other" ? "extra.txt" : id + "-index.txt"), name);
+    const date = "2026-12-0" + day;
+    store.db.prepare(
+      "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+      " VALUES (?,?,?,?,'impl',?,?,?,'ready',?,?)",
+    ).run(id, store.projectId, conversationId, message.id, candidate.candidateId, task.id, round.id, date, date);
+  };
+  await add("other", "外篇", 5);
+  await add("gamma", "尾章", 1);
+  await add("theta", "旁注", 2);
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "review-queue";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const search = page.getByRole("searchbox", { name: "筛选任务" });
+  const trigger = page.locator(".at-review-start");
+  const queue = page.getByRole("group", { name: "连续审查" });
+  const active = page.locator('.rv-files [aria-current="true"]');
+  const back = button("← 返回");
+  const decisions: string[] = [];
+  try {
+    page.on("request", request => {
+      if (request.method() === "POST" && /\/(apply|discard|feedback)$/.test(request.url()))
+        decisions.push(new URL(request.url()).pathname);
+    });
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.setViewportSize({ width: 1380, height: 780 });
+    await page.goto(server.url);
+    await expect(page.getByTestId("message-body")).toBeVisible();
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await add("beta", "中章", 3, appendix);
+    await add("alpha", "首章", 4);
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, "visibilityState");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    const away = page.getByTestId("away-trigger");
+    await expect(away).toContainText("2 项待审");
+    await button("项目任务").click();
+    await expect(trigger).toContainText("连续审查 5");
+    await search.fill("alpha-index.txt");
+    await expect(trigger).toHaveCount(0);
+    await search.fill("index.txt");
+    await expect(trigger).toContainText("连续审查 4");
+    await trigger.press("Enter");
+    await expect(queue).toContainText("1 / 4");
+    await expect(active).toHaveAttribute("title", "alpha-index.txt");
+    // Opening another file of this same review should switch in place. On
+    // return from a different task, keep that file instead of the search hit.
+    await away.click();
+    await button("审查文件 base-alpha.txt").click();
+    await expect(active).toHaveAttribute("title", "base-alpha.txt");
+    await away.click();
+    await button("审查文件 beta-index.txt").click();
+    await expect(active).toHaveAttribute("title", "beta-index.txt");
+    await back.click();
+    await expect(active).toHaveAttribute("title", "base-alpha.txt");
+    await expect(queue).toContainText("1 / 4");
+    await button("批注原文件第 1 行").click();
+    await page.getByLabel("行批注").fill("保留这里的原文。");
+    await button("完成批注").click();
+    await button("专注审查").click();
+    await button("下一个任务：中章").press("Enter");
+    await expect(queue).toContainText("2 / 4");
+    await expect(page.locator(".rv-head h2")).toBeFocused();
+    await expect(button("退出专注")).toBeVisible();
+    await expect(button("提交返修 · 1")).toHaveCount(0);
+    await button("上一个任务：首章").click();
+    await button("退出专注").click();
+    await expect(active).toHaveAttribute("title", "base-alpha.txt");
+    await expect(page.getByText("保留这里的原文。", { exact: true })).toBeVisible();
+    expect(decisions).toEqual([]);
+    await button("提交返修 · 1").click();
+    const draft = page.getByRole("dialog", { name: "确认返修方案" });
+    await draft.getByRole("button", { name: "保存方案", exact: true }).click();
+    await expect(draft).toHaveCount(0);
+    await expect(page.locator(".rv-status")).toHaveText("已转入返修");
+    await expect(queue).toContainText("1 / 4");
+    await button("下一个任务：中章").click();
+    await expect(active).toHaveAttribute("title", "beta-index.txt");
+
+    // A new task must not join midway, and a removed one must be skipped.
+    await add("late", "新到", 6);
+    store.db.prepare("UPDATE direct_builds SET state = 'discarded' WHERE id = 'theta'").run();
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(queue).toContainText("1 / 2");
+    await expect(button("下一个任务：尾章")).toBeEnabled();
+    await button("采纳改动").click();
+    await button("取消").click();
+    expect(decisions).toEqual(["/api/reviews/direct/alpha/feedback"]);
+    await button("放弃本次修改").click();
+    await button("确认放弃").click();
+    await expect(page.locator(".rv-status")).toHaveText("已放弃");
+    await expect(queue).toContainText("1 / 2");
+    await button("下一个任务：尾章").click();
+    await expect(active).toHaveAttribute("title", "gamma-index.txt");
+    await expect(queue).toHaveCount(0);
+    await back.click();
+    await expect(search).toHaveValue("index.txt");
+    await expect(page.locator('[data-work-id="gamma"] .at-open')).toBeFocused();
+    await expect(trigger).toContainText("连续审查 2");
+    await page.locator(".at-switch button").click();
+    await search.fill("index.txt");
+    await page.setViewportSize({ width: 360, height: 680 });
+    await expect(trigger).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+    await page.setViewportSize({ width: 1380, height: 780 });
+    await page.locator('[data-work-id="gamma"] .at-title button').click();
+    const file = button("审查文件 base-gamma.txt");
+    await file.click();
+    await expect(active).toHaveAttribute("title", "base-gamma.txt");
+    await expect(queue).toContainText("2 / 2");
+    await back.click();
+    await expect(file).toBeFocused();
+    expect(decisions).toEqual(["/api/reviews/direct/alpha/feedback", "/api/reviews/direct/beta/discard"]);
+    expect(readFileSync(join(root, "base-beta.txt"), "utf8")).toBe("original");
+  } finally {
+    await server.close();
+    await host.developmentLoop?.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});
+
 test("Atelier unread boundary survives opening the latest page and seeks older pages only on demand", async ({ page }) => {
   test.setTimeout(45_000);
   const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;

@@ -234,6 +234,26 @@ test("task board opens the matched review file and returns to the precise trigge
     await back.click();
     await expect(second).toBeFocused();
     await expect(search).toHaveValue("z-index.txt");
+
+    // Follow the filtered queue across conversations with the editor still open.
+    await second.press("Enter");
+    await button("批注新文件第 1 行").click();
+    await page.getByLabel("行批注").fill("卷末的批注留在卷末。");
+    const queue = page.getByRole("group", { name: "连续审查" });
+    const title = page.locator(".rv-head h2");
+    await queue.getByRole("button", { name: /任务：.*卷首索引/ }).press("Enter");
+    await expect(title).toHaveText("卷首索引");
+    await expect(title).toBeFocused();
+    await expect(review).toHaveAttribute("title", path);
+    await expect(page.locator(".rv-annotation")).toContainText("确认这是卷首索引。");
+    await queue.getByRole("button", { name: /任务：.*卷末索引/ }).press("Enter");
+    await expect(title).toHaveText("卷末索引");
+    await expect(review).toHaveAttribute("title", "src/beta/z-index.txt");
+    await expect(page.locator(".rv-annotation")).toContainText("卷末的批注留在卷末。");
+    await expect(button("提交返修 · 1")).toBeVisible();
+    await back.click();
+    await expect(second).toBeFocused();
+    await expect(search).toHaveValue("z-index.txt");
   } finally {
     await server.close();
     await host.developmentLoop?.close();

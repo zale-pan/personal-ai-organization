@@ -36,6 +36,20 @@
   border-radius: 6px;
 }
 .at-readonly { color: var(--warn); font-size: 13px; }
+.at-task-board .at-review-start {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 10px;
+  font: 600 13px/1.5 var(--font-sans);
+  color: var(--seal-text);
+  background: var(--board-tint);
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.at-review-start span { font: 500 13px/1.4 var(--font-mono); }
+.at-review-start:hover { border-color: color-mix(in srgb, var(--seal-line) 48%, transparent); }
 .at-task-board .at-tools {
   margin: 0;
   padding: 9px var(--board-pad) 15px;
@@ -274,6 +288,10 @@
   .at-paths .at-paths-title { padding-bottom: 6px; }
   .at-task-board .at-row:has(.at-preview-copy[data-expanded]) .at-title strong { -webkit-line-clamp: unset; }
   .at-task-board .at-preview .at-preview-copy h2 { display: none; }
+}
+@container task-board (max-width: 565px) {
+  .at-head:has(.at-review-start) .at-switch { flex-basis: 100%; }
+  .at-task-board .at-review-start { margin-right: auto; }
 }
 @container task-board (max-width: 450px) {
   .at-task-board .at-head .btn { padding-inline: 5px; }
