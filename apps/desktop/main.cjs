@@ -199,15 +199,24 @@ function validateRecentRecordRequest(payload) {
   };
 }
 
-function validateMarksScope(payload, binding) {
+function validateRecentScope(payload, binding, field) {
   if (!payload || typeof payload.viewer !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(payload.viewer) ||
-      Object.keys(payload).some(k => !["workspaceRoot", "projectId", "viewer", "marks"].includes(k))) {
+      Object.keys(payload).some(k => !["workspaceRoot", "projectId", "viewer", field].includes(k))) {
     return { ok: false, code: "DESKTOP_INVALID_INPUT" };
   }
   const scope = validateDraftScope(payload, binding);
   if (!scope.ok) return scope;
   if (binding.readOnly || binding.workspaceMode !== "read-write") return { ok: false, code: "DESKTOP_READ_ONLY" };
-  return { ...scope, marks: payload.marks };
+  return { ...scope, [field]: payload[field] };
+}
+
+function validateMarksScope(payload, binding) {
+  return validateRecentScope(payload, binding, "marks");
+}
+
+function validateAwayScope(payload, binding) {
+  if (payload?.viewer !== "owner") return { ok: false, code: "DESKTOP_INVALID_INPUT" };
+  return validateRecentScope(payload, binding, "summary");
 }
 
 function watchCloseOptions(activity) {
@@ -635,14 +644,16 @@ function startDesktopApp() {
     // Serialize binding checks as well as writes. A slower check from an older
     // selection must never overwrite a later pin or acknowledgement.
     let marksTail = Promise.resolve();
-    handleGuarded("desktop:recent:marks", payload => {
+    const recentState = (channel, validate, access) => handleGuarded(channel, payload => {
       const request = marksTail.then(async () => {
-        const valid = validateMarksScope(payload, await serviceHost.queryWorkspaceBinding());
-        return valid.ok ? stateStore.conversationMarks(valid) : valid;
+        const valid = validate(payload, await serviceHost.queryWorkspaceBinding());
+        return valid.ok ? access(valid) : valid;
       });
       marksTail = request.then(() => undefined, () => undefined);
       return request;
     });
+    recentState("desktop:recent:marks", validateMarksScope, valid => stateStore.conversationMarks(valid));
+    recentState("desktop:recent:away", validateAwayScope, valid => stateStore.awaySummary(valid));
 
     handleGuarded("desktop:recent:resume", async () => {
       const binding = await serviceHost.queryWorkspaceBinding();
@@ -798,6 +809,7 @@ module.exports = {
   validateDraftScope,
   validateRecentRecordRequest,
   validateMarksScope,
+  validateAwayScope,
   watchCloseOptions,
   taskExitOptions,
   validateCredentialSaveRequest,
