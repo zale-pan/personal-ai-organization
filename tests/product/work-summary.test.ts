@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { summarizeWork } from "../../packages/graph/work-summary.ts";
 import { awayItems, awaySnapshot } from "../../apps/web/src/features/away/awayItems.ts";
+import { reviewNeighbors, reviewQueue } from "../../apps/web/src/features/review/reviewQueue.ts";
+import { boardRows, matchRows } from "../../apps/web/src/features/tasks/boardRows.ts";
 
 type Input = Parameters<typeof summarizeWork>[0];
 const taskId = "target";
@@ -276,4 +278,56 @@ test("away distinguishes partial writes and rollback from adoption, skipping dis
   assert.deepEqual(awayItems({ bound: true, workSummary: query({
     direct: [{ ...direct, state: "discarded" }], plans: [{ ...plan, state: "rejected" }],
   }) }, {}), []);
+});
+
+test("review queue preserves filtered board order and each matched file, not the whole project", () => {
+  const workSummary = query({ direct: [
+    { ...direct, id: "a" }, { ...direct, id: "b", taskId: "other" }, { ...direct, id: "c", taskId: "third" },
+  ] });
+  const board = boardRows({ bound: true, workSummary, taskFilePaths: {
+    a: { updatedAt: direct.updatedAt, paths: ["docs/a.md", "src/one.ts"] },
+    b: { updatedAt: direct.updatedAt, paths: ["docs/b.md"] },
+    c: { updatedAt: direct.updatedAt, paths: ["src/two.ts"] },
+  } });
+  const rows = matchRows(board, "SRC\\", "attention").reverse();
+  assert.deepEqual(reviewQueue([...rows, ...rows]), [
+    { key: "direct:c", kind: "direct", id: "c", taskId: "third", title: "最初要求", initialPath: "src/two.ts" },
+    { key: "direct:a", kind: "direct", id: "a", taskId: "d", title: "最初要求", initialPath: "src/one.ts" },
+  ]);
+  assert.deepEqual(reviewQueue(matchRows(board, "", "done")), []);
+});
+
+test("review queue excludes historical and blocked records even when the full review remains available", () => {
+  const work = query({ direct: [
+    direct, { ...direct, id: "superseded", supersededByPlanId: "p2" },
+    { ...direct, id: "empty", changedFilesCount: 0 }, { ...direct, id: "unknown", statsAvailable: false },
+    { ...direct, id: "partial", applyHistory: { status: "partial" } },
+    { ...direct, id: "rollback", applyHistory: { status: "reverted" } },
+    { ...direct, id: "applied", state: "applied" },
+  ], plans: [plan], rounds: [
+    { ...round, id: "conflict", state: "apply_conflict" }, { ...round, id: "failed", state: "failed" },
+    { ...round, id: "closed", closure: { status: "complete" } }, { ...round, id: direct.id },
+  ] });
+  const items = [...work, { ...work[0], id: "hidden", review: false },
+    { ...work[0], id: "outdated", supersededByPlanId: "p2" }, { ...work[0], id: "hidden-kind", kind: "plan" as const }];
+  const queue = reviewQueue(items.map(item => ({ item, title: "看板标题" })));
+  assert.deepEqual(queue.map(row => row.key), ["direct:direct", "round:direct"]);
+  assert.equal(queue[1].title, "看板标题");
+  assert.equal(reviewNeighbors(queue, queue[1], work)?.previous, queue[0]);
+});
+
+test("review neighbors keep the processed anchor and skip stale, missing, unrelated and new tasks without wrapping", () => {
+  const work = query({ direct: ["a", "b", "c", "d", "e"].map(id => ({ ...direct, taskId: "task-" + id, id })) });
+  const queue = reviewQueue(work.map(item => ({ item, title: item.title })));
+  const [a, b, c, d, e] = queue;
+  assert.deepEqual(reviewNeighbors(queue, a, work), { position: 1, total: 5, next: b });
+  assert.deepEqual(reviewNeighbors(queue, e, work), { position: 5, total: 5, previous: d });
+  const changed = [work[4], { ...work[3], taskId: "different" }, { ...work[1], label: "写入未完成" },
+    { ...work[2], id: "replacement" }, work[0]];
+  const expected = { position: 2, total: 3, previous: a, next: e };
+  assert.deepEqual(reviewNeighbors(queue, c, changed), expected);
+  assert.deepEqual(reviewNeighbors(queue, c, [...changed, { ...work[2], group: "done", label: "已采纳" }]), expected);
+  assert.deepEqual(reviewNeighbors(queue, c, []), { position: 1, total: 1 });
+  assert.equal(reviewNeighbors(queue, { kind: "round", id: c.id }, work), undefined);
+  assert.equal(reviewNeighbors(queue, { kind: "direct", id: "replacement" }, changed), undefined);
 });
