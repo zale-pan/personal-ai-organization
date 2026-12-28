@@ -48,6 +48,11 @@ function mentionAt(value: string, cursor: number): MentionRange | null {
   return match ? { start: cursor - match[2].length - 1, end: cursor, query: match[2] } : null;
 }
 
+function editorPosition(el: HTMLTextAreaElement) {
+  return { width: el.clientWidth, height: el.clientHeight, top: el.scrollTop,
+    bottom: Math.max(0, el.scrollHeight - el.clientHeight) };
+}
+
 type NamedMember = ComposerRole & { label: string };
 
 // Only an address at the start of the request is a likely missed recipient.
@@ -201,6 +206,8 @@ export function ChatComposer({
     if (literal.length) setLiteral([]);
   }, [draft, choice, workMode, body]);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const editHint = useId();
   const moreButton = useRef<HTMLButtonElement>(null);
   const [active, setActive] = useState(0);
   const [error, setError] = useState("");
@@ -213,6 +220,17 @@ export function ChatComposer({
   const fileInput = useRef<HTMLInputElement>(null);
   const listId = useId();
   const nextCaret = useRef<number | null>(null);
+  const beforeToggle = useRef<ReturnType<typeof editorPosition> | null>(null);
+  const toggleExpanded = () => {
+    const el = area.current;
+    if (!el || disabled || composing.current) return;
+    // Measure before changing the layout. Electron can defer the scroll event
+    // from Ctrl+End or a wheel gesture until after the next key or click.
+    beforeToggle.current = editorPosition(el);
+    setMenu(null);
+    setExpanded(!expanded);
+    el.focus({ preventScroll: true });
+  };
 
   const members = useMemo(() => roles.map(role => ({ ...role, label: labelFor(role, roles) })), [roles]);
   const validMentions = (text: string) => content.selected.filter(id => {
@@ -247,11 +265,13 @@ export function ChatComposer({
   useLayoutEffect(() => {
     setMenu(null);
     setMoreOpen(false);
+    setExpanded(false);
     setError("");
     setNotice("");
     setDragging(false);
     composing.current = false;
     nextCaret.current = null;
+    beforeToggle.current = null;
     if (fileInput.current) fileInput.current.value = "";
   }, [draft]);
 
@@ -267,25 +287,52 @@ export function ChatComposer({
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
-    const resize = () => {
-      el.style.height = "auto";
-      el.style.height = el.scrollHeight + "px";
-      el.style.overflowY = el.scrollHeight > el.clientHeight ? "auto" : "hidden";
+    const resize = (follow: boolean, top: number) => {
+      if (expanded) {
+        // The same textarea fills the available space, preserving selection and undo.
+        el.style.height = "";
+        el.style.overflowY = "";
+      } else {
+        el.style.height = "auto";
+        el.style.height = el.scrollHeight + "px";
+        el.style.overflowY = el.scrollHeight > el.clientHeight ? "auto" : "hidden";
+      }
+      el.scrollTop = follow && el.selectionStart === el.value.length ? el.scrollHeight : top;
     };
-    resize();
-    if (nextCaret.current !== null) {
-      el.setSelectionRange(nextCaret.current, nextCaret.current);
-      nextCaret.current = null;
-    }
-    // A side panel, viewport change or wrapping title can change line breaks.
-    let width = el.clientWidth;
+    const before = beforeToggle.current;
+    beforeToggle.current = null;
+    // Ordinary typing should never pull a reader back to the end.
+    resize(!!before && before.bottom - before.top <= 2, before?.top ?? el.scrollTop);
+    let last = editorPosition(el);
+    const recordScroll = () => {
+      // Reflow can dispatch a scroll before ResizeObserver runs.
+      if (last.width === el.clientWidth && last.height === el.clientHeight) last = editorPosition(el);
+    };
+    el.addEventListener("scroll", recordScroll);
     const observer = new ResizeObserver(() => {
-      if (width === el.clientWidth) return;
-      width = el.clientWidth;
-      resize();
+      const current = editorPosition(el);
+      if (!current.height || !current.width ||
+          (last.width === current.width && last.height === current.height)) return;
+      // A late scroll may still refer to the old bottom. If wrapping has
+      // shifted the viewport, retain a previously visible end unless the
+      // reader has scrolled up. Ignore fractional CSS pixels from scaling.
+      const follow = Math.abs(last.bottom - current.top) <= 2 ||
+        (last.bottom - last.top <= 2 && current.top >= Math.min(last.bottom, current.bottom) - 2);
+      resize(follow, current.top);
+      last = editorPosition(el);
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      el.removeEventListener("scroll", recordScroll);
+      observer.disconnect();
+    };
+  }, [body, expanded]);
+
+  useLayoutEffect(() => {
+    if (nextCaret.current !== null) {
+      area.current?.setSelectionRange(nextCaret.current, nextCaret.current);
+      nextCaret.current = null;
+    }
   }, [body]);
 
   const edit = (partial: Partial<DraftContent>) => {
@@ -444,6 +491,7 @@ export function ChatComposer({
     const latest = draft.getSnapshot().content;
     if (latest === content) {
       draft.update(emptyContent());
+      setExpanded(false);
       setError("");
       setNotice("");
       void draft.flush();
@@ -480,7 +528,8 @@ export function ChatComposer({
   return (
     <section className="composer float-bottom-wrap" aria-label="composer">
       <div className="float-bottom-inner">
-        <div className={"composer-pill composer-editor" + (workMode === "build" ? " mode-build" : "") + (dragging ? " is-dragging" : "")}
+        <div className={"composer-pill composer-editor" + (expanded ? " is-expanded" : "") +
+            (workMode === "build" ? " mode-build" : "") + (dragging ? " is-dragging" : "")}
           onDragOver={event => {
             if (!event.dataTransfer.types.includes("Files")) return;
             event.preventDefault();
@@ -521,6 +570,7 @@ export function ChatComposer({
             </ul>
           )}
 
+          <div className="composer-context">
           {(tasks.length > 0 || taskMissing) && !switching && <TaskChoice key={choiceKey}
             tasks={tasks} value={workTaskId ?? ""} unavailable={taskMissing}
             onTaskMessages={onTaskMessages}
@@ -584,10 +634,15 @@ export function ChatComposer({
                 onClick={() => confirmAddress()}>仅作文字</button>
             </div>
           )}
+          </div>
           <div className="composer-input-row">
+            {expanded && <span id={editHint} className="composer-edit-hint" role="status">
+              Enter 换行 · {formatShortcut("Enter")} 发送
+            </span>}
             <textarea
               ref={area} className="composer-input" rows={1}
               aria-label="输入消息" data-testid="message-body" value={body} disabled={disabled}
+              aria-describedby={expanded ? editHint : undefined}
               placeholder={placeholder} aria-autocomplete="list"
               aria-controls={menu ? listId : undefined}
               aria-activedescendant={menu && candidates[current] ? listId + "-" + current : undefined}
@@ -603,6 +658,11 @@ export function ChatComposer({
               onCompositionEnd={() => { composing.current = false; }}
               onKeyDown={event => {
                 if (disabled || composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                // Chromium skips scrolling if Ctrl+End leaves the caret at the
+                // same offset, e.g. after scrolling up to compare earlier lines.
+                if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === "End") {
+                  event.currentTarget.scrollTop = event.currentTarget.scrollHeight;
+                }
                 if (event.repeat && event.key === "Enter" && !event.shiftKey) {
                   event.preventDefault();
                   return;
@@ -617,7 +677,12 @@ export function ChatComposer({
                   event.preventDefault();
                   event.stopPropagation();
                   setMenu(null);
-                } else if (event.key === "Enter" && !event.shiftKey) {
+                } else if (expanded && event.key === "Escape" && !event.repeat) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  toggleExpanded();
+                } else if (event.key === "Enter" && !event.shiftKey &&
+                    (!expanded || ((event.ctrlKey || event.metaKey) && !event.altKey))) {
                   event.preventDefault();
                   if (menu) setMenu(null);
                   else if (address) correction.current?.querySelector("button")?.focus();
@@ -627,6 +692,16 @@ export function ChatComposer({
                 }
               }}
             />
+            {!readOnly && <button type="button" className="composer-expand" disabled={disabled}
+              aria-label={expanded ? "收起编辑" : "展开编辑"} aria-expanded={expanded}
+              title={expanded ? "收起编辑 (Esc)" : "展开编辑"}
+              onMouseDown={event => event.preventDefault()}
+              onClick={toggleExpanded}>
+              <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none"
+                strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d={expanded ? "M21 9h-6V3m0 6 6-6M3 15h6v6m0-6-6 6" : "M15 3h6v6m0-6-6 6M9 21H3v-6m0 6 6-6"} />
+              </svg>
+            </button>}
           </div>
 
           <div className="composer-toolbar">
@@ -697,10 +772,11 @@ export function ChatComposer({
               )}
             </div>
             <div className="composer-toolbar-right">
-              <span className="composer-enter-hint">Shift + Enter 换行</span>
+              {!expanded && <span className="composer-enter-hint">Shift + Enter 换行</span>}
               <button type="button" className={"send-circle btn-ink" + (empty ? " is-empty" : "")}
                 disabled={disabled || empty || preparing || tooLarge || blocked}
-                aria-label="发送" title="发送 (Enter)" onClick={() => void submit()}>
+                aria-label="发送" title={expanded ? "发送 (" + formatShortcut("Enter") + ")" : "发送 (Enter)"}
+                onClick={() => void submit()}>
                 <SendIcon size={16} /><span>{modePending && !modeError ? "保存中" : preparing ? "读取中" : "发送"}</span>
               </button>
             </div>

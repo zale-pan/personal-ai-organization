@@ -34,6 +34,282 @@ async function withWorkspace(page: Page, setup: (store: WorkspaceStore) => void,
   }
 }
 
+test("recent conversations uses only visible visits, keeps unread while browsing, and resets for another viewer", async ({ page }) => {
+  let other = "";
+  await withWorkspace(page, store => {
+    store.addRole({ id: "reader", name: "读者", kind: "implementation", agentConfig: "none", backend: "none" });
+    store.createConversation({ title: "封面设计" });
+    store.createConversation({ title: "0".repeat(48) });
+    other = store.createConversation({ title: "附录" }).id;
+    store.renameConversation("default", "正文");
+    store.sendMessage({ conversationId: "default", author: "owner", body: "正文内容" });
+  }, async store => {
+    const nav = page.getByLabel("对话列表", { exact: true });
+    const heading = page.locator("h1.masthead-title");
+    const field = page.getByTestId("message-body");
+    const picker = page.getByRole("dialog", { name: "最近访问" });
+    const visit = async (title: string) => {
+      await nav.getByText(title, { exact: true }).click();
+      await expect(heading).toHaveText(title);
+      await expect(field).toBeEnabled();
+    };
+    await visit("附录");
+    await field.fill("附录草稿");
+    await visit("正文");
+    await page.keyboard.press("Control+Shift+k");
+    await expect(picker.getByText("最近访问", { exact: true })).toBeVisible();
+    await expect(picker.getByText("其他对话", { exact: true })).toBeVisible();
+    await expect(picker.getByRole("option").first()).toHaveAccessibleName("附录");
+    await expect(picker).not.toContainText("0 条");
+    store.sendMessage({ conversationId: "default", author: "owner", body: "切换界面打开时的新消息" });
+    store.sendMessage({ conversationId: other, author: "owner", body: "附录新内容" });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(nav.locator("[data-unread]")).toHaveCount(2);
+    await picker.getByRole("combobox").press("Enter");
+    await expect(field).toHaveValue("附录草稿");
+    await page.keyboard.press("Control+Shift+k");
+    await expect(picker.getByRole("option", { selected: true })).toHaveAccessibleName("正文");
+    await expect(nav.locator('[data-conversation-id="default"]')).toHaveAttribute("data-unread", "1");
+    await page.keyboard.press("Escape");
+    await visit("正文");
+    await page.getByRole("button", { name: "应用设置" }).click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
+    await page.getByLabel("viewer-nav").selectOption("reader");
+    await page.getByRole("button", { name: "关闭 (Esc)" }).click();
+    await expect(page.getByRole("button", { name: "返回我的视角" })).toBeVisible();
+    await heading.getByRole("button").click();
+    await expect(picker.getByText("其他对话", { exact: true })).toBeVisible();
+    await expect(picker.getByText("最近访问", { exact: true })).toHaveCount(0);
+    await expect(picker).not.toContainText("草稿");
+  });
+});
+
+test("recent conversations distinguishes duplicate titles without exposing messages, including at 320px", async ({ page }) => {
+  const ids: string[] = [];
+  const title = "阅读页排版";
+  await withWorkspace(page, store => {
+    store.renameConversation("default", "正文");
+    store.createConversation({ title: "目录" });
+    for (let i = 0; i < 3; i++) ids.push(store.createConversation({ title }).id);
+    store.sendMessage({ conversationId: ids[2], author: "owner", body: "私有正文" });
+  }, async () => {
+    await page.route("**/api/state?**", async route => {
+      const response = await route.fetch();
+      const state = await response.json();
+      for (const item of state.conversations) {
+        const i = ids.indexOf(item.id);
+        if (i < 0) continue;
+        item.createdAt = "2026-01-01T08:00:0" + i + "Z";
+        item.updatedAt = "2026-01-01T08:12:00Z";
+      }
+      await route.fulfill({ response, json: state });
+    });
+    const field = page.getByTestId("message-body");
+    const visit = async (id: string) => {
+      await page.locator('[data-conversation-id="' + id + '"] .nav-conv-main').click();
+      await expect(field).toBeEnabled();
+    };
+    await visit(ids[0]);
+    await field.fill("私有草稿");
+    await visit("default");
+    await page.setViewportSize({ width: 320, height: 580 });
+    const picker = page.getByRole("dialog", { name: "最近访问" });
+    const input = picker.getByRole("combobox");
+    const selected = picker.getByRole("option", { selected: true });
+    await page.keyboard.press("Control+Shift+k");
+    await expect(picker.getByRole("option", { name: "目录", exact: true })).toHaveText("目录");
+    await input.fill(title);
+    await expect(picker.getByRole("option")).toHaveCount(3);
+    await expect(selected).toHaveAccessibleName(/^阅读页排版，.*0 条消息 · 第 1 个$/);
+    await expect(selected).toContainText("草稿");
+    await expect(picker.getByRole("option", { name: /第 2 个$/ })).toHaveCount(1);
+    await expect(picker.getByRole("option", { name: /1 条消息$/ })).toHaveCount(1);
+    await expect(picker).not.toContainText("私有");
+    for (const id of ids) await expect(picker).not.toContainText(id);
+    expect(await picker.locator(".recent-detail").evaluateAll(nodes => nodes.every(el =>
+      el.scrollWidth <= el.clientWidth && el.clientHeight < 26))).toBe(true);
+    await input.press("Enter");
+    await expect(field).toHaveValue("私有草稿");
+    await page.keyboard.press("Control+Shift+k");
+    await input.fill(title);
+    await expect(picker.getByRole("option", { name: /第 2 个$/ })).toHaveCount(1);
+    await input.press("Escape");
+    await page.unrouteAll({ behavior: "wait" });
+  });
+});
+
+test("recent conversations accepts one reopen during its own delayed switch and drops cancelled requests", async ({ page }) => {
+  let other = "";
+  await withWorkspace(page, store => {
+    store.renameConversation("default", "正文");
+    other = store.createConversation({ title: "附录" }).id;
+  }, async () => {
+    const heading = page.locator("h1.masthead-title");
+    const trigger = heading.getByRole("button", { name: "最近访问" });
+    const picker = page.getByRole("dialog", { name: "最近访问" });
+    const field = page.getByTestId("message-body");
+    const nav = page.getByLabel("对话列表", { exact: true });
+    const shortcut = () => page.keyboard.press("Control+Shift+k");
+    const visit = async (title: string) => {
+      await nav.getByText(title, { exact: true }).click();
+      await expect(heading).toHaveText(title);
+      await expect(field).toBeEnabled();
+    };
+    await visit("附录");
+    await field.fill("草稿保留");
+    await visit("正文");
+    const delayed = async (id: string, action: () => Promise<void>, cancel?: () => Promise<void>) => {
+      let release!: () => void;
+      const wait = new Promise<void>(done => { release = done; });
+      await page.route("**/api/state?**", async route => {
+        if (new URL(route.request().url()).searchParams.get("conversationId") === id) await wait;
+        await route.continue();
+      });
+      try {
+        await action();
+        await expect(trigger).toBeDisabled();
+        await shortcut();
+        await expect(picker).toHaveCount(0);
+        await cancel?.();
+      } finally { release(); }
+      await expect(trigger).toBeEnabled();
+      await page.unrouteAll({ behavior: "wait" });
+    };
+    const choose = async () => {
+      await shortcut();
+      await picker.getByRole("combobox").press("Enter");
+    };
+    await field.focus();
+    await delayed(other, choose);
+    await expect(picker.getByRole("option", { selected: true })).toHaveAccessibleName("正文");
+    await expect(picker.getByRole("combobox")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(heading).toHaveText("附录");
+    await expect(field).toHaveValue("草稿保留");
+    await delayed("default", choose, () => page.keyboard.press("Escape"));
+    await expect(heading).toHaveText("正文");
+    await expect(picker).toHaveCount(0);
+    await delayed(other, () => nav.getByText("附录", { exact: true }).click());
+    await expect(heading).toHaveText("附录");
+    await expect(picker).toHaveCount(0);
+    await delayed("default", choose, () => page.getByRole("button", { name: "应用设置" }).focus());
+    await expect(heading).toHaveText("正文");
+    await expect(picker).toHaveCount(0);
+  });
+});
+
+test("recent conversations remembers visits separately from Back and keeps the draft, position and focus", async ({ page }) => {
+  await withWorkspace(page, store => {
+    store.createConversation({ title: "附录" });
+    store.createConversation({ title: "索引" });
+    store.renameConversation("default", "正文");
+    for (let i = 0; i < 20; i++) store.sendMessage({ conversationId: "default", author: "owner",
+      body: "正文第" + i + "段 · " + "山间的花逐渐开了。".repeat(9) });
+  }, async () => {
+    const heading = page.locator("h1.masthead-title");
+    const nav = page.getByLabel("对话列表", { exact: true });
+    const draft = page.getByTestId("message-body");
+    const stream = page.locator(".messages.stream-scroll");
+    const visit = async (title: string) => {
+      await nav.getByText(title, { exact: true }).click();
+      await expect(heading).toHaveText(title);
+      await expect(draft).toBeEnabled();
+    };
+    await visit("正文");
+    await draft.fill("未发出的正文草稿");
+    await stream.evaluate(el => { el.scrollTop = 756; });
+    await expect(page.getByRole("button", { name: /回到最新/ })).toBeVisible();
+    await visit("附录");
+    await draft.fill("附录草稿");
+    await visit("索引");
+    await page.getByRole("button", { name: "后退到「附录」" }).click();
+    await expect(draft).toHaveValue("附录草稿");
+    await draft.focus();
+    await page.keyboard.press("Control+Shift+k");
+    const picker = page.getByRole("dialog", { name: "最近访问" });
+    const input = picker.getByRole("combobox", { name: "筛选对话" });
+    const selected = picker.getByRole("option", { selected: true });
+    await expect(input).toBeFocused();
+    await expect(selected).toHaveAccessibleName("索引");
+    await expect(picker.getByRole("option")).toHaveCount(2);
+    await input.press("ArrowDown");
+    await expect(selected).toHaveAccessibleName("正文");
+    await expect(selected).toContainText("草稿");
+    await input.fill("不存在");
+    await input.press("Enter");
+    await expect(picker.getByRole("status")).toHaveText("没有匹配的对话");
+    await input.press("Escape");
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue("附录草稿");
+    await expect(page.getByRole("button", { name: "前进到「索引」" })).toBeEnabled();
+    await page.keyboard.press("Control+Shift+k");
+    await input.press("Enter");
+    await expect(heading).toHaveText("索引");
+    await expect(draft).toBeFocused();
+    await page.setViewportSize({ width: 360, height: 652 });
+    await heading.getByRole("button", { name: "最近访问" }).click();
+    await expect(picker).toBeInViewport({ ratio: 1 });
+    await input.fill("正文");
+    await expect(picker.getByRole("option")).toHaveCount(1);
+    await selected.click();
+    await expect(heading).toHaveText("正文");
+    await expect(draft).toHaveValue("未发出的正文草稿");
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await expect.poll(() => stream.evaluate(el => el.scrollTop)).toBe(756);
+  });
+});
+
+test("recent conversations observes removals and modal, IME and active chat boundaries", async ({ page }) => {
+  let other = "";
+  await withWorkspace(page, store => {
+    store.createConversation({ title: "正文目录" });
+    other = store.createConversation({ title: "附录" }).id;
+    store.renameConversation("default", "正文");
+  }, async store => {
+    const heading = page.locator("h1.masthead-title");
+    const picker = page.getByRole("dialog", { name: "最近访问" });
+    const nav = page.getByLabel("对话列表", { exact: true });
+    const input = page.getByTestId("message-body");
+    const shortcut = () => page.keyboard.press("Control+Shift+k");
+    await nav.getByText("附录", { exact: true }).click();
+    await expect(heading).toHaveText("附录");
+    await nav.getByText("正文", { exact: true }).click();
+    await expect(heading).toHaveText("正文");
+    await input.focus();
+    await input.dispatchEvent("keydown", { key: "K", ctrlKey: true, shiftKey: true, isComposing: true });
+    await expect(picker).toHaveCount(0);
+    await page.keyboard.press("Control+/");
+    await expect(page.getByRole("dialog", { name: "快捷键与模式说明" })).toBeVisible();
+    await shortcut();
+    await expect(picker).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await heading.getByRole("button").click();
+    const selected = picker.getByRole("option", { selected: true });
+    await expect(selected).toHaveAccessibleName("附录");
+    const search = picker.getByRole("combobox");
+    await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+    await expect(search).toBeFocused();
+    store.renameConversation(other, "附录新名");
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(selected).toHaveAccessibleName("附录新名");
+    await search.fill("录");
+    await expect(selected).toHaveAccessibleName("附录新名");
+    store.deleteConversation(other);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(picker.getByRole("option")).toHaveCount(1);
+    await expect(selected).toHaveCount(0);
+    await search.press("Enter");
+    await expect(picker).toBeVisible();
+    await search.press("Escape");
+    await expect(heading.getByRole("button")).toBeFocused();
+    await expect(heading).toHaveText("正文");
+    await page.getByRole("button", { name: "项目任务" }).click();
+    await shortcut();
+    await expect(picker).toHaveCount(0);
+  });
+});
+
 test("Atelier restores independent reading anchors after chat switches and background updates", async ({ page }) => {
   await withWorkspace(page, store => {
     store.renameConversation("default", "上册");

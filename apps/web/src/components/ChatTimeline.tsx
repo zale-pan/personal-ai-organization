@@ -199,6 +199,7 @@ export function ChatTimeline({
   taskLabels,
   onTaskMessages,
   conversationHistory,
+  renderTitle,
   handoffLinks,
   folioNumber = "P.01",
   workMode = "plan",
@@ -275,6 +276,7 @@ export function ChatTimeline({
   taskLabels: Map<string, string>;
   onTaskMessages: (id: string) => void;
   conversationHistory?: ReactNode;
+  renderTitle?: (title: string) => ReactNode;
   handoffLinks?: HandoffLinks;
   folioNumber?: string;
   workMode?: "plan" | "build";
@@ -676,8 +678,8 @@ export function ChatTimeline({
             </div>
             {conversationHistory}
             <div className="masthead-main">
-              <h1 className="masthead-title" title={`${mastheadTitle} · ${messageTotal ?? messages.length} 条消息`}>
-                {mastheadTitle}
+              <h1 className="masthead-title" aria-label={mastheadTitle} title={`${mastheadTitle} · ${messageTotal ?? messages.length} 条消息`}>
+                {renderTitle ? renderTitle(mastheadTitle) : mastheadTitle}
               </h1>
               {visible && !conversationSwitching && paging &&
                 <ReplyChapters key={readerScope} stream={scrollRef} paging={paging} />}

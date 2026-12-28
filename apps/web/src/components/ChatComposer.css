@@ -25,12 +25,83 @@
   outline-offset: -3px;
 }
 .composer-editor .composer-input {
+  min-width: 0;
   min-height: 36px;
   max-height: min(210px, 24dvh);
-  padding: 2px 3px;
+  /* Native Ctrl+End reveals the caret, excluding any trailing padding. */
+  padding: 2px 3px 0;
   font-size: 15px;
   line-height: 1.6;
   overflow-wrap: anywhere;
+  /* Keep Chromium from rescaling scrollTop when the mobile font size changes. */
+  overflow-anchor: none;
+}
+.composer-context { display: contents; }
+.composer-expand {
+  flex: none;
+  display: grid;
+  place-items: center;
+  align-self: flex-start;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-ctrl);
+  color: var(--ink-muted);
+  background: transparent;
+  cursor: pointer;
+}
+.composer-editor:focus-within .composer-expand,
+.composer-input:not(:placeholder-shown) + .composer-expand { color: var(--ink-secondary); }
+.composer-editor .composer-expand:is(:hover, :focus-visible) {
+  background: var(--bg-pane-active);
+  color: var(--ink-primary);
+}
+.composer-editor.is-expanded {
+  max-height: min(74dvh, max(182px, 100dvh - 152px));
+  gap: 6px;
+}
+.composer-editor.is-expanded .composer-context:not(:empty) {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 0 0 auto;
+  max-height: min(20dvh, 210px);
+  overscroll-behavior: contain;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.composer-editor.is-expanded .composer-context > * { flex-shrink: 0; }
+.composer-editor.is-expanded .composer-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  flex: 0 1 min(55dvh, 620px);
+  min-height: 66px;
+}
+.composer-edit-hint {
+  color: var(--ink-secondary);
+  font-size: 13px;
+  align-self: center;
+  padding-inline: 3px;
+}
+.composer-editor.is-expanded .composer-input {
+  grid-area: 2 / 1 / 3 / -1;
+  min-height: 0;
+  max-height: none;
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.composer-editor.is-expanded .composer-toolbar {
+  border-top: 1px solid var(--rule-hair);
+  padding-top: 6px;
+}
+.composer-editor.is-expanded .mention-menu {
+  bottom: 60px;
+  left: 6px;
+  width: min(420px, 100% - 12px);
 }
 .composer-address {
   display: flex;
@@ -409,6 +480,11 @@
   .composer-modes { margin: 0; }
 }
 @media (max-height: 500px) {
+  .composer-editor.is-expanded { max-height: max(184px, 100dvh - 136px); }
+  .composer-editor.is-expanded .composer-context:not(:empty) { max-height: 76px; }
+  .composer-editor.is-expanded .composer-quote textarea:not(:focus) { max-height: 28px; }
+  .composer-editor.is-expanded .composer-status-row { max-height: 36px; }
+  .composer-editor.is-expanded .composer-toolbar { padding-top: 3px; }
   .composer-editor .composer-input { max-height: 17dvh; }
   .composer-editor .composer-chips { max-height: 38px; }
   .composer-editor .mention-menu { max-height: min(24dvh, 110px); }

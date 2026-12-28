@@ -27,6 +27,7 @@ import { openPlanEdit, persistChatPlan, rememberPlanEdit, type ChatPlanDraft, ty
 import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDialog.tsx";
 import { captureHandoffHit, startPublicHandoff, taskDigest, type HandoffHit, type HandoffSources } from "./components/handoffSources.ts";
 import { ConversationHistory } from "./components/ConversationHistory.tsx";
+import { RecentConversations } from "./components/RecentConversations.tsx";
 import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.tsx";
 import { ChatTimeline, type PendingTimelineMessage, type TimelineMessage } from "./components/ChatTimeline.tsx";
 import { chatActivity, timelineActivity } from "./components/timelineActivity.ts";
@@ -578,6 +579,7 @@ export function App() {
     (!!draftMessage || !!state?.collaboration?.plans?.some(plan => plan.state === "draft")), settings);
   const planPrivacy = planAccessIssue(draftMessage?.audience, planReadiness);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
+  const [recentOpen, setRecentOpen] = useState(false);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsOpenerRef = useRef<HTMLElement | null>(null);
   const prevSettingsRef = useRef(false);
@@ -3300,6 +3302,9 @@ export function App() {
   };
   const showAttachedInspector = chatVisible && isBound && isWideViewport && inspectorOpen;
   const showDrawerInspector = chatVisible && isBound && !isWideViewport && mobileInspectorOpen;
+  const navigationBlocked = !chatVisible || !!assistant || awayOpen || settings || shortcutHelpOpen ||
+    !!draftMessage || !!handoffDraft || (!isDesktopViewport && navOpen) || showDrawerInspector ||
+    bindingBusy || backupBusy || creatingConversation;
   const showInspector = showAttachedInspector || showDrawerInspector;
   const jumpToMessage = (id?: string, taskQuery?: string) => {
     if (id) timeline.paging.markOrigin();
@@ -3489,7 +3494,7 @@ export function App() {
           }}
           readingScope={chatVisible && loadedViewer === viewer && !waitingForConversation ? timeline.scope : undefined}
           onReadBoundary={setReadBoundary}
-          unobscured={chatVisible && !findTarget && !waitingForConversation && !settings && !assistant && !awayOpen && !showDrawerInspector &&
+          unobscured={chatVisible && !recentOpen && !findTarget && !waitingForConversation && !settings && !assistant && !awayOpen && !showDrawerInspector &&
             !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft}
           following={followingScope === timeline.scope && !timeline.paging.busy && !timeline.paging.after}
           draftIds={viewer === "owner" ? draftIds : undefined}
@@ -3672,10 +3677,15 @@ export function App() {
                 } : undefined}
                 conversations={conversations} current={currentConversationId}
                 switching={waitingForConversation}
-                blocked={!chatVisible || !!assistant || awayOpen || settings || shortcutHelpOpen || !!draftMessage || !!handoffDraft ||
-                  (!isDesktopViewport && navOpen) || showDrawerInspector || bindingBusy || backupBusy || creatingConversation}
+                blocked={navigationBlocked || recentOpen}
                 onSelect={selectConversationAction}
               />}
+              renderTitle={title => <RecentConversations key={conversationScope}
+                title={title} current={currentConversationId} conversations={conversations}
+                projectId={state.workspaceBinding?.projectId}
+                switching={waitingForConversation} blocked={navigationBlocked || !!loadError}
+                drafts={viewer === "owner" ? draftIds : undefined}
+                onOpenChange={setRecentOpen} onSelect={selectConversationAction} />}
               folioNumber={folioNumber}
               workMode={effectiveWorkMode}
               conversationSwitching={waitingForConversation}
@@ -3786,7 +3796,7 @@ export function App() {
           workspaceRoot={isBound ? (state.workspaceBinding?.root ?? "") : ""}
           projectId={isBound ? (state.workspace?.projectId ?? "") : ""}
           conversationId={isBound ? currentConversationId : null}
-          overlayOpen={!chatVisible || (!isDesktopViewport && navOpen) || showDrawerInspector || !!assistant || settings || shortcutHelpOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
+          overlayOpen={!chatVisible || (!isDesktopViewport && navOpen) || showDrawerInspector || !!assistant || settings || recentOpen || shortcutHelpOpen || Boolean(draftMessage) || Boolean(handoffDraft)}
           viewer={isBound ? viewer : "owner"}
           roles={isBound ? (state.roles ?? []) : []}
           readOnly={isRestoredReadOnly}
