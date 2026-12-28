@@ -8,6 +8,7 @@ import {
   applyDirectBuild,
   directHistoryBudget,
   discardDirectBuild,
+  getDirectBuild,
   recoverInterruptedDirectBuilds,
   selectDirectBuildRole,
   waitForActiveDirectBuilds,
@@ -122,6 +123,17 @@ test("POST /api/messages with mode: 'build' (without @mentions) creates a direct
     assert.equal(build.roleId, "impl");
     assert.equal(build.roleName, "代码实施");
     assert.ok(build.summaryMessageId);
+    assert.equal(build.statsAvailable, true);
+    assert.equal(build.changedFilesCount, 0);
+    const candidate = await getCandidate(store, build.candidateId);
+    writeFileSync(join(candidate.sourcePath, "image.bin"), Buffer.from([0, 4, 1]));
+    writeFileSync(join(candidate.sourcePath, "long.txt"), "line\n".repeat(2000));
+    const stats = await getDirectBuild(store, build.id);
+    assert.equal(stats?.files.find(f => f.path === "image.bin")?.binary, true);
+    assert.equal(stats?.files.find(f => f.path === "long.txt")?.truncated, true);
+    writeFileSync(candidate.baselinePath, "invalid baseline");
+    const missing = await getDirectBuild(store, build.id);
+    assert.equal(missing?.statsAvailable, false);
   } finally {
     await waitForActiveDirectBuilds();
     await server.close();

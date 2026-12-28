@@ -141,6 +141,16 @@ test("superseded direct and formal results remain readable without competing wit
   assert.ok(rows.slice(1).every(row => row.review));
 });
 
+test("a failed quick-change scan is distinct from an empty change set", () => {
+  const [missing, empty] = query({ direct: [
+    { ...direct, changedFilesCount: 0, statsAvailable: false },
+    { ...direct, id: "empty", changedFilesCount: 0, statsAvailable: true },
+  ] });
+  assert.deepEqual([missing.group, missing.label, missing.review], ["attention", "待核实", true]);
+  assert.doesNotMatch(missing.detail, /0 个文件/);
+  assert.deepEqual([empty.group, empty.label, empty.review], ["done", "没有文件变更", false]);
+});
+
 test("a queued discussion and its step appear once, review discussions belong to the plan", () => {
   const queued = { ...job, state: "queued" };
   const rows = query({ discussions: [discussion], jobs: [queued] });

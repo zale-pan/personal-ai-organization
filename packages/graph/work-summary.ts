@@ -38,6 +38,7 @@ type Job = {
 type Direct = Review & {
   id: string; taskId: string; roundId: string; conversationId: string; roleName: string;
   jobId?: string | null; state: string; updatedAt: string; changedFilesCount: number;
+  statsAvailable?: boolean;
   errorMessage?: string | null;
 };
 type Discussion = {
@@ -108,6 +109,7 @@ function roundStage(round: Round, jobState?: string | null, interruption?: Retur
 function directStage(build: Direct, jobState?: string): Status {
   const status = reviewStatus(build);
   if (status) return status;
+  if (build.state === "ready" && build.statsAvailable === false) return unknown;
   if (build.state === "ready" && build.changedFilesCount === 0) return ["done", "没有文件变更"];
   if (build.state === "running" && jobState === "queued") return ["queued", "等待修改"];
   if (["running", "failed"].includes(build.state) && jobState === "cancelled") return ["done", "已取消"];
@@ -188,9 +190,11 @@ export function summarizeWork(input: {
       kind: "direct", id: d.id, taskId: d.taskId, roundId: d.roundId, jobId: job?.id, group, label,
       title: conversationsById.get(d.conversationId) || "快速修改",
       conversations: [d.conversationId], updatedAt: d.updatedAt, supersededByPlanId: d.supersededByPlanId,
-      review: ["ready", "applied"].includes(d.state) && (d.changedFilesCount > 0 || !!d.applyHistory || !!d.supersededByPlanId),
+      review: ["ready", "applied"].includes(d.state) &&
+        (d.changedFilesCount > 0 || d.statsAvailable === false || !!d.applyHistory || !!d.supersededByPlanId),
       detail: d.supersededByPlanId ? revisionHint : group === "queued" ? queueHint :
-        (d.errorMessage || d.roleName + " · 快速修改 · " + d.changedFilesCount + " 个文件"),
+        (d.errorMessage || d.roleName + " · 快速修改" + (d.statsAvailable === false ? " · 暂时无法核对改动"
+          : d.changedFilesCount > 0 ? " · " + d.changedFilesCount + " 个文件" : "")),
     });
   }
   for (const d of input.discussions) {
