@@ -18,9 +18,11 @@ export function useUnreadBoundary(
     // Repeated interruptions extend the same unread range until its first
     // message was actually seen. Keep in-flight lookups tied to that range.
     setLocation(previous => {
-      if (!active || previousCount === undefined) return {};
-      if (previous.scope === scope && !previous.reached && previous.first !== undefined &&
-          previous.first <= previousCount) return previous;
+      // Search temporarily hides the separator. Closing it must not revive
+      // a boundary already read in this conversation.
+      if (!active || previousCount === undefined) return previous.scope === scope && previous.reached ? previous : {};
+      if (previous.scope === scope && previous.first !== undefined &&
+          (previous.first === previousCount || !previous.reached && previous.first < previousCount)) return previous;
       return { scope, first: previousCount };
     });
   }, [scope, previousCount, active]);
@@ -38,12 +40,24 @@ export function useUnreadBoundary(
   useEffect(() => {
     const marker = line.current;
     if (!marker || !shown || location.reached || location.finding || paging?.busy) return;
+    const visible = () => document.visibilityState === "visible" && document.hasFocus();
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.intersectionRatio >= 0.5)) setLocation(prev => ({ ...prev, reached: true }));
+      if (visible() && entries.some(entry => entry.intersectionRatio >= 0.5))
+        setLocation(prev => prev.scope === scope && prev.first === seen ? { ...prev, reached: true } : prev);
     }, { root: marker.closest(".messages"), threshold: 0.5 });
-    observer.observe(marker);
-    return () => observer.disconnect();
-  }, [shown, location.reached, location.finding, paging?.busy]);
+    const update = () => {
+      observer.disconnect();
+      if (visible()) observer.observe(marker);
+    };
+    update();
+    window.addEventListener("focus", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("focus", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [scope, seen, shown, location.reached, location.finding, paging?.busy]);
 
   const [arrival, setArrival] = useState<AbortController>();
   useEffect(() => {
