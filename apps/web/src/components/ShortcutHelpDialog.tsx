@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { CloseIcon } from "./Icons.tsx";
-import { formatShortcut } from "../platform.ts";
+import { formatShortcut, isMacPlatform } from "../platform.ts";
 
 export function ShortcutHelpDialog({ onClose }: { onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -16,6 +16,7 @@ export function ShortcutHelpDialog({ onClose }: { onClose: () => void }) {
 
   const shortcuts: Array<{ label: string; keys: string[] }> = [
     { label: "搜索对话、消息与任务", keys: [formatShortcut("K")] },
+    { label: "切换最近访问的对话", keys: [isMacPlatform() ? "⌘⇧K" : "Ctrl+Shift+K"] },
     { label: "显示或隐藏左侧栏（桌面对话）", keys: [formatShortcut("B")] },
     { label: "查找当前对话或文件差异", keys: [formatShortcut("F")] },
     { label: "对话后退 / 前进", keys: ["Alt+←", "Alt+→"] },
@@ -25,6 +26,7 @@ export function ShortcutHelpDialog({ onClose }: { onClose: () => void }) {
     { label: "打开应用设置", keys: [formatShortcut(",")] },
     { label: "快捷键帮助", keys: [formatShortcut("/"), "?"] },
     { label: "发送消息 / 换行", keys: ["Enter", "Shift+Enter"] },
+    { label: "展开编辑时换行 / 发送 / 收起", keys: ["Enter", formatShortcut("Enter"), "Esc"] },
     { label: "提及指定成员", keys: ["@"] },
   ];
 
