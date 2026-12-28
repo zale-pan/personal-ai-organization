@@ -2,6 +2,7 @@ import type { WorkGroup, WorkSummary } from "../../../../../packages/graph/work-
 import type { State } from "../../types.ts";
 import type { DirectBuildFileStat } from "../../components/DirectBuildCard.tsx";
 import { workProgressText } from "../../components/reviewMessage.ts";
+import { matchesOutcome } from "../review/outcomeIndex.ts";
 
 export const groupLabels: Record<WorkGroup, string> = {
   attention: "待我处理", running: "进行中", queued: "排队中", planned: "已规划", done: "历史记录",
@@ -19,11 +20,11 @@ export function fileChangeText(file: DirectBuildFileStat) {
   return `+${file.additions} −${file.deletions}`;
 }
 
-export type BoardTitleData = Pick<State, "graph" | "directBuilds" | "messages">;
+export type BoardTitleData = Pick<State, "graph" | "directBuilds" | "messages" | "taskFilePaths" | "workSummary">;
 
 // Never extend the viewer-filtered graph label. When the message is already
 // visible, recover the line break flattened by the generated direct task.
-export function boardTaskTitles({ graph, directBuilds, messages }: BoardTitleData) {
+export function boardTaskTitles({ graph, directBuilds, messages, taskFilePaths, workSummary }: BoardTitleData) {
   const titles = new Map(graph?.nodes.filter(n => n.kind === "task").map(n => [n.id, n.label]));
   const headlines = new Map<string, string>();
   const loaded = new Map(messages?.map(message => [message.id, message]));
@@ -33,6 +34,16 @@ export function boardTaskTitles({ graph, directBuilds, messages }: BoardTitleDat
     if (!task?.startsWith("Direct Build: ") || !message || message.conversationId !== build.conversationId) continue;
     const first = message.body.trimStart().split(/\r?\n/, 1)[0].trim().replace(/\s+/g, " ");
     if (first && task.startsWith("Direct Build: " + first + " ")) headlines.set(build.id, first);
+  }
+  // Other conversations do not load messages. Their owner-visible index
+  // may restore a line break, but cannot supply any additional title text.
+  if (taskFilePaths) for (const item of workSummary ?? []) {
+    if (item.kind !== "direct" || headlines.has(item.id)) continue;
+    const index = taskFilePaths[item.id];
+    if (index?.headline && index.taskId === item.taskId && matchesOutcome(item, index) &&
+        titles.get(item.taskId)?.startsWith("Direct Build: " + index.headline + " ")) {
+      headlines.set(item.id, index.headline);
+    }
   }
   return { titles, headlines };
 }
@@ -69,7 +80,8 @@ export function boardRows(state: State) {
   return (state.workSummary ?? []).map(item => {
     const task = tasks.get(item.taskId);
     const title = boardTitle(item, labels);
-    const round = item.kind === "round" ? rounds.get(item.id) : undefined;
+    const found = item.kind === "round" ? rounds.get(item.id) : undefined;
+    const round = found && matchesOutcome(item, found) ? found : undefined;
     const { label, detail: raw } = workProgressText(item, round);
     const detail = item.kind === "task" && raw === "查看任务关系与历史轮次" ? "" : raw;
     const sources = item.conversations.flatMap(id => {
@@ -84,12 +96,12 @@ export function boardRows(state: State) {
       const build = builds.get(item.id);
       const index = state.taskFilePaths?.[item.id];
       // Queue-only refreshes may update a row before the next full snapshot.
-      if (build && build.updatedAt === item.updatedAt) {
+      if (build && matchesOutcome(item, build) && build.statsAvailable !== false) {
         paths = build.files.map(file => file.path);
         for (const file of build.files) {
           changes.set(file.path, fileChangeText(file));
         }
-      } else if (index && index.updatedAt === item.updatedAt) paths = index.paths;
+      } else if (!build && index && matchesOutcome(item, index)) paths = index.paths;
     } else if (round) {
       paths = round.submission?.files.map(file => file.path) ?? round.appliedPaths ?? [];
       for (const file of round.submission?.files ?? []) {
@@ -114,7 +126,7 @@ export function matchRows(rows: ReturnType<typeof boardRows>, query: string, gro
   const path = text.replaceAll("\\", "/");
   return rows.flatMap(row => {
     if (group && row.item.group !== group) return [];
-    const matchedPath = text && row.paths.find(file => file.toLowerCase().includes(path));
+    const matchedPath = text && row.paths.find(file => file.toLowerCase().replaceAll("\\", "/").includes(path));
     if (text && !matchedPath && !row.search.some(field => field.includes(text))) return [];
     return [{ ...row, matchedPath }];
   });

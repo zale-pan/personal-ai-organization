@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { summarizeWork } from "../../packages/graph/work-summary.ts";
+import { boardFilePaths } from "../../apps/local-server/board-file-paths.ts";
+import { outcomeIndex } from "../../apps/web/src/features/review/outcomeIndex.ts";
+import type { State } from "../../apps/web/src/types.ts";
 import { awayItems, awaySnapshot } from "../../apps/web/src/features/away/awayItems.ts";
 import { reviewNeighbors, reviewQueue } from "../../apps/web/src/features/review/reviewQueue.ts";
 import { boardRows, matchRows } from "../../apps/web/src/features/tasks/boardRows.ts";
@@ -366,4 +370,114 @@ test("conflicting task identities or eligibility cannot revive an earlier review
     assert.deepEqual(reviewNeighbors(queue, a, [...work, replacement]), expected);
   }
   assert.equal(reviewNeighbors(queue, a, [...work, ...work])?.pendingCount, 3);
+});
+
+function outcomes(): State {
+  const local = { ...direct, state: "ready" as const, roleId: "impl", projectId: "p", messageId: "message",
+    candidateId: "copy", summaryMessageId: null, errorMessage: null, createdAt: direct.updatedAt,
+    files: [{ path: "src/Notes.ts", additions: 1, deletions: 0, status: "modified" as const }] };
+  const remote = { ...direct, id: "remote", taskId: "elsewhere", conversationId: "elsewhere" };
+  const previous = { ...remote, id: "done", state: "applied" };
+  const verified = { ...round, id: local.id };
+  const work = query({ direct: [local, remote, previous], rounds: [verified], plans: [plan] });
+  return {
+    bound: true, workSummary: [...work, ...work], directBuilds: [local],
+    workspaceBinding: { epoch: 1, instanceId: "sample", projectId: "p", workspaceMode: "read-write", root: "D:\\work" },
+    taskFilePaths: {
+      remote: { taskId: remote.taskId, updatedAt: remote.updatedAt, paths: ["src\\notes.ts", "src\\notes.ts", "test.ts"] },
+      done: { updatedAt: direct.updatedAt, paths: ["old.ts"] },
+      hidden: { updatedAt: direct.updatedAt, paths: ["private.ts"] },
+    },
+    developmentRounds: [{ ...verified, state: "verified", projectId: "p", parentRoundId: null, version: 1,
+      fingerprint: "f", planFingerprint: "f", candidateId: "candidate", revision: 1, writePermission: false,
+      manifestHash: "h", agentRequestId: null, reviewJobId: null, reviewSessionId: null, implementationSessionId: null,
+      submission: { runId: "run", manifestHash: "h", success: true,
+        files: [{ path: "SRC/notes.ts", operation: "modify", sha256: "sample" }] },
+      checks: [], conflicts: [], appliedPaths: [], summaryPath: null, failureReason: null, createdAt: verified.updatedAt }],
+  };
+}
+
+test("outcomes count actual visible decisions once, preserving each proposal's original path", () => {
+  const state = outcomes();
+  const index = outcomeIndex(state);
+  assert.equal(index.incomplete, false);
+  assert.equal(index.tasks.size, 3);
+  assert.deepEqual([...index.files.keys()], ["src/notes.ts", "test.ts"]);
+  assert.deepEqual(index.files.get(index.pathKey("Src/NOTES.ts"))?.items, [
+    { key: "direct:direct", path: "src/Notes.ts" },
+    { key: "direct:remote", path: "src\\notes.ts" },
+    { key: "round:direct", path: "SRC/notes.ts" },
+  ]);
+  const unix = outcomeIndex({ ...state, workspaceBinding: { ...state.workspaceBinding!, root: "/home/project" } });
+  assert.equal(unix.files.size, 4);
+  assert.equal(outcomeIndex({ ...state, bound: false }).tasks.size, 0);
+});
+
+test("stale or ambiguous outcomes never attach paths from other tasks, past decisions or queue snapshots", () => {
+  const state = outcomes();
+  state.directBuilds![0].taskId = "other";
+  state.taskFilePaths!.direct = { updatedAt: direct.updatedAt, paths: ["stale.ts"] };
+  state.developmentRounds![0].updatedAt = "earlier";
+  state.taskFilePaths!.remote.taskId = "other";
+  const stale = outcomeIndex(state);
+  assert.equal(stale.files.size, 0);
+  assert.equal(stale.incomplete, true);
+  assert.ok(boardRows(state).filter(row => row.item.group === "attention").every(row => !row.paths.length));
+
+  const fresh = outcomes();
+  const item = fresh.workSummary!.find(work => work.id === "remote")!;
+  for (const changed of [{ review: false }, { taskId: "unrelated" }, { updatedAt: "different" }]) {
+    for (const workSummary of [[...fresh.workSummary!, { ...item, ...changed }], [{ ...item, ...changed }, ...fresh.workSummary!]]) {
+      const index = outcomeIndex({ ...fresh, workSummary });
+      assert.equal(index.tasks.has("direct:remote"), false);
+      assert.equal(index.files.has("test.ts"), false);
+      assert.equal(index.incomplete, true);
+    }
+  }
+  fresh.taskFilePaths!.remote.paths = ["test.ts", "../private", "D:\\unrelated.ts"];
+  const safe = outcomeIndex(fresh);
+  assert.equal(safe.incomplete, true);
+  assert.deepEqual(safe.tasks.get("direct:remote")?.paths, ["test.ts"]);
+});
+
+test("bounded owner index gives pending paths priority over history and records partial coverage", t => {
+  const store = { projectId: "p", db: new DatabaseSync(":memory:") };
+  t.after(() => store.db.close());
+  const build = { ...direct, state: "ready" as const, files: [{ path: "src/a.ts" }] };
+  const many = { ...build, id: "many", changedFilesCount: 65,
+    files: Array.from({ length: 65 }, (_, i) => ({ path: "src/" + i + ".ts" })) };
+  const history = Array.from({ length: 256 }, (_, i) => ({ ...build, id: "old" + i, state: "applied" as const }));
+  const paths = boardFilePaths([build, many, ...history, { ...build, id: "active", conversationId: "current" }],
+    "current", store, []);
+  assert.equal(Object.keys(paths).length, 256);
+  assert.equal(paths.active, undefined);
+  assert.equal(paths.direct.incomplete, false);
+  assert.equal(paths.many.paths.length, 64);
+  assert.equal(paths.many.incomplete, true);
+  const index = outcomeIndex({ bound: true, workSummary: query({ direct: [build, many] }), taskFilePaths: paths });
+  assert.equal(index.files.size, 65);
+  assert.equal(index.incomplete, true);
+});
+
+test("other-conversation headlines only recover a visible generated title from the matching public message", t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE messages(id TEXT PRIMARY KEY, conversation_id, body, audience, author);" +
+    "CREATE TABLE direct_builds(id TEXT PRIMARY KEY, project_id, task_id, conversation_id, message_id, updated_at)");
+  const build = { ...direct, state: "ready" as const, files: [{ path: "a.ts" }] };
+  const body = "新增书摘计数\r\n  只改目标文件 " + "说明".repeat(100);
+  db.prepare("INSERT INTO messages VALUES ('m','source',?,'','user')").run(body);
+  db.prepare("INSERT INTO direct_builds VALUES ('direct','p','d','source','m',?)").run(direct.updatedAt);
+  const label = "Direct Build: " + body.replace(/\s+/g, " ").slice(0, 60);
+  const read = (title = label) => boardFilePaths([build], "elsewhere", { db, projectId: "p" },
+    [{ kind: "task", id: build.taskId, label: title, synthetic: true, state: "draft" }]).direct;
+  assert.equal(read().headline, "新增书摘计数");
+  assert.doesNotMatch(JSON.stringify(read()), /只改目标文件|说明/);
+  assert.equal(read("Direct Build: 新增书摘计数 手写标题").headline, undefined);
+  db.exec("UPDATE messages SET audience='impl'");
+  assert.equal(read().headline, undefined);
+  db.exec("UPDATE messages SET audience='', conversation_id='other'");
+  assert.equal(read().headline, undefined);
+  db.exec("UPDATE messages SET conversation_id='source'; UPDATE direct_builds SET task_id='other'");
+  assert.equal(read().headline, undefined);
 });
