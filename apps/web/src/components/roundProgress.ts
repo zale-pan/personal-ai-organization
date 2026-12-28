@@ -1,5 +1,6 @@
 import type { DevelopmentRoundSummary } from "./DevelopmentRound.tsx";
 import { reviewDecision } from "./reviewMessage.ts";
+import { checkScriptPath } from "../features/workbench/projectFiles.ts";
 
 type Member = { id: string; name: string };
 type Reply = {
@@ -90,4 +91,23 @@ export function roundRejection(round: DevelopmentRoundSummary, messages: readonl
 
 export function checkSummary(checks: DevelopmentRoundSummary["checks"]) {
   return "自动检查 " + checks.filter(c => c.exitCode === 0).length + "/" + checks.length + " 通过";
+}
+
+// MODULE_NOT_FOUND also covers missing imports. Only identify an absent
+// entry script when Node reports that exact file with no importing module.
+export function missingEntryScript(checks: readonly Pick<DevelopmentRoundSummary["checks"][number],
+  "argv" | "cwd" | "resolvedCwd" | "stderr" | "exitCode">[]) {
+  for (const { argv, cwd, resolvedCwd, stderr, exitCode } of checks) {
+    if (exitCode !== 1 || !resolvedCwd || !stderr || !/^node(?:\.exe)?$/i.test(argv?.[0]) ||
+        !/^\s*code: 'MODULE_NOT_FOUND',\s*requireStack: \[\]\s*$/m.test(stderr)) continue;
+    const script = checkScriptPath(argv, cwd);
+    const argument = checkScriptPath(argv);
+    const missing = /^Error: Cannot find module '([^\r\n]+)'$/m.exec(stderr)?.[1];
+    if (!script || !argument || !missing) continue;
+    const base = resolvedCwd.replaceAll("\\", "/").replace(/\/$/, "");
+    const expected = base + "/" + argument;
+    const actual = missing.replaceAll("\\", "/");
+    if (/^[a-z]:\//i.test(base) ? expected.toLowerCase() === actual.toLowerCase()
+      : base.startsWith("/") && expected === actual) return script;
+  }
 }

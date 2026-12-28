@@ -37,6 +37,13 @@
 .plan-editor .draft-file-row { border: none; padding: 0; background: transparent; }
 .plan-editor .draft-op-select { flex: none; width: 80px; }
 .plan-editor .draft-remove-btn { flex: none; }
+.plan-editor .plan-args-heading, .plan-editor .plan-script-hint {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 3px 8px; min-width: 0;
+}
+.plan-editor .plan-args-heading { min-height: 28px; }
+.plan-editor .plan-script-hint { flex: 1 1 260px; justify-content: flex-end; font-size: 13px; }
+.plan-editor .plan-script-hint .at-warning { min-width: 0; overflow-wrap: anywhere; }
+.plan-editor .plan-script-hint .btn { min-height: 28px; padding: 3px 7px; font-size: inherit; }
 .plan-editor .plan-extra, .plan-editor .plan-check { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .plan-editor .plan-extra { margin-inline-start: -7px; }
 .plan-editor .plan-check {
@@ -49,6 +56,7 @@
 .plan-editor .plan-dialog-footer { justify-content: flex-end; padding-block: 12px; }
 .plan-editor .plan-dialog-footer .muted { margin-right: auto; }
 @media (max-width: 460px) {
+  .plan-editor .plan-script-hint { justify-content: flex-start; }
   .plan-editor .plan-dialog-body, .plan-editor .plan-dialog-header, .plan-editor .plan-dialog-footer { padding: 10px 13px; }
   .plan-editor .btn-row { flex-wrap: wrap; gap: 5px; }
   .plan-editor .btn-row .btn { padding-inline: 8px; }

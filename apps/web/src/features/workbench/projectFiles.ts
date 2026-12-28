@@ -38,6 +38,41 @@ export function projectFiles(root: string, value: string) {
   return { paths: rows.map(row => row.path).filter(Boolean), error, text: rows.map(row => row.path).join("\n") };
 }
 
+// Arguments are already split, not shell syntax. Only suggest a file when
+// the first argument unambiguously names a local script for this interpreter.
+export function checkScriptPath(argv: readonly string[], cwd = "."): string | undefined {
+  const [command, argument] = argv;
+  if (!argument || argument.startsWith("-") || argument.trim() !== argument) return;
+  if (/^node(?:\.exe)?$/i.test(command)) {
+    if (!/\.[cm]?js$/i.test(argument)) return;
+  } else if (/^python3?(?:\.exe)?$/i.test(command)) {
+    if (!/\.py$/i.test(argument)) return;
+  } else return;
+  const file = projectFile("", argument);
+  const dir = cwd.trim().replaceAll("\\", "/") || ".";
+  if (file.error || (dir !== "." && (dir.startsWith("./") || projectFile("", dir).error))) return;
+  const path = dir === "." ? file.path : dir + "/" + file.path;
+  if (path.length > 260 || !/^[\p{L}\p{M}\p{N} _./-]+$/u.test(path) ||
+      path.split("/").some(part => /[. ]$/.test(part) || /^(?:\.git|\.personal-agent|node_modules)$/i.test(part) ||
+        /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) return;
+  return path;
+}
+
+export function missingCheckScripts(root: string, checks: readonly { executable: string; args: string; cwd: string }[],
+  edits: readonly string[], references: readonly string[]) {
+  const key = (path: string) => /^[a-z]:[\\/]/i.test(root) ? path.toLowerCase() : path;
+  const known = new Set(edits.map(key));
+  const inputs = references.map(key);
+  return checks.map(check => {
+    const script = checkScriptPath([check.executable.trim(), ...check.args.split(/\r?\n/).filter(Boolean)], check.cwd);
+    if (!script) return;
+    const path = key(script);
+    if (known.has(path) || inputs.some(input => path === input || path.startsWith(input + "/"))) return;
+    known.add(path);
+    return script;
+  });
+}
+
 // A paste may be converted immediately. For single keystrokes wait until
 // blur, so typing through the project prefix never changes the cursor.
 export function pastedPaths(root: string, text: string, event: Event) {

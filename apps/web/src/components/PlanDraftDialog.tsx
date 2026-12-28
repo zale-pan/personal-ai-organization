@@ -3,7 +3,7 @@ import type { TimelineMessage } from "./ChatTimeline.tsx";
 import { CloseIcon, PlusIcon } from "./Icons.tsx";
 
 import type { ReviewDraft } from "../../../../packages/contracts/review.ts";
-import { pastedPaths, projectFile, projectFiles } from "../features/workbench/projectFiles.ts";
+import { missingCheckScripts, pastedPaths, projectFile, projectFiles } from "../features/workbench/projectFiles.ts";
 import { planErrorMessage, type ChatPlanDraft, type PlanEdit, type PlanFields } from "../features/workbench/planEditing.ts";
 import type { WorkspaceBinding } from "../types.ts";
 import type { PreviewPost } from "../features/workbench/ExecutionPreview.tsx";
@@ -88,6 +88,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
   const [body, setBody] = useState(restored?.body ?? message.body);
   const [paths, setPaths] = useState<ChatPlanDraft["paths"]>(restored?.paths ?? revision?.paths ?? [{ path: "", operation: "modify" }]);
   const [references, setReferences] = useState(restored?.references ?? revision?.references.join("\n") ?? "");
+  const referenceInput = useRef<HTMLTextAreaElement>(null);
   const [addingReferences, setAddingReferences] = useState(restored?.addingReferences ?? !!revision?.references.length);
   const needsReferences = paths.every(p => p.operation === "add");
   const showReferences = addingReferences || needsReferences || !!references.trim();
@@ -104,6 +105,21 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
   const [error, setError] = useState(edit.error ?? "");
   const [dirty, setDirty] = useState(!!restored);
   const pending = !!edit.progress?.unconfirmed;
+  const scripts = binding?.workspaceMode === "read-write" && !pending && !busy && !inputs.error
+    ? missingCheckScripts(projectRoot, checks, files.filter(file => !file.error).map(file => file.path), inputs.paths)
+    : [];
+  const addScript = (path: string) => {
+    setReferences(old => old.trimEnd() ? old.trimEnd() + "\n" + path : path);
+    setAddingReferences(true);
+    setDirty(true);
+    setError("");
+    requestAnimationFrame(() => {
+      const field = referenceInput.current;
+      if (!field) return;
+      field.focus();
+      field.setSelectionRange(field.value.length - path.length, field.value.length);
+    });
+  };
   const close = () => {
     if (busy) return;
     if (dirty || edit.progress) {
@@ -337,6 +353,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
                   参考文件{needsReferences ? "（至少一个已有文件）" : "（可选）"}
                 </span>
                 <textarea
+                  ref={referenceInput}
                   required={needsReferences}
                   className="ctrl mono"
                   rows={2}
@@ -355,10 +372,22 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
                     <input className="ctrl" required placeholder="例如 node" value={check.executable}
                       onChange={e => editCheck(index, "executable", e.target.value)} />
                   </label>
-                  <label className="plan-field-label">参数（每行一个）
-                    <textarea className="ctrl" rows={2} placeholder="例如 --test" value={check.args}
+                  <div className="plan-field-label">
+                    <div className="plan-args-heading">
+                      <label htmlFor={"check-args-" + index}>参数（每行一个）</label>
+                      {scripts[index] && <div className="plan-script-hint">
+                        <span className="at-warning" role="status" id={"check-hint-" + index}>
+                          副本可能缺少 <b>{scripts[index]}</b>
+                        </span>
+                        <button type="button" className="btn btn-soft" onClick={() => addScript(scripts[index]!)}>
+                          添加为只读参考
+                        </button>
+                      </div>}
+                    </div>
+                    <textarea id={"check-args-" + index} aria-describedby={scripts[index] ? "check-hint-" + index : undefined}
+                      className="ctrl" rows={2} placeholder="例如 --test" value={check.args}
                       onChange={e => editCheck(index, "args", e.target.value)} />
-                  </label>
+                  </div>
                   <label className="plan-field-label">工作目录
                     <input className="ctrl" placeholder="默认使用副本根目录" value={check.cwd}
                       onChange={e => editCheck(index, "cwd", e.target.value)} />
