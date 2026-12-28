@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   parseReviewDiff, type ReviewComment, type ReviewDraft, type ReviewFeedback, type ReviewFile,
   type ReviewFollowUpComment, type ReviewKind, type ReviewSnapshot,
@@ -7,8 +7,9 @@ import { CheckIcon, ChevronDownIcon, CloseIcon, CodeIcon, PanelRightIcon, Pencil
 import { reviewDecisionLabel } from "../../components/reviewMessage.ts";
 import { RollbackAction, type RollbackHandler } from "../../components/RollbackAction.tsx";
 import type { WorkspaceBinding } from "../../types.ts";
-import type { DraftFlushResult } from "../../platform.ts";
-import type { ReviewQueueEntry } from "./reviewQueue.ts";
+import type { ReviewChoice, ReviewQueueEntry } from "./reviewQueue.ts";
+import type { OutcomeIndex } from "./outcomeIndex.ts";
+import { ReviewNavigation, SameFile, useReviewMove, type Move, type ReviewCheckpoint } from "./ReviewNavigation.tsx";
 import { ReviewDiff, type ReviewCursor } from "./ReviewDiff.tsx";
 import { ReviewEvidence, evidenceLimit } from "./ReviewEvidence.tsx";
 import { RevisionCompareDialog } from "./RevisionCompareDialog.tsx";
@@ -46,6 +47,8 @@ export interface ReviewPageProps {
   onRefresh: () => Promise<void>;
   onBack: () => void;
   onOpened?: () => void;
+  outcomes?: OutcomeIndex;
+  openSource?: (review: ReviewSnapshot) => (() => void) | undefined;
   onRevise: (draft: ReviewDraft) => void;
   continuous?: {
     position: number;
@@ -55,7 +58,8 @@ export interface ReviewPageProps {
     pendingCount?: number;
     previous?: ReviewQueueEntry;
     next?: ReviewQueueEntry;
-    move: (entry: ReviewQueueEntry, focused: boolean) => void;
+    choices?: ReviewChoice[];
+    move: (entry: ReviewQueueEntry, focused: boolean, sharedPath?: string) => void;
     focused?: boolean;
     onFocusedChange?: (focused: boolean) => void;
     revisionKey?: string;
@@ -120,7 +124,8 @@ function fileWarning(file: ReviewFile) {
   return "";
 }
 
-function ReviewDecisionDialog({ review, discard, onCancel, onConfirm, disabled }: {
+function ReviewDecisionDialog({ review, discard, onCancel, onConfirm, disabled, shared }: {
+  shared: Map<string, number>;
   discard: boolean;
   review: ReviewSnapshot; onCancel: () => void; onConfirm: () => void; disabled: boolean;
 }) {
@@ -144,6 +149,7 @@ function ReviewDecisionDialog({ review, discard, onCancel, onConfirm, disabled }
     <details><summary>版本详情</summary><code>{review.digest}</code></details>
     <ul>{review.files.map(file => <li key={file.path}>
       <span>{fileLabel[file.status]}</span> <code>{file.path}</code>
+      {!discard && shared.has(file.path) && <strong> · 另有 {shared.get(file.path)} 项待审改动</strong>}
       {fileWarning(file) && <strong> · {fileWarning(file)}</strong>}
     </li>)}</ul>
     {!discard && review.kind === "round" && <p>{evidenceLimit(review)}</p>}
@@ -157,76 +163,8 @@ function ReviewDecisionDialog({ review, discard, onCancel, onConfirm, disabled }
   </dialog>;
 }
 
-type ReviewCheckpoint = RefObject<(() => Promise<DraftFlushResult>) | undefined>;
-
-function ReviewNavigation({ queue, focused, blocked, moving, checkpoint, onMoving, onError }: {
-  queue: NonNullable<ReviewPageProps["continuous"]>;
-  focused: boolean;
-  blocked: boolean;
-  moving: boolean;
-  checkpoint: ReviewCheckpoint;
-  onMoving: (moving: boolean) => void;
-  onError: (message: string) => void;
-}) {
-  const latest = useRef({ queue, blocked, focused });
-  useLayoutEffect(() => { latest.current = { queue, blocked, focused }; });
-  const pending = useRef<AbortController | null>(null);
-  useLayoutEffect(() => () => pending.current?.abort(), []);
-  const dialog = () => document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], .rv-page .rollback-confirm');
-  async function go(direction: "previous" | "next", button: HTMLButtonElement) {
-    const target = queue[direction];
-    if (!target || pending.current || moving || blocked || dialog()) return;
-    const controller = new AbortController();
-    pending.current = controller;
-    onError("");
-    onMoving(true);
-    // A delayed disk write must not redirect someone who moved elsewhere.
-    const cancel = (event: Event) => {
-      if (event.target instanceof Node && !button.contains(event.target)) controller.abort();
-    };
-    const options = { capture: true, signal: controller.signal };
-    document.addEventListener("pointerdown", cancel, options);
-    document.addEventListener("focusin", cancel, options);
-    try {
-      const result = await checkpoint.current?.();
-      const current = latest.current;
-      const entry = current.queue[direction];
-      if (controller.signal.aborted || !button.isConnected || current.blocked || dialog() ||
-          entry?.key !== target.key || entry.taskId !== target.taskId || entry.initialPath !== target.initialPath) return;
-      if (result && !result.ok) {
-        onError(result.error || "未能保存审阅批注，请重试。");
-        return;
-      }
-      current.queue.move(entry, current.focused);
-    } finally {
-      controller.abort();
-      pending.current = null;
-      onMoving(false);
-    }
-  }
-  const action = (direction: "previous" | "next") => {
-    const entry = queue[direction];
-    const label = direction === "previous" ? "上一个任务" : "下一个任务";
-    const title = entry ? label + "：" + entry.title : label;
-    const icon = <ChevronDownIcon size={15} />;
-    return <button type="button" disabled={!entry || blocked} aria-disabled={moving || undefined} aria-label={title} title={title}
-      onKeyDown={event => {
-        if ((event.repeat || event.nativeEvent.isComposing) && (event.key === "Enter" || event.key === " ")) event.preventDefault();
-      }}
-      onClick={event => { if (event.detail < 2) void go(direction, event.currentTarget); }}>
-      {direction === "previous" && icon}<span>{label}</span>{direction === "next" && icon}
-    </button>;
-  };
-  const hasNeighbor = Boolean(queue.previous || queue.next);
-  const sequence = (queue.ordinal ?? queue.position) + " / " + (queue.size ?? queue.total);
-  return <div className="rv-queue" role="group" aria-label="连续审查">
-    {hasNeighbor && action("previous")}
-    <span role="status" aria-label={"任务 " + sequence}><span aria-hidden="true">任务 </span>{sequence}</span>
-    {hasNeighbor && action("next")}
-  </div>;
-}
-
-function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDiscard, onRollback, onSubmit, focused, onExit, ...props }: ReviewPageProps & {
+function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDiscard, onRollback, onSubmit, focused, onExit, move, ...props }: ReviewPageProps & {
+  move: Move;
   review: ReviewSnapshot; scope: string; locked: boolean; onApply: () => void;
   receipt?: Receipt;
   checkpoint: ReviewCheckpoint;
@@ -335,6 +273,29 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
   const notes = comments.filter(note => note.text.trim());
   const writable = !props.readOnly && props.viewerRoleId === "owner" && props.workspaceBinding.workspaceMode === "read-write";
   const currentReview = writable && !stale && !review.closed && !review.supersededByPlanId && !review.conflicts.length;
+  const sharing = useMemo(() => {
+    const counts = new Map<string, number>();
+    const peers = new Map<string, string>();
+    const ix = props.outcomes;
+    const own = review.kind + ":" + review.id;
+    if (ix && currentReview && review.canApply && ix.tasks.has(own)) {
+      for (const file of review.files) {
+        const items = ix.files.get(ix.pathKey(file.path))?.items;
+        if (!items || items.length < 2 || !items.some(item => item.key === own)) continue;
+        counts.set(file.path, items.length - 1);
+        if (file.path === path) {
+          for (const item of items) if (item.key !== own) peers.set(item.key, item.path);
+        }
+      }
+    }
+    const choices = props.continuous?.choices?.flatMap(choice => {
+      const other = peers.get(choice.entry.key);
+      return other && ix?.tasks.get(choice.entry.key)?.taskId === choice.entry.taskId ? [{ ...choice, path: other }] : [];
+    }) ?? [];
+    return { counts, choices };
+  }, [props.outcomes, props.continuous, currentReview, review, path]);
+  const source = writable && review.conflicts.length && !review.applyHistory && !review.closed && !review.supersededByPlanId
+    ? props.openSource?.(review) : undefined;
   const canComment = currentReview && review.canFeedback;
   const hasAnchors = canComment && !loading && display && !display.file.binary && !display.file.unavailableReason &&
     display.lines.some(line => line.oldLine != null || line.newLine != null);
@@ -379,7 +340,8 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
     // Let native dialogs, the comment editor and any open workbench overlays
     // handle their own Escape before considering the review below them.
     function handleKey(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== "Escape" || confirm || picker || comparison) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== "Escape" || confirm || picker || comparison ||
+          document.querySelector(".rv-jump-dialog[open]")) return;
       const page = grid.current?.closest(".rv-page");
       if (!page || (event.target !== document.body && !page.contains(event.target as Node))) return;
       const details = (event.target as HTMLElement).closest<HTMLDetailsElement>("details[open]");
@@ -474,6 +436,11 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
     const count = notes.filter(note => note.path === file.path).length;
     return file.path + (count ? " · " + count + " 条批注" : "") + (seen.has(file.path) ? " · 已看" : "");
   };
+  // Only this path is blocked. Leave existing marks removable even when
+  // a later edit has made its original comparison unavailable.
+  const cannotMark = !seen.has(path) && review.conflicts.includes(path) && !!current &&
+    !current.file.binary && !current.file.truncated &&
+    (!!current.file.unavailableReason || (!complete && !current.file.diff));
   const controls = current && <>
       {searchable ? <button type="button" className="rv-file-picker rv-picker-button"
         aria-label="选择审查文件" aria-haspopup="dialog" title={path}
@@ -488,7 +455,8 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
         </option>)}
       </select>}
       {review.digest && <button type="button" className="btn btn-line rv-mark" aria-pressed={seen.has(path)}
-        title={seen.has(path) ? "取消此文件的已看标记" : saver
+        disabled={cannotMark}
+        title={cannotMark ? "文件存在冲突，暂时无法核对内容" : seen.has(path) ? "取消此文件的已看标记" : saver
           ? "标记此文件已看，不会采纳改动" : "仅在当前窗口记下已看，不会采纳文件"} onClick={toggle}>
         {seen.has(path) && <CheckIcon />} {seen.has(path) ? "已看" : "标为已看"}
       </button>}
@@ -552,6 +520,8 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
           <span className="rv-positive">+{files.reduce((sum, file) => sum + file.additions, 0)}</span>
           <span className="rv-negative">−{files.reduce((sum, file) => sum + file.deletions, 0)}</span>
         </span>}
+        {sharing.counts.has(path) && <SameFile key={path} count={sharing.counts.get(path)!}
+          choices={sharing.choices} move={move} blocked={locked} />}
         {fileRead.supported && !stale && <div className="rv-views" role="group" aria-label="差异视图">
           {(Object.keys(views) as View[]).map(option => (option !== "split" || !narrow) &&
             <button type="button" key={option} aria-pressed={mode === option}
@@ -576,8 +546,14 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
         {fileRead.retry && <button type="button" className="btn btn-ghost" onClick={fileRead.retry}>重试</button>}
       </div>}
       {review.conflicts.length > 0 && <div className="rv-alert" role="alert">
-        <strong>检测到冲突，请核对项目文件后重新审查。</strong>
-        <ul>{review.conflicts.map((reason, i) => <li key={i}>{reason}</li>)}</ul>
+        <strong>检测到冲突，无法直接采纳。</strong>
+        {source && <button type="button" className="btn btn-line rv-resume" disabled={locked} onClick={source}>回原对话</button>}
+        {source && <span>可基于最新内容重新发起修改。</span>}
+        <ul>{review.conflicts.map((reason, i) => <li key={i}>
+          {files.some(entry => entry.file.path === reason) && path !== reason
+            ? <button type="button" className="rv-conflict-file" onClick={() => switchFile(reason, "diff")}>{reason}</button>
+            : reason}
+        </li>)}</ul>
       </div>}
       {comparison && props.viewerRoleId === "owner" && review.followUp &&
         <RevisionCompareDialog note={comparison} review={review} source={review.followUp}
@@ -648,7 +624,7 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
             disabled={locked || loading || stale || !writable} onRollback={onRollback} />}
         </div>
       </footer>}
-      {confirm && (confirm === "discard" ? canDiscard : canApply) && <ReviewDecisionDialog review={review}
+      {confirm && (confirm === "discard" ? canDiscard : canApply) && <ReviewDecisionDialog review={review} shared={sharing.counts}
         discard={confirm === "discard"} onCancel={() => setConfirm(null)} disabled={locked || loading || pending}
         onConfirm={() => {
           setConfirm(null);
@@ -673,8 +649,6 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
   const [focused, setFocused] = useState(continuous?.focused ?? false);
   useLayoutEffect(() => { continuous?.onFocusedChange?.(focused); }, [focused, continuous?.onFocusedChange]);
   const checkpoint = useRef<ReviewCheckpoint["current"]>(undefined);
-  const [moving, setMoving] = useState(false);
-  const [moveError, setMoveError] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   const focusAfterMove = useRef(continuous?.focused !== undefined);
   useLayoutEffect(() => {
@@ -765,6 +739,7 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
   }, [load, continuous?.revisionKey]);
 
   const blocked = Boolean(props.busy || loading || working || receipt);
+  const { move, moving, moveError } = useReviewMove(continuous, blocked, focused, checkpoint);
   const locked = Boolean(blocked || moving || loadError);
   const identity = { workspaceBinding, viewerRoleId };
   const perform = async (operation: Operation, action: () => Promise<string | void>, requestId?: string) => {
@@ -849,9 +824,7 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
         <button ref={props.searchEntry?.focusBack} type="button" className="btn btn-ghost" disabled={working}
           onClick={back}>← 返回</button>
         <h2 ref={heading} tabIndex={-1} title={snapshot?.title}>{snapshot?.title || "审查改动"}</h2>
-        {showQueue &&
-          <ReviewNavigation queue={continuous} focused={focused} blocked={blocked} moving={moving}
-            checkpoint={checkpoint} onMoving={setMoving} onError={setMoveError} />}
+        {showQueue && <ReviewNavigation queue={continuous} blocked={blocked} moving={moving} move={move} />}
         {snapshot && <button type="button" className="btn btn-line rv-focus-toggle" ref={focusToggle}
           aria-pressed={focused} title={focused ? "退出专注审查（Esc）" : "收起导航和验收栏，展开文件差异"}
           onClick={() => setFocused(!focused)}>
@@ -870,7 +843,7 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
       {(loadError || message) && <div className="rv-alert" role="alert">{[message, loadError].filter(Boolean).join(" ")}</div>}
       {loading && !snapshot && <p className="rv-hint" role="status">正在读取文件差异…</p>}
       {snapshot && <ReviewSheet key={snapshot.candidateId + ":" + snapshot.digest} {...props} scope={scope} review={snapshot} locked={locked} receipt={receipt}
-        focused={focused} onExit={exitFocus} checkpoint={checkpoint} onBack={back}
+        focused={focused} onExit={exitFocus} checkpoint={checkpoint} onBack={back} move={move}
         onApply={apply} onDiscard={discard} onRollback={rollback} onSubmit={submit} />}
     </section>
   );

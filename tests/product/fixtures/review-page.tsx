@@ -28,6 +28,7 @@ function render() {
     onOpened={() => { html.opened = String(Number(html.opened ?? 0) + 1); }}
     continuous={index < 0 ? undefined : {
       position: index + 1, total: queue.length, previous: queue[index - 1], next: queue[index + 1],
+      choices: queue.flatMap((entry, i) => i === index ? [] : [{ entry, ordinal: i + 1 }]),
       ordinal: params.has("ordinal") ? Number(params.get("ordinal")) : undefined,
       size: params.has("size") ? Number(params.get("size")) : undefined,
       pendingCount: params.has("pending") ? Number(params.get("pending")) : undefined,
