@@ -25,9 +25,16 @@ export function sessionKey(scope: string, review: ReviewSnapshot) {
   return JSON.stringify([scope, review.candidateId, review.digest]);
 }
 
+// A changed project file blocks adoption, but the old candidate and its line
+// numbers still identify the owner's notes. Keep those through a restart too.
+function keepsProgress(review: ReviewSnapshot) {
+  return review.canFeedback || review.canApply || (!!review.conflicts.length && !!review.files.length &&
+    !review.closed && !review.supersededByPlanId && !review.applyHistory);
+}
+
 export async function restoreReview(review: ReviewSnapshot, props: ReviewPageProps): Promise<ReviewSession | undefined> {
   const target = scope(review, props);
-  if (!target || !(review.canFeedback || review.canApply)) return;
+  if (!target || !keepsProgress(review)) return;
   const { progress } = await checkpoint(target);
   if (!progress) return;
   if (progress.requestId && review.feedback.some(item => item.requestId === progress.requestId && item.digest === review.digest)) {
@@ -42,8 +49,9 @@ export async function restoreReview(review: ReviewSnapshot, props: ReviewPagePro
     positions: new Map(progress.positions.filter(([name, top]) =>
       paths.has(name.replace(/\0full$/, "")) && Number.isFinite(top) && top >= 0)),
     cursors: new Map(progress.cursors?.filter(([name]) => paths.has(name.replace(/\0full$/, "")))),
-    comments: review.canFeedback ? progress.comments.filter(note => paths.has(note.path) && note.text.trim()) : [],
+    comments: progress.comments.filter(note => paths.has(note.path) && note.text.trim()),
     requestId: progress.requestId,
+    recoveryToken: progress.recoveryToken,
   };
 }
 
@@ -52,6 +60,7 @@ export async function clearReview(review: ReviewSnapshot, props: ReviewPageProps
     memory.cleared = true;
     memory.comments = [];
     memory.requestId = undefined;
+    memory.recoveryToken = undefined;
   }
   const target = scope(review, props);
   if (target) await checkpoint({ ...target, progress: null });
@@ -60,7 +69,7 @@ export async function clearReview(review: ReviewSnapshot, props: ReviewPageProps
 function desktopSaver(review: ReviewSnapshot, props: ReviewPageProps, memory: ReviewSession,
   capturePosition: () => boolean | undefined) {
   const target = scope(review, props);
-  if (!target || !(review.canFeedback || review.canApply)) return;
+  if (!target || !keepsProgress(review)) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let dirty = false;
   let saving: Promise<DraftFlushResult> | undefined;
@@ -70,9 +79,9 @@ function desktopSaver(review: ReviewSnapshot, props: ReviewPageProps, memory: Re
     if (!memory.cleared && capturePosition()) dirty = true;
     if (!dirty || memory.cleared) return saving ?? Promise.resolve({ ok: true, saved: false, dirty: false });
     dirty = false;
-    const { path, seen, positions, comments, requestId } = memory;
+    const { path, seen, positions, comments, requestId, recoveryToken } = memory;
     const progress = { path, seen: [...seen ?? []], positions: [...positions],
-      cursors: [...memory.cursors ?? []], comments, requestId };
+      cursors: [...memory.cursors ?? []], comments, requestId, recoveryToken };
     const current = checkpoint({ ...target!, progress }).then(({ ok }) => {
       if (saving === current) {
         saving = undefined;
@@ -130,7 +139,7 @@ export function useReviewProgress(review: ReviewSnapshot, props: ReviewPageProps
       save();
     };
   }, [saver]);
-  const [selected, select] = useState(props.initialPath || memory.path || saved?.path || "");
+  const [selected, select] = useState(props.initialPath || memory.path || saved?.path || review.recovery?.paths[0] || "");
   const [seen, setSeen] = useState(() => saved?.seen ?? memory.seen ?? new Set<string>());
   const index = Math.max(0, review.files.findIndex(file => file.path === selected));
   const path = review.files[index]?.path ?? "";

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { discussionRecovery, reconcileRecoveredChat } from "./discussion-recovery.ts";
-import type { ReviewSource } from "../contracts/review.ts";
+import type { ReviewDraft, ReviewFeedback, ReviewSource } from "../contracts/review.ts";
 import { linkReviewSuccessor, reviewSuccessor } from "../memory/review-links.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -83,6 +83,19 @@ export interface CreatePlanInput {
 
 export interface CreatePlanVersionInput extends CreatePlanInput {
   expectedVersion: number;
+}
+
+export type CheckedReviewSource = ReviewSource & {
+  verifyRecovery?: (candidateId: string, paths: PlanPathEntry[], inputs: PlanInputEntry[]) => void;
+};
+
+export function assertRecoveryScope(draft: ReviewDraft, paths: PlanPathEntry[], inputs: PlanInputEntry[]) {
+  const scope = new Map(draft.paths.map(entry => [entry.path, entry.operation]));
+  const required = new Set([...scope.keys(), ...draft.references]);
+  if (paths.length !== scope.size || paths.some(entry => scope.get(entry.path) !== entry.operation) ||
+      inputs.length !== required.size || inputs.some(entry => !required.has(entry.path))) {
+    throw new CollaborationError("conflict", "按最新版重做需保留原方案的修改范围和参考文件。");
+  }
 }
 
 export interface DecidePlanInput {
@@ -1019,7 +1032,7 @@ export class CollaborationStore {
 
   // Always resolve a revision's origin from the saved handoff, never from
   // editable plan text or the latest batch on the same task.
-  getReviewOrigin(planId: string): (ReviewSource & { candidateId: string; roundId: string }) | undefined {
+  getReviewOrigin(planId: string): (ReviewSource & { candidateId: string; roundId: string; batch: ReviewFeedback }) | undefined {
     const store = this.workspace;
     if (!store.hasTable("review_successors")) return;
     const link = store.db.prepare(
@@ -1033,13 +1046,22 @@ export class CollaborationStore {
     if (!source || (link.kind !== "round" && link.kind !== "direct")) {
       throw new CollaborationError("conflict", "未找到返修对应的原始审查记录");
     }
+    const row = store.db.prepare(
+      "SELECT payload FROM review_feedback WHERE project_id=? AND kind=? AND owner_id=? AND request_id=?",
+    ).get(store.projectId, link.kind, link.owner_id, link.request_id);
+    const batch: ReviewFeedback | undefined = row && JSON.parse(String(row.payload));
+    const ref = batch?.draft.reviewSource;
+    if (!batch || !ref || batch.digest !== link.digest || batch.requestId !== link.request_id ||
+        ref.kind !== link.kind || ref.id !== link.owner_id || ref.digest !== link.digest || ref.requestId !== link.request_id) {
+      throw new CollaborationError("conflict", "返修批次与原始审查记录不一致");
+    }
     return {
-      kind: link.kind, id: String(link.owner_id), requestId: String(link.request_id), digest: String(link.digest),
+      ...ref, batch,
       candidateId: String(source.candidate_id), roundId: String(source.round_id),
     };
   }
 
-  async createPlan(input: CreatePlanInput, reviewSource?: ReviewSource): Promise<PlanVersion> {
+  async createPlan(input: CreatePlanInput, reviewSource?: CheckedReviewSource): Promise<PlanVersion> {
     this.assertWritable("CollaborationStore.createPlan");
     if (
       isSystemDiscussionContainer(this.workspace, {
@@ -1107,6 +1129,12 @@ export class CollaborationStore {
     });
     const timestamp = nowIso();
     this.withTx(() => {
+      // Recheck after asynchronous candidate validation and before linking
+      // the prior review. A failed check leaves the previous result intact.
+      if (reviewSource?.recoveryToken) {
+        if (!reviewSource.verifyRecovery) throw new CollaborationError("stale_version", "请刷新审查后重新生成方案。");
+        reviewSource.verifyRecovery(v.candidateId, v.paths, v.inputs);
+      }
       this.workspace.db.prepare(
         "INSERT INTO collaboration_plans (" +
         "plan_id, version, project_id, revision, request_id, task_id, round_id, candidate_id, " +
@@ -1171,6 +1199,14 @@ export class CollaborationStore {
       if (origin) {
         if (v.taskId !== latest.taskId || v.roundId === origin.roundId || v.candidateId === origin.candidateId) {
           throw new CollaborationError("conflict", "返修方案需留在原任务，且不能复用上一轮候选");
+        }
+        if (origin.recoveryToken) {
+          assertRecoveryScope(origin.batch.draft, v.paths, v.inputs);
+          const hashes = new Map(latest.inputs.map(entry => [entry.path, entry.hash]));
+          if (v.candidateId !== latest.candidateId || v.roundId !== latest.roundId ||
+              v.inputs.some(entry => hashes.get(entry.path) !== entry.hash)) {
+            throw new CollaborationError("conflict", "更新重做方案需保留已核对的项目副本。");
+          }
         }
         if (latest.visibility.length && (!v.visibility.length || v.visibility.some(id => !latest.visibility.includes(id)))) {
           throw new CollaborationError("forbidden", "更新返修方案不能扩大批注的可见范围");

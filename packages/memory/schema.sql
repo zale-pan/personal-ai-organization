@@ -701,6 +701,7 @@ CREATE TABLE IF NOT EXISTS direct_builds (
   state TEXT NOT NULL CHECK (state IN ('running','ready','applied','discarded','failed')),
   summary_message_id TEXT,
   error_message TEXT,
+  ready_digest TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

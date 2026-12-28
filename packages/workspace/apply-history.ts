@@ -30,13 +30,17 @@ function ensureHistory(store: WorkspaceStore): void {
   `);
 }
 
-function inspect(store: WorkspaceStore, path: string) {
+export function assertApplyPath(path: string) {
   if (validateRelativeFilePath(path, "apply.path") !== path ||
       path.split("/").some(p => p.trim() !== p || /[. ]$|[<>:"|\x00-\x1f]/.test(p) ||
         /^(\.git|\.personal-agent|node_modules)$/i.test(p) ||
         /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(p))) {
     conflict(`路径不安全，拒绝写入：${path}`);
   }
+}
+
+function inspect(store: WorkspaceStore, path: string) {
+  assertApplyPath(path);
   const { targetAbs, targetStat } = inspectControlledPathSafety(store.root, path);
   if (targetStat && (!targetStat.isFile() || targetStat.nlink !== 1n)) {
     conflict(`文件类型或链接不安全：${path}`);

@@ -77,6 +77,7 @@ export function applySchema(db: DatabaseSync, options: {
     ensureColumn(db, "development_rounds", "review_session_id", "TEXT");
     ensureColumn(db, "development_rounds", "implementation_session_id", "TEXT");
     ensureColumn(db, "development_rounds", "apply_progress_json", "TEXT");
+    ensureColumn(db, "direct_builds", "ready_digest", "TEXT");
     ensureColumn(db, "roles", "backend", "TEXT NOT NULL DEFAULT 'none'");
     ensureColumn(db, "roles", "provider", "TEXT");
     ensureColumn(db, "roles", "model", "TEXT");

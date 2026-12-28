@@ -457,9 +457,10 @@ test("cancelling a blocked review returns its linked plan to draft without touch
   } finally { await f.close(); }
 });
 
-test("CO04-CO05: crash recovery across all 3 stages, queue head isolation, and fail without auto-retry", async () => {
+test("CO04-CO05: crash recovery across all 3 stages, queue head isolation, and fail without auto-retry", async t => {
   for (const crashStage of ["after_step_reservation", "after_job_enqueue", "after_job_terminal"] as const) {
     const base = mkdtempSync(join(tmpdir(), `pa-crash-${crashStage}-`));
+    t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
     const projRoot = join(base, "proj");
     const tracePath = join(base, "trace.jsonl");
     mkdirSync(projRoot, { recursive: true });
@@ -504,10 +505,13 @@ test("CO04-CO05: crash recovery across all 3 stages, queue head isolation, and f
     });
 
     let crashed = false;
+    let signalStage!: () => void;
+    const reachedStage = new Promise<void>(resolve => { signalStage = resolve; });
     const opts: CollaborationOptions = {
       onStage: (stage) => {
         if (stage === crashStage && !crashed) {
           crashed = true;
+          signalStage();
           throw new Error(`simulated crash at ${crashStage}`);
         }
       },
@@ -515,16 +519,23 @@ test("CO04-CO05: crash recovery across all 3 stages, queue head isolation, and f
     const codex1 = makeFixtureBackend(store1, "ready", tracePath);
     const queue1 = new RunQueue(store1, { backends: [createLocalDiagnosticBackend(store1.root), codex1] });
     const orch1 = new CollaborationOrchestrator(store1, collab1, queue1, new ProviderStore(store1), codex1, opts);
-    orch1.startDiscussion(disc.id, { expectedRevision: 1, requestId: "cstart-1" });
-
-    for (let i = 0; i < 200 && !crashed; i += 1) {
-      await new Promise((r) => setTimeout(r, 20));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      orch1.startDiscussion(disc.id, { expectedRevision: 1, requestId: "cstart-1" });
+      await Promise.race([
+        reachedStage,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Timed out waiting for ${crashStage} in ${disc.id}`)), 60_000);
+        }),
+      ]);
+      assert.equal(crashed, true);
+    } finally {
+      clearTimeout(timer);
+      await orch1.close();
+      await queue1.close();
+      await codex1.close();
+      store1.close();
     }
-    assert.equal(crashed, true);
-    await orch1.close();
-    await queue1.close();
-    await codex1.close();
-    store1.close();
 
     // Reopen cleanly: zero automatic re-execution on open, recovers into paused
     const store2 = WorkspaceStore.open(projRoot);
@@ -557,7 +568,6 @@ test("CO04-CO05: crash recovery across all 3 stages, queue head isolation, and f
       await queue2.close();
       await codex2.close();
       store2.close();
-      fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   }
 

@@ -1129,6 +1129,131 @@ test("continuous review clears submitted notes only after a lost response is ver
   expect(writes).toBe(1);
 });
 
+test("conflict recovery restores desktop notes after switching tasks and restarting, even with a lost receipt", async ({ page }) => {
+  const data = snapshot();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const file = data.files[0];
+  const progress = new Map<string, DesktopReviewProgress>();
+  await page.exposeFunction("reviewState", ({ candidateId, progress: value }: { candidateId: string; progress?: DesktopReviewProgress | null }) => {
+    if (value) progress.set(candidateId, value);
+    else if (value === null) progress.delete(candidateId);
+    return { ok: true, progress: progress.get(candidateId) };
+  });
+  await page.addInitScript(() => Object.defineProperty(window, "desktopAPI", { value: {
+    reviewProgress: (payload: unknown) => Reflect.get(window, "reviewState")(payload),
+  } }));
+  const comparison = completeFile(data, file.path);
+  data.fullFileAvailable = true;
+  await open(page, data, twoReviews, async (route, path) => {
+    const token = new URL(route.request().url()).searchParams.get("recoveryToken");
+    expect(token).toBe(data.recovery?.paths.includes(path) ? data.recovery.token : null);
+    if (!token) return route.fulfill({ json: completeFile(data, path) });
+    await route.fulfill({ json: { ...comparison, recoveryToken: token, file: { ...comparison.file,
+      diff: comparison.file.diff.replace("return posts.map(renderPost)", "return projectNow()") } } });
+  });
+  await page.route("**/api/reviews/round/round-2?*", route => route.fulfill({
+    json: { ...snapshot(), id: "round-2", title: "目录", candidateId: "candidate-2" },
+  }));
+  await button("批注新文件第 11 行").click();
+  await page.getByLabel("行批注").fill("保留我的时区设置");
+  await button("下一个任务：审阅 round-2").click();
+  await expect(page.locator(".rv-head h2")).toHaveText("目录");
+  expect(progress.get(data.candidateId)?.comments[0].text).toBe("保留我的时区设置");
+  data.canApply = data.canFeedback = false;
+  data.conflicts = [file.path];
+  data.recovery = { token: "first", paths: [file.path] };
+  file.unavailableReason = "项目中的原文件已变化，无法核对原始差异。";
+  file.diff = "";
+  await page.goto("http://localhost/" + twoReviews);
+  await page.addStyleTag({ content: css });
+  await page.addScriptTag({ type: "module", content: js });
+  await expect(page.locator(".rv-conflict-head")).toHaveText("项目当前上次 AI 副本");
+  await expect(page.locator(".rv-scroll [data-side=old].rv-delete")).toContainText("return projectNow()");
+  await expect(page.locator(".rv-scroll [data-side=new].rv-add").first()).toContainText("const days");
+  await expect(page.locator(".rv-scroll .rv-anchor, .rv-scroll .rv-annotation")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "待提交批注" })).toContainText("保留我的时区设置");
+  await expect(button("采纳改动")).toHaveCount(0);
+  await button("刷新审查").click();
+  const resolve = button("按最新版重做");
+  await expect(resolve).toBeEnabled();
+  let writes = 0;
+  await page.route("**/round-1/resolve", async route => {
+    writes++;
+    const body = route.request().postDataJSON();
+    expect(body).toMatchObject({ digest: data.digest, token: "first", viewerRoleId: "owner",
+      comments: [{ text: "保留我的时区设置", path: file.path, side: "new", line: 11 }] });
+    data.feedback = [{ ...body, draft: { title: "按最新目录重做", reviewSource: {
+      kind: data.kind, id: data.id, digest: data.digest, requestId: body.requestId, recoveryToken: body.token,
+    } } }];
+    await route.abort();
+  });
+  await resolve.evaluate(node => { (node as HTMLButtonElement).click(); (node as HTMLButtonElement).click(); });
+  await expect(page).toHaveTitle("按最新目录重做");
+  await expect(page.getByRole("region", { name: "待提交批注" })).toHaveCount(0);
+  await expect.poll(() => progress.has(data.candidateId)).toBe(false);
+  await button("← 返回").click();
+  await button("重新进入").click();
+  await page.evaluate(() => { document.title = ""; });
+  await button("继续重做").press("Enter");
+  await expect(page).toHaveTitle("按最新目录重做");
+  expect(writes).toBe(1);
+  data.recovery.token = "changed";
+  await button("刷新审查").click();
+  await expect(resolve).toBeEnabled();
+  await expect(button("继续重做")).toHaveCount(0);
+  await expect(button("打开返修草稿")).toHaveCount(0);
+});
+
+test("conflict recovery rejects mixed versions and shows no empty comment records at 320px", async ({ page }) => {
+  const data = snapshot();
+  data.fullFileAvailable = true;
+  data.canApply = data.canFeedback = false;
+  data.conflicts = [data.files[0].path];
+  data.recovery = { token: "current", paths: data.conflicts };
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  let token = "wrong";
+  await page.setViewportSize({ width: 320, height: 692 });
+  await open(page, data, twoReviews, async (route, path) => {
+    await route.fulfill({ json: { ...completeFile(data, path), recoveryToken: token } });
+  });
+  await expect(button("刷新后查看")).toBeVisible();
+  const resolve = button("按最新版重做");
+  await expect(resolve).toHaveCount(0);
+  token = "current";
+  await button("刷新后查看").click();
+  await expect(page.locator(".rv-conflict-head")).toHaveText("− 项目当前+ 上次 AI 副本");
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    await expect(resolve).toBeInViewport({ ratio: 1 });
+    expect(await page.locator(".rv-page").evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
+  const ids = new Set<string>();
+  await page.route("**/round-1/resolve", async route => {
+    const body = route.request().postDataJSON();
+    expect(body.comments).toEqual([]);
+    expect(ids.has(body.requestId)).toBe(false);
+    ids.add(body.requestId);
+    if (ids.size === 1) {
+      data.recovery!.token = token = "newest";
+      return route.fulfill({ status: 409, json: { error: "文件已变化，请刷新审查。" } });
+    }
+    expect(body.token).toBe("newest");
+    data.feedback = [{ ...body, draft: { title: "按当前文件重做", reviewSource: {
+      kind: data.kind, id: data.id, digest: data.digest, requestId: body.requestId, recoveryToken: token,
+    } } }];
+    await route.fulfill({ json: data.feedback[0] });
+  });
+  await resolve.press("Enter");
+  await expect(page.getByText("文件已变化，请刷新审查。")).toBeVisible();
+  await expect(resolve).toBeEnabled();
+  await resolve.press("Enter");
+  await expect(page).toHaveTitle("按当前文件重做");
+  await button("验收记录").click();
+  await expect(page.locator(".rv-evidence")).not.toContainText("0 条批注");
+  await expect(button("继续重做")).toBeEnabled();
+  expect(ids.size).toBe(2);
+});
+
 test("Atelier groups line feedback from two files, links evidence and preserves drafts by candidate", async ({ page }) => {
   const data = snapshot();
   const button = (name: string) => page.getByRole("button", { name, exact: true });

@@ -11,7 +11,7 @@ const binding = { root: "/demo", instanceId: "fixture", projectId: "demo", epoch
 async function json<T>(path: string, signal?: AbortSignal, body?: unknown): Promise<T> {
   const res = await fetch(path, { signal, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
   const result = await res.json();
-  if (!res.ok) throw new Error(result.error);
+  if (!res.ok) throw Object.assign(new Error(result.error), { status: res.status });
   return result as T;
 }
 const post = <T,>(path: string, data: unknown) => json<T>(path, undefined, data);

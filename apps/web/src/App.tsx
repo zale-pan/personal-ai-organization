@@ -3,7 +3,7 @@ import { AssistantButton, type AssistantEntry } from "./features/delegation/Assi
 import { AwaySummary } from "./features/away/AwaySummary.tsx";
 import { useAwaySummary } from "./features/away/useAwaySummary.ts";
 import type { PlanSession } from "./features/delegation/PlanSupervision.tsx";
-import type { ReviewDraft, ReviewKind } from "../../../packages/contracts/review.ts";
+import type { ReviewDraft, ReviewKind, ReviewSnapshot } from "../../../packages/contracts/review.ts";
 import type { WorkSummary } from "../../../packages/graph/work-summary.ts";
 import { ReviewPage, type ReviewSession } from "./features/review/DeferredReview.tsx";
 import type { ReviewSearchEntry } from "./features/review/ReviewPage.tsx";
@@ -233,7 +233,7 @@ export function App() {
     focused?: boolean;
     revisionKey?: string;
   };
-  type ReviewTarget = { kind: ReviewKind; id: string; initialPath?: string; sequence?: BoardReview };
+  type ReviewTarget = { kind: ReviewKind; id: string; initialPath?: string; sequence?: BoardReview; refreshKey?: string };
   const [review, setReview] = useState<(ReviewTarget & { back?: ReviewTarget; searchEntry?: ReviewSearchEntry }) | null>(null);
   const reviewSession = useRef(new Map<string, ReviewSession>());
   // Each visit to the board starts its own queue. A detour through the
@@ -1743,12 +1743,24 @@ export function App() {
       throw new Error("请在项目拥有者视角中创建方案");
     }
     if (draft.reviewNow && planPrivacy) throw new Error(planPrivacy);
+    const source = revision?.reviewSource;
+    if (source?.recoveryToken && !planEdit.progress?.unconfirmed) {
+      // Avoid creating an abandoned round if the file changed while editing.
+      // An uncertain save must instead replay its original request unchanged.
+      const current = await api.fetchJson<ReviewSnapshot>("/api/reviews/" + source.kind + "/" +
+        encodeURIComponent(source.id) + "?viewerRoleId=owner");
+      if (current.id !== source.id || current.kind !== source.kind || current.digest !== source.digest ||
+          current.targetRoot !== state.workspaceBinding.root || current.recovery?.token !== source.recoveryToken ||
+          current.supersededByPlanId || current.closed) {
+        throw new Error("项目已有更新，请刷新审查后再重做。");
+      }
+    }
     const saved = await persistChatPlan(planEdit, draft, {
       binding: state.workspaceBinding, messageId: draftMessage?.id, revision, post,
       fetchState: () => api.fetchState("owner", token),
       assertActive: () => {
         if (currentPlanEdit.current !== planEdit || planEdit.scope !== bindingKey(bindingRef.current) || viewerRef.current !== "owner" ||
-            planEdit.conversation !== activeConversationIdRef.current || token !== tokenRef.current) {
+            (planEdit.openedFrom ?? planEdit.conversation) !== activeConversationIdRef.current || token !== tokenRef.current) {
           throw new Error("对话或项目已切换，请回到原对话重新打开方案。");
         }
       },
@@ -1759,7 +1771,7 @@ export function App() {
       setReview(current => current === review && current.sequence
         ? { ...current, sequence: { ...current.sequence, revisionKey: saved.planId } } : current);
     } else if (review) {
-      const origin = state.workSummary?.find(w=>w.kind===review.kind && w.id===review.id)?.conversations[0];
+      const origin = draftMessage?.conversationId ?? state.workSummary?.find(w=>w.kind===review.kind && w.id===review.id)?.conversations[0];
       if (origin && origin!==currentConversationId) selectConversationAction(origin);
       setReview(null);
       setBoard(null);
@@ -3274,12 +3286,14 @@ export function App() {
     },
   } : undefined;
   const startPlan = (message:TimelineMessage,taskId?:string,rev?:ReviewDraft) => {
+    if (rev?.reviewSource.recoveryToken && currentPlanEdit.current) return;
     if (isRestoredReadOnly || viewer!=="owner") { setError("请切换到项目拥有者视角创建方案"); return; }
-    if (!currentConversationId || !state.workspaceBinding || (message.conversationId && message.conversationId !== currentConversationId)) {
+    if (!currentConversationId || !state.workspaceBinding || (!rev && message.conversationId && message.conversationId !== currentConversationId)) {
       setError("对话已切换，请重新打开方案。");
       return;
     }
-    const nextEdit = openPlanEdit(planEdits.current, bindingKey(state.workspaceBinding), currentConversationId, message, taskId, rev);
+    const nextEdit = openPlanEdit(planEdits.current, bindingKey(state.workspaceBinding), message.conversationId ?? currentConversationId, message, taskId, rev);
+    nextEdit.openedFrom = currentConversationId;
     currentPlanEdit.current = nextEdit;
     setPlanEdit(nextEdit);
     setDraftTaskId(taskId); setRevision(rev); setDraftMessage(message);
@@ -3542,7 +3556,7 @@ export function App() {
               viewerRoleId={viewer} workspaceBinding={state.workspaceBinding} readOnly={isRestoredReadOnly}
               busy={collabBusy} fetchJson={api.fetchJson} postJson={api.postJson} onRefresh={()=>load()}
               onBack={()=>setReview(review.back ?? null)}
-              onRevise={draft=>startPlan({id:draft.sourceMessageId ?? "", author:"owner",body:draft.body,
+              onRevise={(draft,conversationId)=>startPlan({id:draft.sourceMessageId ?? "", author:"owner",body:draft.body,conversationId,
                 roleId:null,attachments:[],audience:draft.visibility},draft.taskId,draft)} /> :
             board && <TaskBoard key={board} page={board} state={state} onBoard={openBoard}
               bookmark={boardBookmark}
@@ -3857,6 +3871,7 @@ export function App() {
         configured={planReadiness.configured}
         canReview={planReadiness.ready && !planPrivacy}
         suggestedTaskId={draftTaskId ?? state.graph?.messageBindings?.[draftMessage.id]?.taskId}
+        onRefreshReview={() => setReview(current => current && current === review ? { ...current, refreshKey: crypto.randomUUID() } : current)}
         onClose={(fields, error) => {
           if (currentPlanEdit.current !== planEdit) return;
           currentPlanEdit.current = undefined;

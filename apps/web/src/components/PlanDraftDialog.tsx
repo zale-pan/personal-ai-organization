@@ -44,7 +44,7 @@ function suggestTitle(body: string) {
   return (title.trim() || Array.from(text).slice(0, 40).join("")) + "…";
 }
 
-export function PlanDraftDialog({ edit, message, revision, preview, tasks, suggestedTaskId, suspended, configured, canReview, projectRoot, onClose, onSave, binding, post }: {
+export function PlanDraftDialog({ edit, message, revision, preview, tasks, suggestedTaskId, suspended, configured, canReview, projectRoot, onClose, onSave, onRefreshReview, binding, post }: {
   edit: PlanEdit;
   binding?: WorkspaceBinding | null;
   post: PreviewPost;
@@ -59,6 +59,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
   message: TimelineMessage;
   onClose: (fields?: PlanFields, error?: string) => void;
   onSave: (draft: ChatPlanDraft) => Promise<void>;
+  onRefreshReview?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const restored = edit.fields;
@@ -105,7 +106,9 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
   const [error, setError] = useState(edit.error ?? "");
   const [dirty, setDirty] = useState(!!restored);
   const pending = !!edit.progress?.unconfirmed;
-  const scripts = binding?.workspaceMode === "read-write" && !pending && !busy && !inputs.error
+  const recovery = !!revision?.reviewSource.recoveryToken;
+  const outdated = recovery && !pending && /刷新审查|本次审查已创建返修方案/.test(error);
+  const scripts = binding?.workspaceMode === "read-write" && !recovery && !pending && !busy && !inputs.error
     ? missingCheckScripts(projectRoot, checks, files.filter(file => !file.error).map(file => file.path), inputs.paths)
     : [];
   const addScript = (path: string) => {
@@ -122,8 +125,11 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
   };
   const close = () => {
     if (busy) return;
+    if (outdated) onRefreshReview?.();
     if (dirty || edit.progress) {
-      onClose({ taskId, title, body, paths, references, addingReferences, checks, acceptance }, error);
+      // The project can return to this exact version later. Restore the
+      // owner's edits then, without trapping them behind an old refresh error.
+      onClose({ taskId, title, body, paths, references, addingReferences, checks, acceptance }, outdated ? "" : error);
     } else onClose();
   };
   // Keep this editor mounted while member settings temporarily has focus.
@@ -137,7 +143,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
     if (error) dialog.current?.querySelector(".plan-dialog-error")?.scrollIntoView({ block:"nearest" });
   }, [error]);
   const save = async (reviewNow: boolean) => {
-    if (busy || invalid) return;
+    if (busy || invalid || outdated) return;
     const lines = (value: string) => value.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
     const criteria = lines(acceptance);
     if (!title.trim() || !body.trim() || paths.some(p => !p.path.trim()) || (needsReferences && !lines(references).length)) {
@@ -194,8 +200,10 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
       }}>
         <header className="plan-dialog-header">
           <div className="plan-dialog-head-text">
-            <h2 id="plan-draft-title">{revision ? "确认返修方案" : "整理为方案"}</h2>
-            {revision && <p className="plan-dialog-subtitle">已合并批注。核对后保存为新一轮，原版本将无法再采纳。</p>}
+            <h2 id="plan-draft-title">{recovery ? "按最新版重做" : revision ? "确认返修方案" : "整理为方案"}</h2>
+            {revision && <p className="plan-dialog-subtitle">{recovery
+              ? "沿用原文件范围，从当前项目重新开始。保存后旧版将转入历史。"
+              : "已合并批注。核对后保存为新一轮，原版本将无法再采纳。"}</p>}
           </div>
           <button
             type="button"
@@ -210,7 +218,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
         </header>
 
         <div className="plan-dialog-body">
-          <fieldset className="plan-dialog-fieldset" disabled={busy || pending} onChange={() => { setDirty(true); setError(""); }}>
+          <fieldset className="plan-dialog-fieldset" disabled={busy || pending || outdated} onChange={() => { setDirty(true); setError(""); }}>
             <section className="plan-dialog-section">
               <div className="plan-target">
               <label className="plan-field-label">
@@ -223,7 +231,9 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
                 <select className="ctrl" value={taskId} disabled={!!revision?.taskId || !!edit.progress} onChange={e => setTaskId(e.target.value)}>
                   {taskMissing && <option value={taskId} disabled>原任务不可用</option>}
                   {!revision?.taskId && <option value="">{edit.progress?.taskId && !taskId ? "已关联 · " + edit.progress.title : "新建任务"}</option>}
-                  {tasks.map(t => <option key={t.id} value={t.id}>追加轮次 · {t.label}</option>)}
+                  {tasks.map(t => <option key={t.id} value={t.id}>{recovery
+                    ? suggestTitle(t.label.replace(/^Direct Build(?::\s*|$)/i, "")) || "原任务"
+                    : "追加轮次 · " + t.label}</option>)}
                 </select>
               </label>}
               </div>
@@ -237,7 +247,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
                 {taskCheck.failed && <button type="button" className="btn btn-ghost btn-xs"
                   onClick={() => setRetry(n => n + 1)}>重新核对</button>}
               </div>}
-              {edit.progress && !pending && !busy && <span className="muted">
+              {edit.progress && !pending && !busy && !recovery && <span className="muted">
                 {edit.progress.source?.id ? "已关联原消息，修改方案不会重发正文。" :
                   edit.progress.source ? "原消息尚未确认，重试将核对首次提交的正文。" :
                   "重试将沿用原任务。更换归属请放弃编辑后重新整理。"}
@@ -247,8 +257,8 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
                   aria-label="方案内容"
                   placeholder="补充想法和限制"
                   required
-                  className="ctrl"
-                  rows={3}
+                  className={recovery ? "ctrl plan-recovery-content" : "ctrl"}
+                  rows={recovery ? 9 : 3}
                   value={body}
                   onChange={e => setBody(e.target.value)}
                 />
@@ -259,14 +269,14 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
               <div className="draft-files">
                 <div className="row-between">
                   <span className="plan-field-heading">要改的文件</span>
-                  <button
+                  {!recovery && <button
                     type="button"
                     className="btn btn-soft btn-xs"
                     onClick={() => { setDirty(true); setPaths([...paths, { path: "", operation: "modify" }]); }}
                   >
                     <PlusIcon size={13} />
                     <span>添加文件</span>
-                  </button>
+                  </button>}
                 </div>
                 <div className="draft-file-list">
                   {paths.map((entry, index) => (
@@ -274,6 +284,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
                     <div className="draft-file-row">
                       <select
                         className="ctrl draft-op-select"
+                        disabled={recovery}
                         aria-label={`文件操作 ${index + 1}`}
                         value={entry.operation}
                         onChange={e =>
@@ -291,6 +302,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
                       <input
                         required
                         className="ctrl mono draft-path-input"
+                        readOnly={recovery}
                         aria-label={`文件路径 ${index + 1}`}
                         placeholder="项目内的相对文件路径"
                         value={entry.path}
@@ -310,7 +322,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
                           }
                         }}
                       />
-                      <button
+                      {!recovery && <button
                         type="button"
                         className="btn btn-ghost draft-remove-btn"
                         disabled={paths.length === 1}
@@ -319,7 +331,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
                         onClick={() => { setDirty(true); setPaths(paths.filter((_, i) => i !== index)); }}
                       >
                         <CloseIcon size={14} />
-                      </button>
+                      </button>}
                     </div>
                     {files[index].error && <p className="at-warning" role="alert" id={"file-error-" + index}>{files[index].error}</p>}
                     </div>
@@ -341,7 +353,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
                 />
               </label>
               <div className="plan-extra">
-                {!showReferences && <button type="button" className="btn btn-ghost"
+                {!showReferences && !recovery && <button type="button" className="btn btn-ghost"
                   onClick={() => { setDirty(true); setAddingReferences(true); }}>添加参考文件</button>}
                 <button type="button" className="btn btn-ghost"
                   onClick={() => { setDirty(true); setChecks([...checks, { executable: "", args: "", cwd: "" }]); }}>
@@ -350,10 +362,11 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
               </div>
               {showReferences && <label className="plan-field-label">
                 <span>
-                  参考文件{needsReferences ? "（至少一个已有文件）" : "（可选）"}
+                  参考文件{recovery ? "" : needsReferences ? "（至少一个已有文件）" : "（可选）"}
                 </span>
                 <textarea
                   ref={referenceInput}
+                  readOnly={recovery}
                   required={needsReferences}
                   className="ctrl mono"
                   rows={2}
@@ -403,6 +416,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
           {error && (
             <div role="alert" className="error plan-dialog-error">
               {error}
+              {outdated && dirty && <p>刷新前请复制要保留的编辑内容。</p>}
               {pending && <p>暂未收到保存确认。重试将核对原方案，不会自动送审。</p>}
             </div>
           )}
@@ -410,7 +424,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
 
         <footer className="plan-dialog-footer">
           {message.audience?.length ? <span className="muted">保留原消息的可见范围</span> : null}
-          <div className="btn-row">
+          {outdated ? <button type="button" className="btn btn-primary" onClick={close}>刷新审查</button> : <div className="btn-row">
             <button type="button" className="btn btn-soft" disabled={busy} onClick={() => pending ? close() : onClose()}>
               {pending ? "稍后处理" : dirty || edit.progress ? "放弃编辑" : "取消"}
             </button>
@@ -420,7 +434,7 @@ export function PlanDraftDialog({ edit, message, revision, preview, tasks, sugge
             {configured && !pending && <button type="submit" value="review" className="btn btn-primary" disabled={busy || invalid || !canReview}>
               保存并送审
             </button>}
-          </div>
+          </div>}
         </footer>
       </form>
     </dialog>

@@ -812,7 +812,11 @@ async function handleCollaborationPost(
       ],
       "create plan",
     );
-    const reviewSource = body.reviewSource === undefined ? undefined : await checkFeedbackSource(ensureDevelopmentLoop(host), body);
+    const reviewSource = body.reviewSource === undefined ? undefined : await checkFeedbackSource(ensureDevelopmentLoop(host), body, () => {
+      if (!bindingsEqual(getWorkspaceBinding(host), body.workspaceBinding)) {
+        throw new CollaborationError("stale_version", "项目已切换，请刷新审查。");
+      }
+    });
     const taskIssue = planTaskAccess(host.store, body);
     if (taskIssue) throw new CollaborationError("forbidden", taskIssue);
     const created = await collabStore.createPlan({
@@ -2512,7 +2516,8 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       if (request.method === "GET" && url.pathname.startsWith("/api/reviews/")) {
         if (!checkOriginAndHost(request, effectiveOptions, response, trustedOrigins)) return;
         if (!host.store) { json(response, 409, { error: "bind a workspace first", code: "UNBOUND_WORKSPACE" }); return; }
-        await reviewGet(ensureDevelopmentLoop(host), url, response);
+        const binding = getWorkspaceBinding(host);
+        await reviewGet(ensureDevelopmentLoop(host), url, response, () => bindingsEqual(getWorkspaceBinding(host), binding));
         return;
       }
       const candidateDiffMatch = url.pathname.match(/^\/api\/candidates\/([^/]+)\/diff$/);
@@ -2822,7 +2827,7 @@ export function createApp(host: WorkspaceHost, options: ServerOptions) {
       }
       if (url.pathname.startsWith("/api/reviews/") || url.pathname === "/api/execution/preview") {
         await reviewPost(host, ensureDevelopmentLoop(host), url, data, () => getWorkspaceBinding(host), response);
-        if (url.pathname.endsWith("/feedback") && response.statusCode === 200) sseHub.emitStateChanged("review_feedback");
+        if (/\/(feedback|resolve)$/.test(url.pathname) && response.statusCode === 200) sseHub.emitStateChanged("review_feedback");
         if (url.pathname.endsWith("/discard") && response.statusCode === 200) sseHub.emitStateChanged("direct_build_discarded");
         return;
       }

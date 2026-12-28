@@ -13,6 +13,8 @@ export interface ReviewSource {
   id: string;
   digest: string;
   requestId: string;
+  /** A new proposal against the current project, never an approval to overwrite it. */
+  recoveryToken?: string;
 }
 
 export interface ReviewComment {
@@ -67,6 +69,8 @@ export interface ReviewFileResponse {
   kind: ReviewKind;
   candidateId: string;
   digest: string;
+  /** Read-only comparison of the current project (-) with the old candidate (+). */
+  recoveryToken?: string;
   file: ReviewFile;
 }
 
@@ -127,6 +131,7 @@ export interface ReviewSnapshot {
   checks: Array<{ id: string; argv: string[]; cwd: string; exitCode: number; completedAt: string }>;
   reviewVerdict?: "approved" | "rejected" | "ambiguous" | null;
   conflicts: string[];
+  recovery?: { token: string; paths: string[] };
   canApply: boolean;
   canFeedback: boolean;
   feedback: ReviewFeedback[];

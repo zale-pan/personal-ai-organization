@@ -131,6 +131,7 @@ export interface DesktopReviewProgress {
   cursors?: [string, { change: number; anchor: string }][];
   comments: ReviewComment[];
   requestId?: string;
+  recoveryToken?: string;
 }
 
 export interface DesktopBridge {

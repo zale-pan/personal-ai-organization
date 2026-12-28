@@ -30,7 +30,8 @@ export function linkReviewSuccessor(store: WorkspaceStore, ref: ReviewSource, pl
   store.assertWritable("linkReviewSuccessor");
   requireCurrentReview(store, ref.kind, ref.id);
   const sql = ref.kind === "round"
-    ? "SELECT 1 FROM development_rounds r WHERE r.project_id=? AND r.id=? AND r.state IN ('failed','verified') " +
+    ? "SELECT 1 FROM development_rounds r WHERE r.project_id=? AND r.id=? AND " +
+      (ref.recoveryToken ? "r.state IN ('verified','apply_conflict') " : "r.state IN ('failed','verified') ") +
       "AND NOT EXISTS (SELECT 1 FROM development_rounds child WHERE child.project_id=r.project_id AND child.parent_round_id=r.id) " +
       "AND NOT EXISTS (SELECT 1 FROM requests WHERE key=? || r.id)"
     : "SELECT 1 FROM direct_builds WHERE project_id=? AND id=? AND state='ready'";
