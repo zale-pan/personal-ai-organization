@@ -1741,3 +1741,146 @@ test("Atelier handoff links follow visible IDs across pages and return to the ex
     rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
+
+test("Atelier working conversations include active replies, queued work and shared tasks once", async ({ page }, info) => {
+  test.setTimeout(60_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const local = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await local("apps/local-server/http.ts");
+  const { WorkspaceStore } = await local("packages/workspace/project-store.ts");
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "active-chats-"));
+  const store = WorkspaceStore.initialize(root, "拾光笔记", [{ id: "editor", name: "知行", kind: "implementation" }]);
+  store.renameConversation("default", "图片说明");
+  const title = "保持分页时所有相册名称和封面图片的显示效果";
+  const mixed = store.createConversation({ title }).id;
+  const queued = store.createConversation({ title: "封面颜色" }).id;
+  const idle = store.createConversation({ title: "照片排序" }).id;
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "navigation-work-fixture";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  let working = true;
+  try {
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.route("**/api/state?*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const updatedAt = new Date().toISOString();
+      const work = { kind: "direct", title: "相册", taskId: "album", detail: "", updatedAt };
+      json.workSummary.push({ ...work, id: "approve", group: "attention", label: "待采纳", conversations: [mixed] });
+      if (working) {
+        json.workSummary.push(
+          { ...work, id: "change", group: "running", label: "修改中", conversations: [mixed, "hidden"] },
+          { ...work, id: "later", group: "queued", label: "等待修改", conversations: [mixed, queued] },
+        );
+        const job = { taskId: "chat", roundId: "first", projectId: store.projectId };
+        json.agentRequests.push({ ...job, id: "request", conversationId: "default", roleId: "editor",
+          purpose: "planning", requestId: "chat-mention-req:fixture" });
+        json.queue.push({ ...job, id: "reply", agentRequestId: "request", state: "running" });
+      }
+      await route.fulfill({ response, json });
+    });
+    await page.setViewportSize({ width: 1320, height: 800 });
+    await page.goto(server.url);
+    const nav = page.getByLabel("对话列表", { exact: true });
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const row = (id: string) => nav.locator('[data-conversation-id="' + id + '"]');
+    const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const search = page.getByRole("searchbox", { name: "搜索对话或项目" });
+    const draft = page.getByTestId("message-body");
+    await row("default").locator(".nav-conv-main").click();
+    await expect(page.locator(".masthead-title")).toHaveText("图片说明");
+    await draft.fill("留在当前对话");
+    await expect(row("default").locator(".at-nav-status.running")).toHaveText("正在回复");
+    await expect(row(mixed).locator(".at-nav-status.attention")).toHaveText("待采纳");
+    await row(mixed).hover();
+    await button("置顶对话 " + title).click();
+    await page.mouse.move(700, 300);
+    await expect(row(mixed).locator(".nav-conv-actions")).toHaveCSS("opacity", "0");
+    store.sendMessage({ conversationId: mixed, author: "owner", body: "重新确认封面" });
+    await refresh();
+    await expect(button("1 个未读")).toBeVisible();
+    await nav.screenshot({ path: info.outputPath("active-sidebar-filters.png") });
+    await button("1 个未读").click();
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(1);
+    await button("3 个进行中").click();
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(3);
+    await expect(nav.locator(".nav-conv-row").first()).toHaveAttribute("data-pinned", "true");
+    await expect(row(mixed).locator(".at-nav-status.running")).toHaveText("修改中");
+    await expect(row(queued).locator(".at-nav-status.queued")).toHaveText("等待修改");
+    expect(await nav.locator(".nav-conv-row").evaluateAll(rows => rows.every(row =>
+      row.querySelector(".at-nav-status")!.getBoundingClientRect().top >=
+        row.querySelector(".nav-conv-title")!.getBoundingClientRect().bottom - 1))).toBe(true);
+    await expect(row(idle)).toHaveCount(0);
+    await expect(row(mixed).locator(".nav-unread-count")).toHaveText("1");
+    await expect(draft).toHaveValue("留在当前对话");
+    await nav.screenshot({ path: info.outputPath("active-sidebar.png") });
+    await button("1 个未读").click();
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(1);
+    await button("显示全部").click();
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(4);
+    await button("3 个进行中").click();
+    await search.fill("封面");
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(2);
+    await search.press("Escape");
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(3);
+    await search.press("Escape");
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(4);
+    // The currently displayed chat need not be in the filter when opening it.
+    const visit = async (id: string, name: string) => {
+      await row(id).locator(".nav-conv-main").click();
+      await expect(page.locator(".masthead-title")).toHaveText(name);
+      await expect(draft).toBeEnabled();
+    };
+    await visit(idle, "照片排序");
+    await button("3 个进行中").click();
+    await refresh();
+    await expect(row(idle)).toHaveCount(0);
+    await search.press("ArrowDown");
+    await search.press("Enter");
+    await expect(page.locator(".masthead-title")).toHaveText(title);
+    await expect(draft).toBeFocused();
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(3);
+    await visit(queued, "封面颜色");
+    await expect(row(idle)).toHaveCount(0);
+    await visit("default", "图片说明");
+    await expect(draft).toHaveValue("留在当前对话");
+    await expect(button("显示全部")).toBeVisible();
+    await page.keyboard.press("Control+Shift+k");
+    await page.getByRole("option", { name: "照片排序", exact: true }).click();
+    await expect(page.locator(".masthead-title")).toHaveText("照片排序");
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(4);
+    await expect(button("显示全部")).toHaveCount(0);
+    await page.setViewportSize({ width: 320, height: 730 });
+    await button("项目导航").click();
+    await button("3 个进行中").click();
+    await visit(mixed, title);
+    await button("项目导航").click();
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(4);
+    await button("3 个进行中").click();
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(3);
+    await expect(button("显示全部")).toBeInViewport({ ratio: 1 });
+    await expect(row(mixed).locator(".at-nav-status.running")).toBeInViewport({ ratio: 1 });
+    expect(await nav.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    await nav.screenshot({ path: info.outputPath("active-sidebar-narrow.png") });
+    working = false;
+    await refresh();
+    await expect(nav.locator(".nav-conv-row")).toHaveCount(4);
+    await expect(button("显示全部")).toHaveCount(0);
+    await expect(search).toBeFocused();
+    await expect(row("default").locator(".at-nav-status")).toHaveCount(0);
+    await expect(row(mixed).locator(".at-nav-status.attention")).toHaveText("待采纳");
+    store.renameConversation(queued, "照片排序");
+    await refresh();
+    await expect(nav.getByRole("button", { name: "照片排序", exact: true })).toHaveCount(2);
+    const hint = await row(queued).locator(".nav-conv-main").getAttribute("aria-description");
+    expect(hint).toBeTruthy();
+    await expect(row(queued).locator(".nav-conv-title")).toHaveAttribute("title", "照片排序 · " + hint);
+    await expect(row(idle).locator(".nav-conv-title")).not.toHaveAttribute("title", "照片排序 · " + hint);
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+    await server.close();
+    host.store?.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
