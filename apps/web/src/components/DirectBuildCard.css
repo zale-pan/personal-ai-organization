@@ -1,9 +1,5 @@
 .proofing-sheet .direct-build-card {
   container: result / inline-size;
-  padding: 12px 14px;
-  border: 1px solid var(--rule-hair);
-  border-radius: 10px;
-  background: var(--paper-elevated);
 }
 
 .direct-build-card .direct-build-head {
@@ -19,6 +15,9 @@
 }
 
 .direct-build-card .direct-build-title { display: inline-flex; gap: 8px; align-items: center; }
+.direct-build-card .direct-build-title-row { color: var(--ink-secondary); font-size: 13px; }
+.direct-build-card .direct-build-title-row :is(.direct-build-title, strong) { font-size: 14px; }
+.direct-build-card .rollback-confirm { max-width: 100%; }
 .direct-build-card .direct-build-title svg { flex: none; color: var(--ink-secondary); }
 .direct-build-card .at-warning { font-size: 13px; }
 .direct-build-card .direct-build-actions { margin-inline-start: auto; gap: 8px; }

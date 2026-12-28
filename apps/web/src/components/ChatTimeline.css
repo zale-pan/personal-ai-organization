@@ -9,6 +9,58 @@
 }
 
 .timeline-pages:last-child { padding-bottom: 48px; }
+.stream-scroll .stream-inner.switching { opacity: 1; transition: none; }
+.conversation-loading {
+  margin: auto;
+  color: var(--ink-muted);
+  font: 400 14px/1.6 var(--font-sans);
+  text-align: center;
+  animation: reveal-conversation-loading .25s step-end;
+}
+@keyframes reveal-conversation-loading { from { visibility: hidden; } to { visibility: visible; } }
+
+/* The job stays in the stream. Only a static shortcut follows the reader. */
+.at-workspace .proofing-sheet .proof-entry.chat-work, .at-workspace .masthead-right-col .proofing-toggle-chip.work-jump {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-secondary);
+  font: 500 13px/1.5 var(--font-sans);
+}
+.at-workspace .proofing-sheet .proof-entry.chat-work { min-height: 32px; padding: 5px 2px; margin-block: 8px; }
+.chat-work .role-identity { font-weight: 600; }
+.round-work > span:last-child { margin-inline-start: .38em; }
+.chat-work .chat-waiting {
+  min-width: 0; display: inline-flex; align-items: center; gap: 6px;
+  color: var(--ink-muted); white-space: nowrap;
+}
+.at-workspace .masthead-right-col .proofing-toggle-chip.work-jump {
+  background: var(--bg-recessed);
+  border: 1px solid transparent;
+  padding-inline: 9px;
+}
+.at-workspace .masthead-right-col .work-jump:hover { border-color: var(--rule-strong); }
+.work-jump .role-identity, .chat-work .role-identity {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 10em;
+}
+.work-jump > span:not(.role-identity) { flex: none; }
+.proof-entry .disc-inline-main .sig-running, .proof-entry[data-work-phase] .sig-running {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--work-tone, var(--agent-tone, var(--ink-muted)));
+  box-shadow: none;
+  animation: none;
+}
+.proof-entry[data-work-phase="waiting"] .sig-running,
+.proof-entry[data-work-phase="stopped"] .sig-running {
+  background: transparent; border: 1px solid var(--ink-muted);
+}
+@keyframes member-working {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .42; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .proof-entry[data-work-phase="running"] .sig-running { animation: member-working 1.6s ease-in-out infinite; }
+}
 
 /* Keep the jump beside the title. Its appearance must not resize the reading area. */
 .at-workspace .masthead-main {
@@ -110,6 +162,19 @@
 @container chat (max-width: 640px) {
   .masthead-main .new-msg-pill { padding-inline: 4px; font-size: 12px; }
   .proofing-masthead .conversation-board-return span { display: none; }
+}
+@container chat (max-width: 500px) {
+  /* Keep reading anchors still when a reply replaces the shortcut. */
+  .at-workspace .proofing-pinned-head .compact-context-header:has(.work-jump):not(:has(.pending-locate,.unread-locate)) {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  .at-workspace .proofing-pinned-head .compact-context-header .masthead-right-col:has(.work-jump):not(:has(.pending-locate,.unread-locate)) {
+    flex: none;
+    width: auto; max-width: 50%; gap: 4px;
+  }
+  .at-workspace .masthead-right-col .proofing-toggle-chip.work-jump { gap: 4px; padding-inline: 5px; font-size: 12px; }
+  .masthead-right-col:has(.work-jump) .conversation-handoff-btn { padding-inline: 6px; gap: 0; font-size: 0; }
 }
 @container chat (max-width: 760px) {
   .masthead-main .reading-return { width: 28px; padding: 0; justify-content: center; }
