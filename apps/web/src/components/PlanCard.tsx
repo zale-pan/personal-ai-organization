@@ -85,6 +85,7 @@ export function PlanCard({
   showTechnicalDetails = false,
   hasDevelopmentRound = false,
   reviewShownInChat = false,
+  reviewHold,
   onReview,
   onDecide,
   onFreezeAndDispatch,
@@ -102,6 +103,7 @@ export function PlanCard({
   showTechnicalDetails?: boolean;
   hasDevelopmentRound?: boolean;
   reviewShownInChat?: boolean;
+  reviewHold?: string;
   onReview: (plan: PlanSummary) => Promise<void>;
   onDecide: (plan: PlanSummary, decision: "approve" | "reject", reason?: string) => Promise<void>;
   onFreezeAndDispatch?: (plan: PlanSummary) => Promise<void>;
@@ -161,8 +163,8 @@ export function PlanCard({
           {!approvedRound && <div className="flow-sub">{scope}</div>}
         </div>}
         <span className={stampClass} role={approvedByAssistant ? "status" : undefined}>
-          {approvedByAssistant ? "助手已代你批准。" :
-            plan.state === "rejected" && !plan.reviewResultMessageId ? "已放弃" : planStateLabel(plan.state)}
+          {reviewHold ?? (approvedByAssistant ? "助手已代你批准。" :
+            plan.state === "rejected" && !plan.reviewResultMessageId ? "已放弃" : planStateLabel(plan.state))}
         </span>
       </div>
 
@@ -207,7 +209,7 @@ export function PlanCard({
           </div>
         </>
       )}
-      {plan.state === "review_pending" && (
+      {plan.state === "review_pending" && !reviewHold && (
         <div className="status-box" role="status">
           审核人正在核对方案范围与验收条件。
         </div>

@@ -141,6 +141,152 @@ test("member activity follows the actual request, preserves the reader's place a
   });
 });
 
+test("a paused discussion and a queued plan review keep separate explanations and controls", async ({page}) => {
+  await withProject(page, async store => {
+    store.addRole({id:"editor",name:"明鉴",kind:"review",backend:"none",agentConfig:"none"});
+    const source = store.sendMessage({author:"owner",body:"请核对手记的标题"});
+    const trigger = store.sendMessage({author:"owner",body:"请审核这份方案"});
+    let phase = "queued";
+    const calls: string[] = [];
+    await page.route("**/api/collaboration/discussions/*/*", async route => {
+      calls.push(new URL(route.request().url()).pathname.split("/").slice(-2).join("/"));
+      await route.fulfill({json:{}});
+    });
+    await page.route("**/api/state?**", async route => {
+      const response = await route.fetch();
+      const state = await response.json();
+      const scope = {projectId:store.projectId,taskId:"task",roundId:"round",candidateId:"copy"};
+      const paused = {...scope,state:"blocked",participantRoleIds:["editor"],revision:1,
+        blockedReason:"unrelated job at queue head blocked collaboration step"};
+      state.collaboration.discussions = [
+        {...paused,id:"talk",triggerMessageId:source.id,state:phase === "queued" ? "running" : "blocked",
+          activeStepId:"talk-step",steps:[{id:"talk-step",roleId:"editor",state:"queued",jobId:"talk-job"}]},
+        {...paused,id:"review",triggerMessageId:trigger.id,state:["blocked","paused"].includes(phase) ? phase : "running",
+          lastError:phase === "paused" ? "interrupted before queued step started" : null,
+          activeStepId:"step",steps:[{id:"step",roleId:"editor",state:"running",jobId:"job"}]},
+      ];
+      state.collaboration.plans = [{...scope,planId:"plan",version:1,sourceMessageId:source.id,
+        reviewDiscussionId:"review",state:"review_pending",title:"核对手记",body:"检查标题",paths:[],
+        visibility:["editor"],acceptance:[{id:"A1",assertion:"[独立审查] 核对标题"}]}];
+      state.queue = [{...scope,id:"job",state:phase === "running" ? "running" : "queued"},
+        {...scope,id:"talk-job",state:"queued"}];
+      await route.fulfill({response,json:state});
+    });
+    try {
+      await page.reload();
+      const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+      const plan = page.getByTestId("plan-card");
+      const active = "审核人正在核对方案范围与验收条件";
+      await expect(plan).toContainText("已排队");
+      await expect(plan).not.toContainText(active);
+      const cards = page.getByTestId("discussion-card");
+      await expect(cards.filter({hasText:"讨论已排队"}).getByRole("button",{name:"取消讨论"})).toBeEnabled();
+      await expect(cards.filter({hasText:"方案审核已排队"}).getByRole("button",{name:"取消审核"})).toBeEnabled();
+      phase = "running";
+      await refresh();
+      await expect(plan).toContainText(active);
+      phase = "blocked";
+      await refresh();
+      await expect(plan).toContainText("审核已暂停");
+      await expect(plan).not.toContainText(active);
+      await expect(page.getByTitle("定位到当前任务",{exact:true})).toContainText("审核已暂停");
+      const talk = page.getByRole("status",{name:"明鉴 讨论已暂停"});
+      const review = page.getByRole("status",{name:"明鉴 方案审核已暂停"});
+      for (const card of [talk,review]) {
+        await expect(card).toContainText("请先处理排在前面的任务，再重试");
+        await expect(card).not.toContainText(/queue head|collaboration step/);
+        await expect(card.getByRole("button",{name:"重试"})).toBeEnabled();
+      }
+      await review.getByRole("button",{name:"重试"}).click();
+      await expect.poll(() => calls).toEqual(["review/resume"]);
+      await talk.getByRole("button",{name:"取消讨论"}).click();
+      await expect.poll(() => calls).toEqual(["review/resume","talk/cancel"]);
+      phase = "paused";
+      await refresh();
+      await expect(review.getByRole("button",{name:"继续审核"})).toBeEnabled();
+      await expect(review.getByRole("button",{name:"取消审核"})).toBeEnabled();
+      await expect(review).not.toContainText("interrupted");
+    } finally {
+      await page.unrouteAll({behavior:"wait"});
+    }
+  });
+});
+
+test("a blocked owner can address just the manual head or verify an interruption without restarting it", async ({page}) => {
+  await withProject(page, async store => {
+    store.addRole({id:"editor",name:"明鉴",kind:"review",backend:"none",agentConfig:"none"});
+    const source = store.sendMessage({author:"owner",body:"核对游记"});
+    const task = store.createDraftTask("检查资料");
+    const round = store.createDraftRound(task.id,"校对");
+    let stage = "agent";
+    const calls: string[] = [];
+    await page.route("**/api/state?**", async route => {
+      const response = await route.fetch();
+      const state = await response.json();
+      const scope = {projectId:store.projectId,taskId:task.id,roundId:round.id};
+      const unknown = stage === "verify" || stage === "confirm" || stage === "ack";
+      state.collaboration.discussions = [{...scope,id:"d",triggerMessageId:source.id,participantRoleIds:["editor"],
+        state:"blocked",blockedReason:unknown ? "unacknowledged unknown queue job 'held' blocks execution"
+          : "unrelated job at queue head blocked collaboration step"}];
+      state.queue = [
+        {...scope,id:"waiting",sequence:2,backend:"openai-api",agentRequestId:"agent",state:"queued"},
+        {...scope,id:"held",sequence:1,backend:stage === "agent" ? "openai-api" : "local-diagnostic",
+          agentRequestId:stage === "agent" ? "first" : null,unknownLiveCleared:stage !== "verify",
+          state:unknown ? "interrupted_unknown" : stage === "finished" ? "succeeded" : "queued"},
+      ];
+      state.queueAcknowledgedIds = stage === "ack" ? ["held"] : [];
+      await route.fulfill({response,json:state});
+    });
+    await page.route("**/api/queue/**", async route => {
+      const path = new URL(route.request().url()).pathname;
+      const body = route.request().postDataJSON();
+      calls.push(path + (body.expectedJobId ? "/" + body.expectedJobId : ""));
+      stage = path.endsWith("/recover") ? "confirm" : path.endsWith("/acknowledge") ? "ack" : "finished";
+      await route.fulfill({json:{id:"held",sequence:1,state:stage === "finished" ? "running" : "interrupted_unknown"}});
+    });
+    try {
+      const button = (name:string) => page.getByRole("button",{name,exact:true});
+      const open = button("查看队列");
+      const close = button("关闭 (Esc)");
+      const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+      const queueTab = page.getByRole("tab",{name:"执行队列"});
+      await page.reload();
+      await expect(page.getByTestId("discussion-card")).toBeVisible();
+      await expect(open).toHaveCount(0);
+      stage = "manual";
+      await refresh();
+      await open.click();
+      await expect(queueTab).toHaveAttribute("aria-selected","true");
+      await expect(page.getByTestId("queue-job")).toHaveCount(1);
+      await expect(page.getByTestId("queue-job")).toContainText("检查资料");
+      await expect(page.getByLabel("viewer-nav")).toHaveCount(0);
+      expect(calls).toEqual([]);
+      await button("执行下一项").click();
+      await expect(button("执行下一项")).toHaveCount(0);
+      expect(calls).toEqual(["/api/queue/start/held"]);
+      await close.click();
+      await button("应用设置").click();
+      await expect(page.getByRole("tab",{name:"成员与模型"})).toHaveAttribute("aria-selected","true");
+      await expect(queueTab).toHaveCount(0);
+      await close.click();
+      stage = "verify";
+      await refresh();
+      await expect(open).toBeVisible();
+      await expect(page.getByTestId("discussion-card").getByRole("button",{name:"重试"})).toHaveCount(0);
+      await open.click();
+      await expect(button("执行下一项")).toHaveCount(0);
+      await expect(button("允许后续任务执行")).toHaveCount(0);
+      await button("核对中断").click();
+      await expect(page.getByTestId("queue-job")).toContainText("不会重发");
+      await button("允许后续任务执行").click();
+      await expect(page.getByTestId("queue-job")).toHaveCount(0);
+      expect(calls).toEqual(["/api/queue/start/held","/api/queue/held/recover","/api/queue/held/acknowledge"]);
+    } finally {
+      await page.unrouteAll({behavior:"wait"});
+    }
+  });
+});
+
 test("a quick result follows only its bound answer and an empty change never asks for adoption", async ({page}) => {
   await withProject(page, async store => {
     store.addRole({id:"maker",name:"知行",kind:"implementation",backend:"none",agentConfig:"none"});

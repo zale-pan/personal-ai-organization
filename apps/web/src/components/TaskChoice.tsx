@@ -1,8 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CheckIcon, CloseIcon, SearchIcon, TasksIcon } from "./Icons.tsx";
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
+import { boardTaskTitles, boardTitle, type BoardTitleData } from "../features/tasks/boardRows.ts";
 
-type Item = { id: string; label: string; status?: string };
+type Item = { id: string; label: string; status?: string; searchText?: string };
 const plain: Item = { id: "", label: "普通对话" };
 
 function MessagesIcon() {
@@ -14,20 +15,31 @@ function MessagesIcon() {
 
 // The task graph disambiguates project-wide names. Only collisions inside
 // this conversation should need a suffix in the composer and plan dialog.
-export function conversationTaskChoices(tasks: Item[], work: WorkSummary[], directTasks: Map<string, string>): Item[] {
+export function conversationTaskChoices(tasks: Item[], work: WorkSummary[], directTasks: Map<string, string>, data: BoardTitleData): Item[] {
   const status = new Map<string, string>();
+  const titles = tasks.some(task => task.label.startsWith("Direct Build: ")) ? boardTaskTitles(data) : undefined;
+  const generated = new Map<string, string>();
   for (const item of work) {
+    // A source binding can point at a user-named task. Only shorten the
+    // generated execution task itself, using the same visible data as the board.
+    if (item.kind === "direct" && titles?.titles.get(item.taskId)?.startsWith("Direct Build: ")) {
+      generated.set(item.taskId, boardTitle(item, titles));
+    }
     const id = item.kind === "direct" ? directTasks.get(item.id) ?? item.taskId : item.taskId;
     if (!status.has(id)) status.set(id, item.label);
   }
+  const display = tasks.map(({ id, label }) => {
+    const title = generated.get(id);
+    return title ? { id, label: title, searchText: label } : { id, label };
+  });
   const statuses = new Set(tasks.map(task => status.get(task.id)));
   const groups = new Map<string, string[]>();
-  for (const row of [plain, ...tasks]) {
+  for (const row of [plain, ...display]) {
     const ids = groups.get(row.label) ?? [];
     ids.push(row.id);
     groups.set(row.label, ids);
   }
-  return tasks.map(row => {
+  return display.map(row => {
     const ids = groups.get(row.label)!;
     let label = row.label;
     if (ids.length > 1) {
@@ -35,7 +47,7 @@ export function conversationTaskChoices(tasks: Item[], work: WorkSummary[], dire
       while (size < row.id.length && ids.some(id => id !== row.id && id.startsWith(row.id.slice(0, size)))) size++;
       label += " · " + row.id.slice(0, size);
     }
-    return { id: row.id, label, status: statuses.size > 1 ? status.get(row.id) : undefined };
+    return { ...row, label, status: statuses.size > 1 ? status.get(row.id) : undefined };
   });
 }
 
@@ -98,7 +110,11 @@ function TaskSearch({ options, value, onClose, onChoose, onTaskMessages }: {
   const listId = useId();
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(value);
-  const results = options.filter(task => task.label.toLowerCase().includes(query.trim().toLowerCase()));
+  const matches = (text: string) => {
+    const needle = text.trim().toLowerCase();
+    return (task: Item) => task.label.toLowerCase().includes(needle) || task.searchText?.toLowerCase().includes(needle);
+  };
+  const results = options.filter(matches(query));
   const index = cursor === undefined ? -1 : results.findIndex(task => task.id === cursor);
   const row = (i: number) => listId + "-" + i;
   const close = () => { dialog.current?.close(); onClose(); };
@@ -131,7 +147,7 @@ function TaskSearch({ options, value, onClose, onChoose, onTaskMessages }: {
         onChange={event => {
           const next = event.target.value;
           setQuery(next);
-          setCursor(options.find(task => task.label.toLowerCase().includes(next.trim().toLowerCase()))?.id);
+          setCursor(options.find(matches(next))?.id);
         }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey) return;

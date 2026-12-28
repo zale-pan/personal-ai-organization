@@ -12,7 +12,7 @@ import { QuoteAction, QuoteSelection } from "./MessageQuote.tsx";
 import { isFileSubmission } from "../../../../packages/contracts/handoff.ts";
 import { reviewMessageText } from "./reviewMessage.ts";
 import { isVerificationReply, roundRejection, verificationAttempts } from "./roundProgress.ts";
-import type { WorkSignal } from "./timelineActivity.ts";
+import { isPlanReview, type WorkSignal } from "./timelineActivity.ts";
 import { PlanReviewReply } from "./PlanReviewReply.tsx";
 import { Fragment, type CSSProperties, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
@@ -39,7 +39,7 @@ import {
 } from "./DevelopmentRound.tsx";
 import type { DiscussionSummary, QueueJob } from "./GroupSettings.tsx";
 import { providerStatusLabel } from "./settings/providerStatus.ts";
-import { discussionStateLabel, formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
+import { discussionStateLabel, formatDiscussionError, isBackendConfigError, isQueueBlock, knownDiscussionError } from "../discussion-status.ts";
 import { DiscussionRecovery, recoveryDetail } from "./DiscussionRecovery.tsx";
 import { roleToneClass, roleToneIndex } from "../role-tone.ts";
 
@@ -232,6 +232,8 @@ export function ChatTimeline({
   onQuote,
   onMentionRole,
   onOpenMembersSettings,
+  queueBlocker,
+  onOpenQueue,
   onDraftPlan,
   onHandoff,
   onDelegate,
@@ -306,6 +308,8 @@ export function ChatTimeline({
   onQuote?: (text: string) => boolean;
   onMentionRole?: (role: TimelineRole) => void;
   onOpenMembersSettings?: (opener: HTMLElement | null) => void;
+  queueBlocker?: QueueJob;
+  onOpenQueue: (opener: HTMLElement) => void;
   onDraftPlan?: (message: TimelineMessage) => void;
   onHandoff?: () => void;
   onDelegate?: (message: TimelineMessage) => void;
@@ -590,9 +594,18 @@ export function ChatTimeline({
       (e.data.statsAvailable === false || e.data.changedFilesCount > 0)) ||
       (e.data.state === "failed" && e === latestWork);
   });
+  // A submitted plan can spend time queued or paused without an active reviewer.
+  const reviewHold = (plan: PlanSummary) => {
+    if (plan.state !== "review_pending") return;
+    const discussion = discussions.find(d => isPlanReview(plan, d));
+    if (!discussion) return "等待审核结果";
+    if (discussion.state !== "running") return reviewRequestStatus(discussion.state);
+    const current = activity?.get("disc:" + discussion.id);
+    if (current?.phase !== "running") return current ? "审核 · " + current.label : "等待审核结果";
+  };
   const focusLabel = focus && focus.kind !== "plan" && focus.data.applyHistory?.status === "partial"
     ? "写入未完成" : focus?.kind === "plan"
-    ? ({ draft: "方案草稿", review_pending: "方案审核中", awaiting_user: "待你批准", approved: "待开始实施", rejected: "已驳回" })[focus.data.state]
+    ? reviewHold(focus.data) ?? ({ draft: "方案草稿", review_pending: "方案审核中", awaiting_user: "待你批准", approved: "待开始实施", rejected: "已驳回" })[focus.data.state]
     : focus?.kind === "round"
       ? focus.data.state === "applied" ? "已采纳 · 待收尾" : resolveDevRoundDisplayStatus(focus.data, queueJobs).label
       : focus?.kind === "direct_build"
@@ -1243,11 +1256,15 @@ export function ChatTimeline({
               );
             }
 
+            const isReview = plans.some(plan => isPlanReview(plan, d));
+            const subject = isReview ? "方案审核" : "讨论";
+            const cancelLabel = isReview ? "取消审核" : "取消讨论";
             const isActive = d.state === "running" || d.state === "prepared";
             if (isActive) {
               const current = signals?.get(entry.id);
               const author = current?.roleId && roles.find(role => role.id === current.roleId);
-              const label = current?.label ?? (d.state === "prepared" ? "等待启动" : "等待回复");
+              const label = current?.phase === "running" ? current.label :
+                subject + (current?.label ?? (d.state === "prepared" ? "等待启动" : "等待回复"));
               return (
                 <div key={entry.id} data-entry-id={entry.id} tabIndex={-1} {...signalProps(entry)}
                   className="proof-entry proof-entry-meta">
@@ -1268,7 +1285,7 @@ export function ChatTimeline({
                         <button
                           type="button"
                           className="disc-inline-btn primary"
-                          disabled={readOnly || busy}
+                          disabled={readOnly || viewer !== "owner" || busy}
                           onClick={() => void onStartDiscussion(d)}
                         >
                           开始
@@ -1277,10 +1294,10 @@ export function ChatTimeline({
                       <button
                         type="button"
                         className="disc-inline-btn"
-                        disabled={readOnly || busy}
+                        disabled={readOnly || viewer !== "owner" || busy}
                         onClick={() => void onCancelDiscussion(d)}
                       >
-                        取消
+                        {cancelLabel}
                       </button>
                     </div>
                     {showTechnicalDetails && (
@@ -1298,14 +1315,28 @@ export function ChatTimeline({
 
             if (dismissedDiscussionIds[d.id]) return null;
             const isErrorTone = d.state === "failed" || d.state === "unknown" || d.state === "budget_exhausted";
-            const canCancelOnBackend = d.state === "paused" || d.state === "blocked";
-            const rawDetail = d.lastError || d.blockedReason || null;
-            const friendlyDetail = recoveryDetail(d) ?? formatDiscussionError(rawDetail);
+            const paused = d.state === "paused" || d.state === "blocked";
+            const canCancelOnBackend = paused && !readOnly && viewer === "owner";
+            const rawDetail = d.state === "blocked" ? d.blockedReason || d.lastError : d.lastError || d.blockedReason;
+            const interrupted = d.state === "unknown" && !d.recovery;
+            const interruptedStep = interrupted ? d.steps?.filter(step => step.state === "interrupted_unknown" && step.jobId).at(-1) : undefined;
+            const prior = interruptedStep && queueJobs?.find(job => job.id === interruptedStep.jobId &&
+              job.taskId === d.taskId && job.roundId === d.roundId && job.state === "interrupted_unknown");
+            const needsCheck = interrupted && !(prior?.unknownLiveCleared && prior.unknownAcknowledged);
+            const blocker = !d.recovery && ((d.state === "blocked" && isQueueBlock(rawDetail)) ||
+              (needsCheck && prior && prior.id === queueBlocker?.id)) ? queueBlocker : undefined;
+            const friendlyDetail = paused && !canCancelOnBackend ? "等待项目拥有者处理" :
+              blocker?.state === "interrupted_unknown" ? "请先核对上次中断的任务" :
+              interrupted ? (needsCheck ? "上次执行的结果尚未核实。" : "已确认中断，可换新会话继续。") :
+              recoveryDetail(d) ?? (paused
+                ? knownDiscussionError(rawDetail) ?? "任务暂时无法执行，请稍后重试"
+                : formatDiscussionError(rawDetail));
             const isConfigIssue = !d.recovery && isBackendConfigError(rawDetail || friendlyDetail);
             const showErrorTone = isErrorTone && !isConfigIssue;
-            const statusText = isConfigIssue ? "配置未就绪" : discussionStateLabel(d.state);
+            const statusText = isConfigIssue ? "配置未就绪" :
+              (paused || interrupted ? subject : "") + discussionStateLabel(d.state);
             const handleDismissOrCancel = () => {
-              if (!canCancelOnBackend || readOnly) {
+              if (!canCancelOnBackend) {
                 setDismissedDiscussionIds((prev) => ({ ...prev, [d.id]: true }));
                 return;
               }
@@ -1347,16 +1378,18 @@ export function ChatTimeline({
                         去配置
                       </button>
                     )}
-                    {viewer === "owner" && <DiscussionRecovery discussion={d} inline
+                    {blocker ? <button type="button" className="disc-inline-btn primary"
+                      onClick={event => onOpenQueue(event.currentTarget)}>查看队列</button> :
+                      viewer === "owner" && !readOnly && !needsCheck && <DiscussionRecovery discussion={d} inline review={isReview}
                       disabled={readOnly || busy || queueBusy} resume={onResumeDiscussion}
                       verify={onRecoverQueueJob} acknowledge={onAcknowledgeQueueJob} />}
                     <button
                       type="button"
                       className="disc-inline-btn"
-                      disabled={canCancelOnBackend && !readOnly && busy}
+                      disabled={canCancelOnBackend && busy}
                       onClick={handleDismissOrCancel}
                     >
-                      关闭
+                      {canCancelOnBackend ? cancelLabel : "关闭"}
                     </button>
                   </div>
                   {showTechnicalDetails && (
@@ -1364,7 +1397,7 @@ export function ChatTimeline({
                       <summary>技术详情</summary>
                       <div className="meta mono">
                         讨论 ID：{d.id} · 状态：{d.state} · 任务：{d.taskId} · 轮次：{d.roundId}
-                        {rawDetail ? ` · 原始错误：${rawDetail}` : ""}
+                        {rawDetail && !paused && !interrupted ? ` · 原始错误：${rawDetail}` : ""}
                       </div>
                     </details>
                   )}
@@ -1384,6 +1417,7 @@ export function ChatTimeline({
                 </div>
                 <PlanCard
                   plan={plan}
+                  reviewHold={reviewHold(plan)}
                   reviewShownInChat={!!plan.reviewResultMessageId && entries.some(item =>
                     item.kind === "message" && item.planReview?.id === plan.reviewResultMessageId &&
                     item.planReview.body === plan.reviewBrief &&

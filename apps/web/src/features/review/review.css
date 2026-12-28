@@ -38,6 +38,9 @@
   white-space: nowrap;
 }
 .rv-queue > span { font-variant-numeric: tabular-nums; color: var(--ink-secondary); }
+.rv-queue-end { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.rv-queue-end > span { color: var(--ink-secondary); }
+.rv-foot:has(.rollback-confirm) .rv-queue-end { display: none; }
 .rv-queue button {
   display: inline-flex;
   align-items: center;
@@ -429,6 +432,8 @@
 .rv-focused .rv-evidence > section { max-width: 780px; margin-inline: auto; }
 .rv-focused .rv-scroll { flex: 1; }
 @container review (width > 940px) {
+  .rv-queue { gap: 7px; }
+  .rv-queue button + [role="status"] > span { display: none; }
   .rv-page:not(.rv-focused) .rv-grid[data-complete]:not(.rv-collapsed) {
     --rv-side: clamp(218px, 21%, 300px);
   }
@@ -485,7 +490,6 @@
 @container review (max-width: 940px) {
   .rv-page > * { --rv-pad: 14px; }
   .rv-queue button span { display: none; }
-  .rv-queue > span::before { content: "任务 "; }
   .rv-totals { display: none; }
   .rv-reference { min-height: 44px; }
   .rv-grid { grid-template-columns: minmax(0, 1fr); }

@@ -15,13 +15,14 @@ export function recoveryDetail(discussion: DiscussionSummary) {
     case "unavailable": return "无法核对上次执行，未重发消息。";
     case "busy": return "请先处理正在进行或待核对的任务。";
   }
-  if (discussion.state === "paused" && !discussion.lastError) return "已保留进度，可继续讨论。";
+  if (discussion.state === "paused") return "已保留进度，可继续。";
 }
 
-export function DiscussionRecovery({ discussion, disabled, inline, resume, verify, acknowledge }: {
+export function DiscussionRecovery({ discussion, disabled, inline, review, resume, verify, acknowledge }: {
   discussion: DiscussionSummary;
   disabled: boolean;
   inline?: boolean;
+  review?: boolean;
   resume: (discussion: DiscussionSummary, rebuild: boolean) => Promise<void>;
   verify: (jobId: string) => Promise<void>;
   acknowledge: (jobId: string) => Promise<void>;
@@ -44,8 +45,8 @@ export function DiscussionRecovery({ discussion, disabled, inline, resume, verif
     </>;
   }
   if (!action && !["paused", "blocked", "unknown"].includes(discussion.state)) return null;
-  const label = action === "rebuild" ? "换新会话继续" : action === "continue" || discussion.state === "paused"
-    ? "继续讨论" : inline ? "重试" : "继续协作";
+  const label = action === "rebuild" || (!action && discussion.state === "unknown") ? "换新会话继续" : action === "continue" || discussion.state === "paused"
+    ? (review ? "继续审核" : "继续讨论") : inline ? "重试" : "继续协作";
   return <button type="button" className={primary} disabled={disabled}
     onClick={() => void resume(discussion, action === "rebuild" || discussion.state === "unknown")}>{label}</button>;
 }

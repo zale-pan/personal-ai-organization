@@ -45,14 +45,19 @@ export interface ReviewPageProps {
   postJson: <T>(path: string, payload: unknown) => Promise<T>;
   onRefresh: () => Promise<void>;
   onBack: () => void;
+  onOpened?: () => void;
   onRevise: (draft: ReviewDraft) => void;
   continuous?: {
     position: number;
     total: number;
+    ordinal?: number;
+    size?: number;
+    pendingCount?: number;
     previous?: ReviewQueueEntry;
     next?: ReviewQueueEntry;
     move: (entry: ReviewQueueEntry, focused: boolean) => void;
     focused?: boolean;
+    onFocusedChange?: (focused: boolean) => void;
     revisionKey?: string;
   };
   session?: Map<string, ReviewSession>;
@@ -212,10 +217,12 @@ function ReviewNavigation({ queue, focused, blocked, moving, checkpoint, onMovin
       {direction === "previous" && icon}<span>{label}</span>{direction === "next" && icon}
     </button>;
   };
+  const hasNeighbor = Boolean(queue.previous || queue.next);
+  const sequence = (queue.ordinal ?? queue.position) + " / " + (queue.size ?? queue.total);
   return <div className="rv-queue" role="group" aria-label="连续审查">
-    {action("previous")}
-    <span role="status" aria-label={"任务 " + queue.position + " / " + queue.total}>{queue.position} / {queue.total}</span>
-    {action("next")}
+    {hasNeighbor && action("previous")}
+    <span role="status" aria-label={"任务 " + sequence}><span aria-hidden="true">任务 </span>{sequence}</span>
+    {hasNeighbor && action("next")}
   </div>;
 }
 
@@ -335,6 +342,13 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
   const canDiscard = canApply && canComment && review.kind === "direct" && review.state === "ready" &&
     !!review.digest && !review.applyHistory && !review.feedback.length;
   const pending = notes.length > 0;
+  // A shrinking work list only says that no other item is waiting. A read
+  // failure, a conflict or a partial write is not a successful decision.
+  const endOfQueue = props.continuous?.pendingCount === 0 && (props.continuous.size ?? props.continuous.total) > 1 &&
+    !locked && !loading && !receipt && !pending && !canApply && !canComment;
+  const decided = !fileRead.warning && !review.conflicts.length && review.applyHistory?.status !== "partial" &&
+    (review.state === "applied" || review.state === "discarded" || review.closed || review.supersededByPlanId ||
+      review.applyHistory?.status === "available" || review.applyHistory?.status === "reverted");
   useLayoutEffect(() => {
     const dialog = pickerDialog.current;
     if (!dialog) return;
@@ -351,6 +365,12 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
   useLayoutEffect(() => {
     props.session?.set(key, memory);
   }, [key, memory, props.session]);
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    if (opened.current || !props.onOpened) return;
+    opened.current = true;
+    props.onOpened();
+  }, [props.onOpened]);
   const cancelSelection = useCallback(() => {
     setChoosing(false);
     commentButton.current?.focus();
@@ -599,12 +619,15 @@ function ReviewSheet({ review, scope, locked, receipt, checkpoint, onApply, onDi
       {!receipt && <footer className="rv-foot">
         {canDiscard && <button type="button" className="btn btn-ghost rv-discard" disabled={locked || loading || pending}
           onClick={() => setConfirm("discard")}>放弃本次修改</button>}
-        <div className="rv-guidance">
+        {endOfQueue ? <div className="rv-queue-end">
+          <span role="status">{decided ? "本次已无待审任务" : "暂无其他待审任务"}</span>
+          <button className="btn btn-line" type="button" onClick={props.onBack}>返回列表</button>
+        </div> : <div className="rv-guidance">
           {review.supersededByPlanId ? "新方案已保存，可在验收记录中查阅原批注。"
             : choosing && hasAnchors ? "点选一行，或用 ↑ ↓ 选择行号后按回车。"
             : !writable ? "当前视角只读" : pending && canComment ? notes.length >= 50 ? "已达每批 50 条批注上限。" : "提交后先生成返修方案，确认前不会实施。"
             : review.applyHistory?.status === "available" ? "已保留原文件快照。" : ""}
-        </div>
+        </div>}
         <div className="rv-actions">
           {hasAnchors && <button ref={commentButton} className="btn btn-line rv-start-note" type="button"
             aria-pressed={choosing} disabled={locked || notes.length >= 50}
@@ -646,7 +669,9 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
   const [receipt, setReceipt] = useState<Receipt>();
   const write = useRef<Receipt | undefined>(undefined);
   const { continuous } = props;
+  const showQueue = continuous && (continuous.size ?? continuous.total) > 1 && viewerRoleId === "owner";
   const [focused, setFocused] = useState(continuous?.focused ?? false);
+  useLayoutEffect(() => { continuous?.onFocusedChange?.(focused); }, [focused, continuous?.onFocusedChange]);
   const checkpoint = useRef<ReviewCheckpoint["current"]>(undefined);
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState("");
@@ -817,13 +842,14 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
     props.onRevise(result.draft);
   }, memory.requestId);
 
+  const back = () => { props.onBack(); props.searchEntry?.restore?.(); };
   return (
     <section className={"rv-page" + (focused ? " rv-focused" : "")} aria-label="审查改动" aria-busy={working || loading || moving}>
       <header className="rv-row rv-head">
         <button ref={props.searchEntry?.focusBack} type="button" className="btn btn-ghost" disabled={working}
-          onClick={() => { props.onBack(); props.searchEntry?.restore?.(); }}>← 返回</button>
+          onClick={back}>← 返回</button>
         <h2 ref={heading} tabIndex={-1} title={snapshot?.title}>{snapshot?.title || "审查改动"}</h2>
-        {continuous && continuous.total > 1 && viewerRoleId === "owner" &&
+        {showQueue &&
           <ReviewNavigation queue={continuous} focused={focused} blocked={blocked} moving={moving}
             checkpoint={checkpoint} onMoving={setMoving} onError={setMoveError} />}
         {snapshot && <button type="button" className="btn btn-line rv-focus-toggle" ref={focusToggle}
@@ -840,11 +866,11 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
             void load(true);
           }}><RefreshIcon />{receipt && loadError && <span>刷新审查</span>}</button>
       </header>
-      {moveError && continuous && continuous.total > 1 && <div className="rv-alert" role="alert">{moveError}</div>}
+      {moveError && showQueue && <div className="rv-alert" role="alert">{moveError}</div>}
       {(loadError || message) && <div className="rv-alert" role="alert">{[message, loadError].filter(Boolean).join(" ")}</div>}
       {loading && !snapshot && <p className="rv-hint" role="status">正在读取文件差异…</p>}
       {snapshot && <ReviewSheet key={snapshot.candidateId + ":" + snapshot.digest} {...props} scope={scope} review={snapshot} locked={locked} receipt={receipt}
-        focused={focused} onExit={exitFocus} checkpoint={checkpoint}
+        focused={focused} onExit={exitFocus} checkpoint={checkpoint} onBack={back}
         onApply={apply} onDiscard={discard} onRollback={rollback} onSubmit={submit} />}
     </section>
   );
