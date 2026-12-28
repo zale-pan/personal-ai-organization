@@ -34,6 +34,148 @@ async function withProject(page: Page, run: (store: WorkspaceStore) => Promise<v
   }
 }
 
+test("member activity follows the actual request, preserves the reader's place and stops on approval", async ({page}) => {
+  await withProject(page, async store => {
+    store.addRole({id:"reader",name:"舟行",kind:"implementation",backend:"none",agentConfig:"none"});
+    store.addRole({id:"editor",name:"明鉴",kind:"review",backend:"none",agentConfig:"none"});
+    for (let i=0; i<26; i++) store.sendMessage({author:"owner", body:"第 " + i + " 段"});
+    store.renameConversation("default","河上散记");
+    const other = store.createConversation({title:"另一份笔记"});
+    let approval = false, first = "running", second = "queued", discussion = false;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let holdOther = false;
+    await page.route("**/api/state?**", async route => {
+      const response = await route.fetch();
+      const state = await response.json();
+      if (holdOther && state.activeConversationId === other.id) await held;
+      const scope = {projectId:store.projectId, taskId:"t", roundId:"r"};
+      state.agentRequests = ["reader","editor"].map(roleId => ({...scope, roleId, id:"req-" + roleId,
+        requestId:(discussion ? "step:" : "chat-mention-req:m:") + roleId, conversationId:"default",
+        purpose:"planning", prompt:"PRIVATE_PROMPT"}));
+      state.queue = ["reader","editor"].map((role, i) => ({...scope,id:role,agentRequestId:"req-" + role,
+        state:i ? second : first,sequence:i,requestId:role}));
+      if (approval) state.agentApprovals = [{id:"a",roleId:"reader",state:"pending",jobId:"reader",
+        payload:{command:"PRIVATE_COMMAND"}}];
+      if (discussion) state.collaboration.discussions = [{...scope,id:"d",participantRoleIds:["reader","editor"],
+        state:"running",triggerMessageId:state.messages.at(-1).id,activeStepId:"step",
+        steps:[{id:"step",roleId:"editor",state:"running",jobId:"editor"}]}];
+      await route.fulfill({response,json:state});
+    });
+    const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+    try {
+      await page.reload();
+      const list = page.getByLabel("对话列表",{exact:true});
+      await list.getByText("河上散记",{exact:true}).click();
+      const work = page.locator(".chat-work");
+      const dot = work.locator(".sig-running");
+      const jump = page.locator(".work-jump");
+      await expect(work).toContainText("舟行正在回复");
+      await expect(work).toContainText("明鉴等待中");
+      await expect(work).toHaveCSS("display","flex");
+      await expect(dot).toHaveCSS("animation-name","member-working");
+      await expect(work).toBeInViewport();
+      await expect(jump).toHaveCount(0);
+      await page.emulateMedia({reducedMotion:"reduce"});
+      await expect(dot).toHaveCSS("animation-name","none");
+      await page.emulateMedia({reducedMotion:"no-preference"});
+      const anchor = page.locator(".stream-scroll").getByText("第 3 段",{exact:true});
+      await anchor.evaluate(el => el.scrollIntoView({block:"center"}));
+      await expect(jump).toContainText("舟行正在回复");
+      await expect(jump).not.toHaveAttribute("aria-live", "polite");
+      await jump.click();
+      await expect(work).toBeInViewport();
+      await expect(jump).toHaveCount(0);
+      expect(await page.locator(".stream-scroll").evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight))
+        .toBeLessThanOrEqual(1);
+      await page.getByRole("button",{name:"返回原处",exact:true}).click();
+      await expect(anchor).toBeInViewport();
+      approval = true;
+      await refresh();
+      await expect(jump).toContainText("等待确认");
+      await expect(dot).toHaveCSS("animation-name","none");
+      await expect(page.locator(".proofing-stage-col")).not.toContainText(/PRIVATE_COMMAND|PRIVATE_PROMPT/);
+      holdOther = true;
+      await list.getByText("另一份笔记",{exact:true}).click();
+      await expect(page.locator(".stream-scroll")).toHaveAttribute("aria-busy","true");
+      await expect(page.locator(".stream-scroll")).not.toContainText(/第 3 段|未配置|今天想做点什么/);
+      await expect(page.locator(".conversation-loading")).toBeVisible();
+      await expect(page.locator(".studio-hero")).toHaveCount(0);
+      await expect(jump).toHaveCount(0);
+      await expect(work).toHaveCount(0);
+      release();
+      await expect(page.getByTestId("message-body")).toBeEnabled();
+      await expect(page.locator(".studio-hero")).toBeVisible();
+      await expect(page.locator(".conversation-loading")).toHaveCount(0);
+      await expect(work).toHaveCount(0);
+      approval = false; first = "succeeded"; second = "running";
+      await list.getByText("河上散记",{exact:true}).click();
+      await expect(work).toContainText("明鉴正在回复");
+      await expect(work).not.toContainText("舟行");
+      await page.setViewportSize({width:320,height:568});
+      await expect(jump).toBeInViewport();
+      const masthead = page.locator(".compact-context-header");
+      const height = await masthead.evaluate(el => el.clientHeight);
+      await expect(masthead.getByRole("button",{name:"会话流转"})).toBeInViewport();
+      await jump.click();
+      await expect(work).toBeInViewport();
+      await expect.poll(() => masthead.evaluate(el => el.clientHeight)).toBe(height);
+      discussion = true;
+      await refresh();
+      const card = page.getByTestId("discussion-card");
+      await expect(card).toContainText("明鉴正在回复");
+      await expect(card).not.toContainText("舟行");
+      await expect(work).toHaveCount(0);
+      second = "cancelled";
+      await refresh();
+      await expect(card).toContainText("已取消");
+      await expect(card.locator(".sig-running")).toHaveCSS("animation-name","none");
+      discussion = false;
+      await refresh();
+      await expect(card).toHaveCount(0);
+      await expect(work).toHaveCount(0);
+    } finally {
+      release();
+      await page.unrouteAll({behavior:"wait"});
+    }
+  });
+});
+
+test("a quick result follows only its bound answer and an empty change never asks for adoption", async ({page}) => {
+  await withProject(page, async store => {
+    store.addRole({id:"maker",name:"知行",kind:"implementation",backend:"none",agentConfig:"none"});
+    const source = store.sendMessage({author:"owner",body:"把标题改为夏日集"});
+    const answer = store.sendMessage({author:"知行",roleId:"maker",body:'{"files":[{"path":"a.md","content":"夏日集"}]}'});
+    let statsAvailable = true;
+    let summary = answer.id;
+    await page.route("**/api/state?**", async route => {
+      const response = await route.fetch();
+      const state = await response.json();
+      state.directBuilds = [{id:"quick",projectId:store.projectId,conversationId:"default",roleId:"maker",
+        roleName:"知行",taskId:"t",roundId:"r",state:"ready",messageId:source.id,summaryMessageId:summary,
+        createdAt:"2020-01-01T00:00:00Z",statsAvailable,changedFilesCount:0,files:[]}];
+      await route.fulfill({response,json:state});
+    });
+    try {
+      await page.reload();
+      const jump = page.getByTitle("定位到当前任务",{exact:true});
+      const row = page.locator('[data-entry-id="direct-build:quick"]');
+      const following = page.locator('[data-entry-id="msg:' + answer.id + '"] + [data-entry-id="direct-build:quick"]');
+      await expect(row).toContainText("没有文件变更");
+      await expect(following).toHaveCount(1);
+      await expect(jump).toHaveCount(0);
+      statsAvailable = false;
+      summary = source.id;
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect(jump).toContainText("待核实");
+      await expect(following).toHaveCount(0);
+      await expect(row).toContainText("暂时无法核对");
+    } finally {
+      await page.unrouteAll({behavior:"wait"});
+    }
+  });
+});
+
 // The server already created the chat. Hold its response so refreshes,
 // shortcuts and later navigation can race it without sleeps.
 async function withDelayedCreation(page: Page, run: (release: () => void, requests: unknown[]) => Promise<void>) {
@@ -154,6 +296,8 @@ test("a failed snapshot after creating a chat keeps input locked until reload an
     });
     await page.getByRole("button",{name:"新建",exact:true}).click();
     await expect(page.getByText("对话暂未加载")).toBeVisible();
+    await expect(page.locator(".conversation-loading, .studio-hero")).toHaveCount(0);
+    await expect(page.locator(".stream-scroll")).not.toHaveAttribute("aria-busy","true");
     await expect(input).toBeDisabled();
     await expect(page.getByRole("button",{name:"发送",exact:true})).toBeDisabled();
     await page.keyboard.press("Control+n");
@@ -163,6 +307,7 @@ test("a failed snapshot after creating a chat keeps input locked until reload an
     }, {capture:true,once:true}));
     await retry.click();
     await expect(page.getByRole("heading",{name:"新对话",exact:true})).toBeVisible();
+    await expect(page.locator(".studio-hero")).toBeVisible();
     await expect(input).toBeEnabled();
     await expect(input).toBeFocused();
     await expect(input).toHaveValue("");
@@ -227,6 +372,21 @@ test("empty projects support attached and modal inspectors; header, messages and
     const input = page.getByTestId("message-body");
     await expect(panel.getByRole("button", { name: "添加第一位 AI 成员" })).toBeVisible();
     await expect(page.locator(".studio-hero .btn-primary")).toHaveCount(1);
+    await expect(page.locator(".studio-hero .onboarding-title")).toHaveText("今天想做点什么？");
+    await expect(page.locator(".studio-hero .studio-fold")).toBeInViewport({ ratio: 1 });
+    // An empty chat shares the reading pane with the real composer.
+    const editor = page.locator(".composer-editor");
+    const spare = () => editor.evaluate(el => el.closest(".chat")!.getBoundingClientRect().bottom -
+      el.getBoundingClientRect().bottom);
+    const spaceBeforeDraft = await spare();
+    expect(spaceBeforeDraft).toBeGreaterThan(80);
+    const draft = "整理部分章节\n".repeat(40);
+    await input.fill(draft);
+    await expect.poll(spare).toBeLessThan(spaceBeforeDraft - 20);
+    await expect(editor).toBeInViewport({ ratio: 0.99 });
+    await expect(input).toHaveValue(draft);
+    await input.clear();
+    await expect.poll(spare).toBeGreaterThanOrEqual(spaceBeforeDraft - 1);
     await expect(page.locator(".at-count:visible")).toHaveCount(0);
     const starters = page.locator(".studio-scenario-card");
     await expect(starters).toHaveCount(4);

@@ -1,13 +1,15 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { State } from "../../types.ts";
 import type { WorkSummary, WorkGroup } from "../../../../../packages/graph/work-summary.ts";
 import { PendingApprovalsCard } from "../../components/settings/PendingApprovalsCard.tsx";
-import { CheckIcon, CodeIcon, SearchIcon, TasksIcon } from "../../components/Icons.tsx";
+import { BuildIcon, CheckIcon, CodeIcon, PlanIcon, RadioIcon, SearchIcon, TasksIcon, UsersIcon } from "../../components/Icons.tsx";
+import { FoldedSheet } from "../../components/StudioMarks.tsx";
 import { formatShortcut } from "../../platform.ts";
 import { boardRows, filterLabels, groupLabels, groups, matchRows } from "./boardRows.ts";
 import "./TaskBoard.css";
 
 export type Board = "tasks" | "inbox";
+type ReadingPosition = { top?: number; pathsTop?: number; expanded?: boolean };
 export interface BoardBookmark {
   page: Board;
   taskId?: string;
@@ -18,13 +20,23 @@ export interface BoardBookmark {
   index: number;
   offset: number;
   focus?: { conversation: string } | "detail" | "row";
-  previewTop?: number;
+  preview?: ReadingPosition;
 }
 
-function Updated({ value }: { value: string }) {
+const taskMarks = {
+  plan: PlanIcon, round: CodeIcon, direct: BuildIcon,
+  task: TasksIcon, job: RadioIcon, discussion: UsersIcon,
+};
+
+function Changes({ change }: { change: string }) {
+  const delta = /^(\+\d+) (−\d+)$/.exec(change);
+  return delta ? <span className="at-delta"><span>{delta[1]}</span> <span>{delta[2]}</span></span> : <span>{change}</span>;
+}
+
+const Updated = memo(function Updated({ value, dayStart }: { value: string; dayStart: number }) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return null;
-  const today = new Date();
+  const today = new Date(dayStart);
   const pad = (part: number) => String(part).padStart(2, "0");
   const day = today.toDateString() === date.toDateString() ? "今天" :
     (today.getFullYear() === date.getFullYear() ? "" : date.getFullYear() + "年") +
@@ -32,10 +44,12 @@ function Updated({ value }: { value: string }) {
   return <time dateTime={value} title={"更新于 " + date.toLocaleString()}>
     {day} {pad(date.getHours())}:{pad(date.getMinutes())}
   </time>;
-}
-function PreviewCopy({ title, detail, required }: { title: string; detail: string; required: string[] }) {
+});
+function PreviewCopy({ title, detail, required, initialExpanded, onExpand }: {
+  title: string; detail: string; required: string[]; initialExpanded?: boolean; onExpand: (expanded: boolean) => void;
+}) {
   const copy = useRef<HTMLDivElement>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(initialExpanded ?? false);
   const [clipped, setClipped] = useState(false);
   useLayoutEffect(() => {
     const container = copy.current;
@@ -64,7 +78,7 @@ function PreviewCopy({ title, detail, required }: { title: string; detail: strin
     {detail && detail !== title && <p>{detail}</p>}
     {required.length > 0 && <p>前置任务 · {required.join("、")}</p>}
     {(clipped || expanded) && <button className="btn btn-ghost" type="button" aria-expanded={expanded}
-      onClick={() => setExpanded(!expanded)}>{expanded ? "收起全文" : "展开全文"}</button>}
+      onClick={() => { setExpanded(!expanded); onExpand(!expanded); }}>{expanded ? "收起全文" : "展开全文"}</button>}
   </div>;
 }
 
@@ -84,6 +98,7 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
 }) {
   const [saved] = useState(() => bookmark.current?.page === page ? bookmark.current : null);
   const [search,setSearch] = useState(saved?.search ?? "");
+  const [composing, setComposing] = useState<string | null>(null);
   const [filter, setFilter] = useState(saved?.filter);
   const [selection, setSelection] = useState(saved?.order[saved.index]);
   const [collapsed, setCollapsed] = useState(false);
@@ -93,14 +108,68 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
   };
   const field = useRef<HTMLInputElement>(null);
   const body = useRef<HTMLDivElement>(null);
+  const preview = useRef<HTMLElement>(null);
+  // Each task has its own reading position for this visit. Only the selected
+  // task travels with the existing bookmark when following a conversation.
+  const [positions] = useState(() => new Map<string, ReadingPosition>(
+    saved?.preview ? [[saved.order[saved.index], saved.preview]] : [],
+  ));
+  const rememberPosition = (key: string, patch: ReadingPosition) => {
+    positions.set(key, { ...positions.get(key), ...patch });
+  };
   const inbox = page === "inbox";
+  const dayStart = new Date().setHours(0, 0, 0, 0);
   const all = useMemo(() => boardRows(state), [state]);
   const categories = groups.filter(group => group === filter || all.some(row => row.item.group === group));
-  const rows = matchRows(all, search, inbox ? "attention" : filter);
+  // Count matches across categories so changing the filter is predictable.
+  const { matches, byGroup } = useMemo(() => {
+    const matches = matchRows(all, search, inbox ? "attention" : undefined);
+    const byGroup = new Map(groups.map(group => [group, [] as typeof matches]));
+    for (const row of matches) byGroup.get(row.item.group)!.push(row);
+    return { matches, byGroup };
+  }, [all, search, inbox]);
+  const rows = filter ? byGroup.get(filter)! : matches;
   const pending = state.agentApprovals?.filter(a => a.state === "pending").length ?? 0;
   const count = all.filter(row => row.item.group === "attention").length + pending;
   const selected = rows.find(row => row.key === selection) ?? rows[0];
+  useLayoutEffect(() => {
+    const list = body.current;
+    const row = preview.current?.closest("article");
+    const control = document.activeElement;
+    if (!list || !row || !control || !row.contains(control) || !control.matches(".at-title button, .at-open")) return;
+    // On narrow screens selecting a row moves the inline preview from its
+    // previous position. Measure after that move, before the browser paints.
+    const area = list.getBoundingClientRect();
+    const rect = row.getBoundingClientRect();
+    if (rect.top < area.top || rect.height > area.height) list.scrollTop += rect.top - area.top;
+    else if (rect.bottom > area.bottom) list.scrollTop += rect.bottom - area.bottom;
+  }, [selected?.key, collapsed]);
+  useLayoutEffect(() => {
+    if (!selected || !preview.current) return;
+    const position = positions.get(selected.key);
+    const paths = preview.current.querySelector<HTMLElement>(".at-paths");
+    if (position?.top) preview.current.scrollTop = position.top;
+    if (paths && position?.pathsTop) paths.scrollTop = position.pathsTop;
+  }, [positions, selected?.key]);
+  useLayoutEffect(() => {
+    if (!selected?.matchedPath) return;
+    const paths = preview.current?.querySelector<HTMLElement>(".at-paths");
+    const match = paths?.querySelector("[data-found]");
+    if (!paths || !match) return;
+    // Scroll just the file list. scrollIntoView would also move the board.
+    const area = paths.getBoundingClientRect();
+    const row = match.getBoundingClientRect();
+    if (row.top < area.top) paths.scrollTop += row.top - area.top;
+    else if (row.bottom > area.bottom) paths.scrollTop += row.bottom - area.bottom;
+  }, [selected?.key, selected?.matchedPath]);
   const filtered = !!search.trim() || !!filter;
+  const commitSearch = (text: string) => {
+    setComposing(null);
+    if (text === search) return;
+    select();
+    setSearch(text);
+    body.current?.scrollTo(0, 0);
+  };
   const reset = () => {
     select();
     setSearch("");
@@ -121,7 +190,7 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
     return () => document.removeEventListener("keydown", find);
   }, []);
   const navigate = (event: KeyboardEvent<HTMLInputElement | HTMLButtonElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey ||
+    if (composing !== null || event.nativeEvent.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey ||
         event.shiftKey || !body.current) return;
     const input = event.currentTarget === field.current;
     if (event.key === "Escape") {
@@ -140,7 +209,14 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
     const current = event.currentTarget.closest("article");
     const index = buttons.findIndex(button => current?.contains(button));
     const next = event.key === "ArrowDown" ? index + 1 : input ? buttons.length - 1 : index - 1;
-    (buttons[next] ?? field.current)?.focus();
+    const target = buttons[next];
+    if (!target) field.current?.focus();
+    else {
+      // Avoid the browser jumping to the old layout before the new preview
+      // has replaced the previous one. The layout effect reveals it once.
+      target.focus({ preventScroll: true });
+      if (target.dataset.boardKey === selected?.key && !collapsed) target.scrollIntoView({ block: "nearest" });
+    }
   };
   const remember = (item: WorkSummary, key: string, focus?: BoardBookmark["focus"]) => {
     const list = body.current;
@@ -149,7 +225,7 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
     const trigger = buttons.find(button => button.dataset.boardKey === key);
     bookmark.current = trigger ? {
       page, search, filter, group: item.group, taskId: item.taskId, index: buttons.indexOf(trigger), focus,
-      previewTop: trigger.closest("article")?.querySelector(".at-preview")?.scrollTop,
+      preview: positions.get(key),
       order: buttons.map(button => button.dataset.boardKey!),
       offset: trigger.getBoundingClientRect().top - list.getBoundingClientRect().top,
     } : null;
@@ -173,7 +249,6 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
       setSelection(target.dataset.boardKey);
       list.scrollTop += target.getBoundingClientRect().top - list.getBoundingClientRect().top - saved.offset;
       const preview = same?.closest("article")?.querySelector<HTMLElement>(".at-preview");
-      if (preview && saved.previewTop) preview.scrollTop = saved.previewTop;
       const selector = typeof saved.focus === "object" ? '[data-board-chat="' + CSS.escape(saved.focus.conversation) + '"]'
         : saved.focus === "detail" ? ".at-board-actions .btn-primary" : null;
       const control = (selector && preview?.querySelector<HTMLButtonElement>(selector)) || target;
@@ -184,9 +259,9 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
   return <section className="at-board at-task-board" aria-label={inbox ? "待我处理" : "项目任务"}>
     <header className="at-head">
       <div className="at-switch">
-        {inbox ? <h1>待我处理</h1> :
-          <button type="button" onClick={() => onBoard("inbox")}>待我处理 {count || ""}</button>}
-        {inbox ? <button type="button" onClick={() => onBoard("tasks")}>全部任务</button> : <h1>项目任务</h1>}
+        <h1>{inbox ? "待我处理" : "项目任务"}</h1>
+        {inbox ? <button type="button" onClick={() => onBoard("tasks")}>全部任务</button> :
+          <button type="button" onClick={() => onBoard("inbox")}>待我处理{count > 0 && <> <span>{count}</span></>}</button>}
       </div>
       {readOnly && <span className="at-readonly">只读</span>}
       <button type="button" className="btn btn-ghost" aria-label="任务图" title="任务图" onClick={()=>onGraph()}><TasksIcon /><span>任务图</span></button>
@@ -194,10 +269,14 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
     </header>
     <div className="at-tools">
       <label className="at-filter" title={"查找任务（" + formatShortcut("F") + "）"}>
-        <SearchIcon/><input ref={field} type="search" aria-label="筛选任务" value={search}
+        <SearchIcon/><input ref={field} type="search" aria-label="筛选任务" value={composing ?? search}
           autoComplete="off" spellCheck={false} onKeyDown={navigate}
-          onChange={event => { select(); setSearch(event.target.value); body.current?.scrollTo(0, 0); }}
+          onCompositionStart={() => setComposing(search)}
+          onCompositionEnd={event => commitSearch(event.currentTarget.value)}
+          onBlur={event => { if (composing !== null) commitSearch(event.currentTarget.value); }}
+          onChange={event => composing === null ? commitSearch(event.target.value) : setComposing(event.target.value)}
           placeholder="搜索任务、状态、对话或文件" />
+        {!(composing ?? search) && <kbd aria-hidden="true">{formatShortcut("F")}</kbd>}
       </label>
       {!inbox && (categories.length > 1 || filter) && <div className="at-groups" role="group" aria-label="按状态筛选">
         {[undefined, ...categories].map(group => <button type="button" key={group ?? "all"}
@@ -205,7 +284,10 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
             select();
             setFilter(group);
             body.current?.scrollTo(0, 0);
-          }}>{group ? filterLabels[group] : "全部"}</button>)}
+          }}>
+          {group ? filterLabels[group] : "全部"}
+          <span aria-hidden="true">{group ? byGroup.get(group)!.length : matches.length}</span>
+        </button>)}
       </div>}
     </div>
     {pending > 0 && <div className="at-approvals">
@@ -215,32 +297,32 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
     <div className="at-board-layout" data-split={!!rows.length || undefined}>
       <div className="at-board-body" ref={body}>
       {!rows.length && (!pending || filtered) && <div className="at-empty">
-        {filtered ? <SearchIcon size={22}/> : <CheckIcon size={22}/>}
+        {filtered ? <SearchIcon size={26}/> : inbox ? <CheckIcon size={26}/> : <FoldedSheet />}
         <h2>{filtered ? "未找到匹配项" : inbox ? "暂时没有需要你处理的事项" : "项目还没有任务"}</h2>
         {filtered ? <button className="btn btn-soft" onClick={reset}>{filter ? "清除筛选" : "清除搜索"}</button> :
          !readOnly && <button className="btn btn-soft" disabled={!onNew} onClick={onNew}>从新对话开始</button>}
       </div>}
       {groups.map(group => {
-        const items = rows.filter(row => row.item.group === group);
+        if (filter && group !== filter) return null;
+        const items = byGroup.get(group)!;
         if (!items.length) return null;
         return <section className="at-group" key={group}>
           {!inbox && <h2><i className={"at-signal " + group} aria-hidden="true"/>{groupLabels[group]} <small>{items.length}</small></h2>}
           {items.map(({ item, key, title, label, detail, sources, required, job, paths, changes, checkSummary, matchedPath }) => {
             const active = key === selected?.key;
+            const Mark = taskMarks[item.kind];
             const primary = item.review ? "审查改动" : item.kind === "plan" ? "查看方案" :
               item.kind === "task" || item.kind === "job" || !sources.length ? "查看详情" : "定位对话";
-            return <article key={key} data-work-id={item.id} className="at-row" data-active={active || undefined}>
+            return <article key={key} data-work-id={item.id} className="at-row" data-active={active || undefined}
+              data-state={group}>
               <div className="at-title">
                 <button type="button" title={title} aria-pressed={active} onKeyDown={navigate}
-                  onClick={event => {
-                    select(key);
-                    const trigger = event.currentTarget;
-                    requestAnimationFrame(() => trigger.scrollIntoView({ block: "nearest" }));
-                  }}>
+                  onClick={() => select(key)}>
+                  <Mark className="at-task-kind" size={16} />
                   <strong>{title}</strong>
                   <span className="at-meta">
                     <span>{label}</span>
-                    <Updated value={item.updatedAt} />
+                    <Updated value={item.updatedAt} dayStart={dayStart} />
                   </span>
                 </button>
               </div>
@@ -249,25 +331,38 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
                 onFocus={event => {
                   // A pointer press must not move the row before click on narrow screens.
                   if (event.currentTarget.matches(":focus-visible")) select(key);
-                }} onClick={() => open(item, key)}>→</button>
-              {active && <section className="at-preview" aria-label="任务详情" data-collapsed={collapsed || undefined}>
+                }} onClick={() => open(item, key)}>
+                <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+                  strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 10h13m-5-5 5 5-5 5" />
+                </svg>
+              </button>
+              {active && <section ref={preview} className="at-preview" aria-label="任务详情" data-collapsed={collapsed || undefined}
+                onScroll={event => rememberPosition(key, { top: event.currentTarget.scrollTop })}>
                 <div className="at-preview-page">
                   <div className="at-preview-status">
-                    <i className={"at-signal " + group} aria-hidden="true"/>{label}
+                    <span><i className={"at-signal " + group} aria-hidden="true"/>{label}</span>
                   </div>
-                  <PreviewCopy title={title} detail={detail} required={required}/>
-                  {!!paths.length && <div className="at-paths" aria-label="涉及文件">
+                  <PreviewCopy title={title} detail={detail} required={required}
+                    initialExpanded={positions.get(key)?.expanded}
+                    onExpand={expanded => rememberPosition(key, { expanded })} />
+                  {!!paths.length && <div className="at-paths" aria-label="涉及文件"
+                    onScroll={event => rememberPosition(key, { pathsTop: event.currentTarget.scrollTop })}>
+                    <div className="at-paths-title">涉及文件 <span>{paths.length}</span></div>
                     {paths.map(path => <div key={path} data-found={path === matchedPath || undefined}>
                       <CodeIcon size={15}/><code>{path}</code>
-                      {changes.has(path) && <span>{changes.get(path)}</span>}
+                      {changes.has(path) && <Changes change={changes.get(path)!} />}
                     </div>)}
                   </div>}
-                  {checkSummary && <p>{checkSummary}</p>}
+                  {checkSummary && <p className="at-check-summary">{checkSummary}</p>}
                   {sources.length > 0 && <div className="at-references">
                     {sources.map(({ id, name }, index) =>
                       <button type="button" key={id} data-board-chat={id} title={name}
                         onClick={() => { remember(item, key, { conversation: id }); onChat(id); }}>
-                        <span aria-hidden="true">↗</span>
+                        <svg width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" fill="none"
+                          strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M3 2.5h10a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H7L3.5 14v-2.5H3A1.5 1.5 0 0 1 1.5 10V4A1.5 1.5 0 0 1 3 2.5ZM5 6h6M5 8.5h3" />
+                        </svg>
                         {index === 0 ? "原对话" : "关联对话"}{name !== title && " · " + name}
                       </button>)}
                   </div>}

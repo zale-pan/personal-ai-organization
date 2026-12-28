@@ -500,6 +500,11 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     await expect(round.locator("button:visible")).toHaveCount(1);
     await expect(round.locator(".round-decision")).toContainText("input.txt");
     await expect(round.locator(".round-decision")).toContainText("尚未写入项目");
+    await expect(round.locator(".change-summary")).toContainText("提交 1 个文件");
+    await expect(round.locator(".change-lines")).toHaveCount(0);
+    await expect(round).toHaveClass(/awaiting-decision/);
+    await expect(page.getByTestId("plan-card")).not.toContainText("已安排实施");
+    await expect(page.getByTestId("plan-card").locator(".stamp-adopted")).toHaveCount(0);
     await expect(round.getByText("未执行自动化检查")).toBeHidden();
     await round.screenshot({ path: test.info().outputPath("verified.png") });
     await expect(page.locator(".studio-inspector .question-outline")).toHaveCount(0);
@@ -607,6 +612,9 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     await expect(inspector.locator(".inspector-status")).toContainText("写入未完成");
     await expect(checks.locator("p:visible")).toHaveCount(0);
     await expect(inspector.getByText(/仅部分文件写入成功/)).toBeVisible();
+    await expect(round.locator(".change-summary")).toContainText("first.cjs");
+    await expect(round.locator(".change-summary")).not.toContainText("input.txt");
+    await expect(round.locator(".round-outcome .signal-ok")).toHaveCount(0);
     await expect(inspector.locator(".at-files button:visible")).toHaveCount(2);
     await expect(inspector.locator(".at-files summary")).toContainText("1 个冲突");
     await expect(pane.locator(".question-list [aria-current]")).toBeInViewport();
@@ -855,10 +863,16 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
     await button("返回对话").click();
     await expect(field).toHaveValue("等我回来看");
     await expect(page.getByTestId("development-round-card")).toContainText("已收尾");
+    await expect(round).not.toHaveClass(/awaiting-decision/);
+    await expect(round.locator(".change-summary")).toContainText("已写入 1 个文件");
     await page.reload();
     await button("回退本次采纳").click({timeout: 7000});
+    await expect(round.locator(".change-summary")).toBeHidden();
+    await expect(round.locator(".rollback-confirm")).toContainText("input.txt");
     await button("确认回退").click();
     await expect(page.getByTestId("development-round-card")).toContainText("已回退");
+    await expect(round.locator(".change-summary")).toContainText("回退前改动 1 个文件");
+    await expect(round.locator(".round-outcome .signal-ok")).toHaveCount(0);
     expect(readFileSync(file, "utf8")).toBe("alpha\n");
   } finally {
     await page.unrouteAll({ behavior: "wait" });

@@ -108,6 +108,22 @@ test.describe("scaled desktop display", () => {
       await example.click();
       await expect(input).toHaveValue(sample);
       await input.fill("下次回来接着写");
+      await expect(input).toHaveValue("下次回来接着写");
+      await input.clear();
+      // Select the sample before the next paint, as a fast replacement does.
+      // No deferred focus may then collapse the selection to the end.
+      const selection = await example.evaluate(async button => {
+        const field = button.closest("dialog")!.querySelector("textarea")!;
+        (button as HTMLButtonElement).click();
+        await Promise.resolve();
+        const focused = document.activeElement === field;
+        field.select();
+        await new Promise(requestAnimationFrame);
+        return { focused, start: field.selectionStart, end: field.selectionEnd };
+      });
+      expect(selection).toEqual({ focused: true, start: 0, end: sample.length });
+      await page.keyboard.insertText("下次回来接着写");
+      await expect(input).toHaveValue("下次回来接着写");
       await dialog.getByRole("button",{name:"查看详情"}).click();
       await expect(dialog.getByText(/每条消息调用/)).toBeVisible();
       await page.keyboard.press("Escape");

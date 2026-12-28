@@ -55,6 +55,8 @@ export interface DirectBuildFileStat {
   status: CandidateDiffStatus;
   additions: number;
   deletions: number;
+  binary?: boolean;
+  truncated?: boolean;
   unavailableReason?: string;
 }
 
@@ -73,6 +75,8 @@ export interface DirectBuildRecord {
   summaryMessageId: string | null;
   errorMessage: string | null;
   changedFilesCount: number;
+  // Absent until the copy can be scanned. A failed scan is not an empty result.
+  statsAvailable?: boolean;
   files: DirectBuildFileStat[];
   createdAt: string;
   updatedAt: string;
@@ -277,7 +281,7 @@ function countDiffLineStats(diffText: string): { additions: number; deletions: n
 async function computeDirectBuildFileStats(
   store: WorkspaceStore,
   candidateId: string,
-): Promise<{ changedFilesCount: number; files: DirectBuildFileStat[] }> {
+): Promise<Pick<DirectBuildRecord, "changedFilesCount" | "files" | "statsAvailable">> {
   try {
     const preview = await buildCandidateDiffPreview(store, candidateId, {
       includeUnscopedCandidateFiles: true,
@@ -292,15 +296,18 @@ async function computeDirectBuildFileStats(
         status: f.status,
         additions,
         deletions,
+        ...(f.binary ? { binary: true } : {}),
+        ...(f.truncated ? { truncated: true } : {}),
         ...(f.unavailableReason ? { unavailableReason: f.unavailableReason } : {}),
       };
     });
     return {
       changedFilesCount: files.length,
+      statsAvailable: true,
       files,
     };
   } catch {
-    return { changedFilesCount: 0, files: [] };
+    return { changedFilesCount: 0, files: [], statsAvailable: false };
   }
 }
 

@@ -16,6 +16,7 @@ export function ShortcutHelpDialog({ onClose }: { onClose: () => void }) {
 
   const shortcuts: Array<{ label: string; keys: string[] }> = [
     { label: "搜索对话、消息与任务", keys: [formatShortcut("K")] },
+    { label: "显示或隐藏左侧栏（桌面对话）", keys: [formatShortcut("B")] },
     { label: "查找当前对话或文件差异", keys: [formatShortcut("F")] },
     { label: "对话后退 / 前进", keys: ["Alt+←", "Alt+→"] },
     { label: "在当前对话中切换任务", keys: ["Alt+J"] },

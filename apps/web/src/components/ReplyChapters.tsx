@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import { ChevronDownIcon } from "./Icons.tsx";
 import { firstVisibleRow } from "./useReadingPosition.ts";
@@ -92,6 +92,15 @@ function ChapterMenu({ headings, current, paging }: Position & { paging: Timelin
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const label = (i: number) => headings[i].textContent?.trim() || "第 " + (i + 1) + " 节";
+  const dismiss = useCallback(() => {
+    const panel = menu.current;
+    if (panel?.matches(":popover-open")) panel.hidePopover();
+  }, []);
+  // Native popovers open synchronously, before the toggle event updates React.
+  useLayoutEffect(() => {
+    window.addEventListener("resize", dismiss);
+    return () => window.removeEventListener("resize", dismiss);
+  }, [dismiss]);
   useLayoutEffect(() => {
     if (!open) return;
     const panel = menu.current!;
@@ -100,19 +109,14 @@ function ChapterMenu({ headings, current, paging }: Position & { paging: Timelin
     panel.style.left = Math.max(12, Math.min(rect.left, innerWidth - panel.offsetWidth - 12)) + "px";
     panel.style.top = rect.bottom + 5 + "px";
     panel.querySelector<HTMLElement>('[aria-current="location"]')?.focus();
-    const dismiss = () => { if (panel.matches(":popover-open")) panel.hidePopover(); };
     const resize = new ResizeObserver(() => {
       const next = trigger.getBoundingClientRect();
       if (!next.width || next.left !== rect.left || next.bottom !== rect.bottom) dismiss();
     });
     resize.observe(trigger);
     resize.observe(trigger.parentElement!);
-    window.addEventListener("resize", dismiss);
-    return () => {
-      resize.disconnect();
-      window.removeEventListener("resize", dismiss);
-    };
-  }, [open]);
+    return () => resize.disconnect();
+  }, [open, dismiss]);
 
   function jump(heading: HTMLElement) {
     menu.current?.hidePopover();

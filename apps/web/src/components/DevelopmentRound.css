@@ -31,23 +31,23 @@
 .round-closure-notice ul { margin: 6px 0; padding-inline-start: 18px; font: 13px/1.6 var(--font-mono); }
 .round-result .round-heading .proof-version-num { white-space: nowrap; }
 
-.round-result .round-file {
+.round-result .round-conflicts {
   display: flex;
   align-items: baseline;
   gap: 8px;
   min-width: 0;
+  color: var(--danger);
 }
 
-.round-result .round-file code {
-  font: 600 var(--text-md, 14px)/1.5 var(--font-mono);
-  overflow-wrap: anywhere;
-}
-
-.round-result .round-file span,
-.round-result .round-file-count {
+.round-result .round-conflicts code {
+  font: 500 13px/1.6 var(--font-mono);
   color: var(--ink-secondary);
-  flex: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
+
+.round-result .round-conflicts strong { flex: none; }
 
 .round-result .round-outcome {
   display: flex;
@@ -121,5 +121,4 @@
   .round-result .round-heading { flex-basis: 100%; }
   .round-result .round-path li + li::before { margin-inline: 5px; }
   .round-result .round-heading .flow-title { flex-basis: 100%; }
-  .round-result .round-file { flex-wrap: wrap; gap: 4px 8px; }
 }

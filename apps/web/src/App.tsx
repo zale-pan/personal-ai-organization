@@ -25,6 +25,7 @@ import { captureHandoffHit, startPublicHandoff, taskDigest, type HandoffHit, typ
 import { ConversationHistory } from "./components/ConversationHistory.tsx";
 import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.tsx";
 import { ChatTimeline, type PendingTimelineMessage, type TimelineMessage } from "./components/ChatTimeline.tsx";
+import { chatActivity, timelineActivity } from "./components/timelineActivity.ts";
 import { ProjectNavigation } from "./components/ProjectNavigation.tsx";
 import { type PlanSummary } from "./components/PlanCard.tsx";
 import {
@@ -229,6 +230,8 @@ export function App() {
   const [draftTaskId, setDraftTaskId] = useState<string>();
   const [anchor, setAnchor] = useState<{ kind: string; id: string; scope?: string; taskQuery?: string } | null>(null);
   const [navOpen, setNavOpen] = useState(false);
+  const [navCollapsed, setNavCollapsed] = useState(false);
+  const navToggle = useRef<HTMLButtonElement>(null);
   const [navSearchFocusSeq, setNavSearchFocusSeq] = useState(0);
   const [isDesktopViewport, setIsDesktopViewport] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 960 : true,
@@ -555,6 +558,7 @@ export function App() {
     if (openingWorkspace.current && !openingTarget) return;
     if (!activeToken || role !== viewerRef.current || activeToken !== tokenRef.current) return;
     const seq = ++loadSeq.current;
+    if (switchOnly) setLoadError("");
     const modeVersion = modes.version.current;
     readController.current?.abort();
     summaryController.current?.abort();
@@ -751,7 +755,10 @@ export function App() {
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(min-width: 960px)");
-    const update = () => setIsDesktopViewport(mq.matches);
+    const update = () => {
+      setIsDesktopViewport(mq.matches);
+      if (mq.matches) setNavOpen(false);
+    };
     update();
     mq.addEventListener("change", update);
     return () => mq.removeEventListener("change", update);
@@ -890,6 +897,7 @@ export function App() {
     canCreateConversation: boolean;
     find: () => void;
     toggleNav: () => void;
+    toggleDesktopNav?: () => void;
     toggleSettings: () => void;
     toggleWorkMode: () => void;
     toggleShortcutHelp: () => void;
@@ -939,6 +947,12 @@ export function App() {
       if (!event.shiftKey && key === "k") {
         event.preventDefault();
         handlers.toggleNav();
+        return;
+      }
+      if (!event.shiftKey && key === "b" && event.keyCode !== 229 && handlers.toggleDesktopNav &&
+          !handlers.settingsOpen && (!isEditable || isComposerInput || target?.classList.contains("nav-search-input"))) {
+        event.preventDefault();
+        if (!event.repeat) handlers.toggleDesktopNav();
         return;
       }
 
@@ -2992,7 +3006,9 @@ export function App() {
   }
   const latestPlans = [...latestPlanById.values()];
   const developmentRounds = state.developmentRounds ?? state.collaboration?.developmentRounds ?? [];
-  const activeMessageIds = new Set((state.messages ?? []).map(m => m.id));
+  const activeMessageIds = new Set((state.messages ?? [])
+    .filter(m => (m.conversationId ?? "default") === currentConversationId).map(m => m.id));
+  const conversationBuilds = directBuilds.filter(build => build.conversationId === currentConversationId);
   const links = state.graph?.taskConversations ?? {};
   const activeTaskIds = new Set(Object.keys(links).filter(id => links[id].includes(currentConversationId ?? "default")));
   const linkedWork = (state.workSummary ?? []).filter(w => w.conversations.includes(currentConversationId ?? "default"));
@@ -3051,14 +3067,11 @@ export function App() {
   const hasActiveWork = hasActiveQueueJob || hasActiveCollaboration || hasActiveDirectBuild;
   const sseTone = sseConnected ? "live" : hasActiveWork ? "reconnecting" : "idle";
   const sseTooltip = sseConnected ? "实时连接已就绪" : "正在重连…";
-  const activeDiscussion = discussions.find((d) => d.state === "running");
-  const reviewingPlan = conversationPlans.find((p) => p.state === "review_pending");
-  const runningDevRound = conversationDevRounds.find(
-    (dr) => resolveDevRoundDisplayStatus(dr, state.queue).isActivelyRunning,
-  );
-  const runningDevRoundStatus = runningDevRound
-    ? resolveDevRoundDisplayStatus(runningDevRound, state.queue)
-    : null;
+  const activity = waitingForConversation || bindingBusy || isRestoredReadOnly || !state.workspaceBinding || loadError
+    ? undefined : timelineActivity({
+      discussions, plans: conversationPlans, rounds: conversationDevRounds, builds: conversationBuilds,
+      jobs: state.queue, approvals: state.agentApprovals, projectId: state.workspaceBinding.projectId,
+    });
   const isHostBusy = Boolean(
     hasActiveQueueJob ||
       hasActiveCollaboration ||
@@ -3066,27 +3079,11 @@ export function App() {
       (state.runs ?? []).some((r) => r.state === "created" || r.state === "running"),
   );
 
-  const runningDirectBuildJobIds = new Set(
-    directBuilds
-      .filter((b) => b.state === "running" && Boolean(b.jobId))
-      .map((b) => b.jobId as string),
-  );
-  const hasConversationActiveQueueJob = Boolean(
-    state?.bound &&
-      (state.queue ?? []).some(
-        (job) =>
-          (job.state === "starting" || job.state === "running") &&
-          (runningDirectBuildJobIds.has(job.id) ||
-            (Boolean(runningDevRound?.jobId) && job.id === runningDevRound?.jobId)),
-      ),
-  );
-  const activityStatusText = runningDevRound && runningDevRoundStatus
-    ? `开发轮次进行中 · ${runningDevRoundStatus.label}`
-    : reviewingPlan
-      ? `方案「${reviewingPlan.title}」正在独立审核`
-      : hasConversationActiveQueueJob ? "执行队列任务正在运行…" : "";
-  const showTimelineActivity = Boolean(activityStatusText && !hasActiveDirectBuild && !activeDiscussion);
-
+  const chatVisible = !board && !review;
+  const toggleDesktopNav = isBound && chatVisible && isDesktopViewport ? () => {
+    if (!navCollapsed && document.activeElement?.closest(".sidebar-fixed")) navToggle.current?.focus();
+    setNavCollapsed(value => !value);
+  } : undefined;
   shortcutHandlersRef.current = {
     hasDialogModal: Boolean(draftMessage || handoffDraft || shortcutHelpOpen || mobileInspectorOpen),
     navOpen: !isDesktopViewport && navOpen,
@@ -3094,6 +3091,7 @@ export function App() {
     canEditWorkspace: Boolean(isBound && !isRestoredReadOnly),
     canCreateConversation,
     find: () => { if (isBound && !board && !review) setFindOpen(true); },
+    toggleDesktopNav,
     toggleNav: () => {
       if (!isBound) {
         if (desktopMode) document.querySelector<HTMLButtonElement>(".unbound-open-pill")?.focus();
@@ -3101,6 +3099,7 @@ export function App() {
         return;
       }
       if (isDesktopViewport) {
+        if (chatVisible) setNavCollapsed(false);
         setNavSearchFocusSeq((prev) => prev + 1);
       } else {
         setNavOpen((prev) => !prev);
@@ -3173,7 +3172,6 @@ export function App() {
     setPlanEdit(nextEdit);
     setDraftTaskId(taskId); setRevision(rev); setDraftMessage(message);
   };
-  const chatVisible = !board && !review;
   const showAttachedInspector = chatVisible && isBound && isWideViewport && inspectorOpen;
   const showDrawerInspector = chatVisible && isBound && !isWideViewport && mobileInspectorOpen;
   const showInspector = showAttachedInspector || showDrawerInspector;
@@ -3243,6 +3241,18 @@ export function App() {
           >
             <MenuIcon size={15} />
           </button>
+          {toggleDesktopNav && <button
+            ref={navToggle}
+            type="button"
+            className={`header-action-btn icon-only${!navCollapsed ? " is-active" : ""}`}
+            aria-pressed={!navCollapsed}
+            aria-label={navCollapsed ? "显示左侧栏" : "隐藏左侧栏"}
+            title={`${navCollapsed ? "显示" : "隐藏"}左侧栏 (${formatShortcut("B")})`}
+            aria-keyshortcuts="Control+B Meta+B"
+            onClick={toggleDesktopNav}
+          >
+            <PanelRightIcon className="panel-left-icon" />
+          </button>}
           <WorkbenchBrand />
           {viewer === "owner" && !isRestoredReadOnly && <AssistantButton
             onSession={setPlanSession}
@@ -3358,6 +3368,7 @@ export function App() {
           onBoard={openBoard}
           open={navOpen}
           pinned={isDesktopViewport}
+          collapsed={chatVisible && isDesktopViewport && navCollapsed}
           searchFocusSeq={navSearchFocusSeq}
           bound={isBound}
           currentName={isBound ? (state.workspace?.name ?? "当前工作区") : "未打开项目"}
@@ -3414,7 +3425,10 @@ export function App() {
 
         {hasBanner && (
           <div className="float-notice-wrap">
-            {loadError && <button className="btn btn-soft" onClick={() => void load()}>重新加载</button>}
+            {loadError && <button className="btn btn-soft" onClick={() => {
+              if (waitingForConversation) setLoadError("");
+              void load();
+            }}>重新加载</button>}
             {isRestoredReadOnly && (
               <div className="readonly-banner" role="status">
                 <span>恢复副本 · 只读。返回原项目可继续工作。</span>
@@ -3431,15 +3445,15 @@ export function App() {
             {error && (
               <div role="alert" className="error error-dismissible">
                 <span className="error-text">{error}</span>
-                <button
+                {(!waitingForConversation || !loadError || actionError) && <button
                   type="button"
                   className="error-close-btn"
                   aria-label="关闭错误提示"
                   title="关闭"
-                  onClick={clearErrors}
+                  onClick={waitingForConversation && loadError ? () => setError("") : clearErrors}
                 >
                   ×
-                </button>
+                </button>}
               </div>
             )}
           </div>
@@ -3512,12 +3526,13 @@ export function App() {
               folioNumber={folioNumber}
               workMode={effectiveWorkMode}
               conversationSwitching={waitingForConversation}
+              conversationLoadFailed={Boolean(loadError)}
               messages={waitingForConversation ? [] : timeline.messages}
               messageTotal={activeMessageCount}
               unreadFrom={readBoundary?.scope === timeline.scope && !findOpen && !waitingForConversation ? readBoundary.seen : undefined}
               paging={waitingForConversation ? undefined : timeline.paging}
               onFollowingChange={onFollowingChange}
-              pendingMessages={pendingMessages.filter(
+              pendingMessages={waitingForConversation ? [] : pendingMessages.filter(
                 item => item.viewer === viewer && bindingKey(item.payload.workspaceBinding) === bindingKey(state.workspaceBinding) &&
                   item.conversationId === (currentConversationId ?? "default"),
               ).map(item => ({ ...item, savedId: state.sendReceipts?.[item.payload.requestId] }))}
@@ -3526,7 +3541,7 @@ export function App() {
               plans={waitingForConversation ? [] : conversationPlans}
               developmentRounds={waitingForConversation ? [] : conversationDevRounds}
               onReviewMessage={outline?.jump}
-              directBuilds={waitingForConversation ? [] : directBuilds}
+              directBuilds={waitingForConversation ? [] : conversationBuilds}
               queueJobs={state.queue?.map(job => job.state === "interrupted_unknown" &&
                 state.queueAcknowledgedIds?.includes(job.id) ? { ...job, unknownAcknowledged: true } : job)}
               roles={state.roles ?? []}
@@ -3536,8 +3551,8 @@ export function App() {
               busy={collabBusy}
               busyDirectBuildId={busyDirectBuildId}
               hasBanner={hasBanner}
-              hasActiveWork={showTimelineActivity}
-              activityLabel={showTimelineActivity ? activityStatusText : ""}
+              activity={activity}
+              chatSignal={activity && currentConversationId ? chatActivity(state).get(currentConversationId) : undefined}
               showTechnicalDetails={showTechnicalDetails}
               onPickStarterPrompt={(text) => setStarterPrompt((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }))}
               onQuote={text => quoteInComposer.current?.(text) ?? false}

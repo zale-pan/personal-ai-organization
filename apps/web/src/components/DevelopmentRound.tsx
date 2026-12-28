@@ -1,6 +1,7 @@
 import { RollbackAction, type ApplyHistory, type RollbackHandler } from "./RollbackAction.tsx";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CodeBlock } from "./MessageBody.tsx";
+import { ChangeSummary, receiptFiles } from "./ChangeSummary.tsx";
 import { commandLabel } from "./reviewCriteria.ts";
 import { checkSummary } from "./roundProgress.ts";
 import { reviewDecision, reviewDecisionLabel, reviewFailureText } from "./reviewMessage.ts";
@@ -411,7 +412,7 @@ export function DevelopmentRound({
   onFetchCandidateDiff,
 }: {
   planTitle?: string;
-  activity?: string;
+  activity?: ReactNode;
   rejection?: { id?: string; reason?: string };
   onReviewMessage?: (id: string) => void;
   round: DevelopmentRoundSummary;
@@ -437,8 +438,9 @@ export function DevelopmentRound({
   const isOwner = viewer === "owner";
   const checks = round.checks ?? [];
   const conflicts = round.conflicts ?? [];
-  const appliedPaths = round.appliedPaths ?? [];
-  const conflictText = conflicts.map((c) => `${c.path} (${c.reason})`).join(", ");
+  const appliedPaths = round.applyHistory?.paths ?? round.appliedPaths ?? [];
+  const reverted = round.applyHistory?.status === "reverted";
+  const partial = round.applyHistory?.status === "partial";
 
   const [diffOpen, setDiffOpen] = useState(false);
   const [diffLoading, setDiffLoading] = useState(false);
@@ -497,13 +499,14 @@ export function DevelopmentRound({
   const { cleared, settled } = interrupted ?? {};
   const canRecover = interrupted && isOwner && !readOnly && onRecoverQueueJob && onAcknowledgeQueueJob;
 
-  const isFailed = !historical && (
+  const isFailed = !historical && !reverted && (
+    partial ||
     round.state === "failed" ||
     round.state === "apply_conflict" ||
     displayStatus.isDispatchedTerminalFailure
   );
 
-  const isSuccess = !historical && (
+  const isSuccess = !historical && !reverted && !partial && round.closure?.status !== "blocked" && (
     round.state === "verified" ||
     round.state === "applied" ||
     displayStatus.isDispatchedSucceeded
@@ -523,6 +526,15 @@ export function DevelopmentRound({
   const files = round.submission?.files ?? [];
   const ready = !historical && round.state === "verified" && !round.applyHistory &&
     (!round.closure || (round.closure.status === "pending" && !round.closure.operationId));
+  const showResult = !historical && !displayStatus.isActivelyRunning &&
+    (!!round.submission || appliedPaths.length > 0 || ready || round.state === "apply_conflict");
+  const pending = ready || (showResult && !reverted && round.closure?.status !== "complete" &&
+    (round.state === "failed" || round.state === "apply_conflict" || round.state === "submitted" || partial));
+  const submittedFiles = files.map(file => ({
+    path: file.path, status: file.operation === "add" ? "added" as const : "modified" as const,
+  }));
+  const written = appliedPaths.length > 0;
+  const resultFiles = written ? receiptFiles(submittedFiles, appliedPaths) : submittedFiles;
   const priorStatus = rejection ? "上次验收未通过"
     : checks.some(c => c.exitCode !== 0) ? "上次检查未通过"
     : reviewStarted(round) ? "上次验收未完成" : "上次实施未完成";
@@ -561,7 +573,7 @@ export function DevelopmentRound({
 
   return (
     <article
-      className="plan-card flow-focus round-result"
+      className={`plan-card flow-focus round-result${showResult ? " change-result" : ""}${pending ? " awaiting-decision" : ""}`}
       data-testid="development-round-card"
       aria-label={planTitle || "开发轮次"}
     >
@@ -574,6 +586,10 @@ export function DevelopmentRound({
               {status}
             </span>
             {ready && <span>尚未写入项目</span>}
+            {!historical && !reverted && !partial && round.state === "applied" && <span>独立验收通过</span>}
+            {!historical && !reverted && round.state === "verified" && !written &&
+              round.closure?.status === "complete" && <span>未采纳</span>}
+            {!historical && !reverted && round.state === "apply_conflict" && !written && <span>尚未写入项目</span>}
             {round.supersededByPlanId && <span>原版本未写入项目，请查看返修方案</span>}
             {!historical && round.writePermission && !activity && <span>仅在批准范围内修改副本</span>}
             {interrupted && !(settled && round.closure?.status === "blocked") ? <span>
@@ -585,11 +601,7 @@ export function DevelopmentRound({
             {!historical && round.state === "failed" && status === "独立验收未完成" &&
               <span>请检查审核成员连接或运行记录</span>}
           </div>
-          {ready && files.length ? <div className="round-file">
-            <span>{files[0].operation === "add" ? "新增" : "修改"}</span>
-            <code>{files[0].path}</code>
-            {files.length > 1 && <span className="round-file-count">等 {files.length} 个文件</span>}
-          </div> : title}
+          {!showResult && title}
         </div>
         <div className="button-row btn-row round-actions">
           {canRecover && !settled && (!cleared ?
@@ -644,7 +656,7 @@ export function DevelopmentRound({
               修正并重验
             </button>
           )}
-          {!historical && round.applyHistory && <RollbackAction kind="round" id={round.id} history={round.applyHistory}
+          {!historical && !reverted && round.applyHistory && <RollbackAction kind="round" id={round.id} history={round.applyHistory}
             disabled={readOnly || busy || !isOwner} onRollback={onRollback} />}
           {!historical && onRecoverClosure && round.closure?.operationId && round.closure.status !== "complete" && (
             <button type="button" className="btn btn-ghost" disabled={readOnly || busy || !isOwner} onClick={() => void onRecoverClosure(round)}>
@@ -652,23 +664,17 @@ export function DevelopmentRound({
             </button>
           )}
         </div>
+        {showResult && (resultFiles.length ? <ChangeSummary files={resultFiles}
+          label={reverted ? "回退前改动" : partial ? "写入记录" : written ? "已写入" : "提交"} />
+          : round.submission && <span>没有提交文件</span>)}
       </div>
 
       {!historical && reviewResult}
 
-      {round.applyHistory?.status !== "reverted" && (round.state === "apply_conflict" || conflicts.length > 0) && (
-        <div className="error" role="alert">
-          <div>回写冲突：{conflictText || "检测到目标工作区冲突"}</div>
-          <div className="meta">
-            已写范围：{appliedPaths.length > 0 ? appliedPaths.join(", ") : "无（未覆盖冲突文件）"}
-          </div>
-        </div>
-      )}
-
-      {round.state === "applied" && round.applyHistory?.status !== "reverted" && (
-        <div className="status-box" role="status">
-          已回写主工作区：{appliedPaths.join(", ") || "无文件"}
-          {showTechnicalDetails && round.summaryPath ? ` · 总结 ${round.summaryPath}` : ""}
+      {!historical && !reverted && conflicts.length > 0 && (
+        <div className="round-conflicts" role="alert">
+          <strong>{conflicts.length} 个文件冲突</strong>
+          <code title={conflicts[0].path}>{conflicts[0].path}</code>
         </div>
       )}
 
@@ -676,7 +682,11 @@ export function DevelopmentRound({
 
       <details className="sub-fold round-log">
         <summary>{ready ? "验收记录" : "查看记录"}</summary>
-        {ready && files.length > 0 && <div className="round-record">{title}</div>}
+        {showResult && <div className="round-record">{title}</div>}
+        {conflicts.length > 0 && <ul>{conflicts.map(c =>
+          <li key={c.path}>回写冲突：<code>{c.path}</code> · {c.reason}</li>)}</ul>}
+        {written && <p>{reverted ? "已回退" : "写入记录"}：{appliedPaths.join("、")}</p>}
+        {showTechnicalDetails && round.summaryPath && <p>总结 {round.summaryPath}</p>}
         {historical && reviewResult}
         <ol className="round-path" aria-label="执行阶段" data-testid="run-vs-verdict">
           <li>方案 v{round.planVersion ?? round.version}</li>

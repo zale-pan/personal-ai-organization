@@ -5,7 +5,7 @@ import type { WorkSummary } from "../../../../../packages/graph/work-summary.ts"
 import type { WorkspaceBinding } from "../../types.ts";
 import type { DevelopmentRoundSummary } from "../../components/DevelopmentRound.tsx";
 import { isDesktopPlatform, pickNativeDirectory } from "../../platform.ts";
-import { ChevronDownIcon, CloseIcon, PlusIcon, RefreshIcon, SendIcon } from "../../components/Icons.tsx";
+import { ChevronDownIcon, CloseIcon, PlusIcon, RefreshIcon, SearchIcon, SendIcon } from "../../components/Icons.tsx";
 import { basename, chatWindow, findProjects, messageBytes, needsAttention, pathKey, projectAddress, running, scopeKey,
   statusLabel, suggestedPaths, useDelegations, watchLinks, type Api, type Destination, type Draft, type Turn } from "./assistant.ts";
 import { Authorization, Report, type Control } from "./DelegationCards.tsx";
@@ -148,6 +148,14 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
     node.focus({ preventScroll: true });
     node.setSelectionRange(saved?.start ?? node.value.length, saved?.end ?? node.value.length);
   };
+  // Commit the sample and its caret together. A later animation frame can
+  // otherwise collapse a selection the user has already started replacing.
+  const insertingExample = useRef(false);
+  useLayoutEffect(() => {
+    if (!insertingExample.current) return;
+    insertingExample.current = false;
+    if (text === followExample) focusComposer();
+  }, [text]);
   const scroll = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const reading = useRef(false);
@@ -482,7 +490,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
   const chooseForChat = configure && !!watchStatus && watch?.backendId === "codex-cli";
   const switchModel = configure && unavailable && (!!apiDefault || usingLocal);
   const probe = <button className="da-action" type="button" disabled={pending} onClick={() => void probeLocal()}>
-    {probing === "chat" ? "查找中…" : "查找本机 Codex"}
+    <SearchIcon size={15} aria-hidden="true"/>{probing === "chat" ? "查找中…" : "查找本机 Codex"}
   </button>;
   const last = turns.at(-1);
   // A reply can arrive after a new decision it never saw. Only collapse a
@@ -523,7 +531,7 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
         if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) onEntry(null);
       }}>
       <header className="da-top">
-        <h2>助手</h2><span className="da-divider" aria-hidden="true">/</span>
+        <h2><span className="da-orbit" aria-hidden="true"/>助手</h2><span className="da-divider" aria-hidden="true">/</span>
         <button type="button" className="da-project" disabled={pending} title={binding?.root ?? "选择项目"}
           aria-expanded={!!targets} onClick={() => {
             if (targets) setTargets(null);
@@ -603,10 +611,10 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
         {inTalk && <>
           {!targets && !turns.length && !showWatch && !reply && !progressQuestion && <div className="da-intro">
             <h3>有什么想交给我？</h3>
-            <p>我可以帮你看进度，也可以安排实施和验收。写回项目前会等你确认。</p>
+            <p>我可以跟踪进度、安排实施和验收。<br/>写回项目前会等你确认。</p>
             {!text && <button type="button" className="da-example" disabled={pending} onClick={() => {
+              insertingExample.current = true;
               setText(followExample);
-              requestAnimationFrame(focusComposer);
             }}>{followExample}<span aria-hidden="true">↘</span></button>}
           </div>}
           {!targets && !watchStatus && highlight && (running(highlight) || needsAttention(highlight)) &&
@@ -675,16 +683,16 @@ function Session({ binding, projectName, entry, onEntry, settingsOpen, api, conv
           <p>未找到该托管记录，请刷新后重试。</p>)}
       </div>
       {inTalk && !targets && <footer className="da-compose">
-        {configure && !chooseForChat ? <div className="da-connect">
-          {unavailable && <span role="status">原模型不可用</span>}
-          {local && !apiDefault ? <button className="da-action" type="button" disabled={working}
-            title={modelLabel(local)} onClick={() => { chooseModel(local); requestAnimationFrame(focusComposer); }}>
-            使用本机 Codex<span>{local.model} · 使用登录账号额度</span>
-          </button> : !local && !apiDefault ? probe : null}
-        </div> : !usingLocal && !watch && !turns.length && !fromMessage && !progressQuestion && <p className="da-notice">
-          模型按量计费。<button type="button" onClick={() => { setShowFees(true); setDetails(true); }}>查看详情</button>
-        </p>}
         <div className="da-input">
+          {configure && !chooseForChat ? <div className="da-connect">
+            {unavailable && <span role="status">原模型不可用</span>}
+            {local && !apiDefault ? <button className="da-action" type="button" disabled={working}
+              title={modelLabel(local)} onClick={() => chooseModel(local)}>
+              使用本机 Codex<span>{local.model} · 使用登录账号额度</span>
+            </button> : !local && !apiDefault ? probe : null}
+          </div> : !usingLocal && !watch && !turns.length && !fromMessage && !progressQuestion && <p className="da-notice">
+            模型按量计费。<button type="button" onClick={() => { setShowFees(true); setDetails(true); }}>查看详情</button>
+          </p>}
           <textarea rows={2} ref={input} value={text} aria-label="告诉助手" disabled={pending}
             placeholder={binding ? "给助手发消息…" : "告诉我项目名和想做的事…"}
             onChange={e => { rememberCaret(e.currentTarget); setText(e.target.value); }}

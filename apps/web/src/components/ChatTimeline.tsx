@@ -2,6 +2,7 @@ import "./ChatTimeline.css";
 import { Attachments, type ReadAttachment } from "./Attachments.tsx";
 import { useReadingPosition } from "./useReadingPosition.ts";
 import { ReplyChapters } from "./ReplyChapters.tsx";
+import { FoldedSheet, MemberMark } from "./StudioMarks.tsx";
 import { useUnreadBoundary } from "./UnreadBoundary.tsx";
 import { useHandoffNavigation, type HandoffLinks } from "./HandoffNavigation.tsx";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
@@ -10,9 +11,10 @@ import { copyText, MessageBody } from "./MessageBody.tsx";
 import { QuoteAction, QuoteSelection } from "./MessageQuote.tsx";
 import { isFileSubmission } from "../../../../packages/contracts/handoff.ts";
 import { reviewMessageText } from "./reviewMessage.ts";
-import { activeRoundLabel, isVerificationReply, roundRejection, verificationAttempts } from "./roundProgress.ts";
+import { isVerificationReply, roundRejection, verificationAttempts } from "./roundProgress.ts";
+import type { WorkSignal } from "./timelineActivity.ts";
 import { PlanReviewReply } from "./PlanReviewReply.tsx";
-import { Fragment, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, type CSSProperties, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   BugIcon,
   CheckIcon,
@@ -201,6 +203,7 @@ export function ChatTimeline({
   folioNumber = "P.01",
   workMode = "plan",
   conversationSwitching = false,
+  conversationLoadFailed = false,
   messages,
   messageTotal,
   unreadFrom,
@@ -222,8 +225,8 @@ export function ChatTimeline({
   busy,
   busyDirectBuildId = null,
   hasBanner,
-  hasActiveWork = false,
-  activityLabel = "",
+  activity,
+  chatSignal,
   showTechnicalDetails = false,
   onPickStarterPrompt,
   onQuote,
@@ -274,6 +277,7 @@ export function ChatTimeline({
   folioNumber?: string;
   workMode?: "plan" | "build";
   conversationSwitching?: boolean;
+  conversationLoadFailed?: boolean;
   messages: TimelineMessage[];
   messageTotal?: number;
   unreadFrom?: number;
@@ -295,8 +299,8 @@ export function ChatTimeline({
   busy: boolean;
   busyDirectBuildId?: string | null;
   hasBanner: boolean;
-  hasActiveWork?: boolean;
-  activityLabel?: string;
+  activity?: ReadonlyMap<string, WorkSignal>;
+  chatSignal?: WorkSignal;
   showTechnicalDetails?: boolean;
   onPickStarterPrompt?: (text: string) => void;
   onQuote?: (text: string) => boolean;
@@ -381,7 +385,7 @@ export function ChatTimeline({
     const waiting = new Set(pendingMessages.flatMap(pm => pm.savedId ? [pm.savedId] : []));
     messages.forEach((m, idx) => {
       if (waiting.has(m.id)) return;
-      if (verificationReplies.has(m.id) && (m.conversationId ?? "default") === (conversationId ?? "default")) {
+      if ((m.conversationId ?? "default") === (conversationId ?? "default") && !/^(owner|user|system)$/i.test(m.author)) {
         loadedReplies.set(m.id, m);
       }
       const body = reviewMessageText(m, reviewMessages, verificationReplies, attempts.get(m.id));
@@ -432,7 +436,8 @@ export function ChatTimeline({
       });
     });
     directBuilds.forEach((db) => {
-      if (db.state === "discarded" || (db.state === "ready" && db.changedFilesCount === 0)) return;
+      if (db.state === "discarded" || (db.state === "ready" && !db.changedFilesCount &&
+          db.statsAvailable === undefined && !db.applyHistory && !db.supersededByPlanId)) return;
       list.push({
         kind: "direct_build",
         id: `direct-build:${db.id}`,
@@ -446,13 +451,31 @@ export function ChatTimeline({
     // Focus follows the newest task's creation time, independent of paging.
     const newestFirst = list.filter(e => e.kind === "round" || e.kind === "plan" || e.kind === "direct_build")
       .sort(chronological).reverse();
-    // A result card follows its own final answer only when we can see and
-    // verify it in this page. Do not disturb the order of the messages.
+    // Reposition just the card, never a message. A final verdict takes
+    // precedence over the implementation's submission on this page.
     for (const entry of newestFirst) {
-      if (entry.kind !== "round" || !["verified", "failed", "applying", "apply_conflict", "applied"].includes(entry.data.state)) continue;
-      const reply = loadedReplies.get(entry.data.reviewResultMessageId ?? "");
-      if (reply?.createdAt && reply.createdAt >= entry.sortKey && isVerificationReply(entry.data, reply)) {
+      if (entry.kind === "direct_build") {
+        const build = entry.data;
+        const answer = loadedReplies.get(build.summaryMessageId ?? "");
+        if (build.state === "ready" && !build.applyHistory && !build.supersededByPlanId &&
+            answer?.createdAt && answer.createdAt >= entry.sortKey && answer.roleId === build.roleId &&
+            (answer.conversationId ?? "default") === build.conversationId) entry.sortKey = answer.createdAt;
+        continue;
+      }
+      if (entry.kind !== "round") continue;
+      const round = entry.data;
+      const reply = loadedReplies.get(round.reviewResultMessageId ?? "");
+      if (["verified", "failed", "applying", "apply_conflict", "applied"].includes(round.state) &&
+        reply?.createdAt && reply.createdAt >= entry.sortKey && isVerificationReply(round, reply)) {
         entry.sortKey = reply.createdAt;
+      } else if (!round.supersededByPlanId && round.closure?.status !== "complete" &&
+          round.implementationSessionId && round.manifest?.implementationRoleId &&
+          (round.state === "verifying" || round.state === "submitted")) {
+        const submission = messages.find(m => (m.conversationId ?? "default") === (conversationId ?? "default") &&
+          m.source?.sessionId === round.implementationSessionId && m.roleId === round.manifest?.implementationRoleId &&
+          m.createdAt && m.createdAt >= entry.sortKey && !waiting.has(m.id) &&
+          !/^(owner|user|system)$/i.test(m.author) && isFileSubmission(m.body));
+        if (submission?.createdAt) entry.sortKey = submission.createdAt;
       }
     }
     return { entries: list.sort(chronological), newestFirst };
@@ -561,19 +584,77 @@ export function ChatTimeline({
       !developmentRounds.some(r => r.planId === e.data.planId && r.planVersion === e.data.version);
     if (e.kind === "round") return !e.data.supersededByPlanId && e.data.applyHistory?.status !== "reverted" && !parentIdsWithRetry.has(e.data.id) && e.data.closure?.status !== "complete";
     // A superseded error stays on its own card, not in the current-work header.
-    return e.kind === "direct_build" && !e.data.supersededByPlanId && e.data.applyHistory?.status !== "reverted" &&
-      (e.data.state === "running" || e.data.state === "ready" || (e.data.state === "failed" && e === latestWork));
+    if (e.kind !== "direct_build" || e.data.supersededByPlanId) return false;
+    if (e.data.applyHistory) return e.data.applyHistory.status === "partial";
+    return e.data.state === "running" || (e.data.state === "ready" &&
+      (e.data.statsAvailable === false || e.data.changedFilesCount > 0)) ||
+      (e.data.state === "failed" && e === latestWork);
   });
-  const focusLabel = focus?.kind === "plan"
+  const focusLabel = focus && focus.kind !== "plan" && focus.data.applyHistory?.status === "partial"
+    ? "写入未完成" : focus?.kind === "plan"
     ? ({ draft: "方案草稿", review_pending: "方案审核中", awaiting_user: "待你批准", approved: "待开始实施", rejected: "已驳回" })[focus.data.state]
     : focus?.kind === "round"
       ? focus.data.state === "applied" ? "已采纳 · 待收尾" : resolveDevRoundDisplayStatus(focus.data, queueJobs).label
       : focus?.kind === "direct_build"
-        ? focus.data.state === "ready" ? "快速修改 · 待采纳" : focus.data.state === "running" ? "快速修改中" : "快速修改失败"
+        ? focus.data.state === "ready" ? focus.data.statsAvailable === false ? "改动待核实" : "快速修改 · 待采纳"
+          : focus.data.state === "running" ? "快速修改中" : "快速修改失败"
         : null;
 
+  // Prefer the current task. A waiting job must never hide the member who
+  // is actually working, nor should an old queue item create a new card.
+  const signals = visible && !conversationSwitching && !readOnly ? activity : undefined;
+  const chat = signals && chatSignal;
+  const responder = chat && roles.find(r => r.id === chat.roleId);
+  const queuedRoleId = chat?.queuedRoles?.length === 1 ? chat.queuedRoles[0] : undefined;
+  const nextMember = queuedRoleId && roles.find(r => r.id === queuedRoleId);
+  const chatJump = chat && (jump || paging?.after);
+  const chatText = chat && <>
+    {responder ? memberName(responder.id, responder.name) : "成员"}
+    <span>{chat.label}</span>
+  </>;
+  const target = signals?.size ? (["approval", "running", "waiting"] as const).map(phase =>
+    entries.find(e => signals.get(e.id)?.phase === phase && (!focusTaskId ||
+      ("taskId" in e.data && e.data.taskId === focusTaskId) ||
+      (e.kind === "direct_build" && directTasks.get(e.data.id) === focusTaskId)))
+  ).find(Boolean) : undefined;
+  const signal = target && signals?.get(target.id);
+  const speaker = signal?.roleId && roles.find(role => role.id === signal.roleId);
+  const signalProps = (entry: TimelineEntry) => {
+    const state = signals?.get(entry.id);
+    return {
+      "data-work-target": entry === target || undefined,
+      "data-work-phase": state?.phase,
+      style: state?.roleId ? { "--work-tone": `var(--role-tone-${roleToneIndex(state.roleId, roles)})` } as CSSProperties : undefined,
+    };
+  };
+  const [outside, setOutside] = useState<Element | null>(null);
+  useEffect(() => {
+    const stream = scrollRef.current;
+    const card = stream?.querySelector('[data-work-target]');
+    const marker = card?.querySelector(".sig-running");
+    setOutside(null);
+    if (!stream || !card || !marker) return;
+    // Observe the status itself, not a potentially very tall expanded card.
+    const observer = new IntersectionObserver(([record]) => {
+      setOutside(record.isIntersecting ? null : card);
+    }, { root: stream });
+    observer.observe(marker);
+    return () => observer.disconnect();
+  }, [target?.id, readerScope, scrollRef]);
+  const locate = (card: HTMLElement | null | undefined) => {
+    if (!card) return;
+    paging?.markOrigin();
+    card.focus({ preventScroll: true });
+    (card.querySelector(".sig-running") ?? card).scrollIntoView({ block: "center" });
+  };
+
+  const loadingConversation = conversationSwitching && !conversationLoadFailed;
+  const empty = !conversationSwitching && !conversationLoadFailed && !chat && !entries.length &&
+    !messageTotal && !paging?.busy && !paging?.seeking && !paging?.error;
+
   return (
-    <div className={`proofing-stage-col ${hasBanner ? "has-banner" : ""}`}>
+    <div className={`proofing-stage-col ${hasBanner ? "has-banner" : ""}`}
+      data-start={empty && !readOnly ? true : undefined}>
       <div className="proofing-pinned-head">
         <div className="proofing-pinned-inner">
           <header className="proofing-masthead compact-context-header" aria-label="当前对话">
@@ -613,7 +694,7 @@ export function ChatTimeline({
                   </span>}
                   {incoming.failed ? "重试定位" : replyLabel}
                 </button>
-              ) : visible && !conversationSwitching && (jump || paging?.after) && (
+              ) : visible && !conversationSwitching && (jump || paging?.after) && !chatJump && (
                 <button type="button" className="new-msg-pill" aria-live="polite"
                   title="跳转到最新消息" onClick={latestPage}>
                   <span aria-hidden="true">↓</span>{paging?.after ? "回到最新" : jump}
@@ -629,15 +710,25 @@ export function ChatTimeline({
                   }}>未确认的消息</button>
               )}
               {unread.jump}
-              {focus && focusLabel ? (
+              {chatJump ? (
+                <button type="button" className="proofing-toggle-chip work-jump"
+                  title="回到最新消息" onClick={() => {
+                    paging?.markOrigin();
+                    if (paging?.after) paging.latestPage();
+                    else if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+                  }}>{chatText}<span aria-hidden="true">↓</span></button>
+              ) : target && signal ? outside?.isConnected && outside.getAttribute("data-entry-id") === target.id && (
+                <button type="button" className="proofing-toggle-chip work-jump"
+                  title="定位到当前任务" onClick={() => locate(scrollRef.current?.querySelector('[data-work-target]'))}>
+                  {speaker && memberName(speaker.id, speaker.name)}
+                  <span>{signal.label}</span><span aria-hidden="true">↘</span>
+                </button>
+              ) : focus && focusLabel ? (
                 <button type="button" className="proofing-toggle-chip stamp stamp-plan"
-                  title="定位到当前任务" onClick={() => {
-                    const card = scrollRef.current?.querySelector<HTMLElement>('[data-current-work="true"]');
-                    if (card) paging?.markOrigin();
-                    card?.focus({ preventScroll: true });
-                    card?.scrollIntoView({ block: "center" });
-                  }}>{focusLabel} ↓</button>
-              ) : !focusTaskId && hasActiveWork ? <span role="status">{activityLabel || "正在处理"}</span> : null}
+                  title="定位到当前任务" onClick={() => locate(scrollRef.current?.querySelector('[data-current-work="true"]'))}>
+                  {signals?.get(focus.id)?.label ?? focusLabel} ↓
+                </button>
+              ) : null}
               {onHandoff && <button type="button" className="conversation-handoff-btn" onClick={onHandoff}
                 disabled={readOnly || conversationSwitching}
                 title={readOnly ? "恢复副本只读，无法流转" : "编辑交接内容，转到新对话或已有对话"}>
@@ -654,6 +745,7 @@ export function ChatTimeline({
         ref={scrollRef}
         className="messages stream-scroll"
         aria-label="messages"
+        aria-busy={loadingConversation || undefined}
         onScroll={handleScroll}
         onClickCapture={e => {
           if (e.target instanceof Element && e.target.closest(".timeline-outline button")) paging?.markOrigin();
@@ -666,7 +758,8 @@ export function ChatTimeline({
           </button>
           {paging.error && <span role="alert">{paging.error}</span>}
         </div>}
-        {entries.length === 0 && (
+        {loadingConversation && <div className="conversation-loading">正在读取对话…</div>}
+        {empty && (
           <div className="proof-entry proof-empty-entry">
             <div className="folio-num proof-folio" aria-hidden="true">
               00
@@ -674,7 +767,8 @@ export function ChatTimeline({
             <div className="empty center-blank proof-empty-sheet">
               <div className="onboarding-card studio-hero">
                 <div className="onboarding-head studio-hero-head">
-                  <h2 className="onboarding-title">{readOnly ? "暂无消息" : "从哪里开始？"}</h2>
+                  {!readOnly && <FoldedSheet />}
+                  <h2 className="onboarding-title">{readOnly ? "暂无消息" : "今天想做点什么？"}</h2>
                   {(readOnly || !roles.length) && (
                     <p className="onboarding-tagline">
                       {readOnly ? "当前项目只读。" : "添加 AI 成员一起讨论，或先记下想法。"}
@@ -715,10 +809,7 @@ export function ChatTimeline({
                             }
                           }}
                         >
-                          <span
-                            className={isReady ? "sig-queued" : "sig-unknown"}
-                            aria-hidden="true"
-                          />
+                          <MemberMark kind={role.kind} />
                           <span className="onboarding-member-name">{memberName(role.id, "@" + role.name)}</span>
                           {!isReady && <span className="onboarding-member-status">{statusLabel}</span>}
                         </button>
@@ -751,14 +842,12 @@ export function ChatTimeline({
                         disabled={readOnly}
                         onClick={() => onPickStarterPrompt?.(item.prompt)}
                       >
-                        <span className="studio-scenario-top">
-                          <span className="studio-scenario-label">
-                            <ScenarioIcon size={14} className="studio-scenario-icon" />
-                            <span>{item.label}</span>
-                          </span>
-                          <span className="onboarding-prompt-arrow" aria-hidden="true">→</span>
+                        <span className="studio-scenario-label">
+                          <ScenarioIcon size={16} className="studio-scenario-icon" />
+                          <span>{item.label}</span>
                         </span>
                         <span id={starterId + item.id} className="studio-scenario-preview">{item.summary}</span>
+                        <span className="onboarding-prompt-arrow" aria-hidden="true">→</span>
                       </button>
                     );
                   })}
@@ -1049,7 +1138,7 @@ export function ChatTimeline({
                 <div className="msg-agent-col">
                   {!isGroupedContinuation && (
                     <div className="msg-agent-meta">
-                      <strong className="msg-agent-name role-identity"><SparklesIcon size={15} />{displayAuthor}</strong>
+                      <strong className="msg-agent-name role-identity"><MemberMark kind={role?.kind} />{displayAuthor}</strong>
                       {taskName}
                       {kindLabel && displayAuthor !== kindLabel && (
                         <span className="role-kind-pill tinted">{kindLabel}</span>
@@ -1156,23 +1245,23 @@ export function ChatTimeline({
 
             const isActive = d.state === "running" || d.state === "prepared";
             if (isActive) {
+              const current = signals?.get(entry.id);
+              const author = current?.roleId && roles.find(role => role.id === current.roleId);
+              const label = current?.label ?? (d.state === "prepared" ? "等待启动" : "等待回复");
               return (
-                <div key={entry.id} data-entry-id={entry.id} className="proof-entry proof-entry-meta">
+                <div key={entry.id} data-entry-id={entry.id} tabIndex={-1} {...signalProps(entry)}
+                  className="proof-entry proof-entry-meta">
                   <div className="folio-num proof-folio" aria-hidden="true">
                     {folioText}
                   </div>
                   <div
                     className="disc-inline-strip tone-running"
                     data-testid="discussion-card"
-                    role="status"
-                    aria-label={`${participantNames} ${d.state === "running" ? "正在思考" : "等待启动"}`}
                   >
-                    <div className="disc-inline-main">
+                    <div className="disc-inline-main" role="status" aria-atomic="true">
                       <span className="sig-running" aria-hidden="true" />
-                      <span className="disc-inline-who">{participants}</span>
-                      <span className="disc-inline-msg">
-                        {d.state === "running" ? "正在思考…" : "等待启动"}
-                      </span>
+                      <span className="disc-inline-who">{author ? memberName(author.id, author.name) : participants}</span>
+                      <span className="disc-inline-msg">{label}</span>
                     </div>
                     <div className="disc-inline-actions">
                       {d.state === "prepared" && (
@@ -1322,12 +1411,13 @@ export function ChatTimeline({
 
           if (entry.kind === "direct_build") {
             return (
-              <div key={entry.id} data-entry-id={entry.id} tabIndex={-1} data-current-work={entry === focus} className="proof-entry proof-entry-card">
+              <div key={entry.id} data-entry-id={entry.id} tabIndex={-1} data-current-work={entry === focus} {...signalProps(entry)} className="proof-entry proof-entry-card">
                 <div className="folio-num proof-folio" aria-hidden="true">
                   {folioText}
                 </div>
                 <DirectBuildCard
                   build={entry.data}
+                  liveState={signals?.get(entry.id)}
                   roles={roles}
                   readOnly={readOnly || viewer !== "owner"}
                   busy={busy || busyDirectBuildId === entry.data.id}
@@ -1342,14 +1432,19 @@ export function ChatTimeline({
           }
 
           const round = entry.data;
+          const action = signals?.get(entry.id);
+          const actor = action?.roleId && roles.find(role => role.id === action.roleId);
           return (
-            <div key={entry.id} data-entry-id={entry.id} tabIndex={-1} data-current-work={entry === focus} className="proof-entry proof-entry-card">
+            <div key={entry.id} data-entry-id={entry.id} tabIndex={-1} data-current-work={entry === focus} {...signalProps(entry)} className="proof-entry proof-entry-card">
               <div className="folio-num proof-folio" aria-hidden="true">
                 {folioText}
               </div>
               <DevelopmentRound
                 planTitle={plans.find(p => p.planId === round.planId && p.version === round.planVersion)?.title}
-                activity={activeRoundLabel(round, roles)}
+                activity={action ? <span className="round-work">
+                  {actor ? memberName(actor.id, actor.name) : round.state === "verifying" ? "审核人" : "实施人"}
+                  <span>{action.label}</span>
+                </span> : round.state === "verifying" && !round.reviewJobId ? "正在核对实施结果" : undefined}
                 rejection={roundRejection(round, messages)}
                 onReviewMessage={onReviewMessage}
                 round={round}
@@ -1385,6 +1480,17 @@ export function ChatTimeline({
             >
               {showHistory ? "收起讨论记录" : `讨论记录 · ${finishedDiscussions}`}
             </button>
+          </div>
+        )}
+        {chat && !paging?.after && (
+          <div className={"proof-entry chat-work " + (responder ? roleToneClass(responder.id, roles) : "")}
+            data-work-phase={chat.phase} role="status" aria-atomic="true">
+            <span className="sig-running" aria-hidden="true"/>{chatText}
+            {chat.queuedRoles && <span className="chat-waiting">
+              <span aria-hidden="true">·</span>
+              {nextMember ? memberName(nextMember.id, nextMember.name) : chat.queuedRoles.length + " 人"}
+              <span>等待中</span>
+            </span>}
           </div>
         )}
         {paging?.after && <div className="timeline-pages">

@@ -5,6 +5,7 @@ import { ChevronDownIcon, CodeIcon, TrashIcon } from "./Icons.tsx";
 import "./DirectBuildCard.css";
 import { formatDiscussionError, isBackendConfigError } from "../discussion-status.ts";
 import { CodeBlock } from "./MessageBody.tsx";
+import { ChangeSummary, receiptFiles } from "./ChangeSummary.tsx";
 import type { CandidateDiffPreviewData } from "./DevelopmentRound.tsx";
 
 export interface DirectBuildFileStat {
@@ -12,6 +13,8 @@ export interface DirectBuildFileStat {
   status: "added" | "modified" | "deleted";
   additions: number;
   deletions: number;
+  binary?: boolean;
+  truncated?: boolean;
   unavailableReason?: string;
 }
 
@@ -32,6 +35,7 @@ export interface DirectBuildItem {
   summaryMessageId: string | null;
   errorMessage: string | null;
   changedFilesCount: number;
+  statsAvailable?: boolean;
   files: DirectBuildFileStat[];
   createdAt: string;
   updatedAt: string;
@@ -45,6 +49,7 @@ function statusBadgeLabel(status: DirectBuildFileStat["status"]): string {
 
 export function DirectBuildCard({
   build,
+  liveState,
   roles,
   readOnly,
   busy,
@@ -55,6 +60,7 @@ export function DirectBuildCard({
   onOpenMembersSettings,
 }: {
   build: DirectBuildItem;
+  liveState?: { label: string };
   roles: readonly { id: string }[];
   readOnly: boolean;
   busy: boolean;
@@ -110,9 +116,7 @@ export function DirectBuildCard({
     </div>;
   }
 
-  if (build.state === "discarded" || (build.state === "ready" && build.changedFilesCount === 0)) {
-    return null;
-  }
+  if (build.state === "discarded") return null;
 
   if (build.state === "running") {
     return (
@@ -123,36 +127,38 @@ export function DirectBuildCard({
         aria-live="polite"
       >
         <span className="sig-running" aria-hidden="true" />
-        <span className="direct-build-strip-text">快速修改 · {member} 正在处理…</span>
+        <span className="direct-build-strip-text">快速修改 · {member} {liveState?.label ?? "正在修改副本"}</span>
       </div>
     );
   }
 
-  if (build.applyHistory && build.applyHistory.status !== "available") {
-    return <div className="direct-build-strip" data-testid="direct-build-card">
-      {build.applyHistory.status === "partial" && <span>快速修改仅写入部分文件</span>}
-      <RollbackAction kind="direct" id={build.id} history={build.applyHistory}
-        disabled={readOnly || busy} onRollback={onRollback} />
-    </div>;
-  }
-
-  if (build.state === "applied") {
+  const history = build.applyHistory;
+  if (build.state === "applied" || history) {
+    const partial = history?.status === "partial";
+    const reverted = history?.status === "reverted";
+    const files = history ? receiptFiles(build.files, history.paths) : build.files;
     return (
-      <div
-        className="direct-build-strip direct-build-applied"
-        data-testid="direct-build-card"
-        role="status"
-      >
-        <span className="signal signal-ok">
-          <span className="sig-ok" aria-hidden="true" />
-          <span className="direct-build-applied-text">
-            ✓ 已应用改动到项目（{build.changedFilesCount} 个文件）
-          </span>
-        </span>
-        {build.applyHistory && <RollbackAction kind="direct" id={build.id} history={build.applyHistory}
-          disabled={readOnly || busy} onRollback={onRollback} />}
-      </div>
+      <section className="direct-build-card change-result" data-testid="direct-build-card">
+        <header className="direct-build-head">
+          <div className="direct-build-title-row" role={partial ? "alert" : "status"}>
+            <strong className={partial ? "signal-danger" : reverted ? "" : "signal-ok"}>
+              {partial ? "写入未完成" : reverted ? "已回退" : "已写入项目"}
+            </strong>
+            <span>{member} · 未经独立验收</span>
+          </div>
+          {history && !reverted && <RollbackAction kind="direct" id={build.id} history={history}
+            disabled={readOnly || busy} onRollback={onRollback} />}
+        </header>
+        <ChangeSummary files={files} count={history?.paths.length ?? build.changedFilesCount}
+          label={reverted ? "回退前改动" : partial ? "写入记录" : "改动"} />
+      </section>
     );
+  }
+
+  if (build.state === "ready" && build.statsAvailable === true && !build.changedFilesCount) {
+    return <div className="direct-build-strip" data-testid="direct-build-card" role="status">
+      <span>{member} · 没有文件变更</span>
+    </div>;
   }
 
   if (build.state === "failed") {
@@ -254,13 +260,15 @@ export function DirectBuildCard({
   return (
     <section
       ref={card}
-      className="direct-build-card"
+      className="direct-build-card change-result awaiting-decision"
       data-testid="direct-build-card"
       aria-label={`${build.roleName} 快速修改完成`}
     >
       <header className="direct-build-head">
         <div className="direct-build-title-row">
-          <span className="direct-build-title"><CodeIcon size={17} /><span>{member} 修改了 {build.changedFilesCount} 个文件</span></span>
+          <span className="direct-build-title"><CodeIcon size={17} />
+            <span>{member} · {build.statsAvailable === false ? "暂时无法核对改动" : "待审查"}</span>
+          </span>
           <span className="at-warning">未经独立验收</span>
         </div>
         <div className="direct-build-actions">
@@ -310,24 +318,7 @@ export function DirectBuildCard({
         </div>
       )}
 
-      {(!onFetchCandidateDiff || (diffOpen && diffError)) && build.files.length > 0 && (
-        <ul className="direct-build-files">
-          {build.files.map((file) => (
-            <li key={file.path} className="direct-build-file-row">
-              <span className={`direct-build-file-status status-${file.status}`}>
-                {statusBadgeLabel(file.status)}
-              </span>
-              <span className="direct-build-file-path mono">{file.path}</span>
-              <span className="direct-build-file-stats mono">
-                {file.unavailableReason ? <span title={file.unavailableReason}>无法核对</span> : <>
-                  <span className="diff-stat-add">+{file.additions}</span>{" "}
-                  <span className="diff-stat-del">-{file.deletions}</span>
-                </>}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
+      {(!diffOpen || diffError) && <ChangeSummary files={build.files} count={build.changedFilesCount} label="副本改动" />}
 
       {diffOpen && (
         <div id={previewId} className="direct-build-diff-panel" aria-busy={diffLoading}>

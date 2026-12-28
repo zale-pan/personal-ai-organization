@@ -279,6 +279,10 @@ test("latest quick change reveals the first edit without obscuring the toggle or
       await page.setViewportSize(viewport);
       await page.goto(server.url);
       await expect(toggle).toBeInViewport({ ratio: 1 });
+      const result = page.getByTestId("direct-build-card");
+      await expect(result.locator(".change-lines")).toHaveText("+2-2");
+      await expect(result.locator(".change-paths")).toContainText("reader.ts");
+      expect(await result.evaluate(el => el.clientWidth >= el.scrollWidth)).toBe(true);
       const top = await position();
       expect(top).toBeGreaterThan(0);
       await toggle.click();
@@ -292,6 +296,62 @@ test("latest quick change reveals the first edit without obscuring the toggle or
       await expect(added).toHaveCount(0);
       await expect.poll(async () => Math.abs(await position() - top)).toBeLessThan(1);
     }
+    // Only the isolated copy changes. An empty diff, incomplete text and a
+    // failed lookup must not be presented as the same result.
+    const card = page.getByTestId("direct-build-card");
+    writeFileSync(join(candidate.sourcePath, "reader.ts"), text);
+    await page.reload();
+    await expect(card).toContainText("没有文件变更");
+    await expect(card.getByRole("button")).toHaveCount(0);
+    const fetched: string[] = [];
+    page.on("request", req => {
+      if (/\/api\/candidates\/[^/]+\/diff/.test(req.url())) fetched.push(req.url());
+    });
+    const longPath = "a-" + "reader".repeat(15) + ".bin";
+    writeFileSync(join(candidate.sourcePath, longPath), Buffer.from([0, 4, 1]));
+    writeFileSync(join(candidate.sourcePath, "b.txt"), "line\n".repeat(2000));
+    writeFileSync(join(candidate.sourcePath, "c.txt"), "sample");
+    writeFileSync(join(candidate.sourcePath, "d.txt"), "other");
+    await page.setViewportSize({ width: 360, height: 710 });
+    await page.reload();
+    await expect(card).toContainText("副本改动 4 个文件");
+    await expect(card).toContainText("二进制");
+    await expect(card).toContainText("预览不全");
+    await expect(card.locator(".change-lines")).toHaveCount(0);
+    await expect(card.getByText("d.txt", { exact: true })).toBeHidden();
+    await card.getByText("另有 1 个文件").click();
+    await expect(card.getByText("d.txt", { exact: true })).toBeVisible();
+    expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(fetched).toEqual([]);
+    // Project a partial receipt and its rollback, without applying the copy.
+    let status = "partial";
+    await page.route("**/api/state?*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.directBuilds[0].applyHistory = { status, paths: [longPath] };
+      await route.fulfill({ response, json });
+    });
+    await page.reload();
+    await expect(card).toContainText("写入未完成");
+    await expect(card.locator(".change-paths code")).toHaveText([longPath]);
+    await card.getByRole("button", { name: "回退已写入的文件" }).click();
+    await expect(card.locator(".change-summary")).toBeHidden();
+    await expect(card.locator(".rollback-confirm")).toContainText(longPath);
+    expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await card.screenshot({ path: test.info().outputPath("partial-rollback.png") });
+    await card.getByRole("button", { name: "取消" }).click();
+    status = "reverted";
+    await page.reload();
+    await expect(card).toContainText("已回退");
+    await expect(card.locator(".signal-ok")).toHaveCount(0);
+    await expect(card.getByRole("button")).toHaveCount(0);
+    await page.unrouteAll({ behavior: "wait" });
+    writeFileSync(candidate.baselinePath, "invalid baseline");
+    await page.reload();
+    await expect(card).toContainText("暂时无法核对改动");
+    await expect(card).not.toContainText("0 个文件");
+    await expect(card.getByRole("button", { name: "审查改动" })).toBeVisible();
+    expect(readFileSync(join(root, "reader.ts"), "utf8")).toBe(text);
   } finally {
     await server.close();
     store.close();
@@ -341,6 +401,11 @@ test("Atelier sends two file comments through local HTTP into a fresh revision p
     await expect(inspector.locator(".at-summary .btn-primary")).toHaveCount(0);
     await expect(card.locator(".btn-primary")).toHaveCount(1);
     await expect(card.locator(".direct-build-files")).toHaveCount(0);
+    await expect(card.locator(".change-summary")).toContainText("副本改动 2 个文件");
+    await expect(card.locator(".change-paths code")).toHaveText(["input.txt", "new.txt"]);
+    await expect(card.locator(".change-lines")).toHaveText("+2-1");
+    await expect(card).toHaveClass(/awaiting-decision/);
+    await card.screenshot({ path: test.info().outputPath("ready-direct.png") });
     await page.getByRole("radio", { name: "讨论" }).click();
     await expect(page.getByRole("radio", { name: "讨论" })).toBeChecked();
     await expect(inspector).not.toContainText("下一条消息");

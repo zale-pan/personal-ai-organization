@@ -1,5 +1,6 @@
 import type { WorkGroup, WorkSummary } from "../../../../../packages/graph/work-summary.ts";
 import type { State } from "../../types.ts";
+import type { DirectBuildFileStat } from "../../components/DirectBuildCard.tsx";
 import { workProgressText } from "../../components/reviewMessage.ts";
 
 export const groupLabels: Record<WorkGroup, string> = {
@@ -9,6 +10,14 @@ export const filterLabels: Record<WorkGroup, string> = {
   attention: "待处理", running: "进行中", queued: "排队", planned: "已规划", done: "历史",
 };
 export const groups = Object.keys(groupLabels) as WorkGroup[];
+
+export function fileChangeText(file: DirectBuildFileStat) {
+  if (file.unavailableReason) return "差异不可用";
+  if (file.binary) return "二进制";
+  if (file.truncated) return "预览不全";
+  if (file.additions == null || file.deletions == null) return "差异不可用";
+  return `+${file.additions} −${file.deletions}`;
+}
 
 export type BoardTitleData = Pick<State, "graph" | "directBuilds" | "messages">;
 
@@ -78,7 +87,7 @@ export function boardRows(state: State) {
       if (build && build.updatedAt === item.updatedAt) {
         paths = build.files.map(file => file.path);
         for (const file of build.files) {
-          changes.set(file.path, file.unavailableReason ? "差异不可用" : `+${file.additions} −${file.deletions}`);
+          changes.set(file.path, fileChangeText(file));
         }
       } else if (index && index.updatedAt === item.updatedAt) paths = index.paths;
     } else if (round) {

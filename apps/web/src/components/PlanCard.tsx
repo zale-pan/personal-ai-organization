@@ -113,6 +113,10 @@ export function PlanCard({
   const isOwner = viewer === "owner";
   const accessIssue = planAccessIssue(plan.visibility, readiness);
   const { manual: criteria, commands } = groupCriteria(plan.acceptance);
+  const approvedRound = plan.state === "approved" && hasDevelopmentRound;
+  const approvedByAssistant = approvedRound && plan.decidedBy === "watch";
+  const scope = <>{plan.paths.length} 个文件{criteria.length > 0 && " · " + criteria.length + " 项验收条件"}
+    {commands.length > 0 && " · " + commands.length + " 项自动化检查"}</>;
   const unsupported = plan.paths.some(p => p.operation === "delete")
     ? "暂不支持删除文件，请重新整理方案。"
     : criteria.some(c => c.kind === "invalid") || (!commands.length && (!criteria.length || criteria.some(c => c.kind !== "review")))
@@ -144,7 +148,7 @@ export function PlanCard({
     plan.state === "awaiting_user" || plan.state === "review_pending"
       ? "stamp stamp-review"
       : plan.state === "approved"
-        ? "stamp stamp-adopted"
+        ? approvedRound ? "signal" : "stamp stamp-adopted"
         : plan.state === "rejected"
           ? "stamp stamp-rejected"
           : "stamp stamp-plan";
@@ -152,20 +156,20 @@ export function PlanCard({
   return (
     <article className={`plan-card flow-focus ${toneClass}`} data-testid="plan-card" aria-label={`方案 ${plan.title}`}>
       <div className="plan-card-header flow-head">
-        <div>
+        {(!approvedRound || plan.title.trim() !== plan.body.trim()) && <div>
           <strong className="flow-title">{plan.title}</strong>
-          <div className="flow-sub">
-            {plan.paths.length} 个文件{criteria.length > 0 && " · " + criteria.length + " 项验收条件"}
-            {commands.length > 0 && " · " + commands.length + " 项自动化检查"}
-          </div>
-        </div>
-        <span className={stampClass}>{plan.state === "rejected" && !plan.reviewResultMessageId ? "已放弃" : planStateLabel(plan.state)}</span>
+          {!approvedRound && <div className="flow-sub">{scope}</div>}
+        </div>}
+        <span className={stampClass} role={approvedByAssistant ? "status" : undefined}>
+          {approvedByAssistant ? "助手已代你批准。" :
+            plan.state === "rejected" && !plan.reviewResultMessageId ? "已放弃" : planStateLabel(plan.state)}
+        </span>
       </div>
 
       <MessageBody body={plan.body} />
 
       <details className="sub-fold" open={!superseded && plan.state === "awaiting_user"}>
-        <summary>修改范围与验收条件</summary>
+        <summary>{approvedRound ? scope : "修改范围与验收条件"}</summary>
         <ul>{plan.paths.map(p => <li key={p.path}>{({add:"新增",delete:"删除",modify:"修改"})[p.operation]} <code>{p.path}</code></li>)}</ul>
         {!!criteria.length && <ol>{criteria.map(c => <li key={c.id}>{c.text}</li>)}</ol>}
         {!!commands.length && <><strong>自动化检查</strong>
@@ -247,10 +251,10 @@ export function PlanCard({
       )}
       {plan.state === "approved" && (
         <>
-          <div className="status-box" role="status">
+          {!hasDevelopmentRound && <div className="status-box" role="status">
             {plan.decidedBy === "watch" && "助手已代你批准。"}
-            {hasDevelopmentRound ? "已安排实施。" : "可以开始实施了。"}
-          </div>
+            可以开始实施了。
+          </div>}
           {!managed && !hasDevelopmentRound && onFreezeAndDispatch && (
             <div className="button-row btn-row">
               <button

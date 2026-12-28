@@ -9,6 +9,7 @@ import type { PlanSummary } from "./PlanCard.tsx";
 
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
 import { workProgressText } from "./reviewMessage.ts";
+import { fileChangeText } from "../features/tasks/boardRows.ts";
 import { commandLabel, groupCriteria } from "./reviewCriteria.ts";
 import { activeRoundLabel, checkSummary, roundRejection } from "./roundProgress.ts";
 import "./StudioInspector.css";
@@ -173,7 +174,9 @@ export function StudioInspector({
   const stats = new Map(direct?.files.map(file => [file.path, file]));
   const partial = (round?.applyHistory ?? direct?.applyHistory)?.status === "partial";
   const showDetail = focus?.group === "queued" || direct?.errorMessage || round?.failureReason || focus?.kind === "discussion";
-  const canLocate = !direct || (direct.state !== "discarded" && (direct.state !== "ready" || direct.changedFilesCount > 0));
+  const canLocate = !direct || (direct.state !== "discarded" &&
+    (direct.state !== "ready" || direct.changedFilesCount > 0 || direct.statsAvailable !== undefined ||
+     !!direct.applyHistory || !!direct.supersededByPlanId));
   const fileRow = (path: string) => {
     const file = stats.get(path);
     const split = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
@@ -182,8 +185,9 @@ export function StudioInspector({
         onClick={() => openReview(direct ? "direct" : "round", focus.id, path)} title={path}>
         <code>{split > 0 && <bdi>{path.slice(0, split)}</bdi>}<bdi>{path.slice(split)}</bdi></code>
         {conflicts.has(path) ? <span className="inspector-conflict">有冲突</span>
-          : file?.unavailableReason ? <span className="inspector-conflict">无法核对</span>
-          : file ? <span>+{file.additions} −{file.deletions}</span>
+          : file ? <span className={file.unavailableReason || file.truncated ? "inspector-conflict" : undefined}>
+              {fileChangeText(file)}
+            </span>
           : canReview && focus.review ? <span aria-hidden="true">→</span> : null}
       </button>
     );
@@ -198,7 +202,7 @@ export function StudioInspector({
             aria-label={"定位提问 " + samePrompt.label} onClick={() => outline.jump(samePrompt.id)}>原提问</button>}
           <button type="button" className="inspector-link-btn" onClick={e=>onOpenTasks(e.currentTarget)}>全部任务</button>
         </header>
-        <div className="inspector-status">
+        <div className={"inspector-status " + focus.group}>
           <i className={"at-signal "+focus.group} aria-hidden="true" />
           <strong>{rejection ? "独立验收 · 未通过" : activity || progress.label}</strong>
         </div>
@@ -291,6 +295,7 @@ export function StudioInspector({
                       </span>
                       <span
                         className={`signal inspector-signal ${dotClass === "warn" ? "signal-warn" : ""}`}
+                        data-active={role.providerStatus === "running" && role.configValid !== false || undefined}
                         title={statusText}
                       >
                         <span

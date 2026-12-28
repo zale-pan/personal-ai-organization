@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { RecentProjectItem } from "../platform.ts";
-import { AtelierLogo, FolderIcon } from "./Icons.tsx";
+import { FolderIcon } from "./Icons.tsx";
+import { FoldedSheet } from "./StudioMarks.tsx";
 import "./WorkspaceWelcome.css";
 import { RecentProjectRow, recentKey } from "./RecentProjectRow.tsx";
 
@@ -60,10 +61,11 @@ export function WorkspaceWelcome({ desktop, busy, overlayOpen, recent, onChoose,
     }}
     onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
     onDrop={() => setDragging(false)}>
-    <div className="welcome-page">
+    <div className="welcome-page" data-recent={recent.length > 0 || undefined}>
       <div className="unbound-brand">
-        <AtelierLogo size={36} />
+        <div className="welcome-figure" aria-hidden="true"><FoldedSheet /></div>
         <h2 className="unbound-title">Atelier</h2>
+        {!recent.length && <p>和 AI 在项目副本中协作，审阅后再采纳改动。</p>}
       </div>
       {desktop ? <div className="welcome-actions">
         <button type="button" className="btn btn-primary unbound-open-pill" disabled={disabled}
@@ -81,7 +83,7 @@ export function WorkspaceWelcome({ desktop, busy, overlayOpen, recent, onChoose,
           {checking ? "正在检查文件夹…" : dragging ? "松开即可打开项目" : "也可以把项目文件夹拖到这里"}
         </p>)}
       {recent.length > 0 && <div className="unbound-recent" aria-label="最近项目">
-        <span className="unbound-recent-label">最近打开</span>
+        <h3 className="unbound-recent-label">最近打开</h3>
         <div className="unbound-recent-grid">
           {recent.slice(0, 4).map(item => <RecentProjectRow key={recentKey(item)} item={item} recent={recent}
             welcome busy={disabled} remove={onRemoveRecent && (() => onRemoveRecent(item))}

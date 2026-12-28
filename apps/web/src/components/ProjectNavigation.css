@@ -1,7 +1,124 @@
-.at-workspace .nav-conv-section .nav-section-head { min-height: 24px; }
+/* In a long project the switcher, search and common actions stay in view.
+   Expanded controls and search results can use the full drawer again. */
+.at-workspace :is(.sidebar-scroll,.nav-drawer-body) > :is(.nav-top-section,.at-nav) { flex: none; }
+.at-workspace :is(.sidebar-scroll,.nav-drawer-body):not(:has(.nav-message-results,.toc-switcher-fold[open])) .nav-conv-section {
+  flex: 1;
+  min-height: 126px;
+}
+.at-workspace .nav-conv-section .nav-conv-list {
+  max-height: none;
+  scrollbar-width: thin;
+  min-height: 0;
+}
+.at-workspace .toc-switcher-summary {
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+}
+.at-workspace .toc-switcher-summary > svg:first-child {
+  color: var(--seal-text);
+  fill: var(--accent-soft);
+  width: 18px;
+  height: 18px;
+}
+.at-workspace .nav-search-wrap {
+  height: 32px;
+  padding-inline: 10px 9px;
+  background: var(--bg-recessed);
+  border-color: transparent;
+  border-radius: 7px;
+  margin: 0;
+  gap: 8px;
+}
+.at-workspace .nav-search-wrap:focus-within {
+  background: var(--paper-elevated);
+  border-color: var(--seal-line);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.at-workspace .nav-search-wrap kbd, .at-nav .at-start-chat kbd {
+  color: var(--ink-muted);
+  font: 500 12px/1.4 var(--font-sans);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  margin-inline-start: auto;
+}
+.at-workspace .at-nav button {
+  border-radius: 7px;
+  gap: 10px;
+  color: var(--ink-secondary);
+}
+.at-workspace .at-nav button:is(:hover,[aria-current]) { color: var(--ink-primary); }
+.at-workspace .at-nav button[aria-current] svg { color: var(--seal-text); }
+.at-workspace .at-nav .at-start-chat {
+  margin-block-end: 4px;
+  color: var(--ink-primary);
+}
+.at-nav .at-start-chat svg {
+  width: 18px;
+  height: 18px;
+  margin-inline: -1px;
+  border-radius: 50%;
+  background: var(--seal-line);
+  color: var(--paper-surface);
+  stroke-width: 2.4;
+}
+:root[data-theme="dark"] .at-nav .at-start-chat svg { color: var(--paper-ground); }
+.at-workspace .at-nav .at-start-chat:hover:enabled {
+  color: var(--seal-text);
+  background: var(--bg-pane-hover);
+}
+@media(hover: hover) {
+  .at-nav .at-start-chat:not(:hover,:focus-visible) kbd { visibility: hidden; }
+}
+.at-workspace .nav-conv-section .nav-section-head {
+  min-height: 24px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.nav-conv-section .nav-section-head::after {
+  content: "";
+  height: 1px;
+  background: color-mix(in srgb,var(--rule-hair) 65%, transparent);
+  flex: 1;
+}
+.nav-conv-section .nav-section-head .nav-unread-filter { order: 1; }
 .at-workspace .nav-conv-section .nav-day-heading {
   flex: none;
   margin: 10px 0 4px;
+}
+.at-nav-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  color: var(--ink-muted);
+  font: 400 12px/1.5 var(--font-sans);
+}
+.at-nav-status.attention { color: var(--warn); }
+.at-nav-status.running { color: var(--seal-text); }
+.at-nav-status span {
+  max-width: 6em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Status icons leave room for titles, including when a pin or draft is present. */
+.nav-conv-row:not(.active) .at-nav-status span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.nav-conv-row.active .at-nav-status svg { display: none; }
+.at-workspace .nav-conv-row.active .nav-conv-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 .nav-conv-section .nav-unread-filter {
   border: 0;
@@ -12,10 +129,29 @@
   font: 500 12px/1.5 var(--font-sans);
 }
 .nav-unread-filter:hover, .nav-unread-filter[aria-pressed=true] { background: var(--bg-pane-active); }
-.nav-pin-mark, .nav-unread-dot, .nav-draft-mark { flex: none; display: inline-flex; }
+.nav-pin-mark, .nav-unread-count, .nav-draft-mark { flex: none; display: inline-flex; }
 .nav-draft-mark { margin-inline: -2px; color: var(--seal-line); }
 .nav-pin-mark { margin-inline: -3px; color: var(--ink-secondary); }
-.nav-unread-dot { width: 7px; height: 7px; background: var(--seal-line); border-radius: 50%; }
+.nav-unread-count {
+  min-width: 19px;
+  padding: 0 5px;
+  justify-content: center;
+  color: var(--seal-text);
+  background: var(--accent-soft);
+  border-radius: 6px;
+  font: 600 12px/19px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+.at-nav-status.attention svg { fill: var(--warn-bg); }
+@media (prefers-reduced-motion: no-preference) {
+  .at-workspace .at-nav button,
+  .at-workspace .nav-message-results button,
+  .at-workspace .nav-conv-row { transition: background-color 110ms ease-out, color 100ms ease-out; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .at-workspace .nav-conv-row,
+  .at-workspace .nav-conv-actions { transition: none; }
+}
 .at-workspace .nav-conv-row[data-unread] .nav-conv-title { font-weight: 600; color: var(--ink-primary); }
 .nav-conv-more { display: none; }
 /* A mouse-selected chat keeps focus after the pointer leaves. Only keyboard
@@ -59,7 +195,16 @@
   background: var(--paper-ground);
   box-shadow: -5px 0 6px -2px var(--paper-ground);
 }
+.at-workspace .nav-conv-row.active .nav-conv-actions {
+  --actions-ground: color-mix(in srgb,var(--seal-line) 10%,var(--paper-ground));
+  background: var(--actions-ground);
+  box-shadow: -6px 0 6px -2px var(--actions-ground);
+}
 @media (hover: none), (max-width: 520px) {
+  .at-workspace .nav-search-wrap { height: 38px; }
+  .at-workspace .at-nav .at-start-chat kbd { display: none; }
+  .at-workspace .nav-conv-row .nav-conv-main { padding-inline-end: 0; }
+  .nav-conv-row.active .at-nav-status span { max-width: 4em; }
   .at-workspace .nav-conv-more {
     display: inline-block;
     color: var(--ink-secondary);

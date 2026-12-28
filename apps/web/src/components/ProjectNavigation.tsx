@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
 import { workProgressText } from "./reviewMessage.ts";
+import { chatActivity } from "./timelineActivity.ts";
 import { boardRows, matchRows } from "../features/tasks/boardRows.ts";
 import type { ReviewSearchEntry } from "../features/review/ReviewPage.tsx";
 import { TasksIcon, AtelierLogo, ChevronDownIcon, CloseIcon, FolderIcon, KeyboardIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./Icons.tsx";
@@ -34,6 +35,20 @@ function PinIcon({ filled = false }: { filled?: boolean }) {
   </svg>;
 }
 
+// Leave the full status in the accessible name even in the condensed list.
+function WorkMark({ group, label }: { group: WorkSummary["group"]; label: string }) {
+  return <small className={"at-nav-status " + group} title={label}>
+    <svg width="15" height="15" viewBox="0 0 20 20" stroke="currentColor" fill="none" strokeWidth="1.6"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {group === "attention" ? <path d="M10 2.5 17.5 10 10 17.5 2.5 10Z M10 7.4V10m0 2.4v.1" />
+        : group === "running" ? <path d="M3 9v3m4.6-7v10m4.8-12v14M17 7v6" />
+        : group === "queued" ? <path d="M4 3h12M4 17h12M5 3c0 5 3 5 5 7-2 2-5 2-5 7m10-14c0 5-3 5-5 7 2 2 5 2 5 7" />
+        : <path d="M5 2.5h7l3.5 3.6v11.4H5z M8 9.5h4m-4 3.5h2" />}
+    </svg>
+    <span>{label}</span>
+  </small>;
+}
+
 interface RoleSummary {
   id: string;
   name: string;
@@ -49,6 +64,7 @@ export function ProjectNavigation({
   binding, canRead, api, onMessage, readingScope, onReadBoundary,
   open,
   pinned = false,
+  collapsed = false,
   searchFocusSeq = 0,
   bound = true,
   currentName,
@@ -88,6 +104,7 @@ export function ProjectNavigation({
   onWork: (item: WorkSummary, matchedPath?: string, searchEntry?: ReviewSearchEntry) => void;
   open: boolean;
   pinned?: boolean;
+  collapsed?: boolean;
   searchFocusSeq?: number;
   bound?: boolean;
   currentName: string;
@@ -116,9 +133,11 @@ export function ProjectNavigation({
   const [selectedProject, setSelectedProject] = useState<string>();
   const [taskLimit, setTaskLimit] = useState(TASK_PAGE);
   const [cursors, setCursors] = useState<string[]>([]);
-  const [composing, setComposing] = useState(false);
+  const [compositionBase, setCompositionBase] = useState<string | null>(null);
+  const composing = compositionBase !== null;
   const enterWhenReady = useRef(false);
   const setSearchQuery = (text: string) => {
+    setCompositionBase(null);
     updateSearchQuery(text);
     enterWhenReady.current = false;
     setSelectedProject(undefined);
@@ -140,7 +159,24 @@ export function ProjectNavigation({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const closeDrawer = useRef(onClose);
   closeDrawer.current = onClose;
-  const closeRef = useRef<HTMLButtonElement | null>(null);
+  const drawerOpener = useRef<Element | null>(null);
+  const closeAfterNavigation = () => {
+    if (pinned) return;
+    // A destination such as a lazy review owns its own initial focus.
+    drawerOpener.current = null;
+    onClose();
+  };
+  const inlineEditor = editingConvId ?? confirmDeleteConvId;
+  const lastEditor = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const previous = lastEditor.current;
+    lastEditor.current = inlineEditor;
+    if (!previous || inlineEditor || document.activeElement !== document.body) return;
+    const row = drawerRef.current?.querySelector<HTMLElement>('[data-conversation-id="' + CSS.escape(previous) + '"]');
+    const more = row?.querySelector<HTMLButtonElement>(".nav-conv-more");
+    const trigger = more?.offsetWidth ? more : row?.querySelector<HTMLButtonElement>(".nav-conv-main");
+    (trigger ?? searchInputRef.current)?.focus({ preventScroll: true });
+  }, [inlineEditor]);
   const desktop = isDesktopPlatform();
   const readOnly = currentMode === "restored-read-only";
   const marks = useConversationMarks(readOnly ? null : binding, viewer, conversations,
@@ -165,7 +201,9 @@ export function ProjectNavigation({
 
   useFocusTrap(drawerRef, open && !pinned);
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+  // Keep the last committed results in place while the IME is choosing a word.
+  const committedQuery = (compositionBase ?? searchQuery).trim();
+  const normalizedQuery = committedQuery.toLowerCase();
   const filteredConversations = useMemo(() => {
     if (!bound) return [];
     const pinOrder = new Map(marks.pins.map((id, i) => [id, i]));
@@ -207,7 +245,7 @@ export function ProjectNavigation({
     });
   }, [recentProjects, bound, currentRoot, normalizedQuery]);
 
-  const term = composing || !bound || (!pinned && !open) ? "" : searchQuery.trim();
+  const term = !bound || collapsed || (!pinned && !open) ? "" : committedQuery;
   // Use the same viewer-scoped snapshot as the board. Build its index only
   // while searching, and reuse it across keystrokes and result expansion.
   const searching = !!term;
@@ -221,16 +259,45 @@ export function ProjectNavigation({
   const body = useProjectMessageSearch(api, binding, viewer, term, cursors.at(-1));
   // Look titles up in the current, already viewer-filtered navigation.
   // Late results from a deleted conversation have no title and are dropped.
-  const hits = body.hits.flatMap(hit => {
-    const thread = conversations.find(c => c.id === hit.conversationId);
-    return thread ? [{ ...hit, title: thread.title }] : [];
-  });
+  const hits = useMemo(() => {
+    if (!body.hits.length) return [];
+    const names = new Map(conversations.map(c => [c.id, c.title]));
+    return body.hits.flatMap(hit => {
+      const title = names.get(hit.conversationId);
+      return title === undefined ? [] : [{ ...hit, title }];
+    });
+  }, [body.hits, conversations]);
   const moreTasksIndex = filteredConversations.length + visibleTasks.length;
   const messageStart = moreTasksIndex + (moreTasks ? 1 : 0);
   const earlierIndex = messageStart + hits.length;
   const newerIndex = earlierIndex + (body.more ? 1 : 0);
   const projectStart = newerIndex + (cursors.length ? 1 : 0);
-  const count = work.filter(w=>w.group==="attention").length + approvalCount;
+  // Work is already ordered by priority. Resolve shared tasks once, rather
+  // than walking every task again for each conversation on every keystroke.
+  const summary = useMemo(() => {
+    const byConversation = new Map<string, Pick<WorkSummary, "group" | "label">>();
+    let unfinished = 0, attention = 0;
+    for (const item of work) {
+      if (item.group === "done") continue;
+      unfinished++;
+      if (item.group === "attention") attention++;
+      for (const id of item.conversations) {
+        if (!byConversation.has(id)) byConversation.set(id, { group: item.group, label: workProgressText(item).label });
+      }
+    }
+    if (taskData && binding && taskData.workspaceBinding === binding) {
+      for (const [id, signal] of chatActivity(taskData)) {
+        if (page === "chat" && id === activeConversationId && !open) continue;
+        const current = byConversation.get(id);
+        if (signal.phase === "stopped" || (signal.phase !== "approval" &&
+            (current?.group === "attention" || current?.group === "running"))) continue;
+        const group = signal.phase === "approval" ? "attention" : signal.phase === "running" ? "running" : "queued";
+        byConversation.set(id, { group, label: signal.label });
+      }
+    }
+    return { byConversation, unfinished, attention };
+  }, [work, binding, taskData, page, activeConversationId, open]);
+  const count = summary.attention + approvalCount;
   const projects = term && !body.pending ? filteredRecent : [];
   const totalSelectable = projectStart + projects.length;
   const position = Math.min(selection, totalSelectable - 1);
@@ -266,17 +333,17 @@ export function ProjectNavigation({
     } : {};
     if (!keyboard || !review || !pinned) setSearchQuery("");
     onWork(row.item, row.matchedPath || undefined, review ? entry : undefined);
-    if (!pinned) onClose();
+    closeAfterNavigation();
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (searchFocusSeq > 0) {
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
     }
   }, [searchFocusSeq]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (pinned) return;
     if (!open) {
       setSearchQuery("");
@@ -288,7 +355,23 @@ export function ProjectNavigation({
       setManualOpen(false);
       return;
     }
-    searchInputRef.current?.focus();
+    // Focus only when opening the drawer. Re-running on editor changes used
+    // to take focus straight back from rename and path inputs on mobile.
+    drawerOpener.current = document.activeElement;
+    const drawer = drawerRef.current;
+    searchInputRef.current?.focus({ preventScroll: true });
+    return () => {
+      const opener = drawerOpener.current;
+      drawerOpener.current = null;
+      if (opener instanceof HTMLElement && opener.isConnected &&
+          (document.activeElement === document.body || drawer?.contains(document.activeElement))) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [open, pinned]);
+
+  useEffect(() => {
+    if (pinned || !open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
@@ -312,15 +395,30 @@ export function ProjectNavigation({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [pinned, open, editingConvId, confirmDeleteConvId, manualOpen]);
 
-  useEffect(() => {
-    if (kbdIndex >= 0) drawerRef.current?.querySelector(".kbd-active")?.scrollIntoView({block:"nearest"});
-  }, [kbdIndex, normalizedQuery, body.pending, cursors, taskLimit]);
+  useLayoutEffect(() => {
+    if (kbdIndex >= 0 && document.activeElement === searchInputRef.current) {
+      drawerRef.current?.querySelector(".kbd-active")?.scrollIntoView({ block: "nearest" });
+    }
+  }, [kbdIndex, normalizedQuery, cursors, taskLimit]);
+
+  // A jump from search or history may select a conversation far outside
+  // the visible list. Don't move the entire panel or steal keyboard focus.
+  useLayoutEffect(() => {
+    if (page !== "chat" || normalizedQuery || onlyUnread || collapsed || (!pinned && !open)) return;
+    const list = drawerRef.current?.querySelector<HTMLElement>(".nav-conv-list");
+    const row = list?.querySelector<HTMLElement>(".nav-conv-row.active");
+    if (!list || !row) return;
+    const { top, bottom } = list.getBoundingClientRect();
+    const rect = row.getBoundingClientRect();
+    if (rect.top < top) list.scrollTop += rect.top - top;
+    else if (rect.bottom > bottom) list.scrollTop += rect.bottom - bottom;
+  }, [activeConversationId, normalizedQuery, onlyUnread, open, page, pinned, collapsed]);
 
   const showMessage = (hit: MessageHit) => {
     setSearchQuery("");
     setOnlyUnread(false);
     onMessage(hit, term);
-    if (!pinned) onClose();
+    closeAfterNavigation();
   };
   const messagePage = (older: boolean) => {
     const last = body.hits.at(-1);
@@ -339,10 +437,6 @@ export function ProjectNavigation({
 
   if (!pinned && !open) return null;
 
-  const closeIfOverlay = () => {
-    if (!pinned) onClose();
-  };
-
   const handleCreateConversation = async () => {
     if (readOnly || convBusy || !onCreateConversation) return;
     setNavError("");
@@ -350,7 +444,7 @@ export function ProjectNavigation({
     try {
       if (!await onCreateConversation()) return;
       setSearchQuery("");
-      closeIfOverlay();
+      closeAfterNavigation();
     } catch (reason) {
       setNavError(reason instanceof Error ? reason.message : "新建对话失败");
     } finally {
@@ -429,7 +523,7 @@ export function ProjectNavigation({
       setManualPath("");
       setManualName("");
       setManualOpen(false);
-      closeIfOverlay();
+      closeAfterNavigation();
     } catch (reason) {
       setNavError(reason instanceof Error ? reason.message : "切换项目失败");
     } finally {
@@ -486,7 +580,7 @@ export function ProjectNavigation({
           setSearchQuery("");
           setOnlyUnread(false);
           onSelectConversation?.(conv.id, true);
-          closeIfOverlay();
+          closeAfterNavigation();
         }
       } else {
         const row = visibleTasks[kbdIndex - filteredConversations.length];
@@ -504,7 +598,7 @@ export function ProjectNavigation({
     }
   };
 
-  const unfinishedCount = work.filter(w => w.group !== "done").length;
+  const unfinishedCount = summary.unfinished;
   const navBody = (
     <div className={pinned ? "sidebar-scroll" : "nav-drawer-body"}>
       <div className="nav-section nav-top-section">
@@ -566,6 +660,7 @@ export function ProjectNavigation({
                   value={manualPath}
                   onChange={(e) => setManualPath(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === "Enter" && manualPath.trim()) {
                       e.preventDefault();
                       void handleOpenPath(manualPath, manualName);
@@ -585,6 +680,7 @@ export function ProjectNavigation({
                   value={manualName}
                   onChange={(e) => setManualName(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === "Enter" && manualPath.trim()) {
                       e.preventDefault();
                       void handleOpenPath(manualPath, manualName);
@@ -638,11 +734,14 @@ export function ProjectNavigation({
             aria-label="搜索对话或项目"
             placeholder="对话、消息、任务"
             title="搜索对话、消息、任务、文件名或项目"
-            onCompositionStart={() => { enterWhenReady.current = false; setComposing(true); }}
-            onCompositionEnd={() => setComposing(false)}
-            onBlur={() => { enterWhenReady.current = false; setComposing(false); }}
+            onCompositionStart={() => { enterWhenReady.current = false; setCompositionBase(searchQuery); }}
+            onCompositionEnd={event => setSearchQuery(event.currentTarget.value)}
+            onBlur={event => {
+              enterWhenReady.current = false;
+              if (composing) setSearchQuery(event.currentTarget.value);
+            }}
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={event => composing ? updateSearchQuery(event.target.value) : setSearchQuery(event.target.value)}
             onKeyDown={handleSearchKeyDown}
           />
           {!searchQuery && (
@@ -664,30 +763,32 @@ export function ProjectNavigation({
       {bound && <div className="at-nav">
         {!readOnly && <button type="button" className="at-start-chat" aria-label="新建"
           title={`新建对话 (${formatShortcut("N")})`} disabled={convBusy || !onCreateConversation}
-          onClick={()=>void handleCreateConversation()}><PlusIcon/> 新对话</button>}
-        <button type="button" aria-current={page==="inbox"?"page":undefined} onClick={()=>{onBoard("inbox");closeIfOverlay();}}>
+          onClick={()=>void handleCreateConversation()}>
+          <PlusIcon/> 新对话
+          <kbd aria-hidden="true">{formatShortcut("N")}</kbd>
+        </button>}
+        <button type="button" aria-current={page==="inbox"?"page":undefined} onClick={()=>{onBoard("inbox");closeAfterNavigation();}}>
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M3 14l4-10h10l4 10v5H3zM3 14h5l2 2h4l2-2h5"/></svg>
           待我处理 <span aria-hidden="true" hidden={!count} className="at-count hot">{count}</span></button>
-        <button type="button" aria-current={page==="tasks"?"page":undefined} onClick={()=>{onBoard("tasks");closeIfOverlay();}}><TasksIcon/>项目任务
+        <button type="button" aria-current={page==="tasks"?"page":undefined} onClick={()=>{onBoard("tasks");closeAfterNavigation();}}><TasksIcon/>项目任务
           <span aria-hidden="true" hidden={!unfinishedCount} className="at-count" title="未完成任务">{unfinishedCount}</span></button>
       </div>}
       {bound && (!normalizedQuery || filteredConversations.length > 0 || onlyUnread) && (
         <div className="nav-section nav-conv-section" aria-label="对话列表区域">
-          <div className="nav-section-head"><span>{conversationGroups[0] ?? "项目对话"}</span>
-            {marks.unread.size > 0 && <button type="button" className="nav-unread-filter"
-              aria-pressed={onlyUnread} title={onlyUnread ? "显示全部对话" : "只看有新消息的对话"}
-              onClick={() => { setOnlyUnread(!onlyUnread); setKbdIndex(-1); }}>
-              {onlyUnread ? "显示全部" : marks.unread.size + " 个未读"}
-            </button>}
-          </div>
           {marks.temporary && marks.pins.length > 0 && <span className="meta" role="status">本机存储不可用，置顶只在本次打开时有效。</span>}
           <div className="nav-conv-list" aria-label="对话列表">
+            <div className="nav-section-head"><span>{conversationGroups[0] ?? "项目对话"}</span>
+              {marks.unread.size > 0 && <button type="button" className="nav-unread-filter"
+                aria-pressed={onlyUnread} title={onlyUnread ? "显示全部对话" : "只看有新消息的对话"}
+                onClick={() => { setOnlyUnread(!onlyUnread); setKbdIndex(-1); }}>
+                {onlyUnread ? "显示全部" : marks.unread.size + " 个未读"}
+              </button>}
+            </div>
             {filteredConversations.length === 0 ? (
               <p className="meta nav-recent-empty">无匹配对话</p>
             ) : filteredConversations.map((conv, idx) => {
               const isActive = page === "chat" && conv.id === activeConversationId;
-              const status = work.find(w=>w.conversations.includes(conv.id) && w.group!=="done");
-              const statusLabel = status && workProgressText(status).label;
+              const status = summary.byConversation.get(conv.id);
               const isEditing = editingConvId === conv.id;
               const isConfirmingDelete = confirmDeleteConvId === conv.id;
               const isKbdActive = idx === kbdIndex;
@@ -702,6 +803,7 @@ export function ProjectNavigation({
                   <div className="nav-section-head nav-day-heading">{conversationGroups[idx]}</div>
                 )}
                 <div
+                  data-conversation-id={conv.id}
                   data-unread={unread}
                   data-pinned={isPinned || undefined}
                   data-expanded={isExpanded || undefined}
@@ -721,6 +823,7 @@ export function ProjectNavigation({
                         value={editingTitle}
                         onChange={(e) => setEditingTitle(e.target.value)}
                         onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                           if (e.key === "Enter") {
                             e.preventDefault();
                             void commitRename(conv.id);
@@ -762,18 +865,20 @@ export function ProjectNavigation({
                           setOnlyUnread(false);
                           setExpanded(null);
                           onSelectConversation?.(conv.id);
-                          closeIfOverlay();
+                          closeAfterNavigation();
                         }}
                       >
                         {isPinned && <span className="nav-pin-mark" title="已置顶"><PinIcon filled /></span>}
                         {hasDraft ? <span className="nav-draft-mark" title="有未发送的草稿" aria-hidden="true">
                           <PencilIcon size={13} />
-                        </span> : !isPinned && status && <i className={"at-signal "+status.group} title={statusLabel} aria-hidden="true"/>}
+                        </span> : null}
                         <span className="nav-conv-title" title={conv.title}>
                           {conv.title}
                         </span>
-                        {status && <small className="at-nav-status">{statusLabel}</small>}
-                        {unread && <span className="nav-unread-dot" title={unread + " 条新消息"} aria-hidden="true"/>}
+                        {status && <WorkMark {...status} />}
+                        {unread && <span className="nav-unread-count" title={unread + " 条新消息"} aria-hidden="true">
+                          {unread > 99 ? "99+" : unread}
+                        </span>}
                       </button>
                       {!readOnly && !isConfirmingDelete && <button className="nav-conv-more" type="button"
                         aria-label={"更多操作 " + conv.title} aria-expanded={isExpanded}
@@ -793,6 +898,7 @@ export function ProjectNavigation({
                               <button
                                 type="button"
                                 className="nav-conv-action-btn"
+                                autoFocus
                                 disabled={convBusy}
                                 onClick={() => setConfirmDeleteConvId(null)}
                               >
@@ -887,7 +993,7 @@ export function ProjectNavigation({
 
   if (pinned) {
     return (
-      <aside ref={drawerRef} className="sidebar-fixed" aria-label="项目与工作区导航">
+      <aside ref={drawerRef} hidden={collapsed} className="sidebar-fixed" aria-label="项目与工作区导航">
         {navBody}
       </aside>
     );
@@ -902,7 +1008,7 @@ export function ProjectNavigation({
             <AtelierLogo size={20} />
             <span className="sidebar-brand-name">Atelier</span>
           </div>
-          <button ref={closeRef} type="button" className="btn btn-ghost plan-dialog-close" onClick={onClose} aria-label="关闭项目导航" title="关闭 (Esc)">
+          <button type="button" className="btn btn-ghost plan-dialog-close" onClick={onClose} aria-label="关闭项目导航" title="关闭 (Esc)">
             <CloseIcon size={16} />
           </button>
         </div>
