@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { discussionStateLabel, formatDiscussionError } from "../../apps/web/src/discussion-status.ts";
+import { discussionStateLabel, formatDiscussionError, manualQueueBlocker } from "../../apps/web/src/discussion-status.ts";
+import type { State } from "../../apps/web/src/types.ts";
 import { configureHostBackends, type WorkspaceHost } from "../../apps/local-server/http.ts";
 import {
   isAutoDiscoveryEnabled,
@@ -26,6 +27,14 @@ test("discussionStateLabel returns clean Chinese labels without raw English stat
 
 test("formatDiscussionError produces human-readable Chinese messages and strips UUIDs", () => {
   assert.equal(
+    formatDiscussionError("unacknowledged unknown queue job 'private-id' blocks execution"),
+    "请先核对上次中断的任务",
+  );
+  assert.equal(
+    formatDiscussionError("unrelated job at queue head blocked collaboration step"),
+    "请先处理排在前面的任务，再重试",
+  );
+  assert.equal(
     formatDiscussionError("queue job '123e4567-e89b-12d3-a456-426614174000' is currently running"),
     "当前有其他任务正在执行，请稍候片刻后重试",
   );
@@ -40,6 +49,25 @@ test("formatDiscussionError produces human-readable Chinese messages and strips 
   const stripped = formatDiscussionError("step 123e4567-e89b-12d3-a456-426614174000 failed unexpectedly");
   assert.equal(stripped.includes("123e4567-e89b-12d3-a456-426614174000"), false);
   assert.equal(stripped, "step failed unexpectedly");
+});
+
+test("manual queue assistance is scoped to the writable owner and an actual blocker", () => {
+  const state = {
+    bound: true, workspace: { projectId: "p" }, workspaceBinding: { projectId: "p", workspaceMode: "read-write" },
+    queue: [
+      { id: "waiting", projectId: "p", state: "queued", sequence: 2, backend: "openai-api", agentRequestId: "req" },
+      { id: "first", projectId: "p", state: "queued", sequence: 1, backend: "local-diagnostic", agentRequestId: null },
+    ],
+  } as unknown as State;
+  assert.equal(manualQueueBlocker(state, "owner")?.id, "first");
+  assert.equal(manualQueueBlocker(state, "member"), undefined);
+  assert.equal(manualQueueBlocker({ ...state, workspaceMode: "restored-read-only" }, "owner"), undefined);
+  assert.equal(manualQueueBlocker({ ...state, workspaceBinding: null }, "owner"), undefined);
+  const [waiting, first] = state.queue!;
+  assert.equal(manualQueueBlocker({ ...state, queue: [first] }, "owner"), undefined);
+  assert.equal(manualQueueBlocker({ ...state, queue: [waiting, { ...first, projectId: "other" }] }, "owner"), undefined);
+  assert.equal(manualQueueBlocker({ ...state, queue: [waiting, { ...first, state: "running" }] }, "owner"), undefined);
+  assert.equal(manualQueueBlocker({ ...state, queue: [waiting, { ...first, agentRequestId: "req2" }] }, "owner"), undefined);
 });
 
 test("syncHostBackendsToRuntime attaches lazily initialized codex backend to orchestrator and developmentLoop", async () => {

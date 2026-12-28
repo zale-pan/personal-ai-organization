@@ -29,6 +29,7 @@ import { ConversationHistory } from "./components/ConversationHistory.tsx";
 import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.tsx";
 import { ChatTimeline, type PendingTimelineMessage, type TimelineMessage } from "./components/ChatTimeline.tsx";
 import { chatActivity, timelineActivity } from "./components/timelineActivity.ts";
+import { manualQueueBlocker } from "./discussion-status.ts";
 import { ProjectNavigation } from "./components/ProjectNavigation.tsx";
 import { type PlanSummary } from "./components/PlanCard.tsx";
 import {
@@ -228,13 +229,26 @@ export function App() {
     binding: WorkspaceBinding;
     source: BoardBookmark;
     entries: ReviewQueueEntry[];
-    visited: ReadonlySet<string>;
     focused?: boolean;
     revisionKey?: string;
   };
   type ReviewTarget = { kind: ReviewKind; id: string; initialPath?: string; sequence?: BoardReview };
   const [review, setReview] = useState<(ReviewTarget & { back?: ReviewTarget; searchEntry?: ReviewSearchEntry }) | null>(null);
   const reviewSession = useRef(new Map<string, ReviewSession>());
+  // Each visit to the board starts its own queue. A detour through the
+  // assistant may open another entry without moving the queue's cursor.
+  const reviewVisit = useRef<{ source: BoardBookmark; opened: Set<string>; focused?: boolean } | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!review?.sequence && !review?.back?.sequence) reviewVisit.current = undefined;
+  }, [review]);
+  const recordOpenedReview = useCallback(() => {
+    const sequence = review?.sequence ?? review?.back?.sequence;
+    const visit = reviewVisit.current;
+    if (!review || !sequence || !visit || visit.source !== sequence.source) return;
+    const entry = sequence.entries.find(entry => entry.kind === review.kind && entry.id === review.id);
+    // Only a successfully loaded review can supersede the first search hit.
+    if (entry) visit.opened.add(entry.key);
+  }, [review]);
   const [findOpen, setFindOpen] = useState<boolean | {
     id: string; query: string; conversationId: string; request: string;
   }>(false);
@@ -2083,8 +2097,10 @@ export function App() {
     }
   };
 
-  const startNextQueue = async () => {
+  const startNextQueue = async (expectedJobId?: string) => {
     if (!state?.workspaceBinding) return;
+    if (expectedJobId && (viewerRef.current !== "owner" || bindingKey(bindingRef.current) !== bindingKey(state.workspaceBinding) ||
+        manualQueueBlocker(state, viewer)?.id !== expectedJobId)) return;
     const expectedKey = bindingKey(state.workspaceBinding);
     const generation = queueSeq.current;
     setQueueBusy(true);
@@ -2092,19 +2108,22 @@ export function App() {
     try {
       const started = await post("/api/queue/start", {
         workspaceBinding: state.workspaceBinding,
+        expectedJobId,
       }) as QueueJob | null;
       if (queueSeq.current !== generation || bindingKey(bindingRef.current) !== expectedKey) return;
       if (started?.runId) {
         setSelectedRun(started.runId);
         setRunLogs("");
       }
-      setQueueStatus(started ? `已启动队列项 #${started.sequence} (${started.state})` : "队列为空");
+      setQueueStatus(started ? `已启动队列项 #${started.sequence}` : "队列为空");
       await load();
     } catch (reason) {
       if (queueSeq.current !== generation || bindingKey(bindingRef.current) !== expectedKey) return;
-      const message = reason instanceof Error ? reason.message : "启动队列失败";
+      const message = expectedJobId ? "未能启动这项任务，请核对最新的执行队列。" :
+        reason instanceof Error ? reason.message : "启动队列失败";
       setQueueStatus(message);
       setError(message);
+      if (expectedJobId) await load();
     } finally {
       if (queueSeq.current === generation && bindingKey(bindingRef.current) === expectedKey) {
         setQueueBusy(false);
@@ -2745,6 +2764,7 @@ export function App() {
 
   const closeSettings = useCallback(() => {
     setSettings(false);
+    setSettingsTab(tab => tab === "blocker" ? "members" : tab);
   }, []);
 
   const transition = opening && <ProjectTransition status="正在打开项目…" error={opening.error} retry={() => {
@@ -2829,6 +2849,7 @@ export function App() {
     }
   } : undefined;
   const isRestoredReadOnly = isBound && state.workspaceMode === "restored-read-only";
+  const queueBlocker = loadedViewer === viewer && !bindingBusy && !loadError ? manualQueueBlocker(state, viewer) : undefined;
   const handleOpenProjectFolder = () => {
     if (desktopMode) {
       void pickNativeDirectory("project").then((picked) => {
@@ -3067,7 +3088,7 @@ export function App() {
       directTasks.set(build.id, task);
     }
   }
-  const taskOptions = conversationTaskChoices(linkedTasks, linkedWork, directTasks);
+  const taskOptions = conversationTaskChoices(linkedTasks, linkedWork, directTasks, state);
   const taskLabels = new Map(taskOptions.map(t => [t.id, t.label]));
   const targetScope = JSON.stringify([conversationScope, currentConversationId]);
   const focusTaskId = !waitingForConversation && composerTarget?.scope === targetScope &&
@@ -3171,15 +3192,27 @@ export function App() {
   const ownsReview = (binding: WorkspaceBinding) => viewerRef.current === "owner" && viewer === "owner" &&
     !openingWorkspace.current && binding.root === bindingRef.current?.root &&
     bindingKey(binding) === bindingKey(bindingRef.current);
-  const resumeReview = (kind: ReviewKind, id: string) => review && (review.kind !== kind || review.id !== id)
-    ? { kind: review.kind, id: review.id, sequence: review.sequence } : review?.back;
+  const resumeReview = (kind: ReviewKind, id: string) => {
+    // Keep a single return point for the batch, even across several detours.
+    if (!review || review.back?.sequence || (review.kind === kind && review.id === id)) return review?.back;
+    const visit = reviewVisit.current;
+    const sequence = review.sequence;
+    if (!visit || visit.source !== sequence?.source) return { kind: review.kind, id: review.id };
+    return {
+      kind: review.kind, id: review.id,
+      initialPath: visit.opened.has(review.kind + ":" + review.id) ? undefined : review.initialPath,
+      sequence: { ...sequence, focused: visit.focused },
+    };
+  };
   const openReview = (kind:ReviewKind,id:string,initialPath?:string,back?:ReviewTarget,searchEntry?:ReviewSearchEntry,
     sequence?: BoardReview) => {
     if (!state.workspaceBinding || !ownsReview(state.workspaceBinding)) return;
     leaveCreation();
     const same = review?.kind === kind && review.id === id;
-    setReview({kind,id,initialPath,back,searchEntry: searchEntry ?? (same && initialPath ? {} : undefined),
-      sequence: sequence ?? (same ? review.sequence : undefined)});
+    const returning = back?.sequence && back.kind === kind && back.id === id ? back : undefined;
+    setReview({kind,id,initialPath: initialPath ?? returning?.initialPath, back: returning ? undefined : back,
+      searchEntry: searchEntry ?? (same && initialPath ? {} : undefined),
+      sequence: sequence ?? (same ? review.sequence : returning?.sequence)});
     setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
   };
   const openGraph = (item?:WorkSummary) => openSettingsFrom(null,{taskId:item?.taskId ?? "",roundId:item?.roundId,tab:"tasks"});
@@ -3190,9 +3223,10 @@ export function App() {
       let sequence: BoardReview | undefined;
       if (entries && origin) {
         const binding = state.workspaceBinding;
-        if (!binding || binding.workspaceMode !== "read-write" || isRestoredReadOnly || origin.page !== board ||
+        if (!binding || !ownsReview(binding) || binding.workspaceMode !== "read-write" || isRestoredReadOnly || origin.page !== board ||
             !latestWork.current?.includes(item)) return;
-        sequence = { binding, source: origin, entries, visited: new Set([item.kind + ":" + item.id]) };
+        sequence = { binding, source: origin, entries };
+        reviewVisit.current = { source: origin, opened: new Set() };
       }
       openReview(item.kind,item.id,initialPath,back,undefined,sequence);
       return;
@@ -3214,18 +3248,20 @@ export function App() {
     ownsReview(sequence.binding) ? reviewNeighbors(sequence.entries, review, work) : undefined;
   const continuous = sequence && review && neighbors ? {
     ...neighbors, focused: sequence.focused, revisionKey: sequence.revisionKey,
+    onFocusedChange: (focused: boolean) => {
+      if (reviewVisit.current?.source === sequence.source) reviewVisit.current.focused = focused;
+    },
     move: (entry: ReviewQueueEntry, focused: boolean) => {
       // A queued keyboard or click callback may outlive its original card.
       // Recheck against the latest committed project and work projection.
-      if (!ownsReview(sequence.binding) || !latestWork.current) return;
+      const visit = reviewVisit.current;
+      if (!ownsReview(sequence.binding) || !latestWork.current || visit?.source !== sequence.source) return;
       const live = reviewNeighbors(sequence.entries, review, latestWork.current);
       if (entry !== live?.next && entry !== live?.previous) return;
-      const visited = new Set(sequence.visited);
-      const initialPath = visited.has(entry.key) ? undefined : entry.initialPath;
-      visited.add(entry.key);
+      const initialPath = visit.opened.has(entry.key) ? undefined : entry.initialPath;
       setReview(current => current !== review ? current : {
         kind: entry.kind, id: entry.id, initialPath,
-        sequence: { ...sequence, visited, focused, revisionKey: undefined },
+        sequence: { ...sequence, focused, revisionKey: undefined },
       });
     },
   } : undefined;
@@ -3478,6 +3514,7 @@ export function App() {
             <button type="button" className="btn btn-ghost" onClick={clearErrors}>关闭</button></div>}
           {review && state.workspaceBinding && viewer==="owner" ?
             <ReviewPage key={review.kind+review.id} {...review} session={reviewSession.current} continuous={continuous}
+              onOpened={recordOpenedReview}
               conversation={waitingForConversation ? undefined : {
                 id: currentConversationId ?? "default", messages: timeline.messages, roles: state.roles,
                 directBuilds, rounds: developmentRounds, plans: state.collaboration?.plans,
@@ -3637,6 +3674,8 @@ export function App() {
               onQuote={text => quoteInComposer.current?.(text) ?? false}
               onMentionRole={handleMentionRole}
               onOpenMembersSettings={(opener) => openSettingsFrom(opener, { taskId: "", tab: "members" })}
+              queueBlocker={queueBlocker}
+              onOpenQueue={opener => openSettingsFrom(opener, { taskId: "", tab: "blocker" })}
               onDraftPlan={message => startPlan(message)}
               onHandoff={openHandoffDialog}
               onDelegate={message => setAssistant({ message, scope: bindingKey(state.workspaceBinding), conversationId: currentConversationId ?? "default" })}
@@ -3842,6 +3881,7 @@ export function App() {
           refreshFailed={Boolean(loadError)}
           token={token}
           initialTab={settingsTab}
+          queueBlocker={queueBlocker}
           showAssignments={showAssignments}
           connectionTarget={connectionTarget}
           hasModalAbove={(!isDesktopViewport && navOpen) || shortcutHelpOpen || Boolean(handoffDraft)}

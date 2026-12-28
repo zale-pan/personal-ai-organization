@@ -90,7 +90,10 @@ function ChapterMenu({ headings, current, paging }: Position & { paging: Timelin
   const id = useId();
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
+  // A close followed immediately by another open can produce a single
+  // open-to-open toggle. Each opening needs fresh positioning and focus.
+  const [opening, setOpening] = useState(0);
+  const open = opening > 0;
   const label = (i: number) => headings[i].textContent?.trim() || "第 " + (i + 1) + " 节";
   const dismiss = useCallback(() => {
     const panel = menu.current;
@@ -102,8 +105,9 @@ function ChapterMenu({ headings, current, paging }: Position & { paging: Timelin
     return () => window.removeEventListener("resize", dismiss);
   }, [dismiss]);
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!opening) return;
     const panel = menu.current!;
+    if (!panel.matches(":popover-open")) return;
     const trigger = button.current!;
     const rect = trigger.getBoundingClientRect();
     panel.style.left = Math.max(12, Math.min(rect.left, innerWidth - panel.offsetWidth - 12)) + "px";
@@ -116,7 +120,7 @@ function ChapterMenu({ headings, current, paging }: Position & { paging: Timelin
     resize.observe(trigger);
     resize.observe(trigger.parentElement!);
     return () => resize.disconnect();
-  }, [open, dismiss]);
+  }, [opening, dismiss]);
 
   function jump(heading: HTMLElement) {
     menu.current?.hidePopover();
@@ -145,7 +149,7 @@ function ChapterMenu({ headings, current, paging }: Position & { paging: Timelin
       <span>{label(current)}</span><ChevronDownIcon size={14} />
     </button>
     <div id={id} ref={menu} className="reply-chapters-menu" popover="auto" role="menu" aria-label="回复章节"
-      onToggle={event => setOpen(event.newState === "open")}
+      onToggle={event => event.newState === "open" ? setOpening(n => n + 1) : setOpening(0)}
       onKeyDown={event => {
         if (event.key === "Escape" || event.key === "Tab") {
           if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); }

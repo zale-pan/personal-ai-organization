@@ -1,4 +1,32 @@
+import type { State } from "./types.ts";
+
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+const manualHead = "unrelated job at queue head blocked collaboration step";
+const unknownHead = /^(?:unacknowledged unknown (?:queue job|run)|acknowledged unknown job)\b/i;
+
+export function isQueueBlock(reason: string | null) {
+  return reason === manualHead || (!!reason && unknownHead.test(reason));
+}
+
+// Only expose a diagnostic that is actually holding up later jobs. A queued
+// agent request may already have a driver, even when it appears to be idle.
+export function manualQueueBlocker(state: State, viewer: string) {
+  const binding = state.workspaceBinding;
+  if (viewer !== "owner" || !state.bound || binding?.workspaceMode !== "read-write" ||
+      state.workspaceMode === "restored-read-only" || state.workspace?.projectId !== binding.projectId) return;
+  const jobs = state.queue?.filter(job => job.projectId === binding.projectId);
+  if (!jobs?.length) return;
+  const interrupted = jobs.find(job => job.state === "interrupted_unknown" &&
+    (!job.unknownLiveCleared || (!job.unknownAcknowledged && !state.queueAcknowledgedIds?.includes(job.id))));
+  if (interrupted) return interrupted;
+  if (jobs.some(job => job.state === "running" || job.state === "starting") ||
+      state.runs?.some(run => ["created", "starting", "running"].includes(run.state))) return;
+  const waiting = jobs.filter(job => job.state === "queued");
+  if (waiting.length < 2) return;
+  const head = waiting.reduce((a, b) => a.sequence < b.sequence ? a : b);
+  if (head.backend === "local-diagnostic" && head.agentRequestId === null) return head;
+}
 
 export function discussionStateLabel(state: string): string {
   switch (state) {
@@ -36,7 +64,19 @@ export function knownDiscussionError(raw: string | null | undefined): string | u
     return "无法连接 DeepSeek，请检查网络后重试";
   }
 
-  if (/queue\s+job\s+['"]?[0-9a-f-]*['"]?\s+is\s+currently\s+running/i.test(text)) {
+  if (text === manualHead) {
+    return "请先处理排在前面的任务，再重试";
+  }
+  if (text === "方案、文件范围和验收条件过长，请拆分方案后再送审。" ||
+      text === "本轮消息过长，无法完整发送。请拆成多条消息后重试。") return text;
+  if (text === "prompt header exceeded byte budget; insufficient space for required context delivery" ||
+      text === "assembled prompt exceeded MAX_AGENT_PROMPT_UTF8_BYTES without truncation") {
+    return "本轮内容过长，请拆分后重新发送";
+  }
+  if (unknownHead.test(text)) {
+    return "请先核对上次中断的任务";
+  }
+  if (/(?:queue\s+job|run)\s+['"]?[0-9a-f-]*['"]?\s+is\s+currently\s+(?:created|starting|running)/i.test(text)) {
     return "当前有其他任务正在执行，请稍候片刻后重试";
   }
   if (/codex(?:-app-server)?\s+(?:backend|executable)\s+is\s+not\s+configured/i.test(text)) {

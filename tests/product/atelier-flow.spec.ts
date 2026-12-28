@@ -1196,7 +1196,6 @@ test("continuous review keeps filtered order, private drafts, decisions and the 
       " VALUES (?,?,?,?,'impl',?,?,?,'ready',?,?)",
     ).run(id, store.projectId, conversationId, message.id, candidate.candidateId, task.id, round.id, date, date);
   };
-  await add("other", "外篇", 5);
   await add("gamma", "尾章", 1);
   await add("theta", "旁注", 2);
   const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
@@ -1224,12 +1223,13 @@ test("continuous review keeps filtered order, private drafts, decisions and the 
     });
     await add("beta", "中章", 3, appendix);
     await add("alpha", "首章", 4);
+    await add("other", "外篇", 5);
     await page.evaluate(() => {
       Reflect.deleteProperty(document, "visibilityState");
       document.dispatchEvent(new Event("visibilitychange"));
     });
     const away = page.getByTestId("away-trigger");
-    await expect(away).toContainText("2 项待审");
+    await expect(away).toContainText("3 项待审");
     await button("项目任务").click();
     await expect(trigger).toContainText("连续审查 5");
     await search.fill("alpha-index.txt");
@@ -1244,10 +1244,20 @@ test("continuous review keeps filtered order, private drafts, decisions and the 
     await away.click();
     await button("审查文件 base-alpha.txt").click();
     await expect(active).toHaveAttribute("title", "base-alpha.txt");
+    await button("专注审查").click();
     await away.click();
     await button("审查文件 beta-index.txt").click();
     await expect(active).toHaveAttribute("title", "beta-index.txt");
+    await button("base-beta.txt").click();
+    await expect(active).toHaveAttribute("title", "base-beta.txt");
+    // A second temporary jump outside the filter must not replace the batch.
+    await away.click();
+    await button("审查文件 extra.txt").click();
+    await expect(active).toHaveAttribute("title", "extra.txt");
+    await expect(queue).toHaveCount(0);
     await back.click();
+    await expect(button("退出专注")).toBeVisible();
+    await button("退出专注").click();
     await expect(active).toHaveAttribute("title", "base-alpha.txt");
     await expect(queue).toContainText("1 / 4");
     await button("批注原文件第 1 行").click();
@@ -1271,24 +1281,39 @@ test("continuous review keeps filtered order, private drafts, decisions and the 
     await expect(page.locator(".rv-status")).toHaveText("已转入返修");
     await expect(queue).toContainText("1 / 4");
     await button("下一个任务：中章").click();
-    await expect(active).toHaveAttribute("title", "beta-index.txt");
+    await expect(active).toHaveAttribute("title", "base-beta.txt");
+    // A failed visit has no remembered file. Retrying must still open the
+    // original match, not the first file in the project copy.
+    await page.route("**/api/reviews/direct/theta?*", route =>
+      route.fulfill({ status: 503, json: { error: "旁注暂时无法读取" } }), { times: 1 });
+    await button("下一个任务：旁注").click();
+    await expect(page.locator(".rv-alert")).toBeVisible();
+    await expect(queue).toContainText("3 / 4");
+    await button("上一个任务：中章").click();
+    await expect(active).toHaveAttribute("title", "base-beta.txt");
+    await button("下一个任务：旁注").click();
+    await expect(active).toHaveAttribute("title", "theta-index.txt");
+    await button("上一个任务：中章").click();
+    await expect(active).toHaveAttribute("title", "base-beta.txt");
 
     // A new task must not join midway, and a removed one must be skipped.
     await add("late", "新到", 6);
     store.db.prepare("UPDATE direct_builds SET state = 'discarded' WHERE id = 'theta'").run();
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
-    await expect(queue).toContainText("1 / 2");
     await expect(button("下一个任务：尾章")).toBeEnabled();
+    await expect(queue).toContainText("2 / 4");
     await button("采纳改动").click();
     await button("取消").click();
     expect(decisions).toEqual(["/api/reviews/direct/alpha/feedback"]);
     await button("放弃本次修改").click();
     await button("确认放弃").click();
     await expect(page.locator(".rv-status")).toHaveText("已放弃");
-    await expect(queue).toContainText("1 / 2");
+    await expect(queue).toContainText("2 / 4");
     await button("下一个任务：尾章").click();
     await expect(active).toHaveAttribute("title", "gamma-index.txt");
-    await expect(queue).toHaveCount(0);
+    await expect(queue).toContainText("4 / 4");
+    await expect(queue.getByRole("button")).toHaveCount(0);
+    await expect(button("返回列表")).toHaveCount(0);
     await back.click();
     await expect(search).toHaveValue("index.txt");
     await expect(page.locator('[data-work-id="gamma"] .at-open')).toBeFocused();
@@ -1308,6 +1333,31 @@ test("continuous review keeps filtered order, private drafts, decisions and the 
     await expect(file).toBeFocused();
     expect(decisions).toEqual(["/api/reviews/direct/alpha/feedback", "/api/reviews/direct/beta/discard"]);
     expect(readFileSync(join(root, "base-beta.txt"), "utf8")).toBe("original");
+
+    // Finish this filtered batch while another task arrives in the inbox.
+    await file.click();
+    await button("上一个任务：新到").click();
+    await expect(active).toHaveAttribute("title", "late-index.txt");
+    await button("放弃本次修改").click();
+    await button("确认放弃").click();
+    await expect(page.locator(".rv-status")).toHaveText("已放弃");
+    await button("下一个任务：尾章").click();
+    await expect(active).toHaveAttribute("title", "base-gamma.txt");
+    await expect(queue).toContainText("2 / 2");
+    await add("extra", "号外", 7);
+    await button("采纳改动").click();
+    await button("确认采纳").click();
+    await expect(page.locator(".rv-status")).toHaveText("已采纳");
+    await expect(page.getByText("本次已无待审任务", { exact: true })).toBeVisible();
+    await expect(queue.getByRole("button")).toHaveCount(0);
+    await button("返回列表").click();
+    await expect(search).toHaveValue("index.txt");
+    await expect(page.locator('[data-work-id="extra"] .at-open')).toBeFocused();
+    await expect(trigger).toHaveCount(0);
+    expect(decisions).toEqual(["/api/reviews/direct/alpha/feedback", "/api/reviews/direct/beta/discard",
+      "/api/reviews/direct/late/discard", "/api/direct-builds/gamma/apply"]);
+    expect(readFileSync(join(root, "base-gamma.txt"), "utf8")).toBe("modified");
+    expect(readFileSync(join(root, "base-extra.txt"), "utf8")).toBe("original");
   } finally {
     await server.close();
     await host.developmentLoop?.close();

@@ -1655,7 +1655,7 @@ export class DevelopmentLoopController {
       });
 
       const queueReqIdKey = `dev-impl-job-${round.id}`;
-      const { job } = this.queue.submitResult({
+      const { job, created } = this.queue.submitResult({
         requestId: queueReqIdKey,
         taskId: round.taskId,
         roundId: round.roundId,
@@ -1672,7 +1672,12 @@ export class DevelopmentLoopController {
         )
         .run(requestId, agentReq.id, job.id, ts, round.id);
 
-      const runnerPromise = this.driveImplementationJob(round.id, job.id).finally(() => {
+      const runnerPromise = this.driveImplementationJob(round.id, job.id, created ? () =>
+        this.store.getRole(implRole.id)?.configVersion === implConfigVersion &&
+        !!this.store.db.prepare(
+          "SELECT 1 FROM development_rounds WHERE project_id=? AND id=? AND job_id=? AND write_permission=1 " +
+          "AND state IN ('dispatched','running')",
+        ).get(this.store.projectId, round.id, job.id) : undefined).finally(() => {
         if (this.inFlight.get(round.id) === runnerPromise) {
           this.inFlight.delete(round.id);
         }
@@ -1976,14 +1981,24 @@ export class DevelopmentLoopController {
     }
   }
 
-  private async driveImplementationJob(roundId: string, jobId: string): Promise<void> {
+  private async startRoundJob(jobId: string, authorized: () => boolean): Promise<void> {
+    const allowed = () => !this.closed && this.store.db.isOpen && authorized();
+    await this.queue.startDriven(jobId, allowed).catch(() => undefined);
+    if (!this.closed && this.store.db.isOpen && !authorized() && this.queue.get(jobId).state === "queued") {
+      await this.queue.cancel(jobId);
+    }
+  }
+
+  private async driveImplementationJob(roundId: string, jobId: string, authorized?: () => boolean): Promise<void> {
     try {
       if (this.closed || !this.store.db.isOpen) return;
-      await this.queue.startNext(jobId).catch(() => undefined);
+      if (authorized) await this.startRoundJob(jobId, authorized);
+      if (this.closed || !this.store.db.isOpen) return;
       let job = this.queue.get(jobId);
       while (!this.closed && this.store.db.isOpen && ["queued", "starting", "running"].includes(job.state)) {
-        await this.resolvePendingApprovalsForJob(roundId, jobId, "implementation");
-        await sleep(35);
+        if (job.state !== "queued") await this.resolvePendingApprovalsForJob(roundId, jobId, "implementation");
+        await sleep(job.state === "queued" ? 250 : 35);
+        if (this.closed || !this.store.db.isOpen) return;
         job = this.queue.get(jobId);
       }
       if (!this.store.db.isOpen) return;
@@ -2753,7 +2768,7 @@ export class DevelopmentLoopController {
           });
 
         const reviewJobKey = `dev-verify-job-${round.id}`;
-        const { job: rJob } = this.queue.submitResult({
+        const { job: rJob, created } = this.queue.submitResult({
           requestId: reviewJobKey,
           taskId: round.taskId,
           roundId: round.roundId,
@@ -2763,11 +2778,15 @@ export class DevelopmentLoopController {
         });
         reviewJobId = rJob.id;
 
-        await this.queue.startNext(rJob.id).catch(() => undefined);
+        if (created) await this.startRoundJob(rJob.id, () =>
+          this.store.getRole(reviewRole.id)?.configVersion === revConfigVersion &&
+          !!this.store.db.prepare(
+            "SELECT 1 FROM development_rounds WHERE project_id=? AND id=? AND verify_request_id=? AND state='verifying'",
+          ).get(this.store.projectId, round.id, requestId));
         let polled = this.queue.get(rJob.id);
         while (!this.closed && this.store.db.isOpen && ["queued", "starting", "running"].includes(polled.state)) {
-          await this.resolvePendingApprovalsForJob(round.id, rJob.id, "review");
-          await sleep(35);
+          if (polled.state !== "queued") await this.resolvePendingApprovalsForJob(round.id, rJob.id, "review");
+          await sleep(polled.state === "queued" ? 250 : 35);
           polled = this.queue.get(rJob.id);
         }
         reviewJobState = polled.state;

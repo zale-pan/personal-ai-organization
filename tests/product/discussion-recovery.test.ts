@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { RunQueue } from "../../packages/execution/run-queue.ts";
 import { resumeFailure } from "../../packages/execution/resume-receipt.ts";
+import { currentMemberChat } from "../../packages/collaboration/discussion-recovery.ts";
 import { recoveryFixture } from "./fixtures/discussion-recovery.ts";
 
 async function interrupted(at: "after_job_enqueue" | "after_job_terminal") {
@@ -25,6 +26,38 @@ async function interrupted(at: "after_job_enqueue" | "after_job_terminal") {
     throw error;
   }
 }
+
+test("only a live dispatch can retain an edited member's frozen model, never a revoked scope or reset identity", async () => {
+  const f = await interrupted("after_job_enqueue");
+  try {
+    const { db } = f.store;
+    const disc = f.collab.getDiscussion(f.id);
+    const active = () => currentMemberChat(f.store, disc, "dispatch");
+    assert.equal(currentMemberChat(f.store, disc), true);
+    f.store.updateRoleConfig("impl", { backend: "codex-app-server", provider: "openai", model: "gpt-5.4", effort: "high" });
+    assert.equal(active(), true);
+    assert.equal(currentMemberChat(f.store, disc), false);
+    for (const change of [
+      "UPDATE member_bindings SET generation=generation+1 WHERE role_id='impl'",
+      "UPDATE roles SET deleted_at='removed' WHERE id='impl'",
+      "UPDATE roles SET backend='none', agent_config='none' WHERE id='impl'",
+      "UPDATE roles SET provider='other' WHERE id='impl'",
+      "UPDATE roles SET config_version=config_version-1 WHERE id='impl'",
+      "UPDATE conversations SET archived_at='closed'",
+      "UPDATE messages SET audience='rev'",
+      "UPDATE project_discussion_scopes SET status='closed'",
+    ]) {
+      db.exec("SAVEPOINT revoked");
+      try {
+        db.exec(change);
+        assert.equal(active(), false, change);
+      } finally {
+        db.exec("ROLLBACK TO revoked; RELEASE revoked");
+      }
+    }
+    assert.equal(f.requests().length, 0);
+  } finally { await f.close(); }
+});
 
 test("an unrelated resume cannot interrupt a running chat, verified unstarted claims retain their job", async () => {
   const f = await interrupted("after_job_enqueue");

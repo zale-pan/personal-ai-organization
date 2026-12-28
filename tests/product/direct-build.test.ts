@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { startServer, type WorkspaceHost } from "../../apps/local-server/http.ts";
 import { CollaborationStore } from "../../packages/collaboration/collaboration-store.ts";
+import { ensureProjectDiscussionScope } from "../../packages/collaboration/member-sessions.ts";
 import {
   applyDirectBuild,
   directHistoryBudget,
@@ -16,6 +17,7 @@ import {
 } from "../../packages/collaboration/direct-build.ts";
 import { CODEX_BACKEND_ID } from "../../packages/execution/codex-protocol.ts";
 import { ProviderStore } from "../../packages/execution/provider-store.ts";
+import { RunQueue } from "../../packages/execution/run-queue.ts";
 import { OPENAI_API_BACKEND_ID } from "../../packages/execution/role-backends.ts";
 import { getCandidate } from "../../packages/workspace/candidates.ts";
 import { DEFAULT_CONVERSATION_ID, WorkspaceStore } from "../../packages/workspace/project-store.ts";
@@ -52,6 +54,118 @@ async function waitFor<T>(fn: () => Promise<T>, predicate: (v: T) => boolean, ti
     await new Promise((r) => setTimeout(r, 40));
   }
 }
+
+test("queued quick changes in different conversations start in order once, skipping a cancelled item", async () => {
+  const dir = createTempTestDir("queued-direct-");
+  writeFileSync(join(dir, "index.ts"), "export const v = 1;\n");
+  const store = WorkspaceStore.initialize(dir, "Quick changes", [
+    { id: "impl", name: "开发", kind: "implementation", backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex" },
+  ]);
+  const claims: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const queue = new RunQueue(store, { onStage: async (stage, job) => {
+    if (stage !== "after_claim") return;
+    claims.push(job.id);
+    if (claims.length === 1) await gate;
+  } });
+  const host: WorkspaceHost = { store, queue, autoDiscoverEnabled: false,
+    codexConfig: { ...codexCfg(), requestTimeoutMs: 15_000, turnTimeoutMs: 30_000 } };
+  const token = "queued-direct";
+  const server = await startServer(host, { token });
+  const send = async (title: string) => {
+    const conversationId = store.createConversation({ title }).id;
+    const response = await fetch(server.url + "/api/messages", {
+      method: "POST", headers: { "content-type": "application/json", "x-pa-token": token, origin: server.url },
+      body: JSON.stringify({ author: "user", conversationId, body: title, mode: "build", autoDispatch: true }),
+    });
+    const { dispatch } = await response.json();
+    assert.equal(dispatch.status, "dispatched", dispatch.reason);
+    const build = await getDirectBuild(store, dispatch.directBuildId);
+    assert.ok(build?.jobId);
+    return { id: build.id, jobId: build.jobId, conversationId };
+  };
+  try {
+    const a = await send("first"), b = await send("second"), cancelled = await send("cancelled"), c = await send("third");
+    assert.deepEqual(claims, [a.jobId]);
+    assert.equal(queue.get(b.jobId).state, "queued");
+    await queue.cancel(cancelled.jobId);
+    release();
+    await waitFor(async () => queue.get(c.jobId).state,
+      state => !["queued", "starting", "running"].includes(state), 90_000);
+    await waitForActiveDirectBuilds();
+    assert.deepEqual(claims, [a.jobId, b.jobId, c.jobId]);
+    assert.equal(queue.get(cancelled.jobId).attempt, 0);
+    for (const item of [a, b, c]) {
+      const build = await getDirectBuild(store, item.id);
+      assert.ok(build);
+      assert.equal(build.state, "ready", build.errorMessage ?? "expected a completed quick change");
+      assert.ok(build.summaryMessageId);
+      assert.equal(store.getMessage(build.summaryMessageId).conversationId, item.conversationId);
+      assert.equal(queue.get(item.jobId).attempt, 1);
+      assert.equal(await queue.startDriven(item.jobId, () => true), null);
+    }
+  } finally {
+    release();
+    for (const job of queue.list()) if (job.state === "queued") await queue.cancel(job.id);
+    await server.close();
+    store.close();
+    cleanup(dir);
+  }
+});
+
+test("a driver never bypasses manual work, retries an interrupted attempt or claims a revoked job", async () => {
+  const dir = createTempTestDir("queue-guards-");
+  const store = WorkspaceStore.initialize(dir, "Queue guards", [
+    { id: "disc", name: "讨论", kind: "discussion", backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex" },
+  ]);
+  const queue = new RunQueue(store);
+  queue.registerBackend({ id: CODEX_BACKEND_ID, version: "fixture", start: async () => assert.fail("unexpected launch") });
+  const token = "queue-guards";
+  const server = await startServer({ store, queue, autoDiscoverEnabled: false }, { token });
+  try {
+    const headers = { "content-type": "application/json", "x-pa-token": token, origin: server.url };
+    const { workspaceBinding } = await (await fetch(server.url + "/api/state", { headers })).json();
+    const { taskId, roundId, candidateId } = await ensureProjectDiscussionScope(store);
+    const { request } = await new ProviderStore(store).createAgentRequest({
+      requestId: "message", taskId, roundId, candidateId, sessionId: null, roleId: "disc", prompt: "Read only",
+      backend: CODEX_BACKEND_ID, model: "gpt-5.3-codex", purpose: "planning", visibility: ["disc"],
+    });
+    const agent = { taskId, roundId, agentRequestId: request.id, backend: CODEX_BACKEND_ID, backendVersion: "fixture" };
+    const automatic = queue.submit({ ...agent, requestId: "automatic" });
+    let checked = false;
+    assert.equal(await queue.startDriven(automatic.id, () => false, async () => {
+      // A click arriving while the driver registers cannot take over the job.
+      await assert.rejects(queue.startNext(automatic.id, "manual"), { code: "RESOURCE_BUSY" });
+      for (const body of [{ workspaceBinding }, { workspaceBinding, expectedJobId: automatic.id }]) {
+        const result = await fetch(server.url + "/api/queue/start", { method: "POST", headers, body: JSON.stringify(body) });
+        assert.equal(result.status, 409);
+        assert.equal((await result.json()).code, "RESOURCE_BUSY");
+      }
+      checked = true;
+    }), null);
+    assert.ok(checked);
+    assert.equal(queue.get(automatic.id).attempt, 0);
+    await queue.cancel(automatic.id);
+    const manual = queue.submit({ taskId, roundId, requestId: "manual", backend: "local-diagnostic", backendVersion: "1" });
+    const pending = queue.submit({ ...agent, requestId: "driven" });
+    assert.equal(await queue.startDriven(manual.id, () => true), null);
+    assert.equal(await queue.startDriven(pending.id, () => true), null);
+    assert.equal(queue.get(manual.id).attempt, 0);
+    // A prior process left an unresolved effect; the fresh request must not pass it.
+    store.db.prepare("UPDATE run_queue_jobs SET state='interrupted_unknown', attempt=1 WHERE id=?").run(manual.id);
+    await assert.rejects(queue.startDriven(pending.id, () => true), { code: "UNKNOWN_EFFECT" });
+    assert.equal(queue.get(pending.id).attempt, 0);
+    assert.equal(await queue.startDriven(pending.id, () => false), null);
+    store.db.prepare("UPDATE run_queue_jobs SET attempt=1 WHERE id=?").run(pending.id);
+    assert.equal(await queue.startDriven(pending.id, () => true), null);
+    assert.deepEqual(queue.attempts(pending.id), []);
+  } finally {
+    await server.close();
+    store.close();
+    cleanup(dir);
+  }
+});
 
 test("POST /api/messages with mode: 'build' (without @mentions) creates a direct_builds record instead of a Plan discussion", async () => {
   const dir = createTempTestDir("direct-build-mode-");
@@ -402,9 +516,7 @@ test("persistTurnAssistantMessage preserves non-default conversationId (explicit
     assert.equal(explicitMsg.conversationId, conv2.id);
 
     // 2. Auto-resolved from agent_requests.conversation_id via agent_attempts (when conversationId is omitted!)
-    const scope = await import("../../packages/collaboration/member-sessions.ts").then((m) =>
-      m.ensureProjectDiscussionScope(store),
-    );
+    const scope = await ensureProjectDiscussionScope(store);
     const { request: agentReq } = await providerStore.createAgentRequest({
       requestId: "req-auto-conv",
       taskId: scope.taskId,

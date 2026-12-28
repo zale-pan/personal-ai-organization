@@ -17,6 +17,11 @@ export type WorkSignal = {
   phase: "running" | "approval" | "waiting" | "stopped";
 };
 
+export function isPlanReview(plan: PlanSummary, discussion: DiscussionSummary) {
+  return plan.reviewDiscussionId === discussion.id && plan.taskId === discussion.taskId &&
+    plan.roundId === discussion.roundId && plan.candidateId === discussion.candidateId;
+}
+
 // API @mentions have no discussion card. Match the visible queue to visible
 // requests by identity, never by name, timestamps, prompt or the selected chat.
 export function chatActivity(state: State) {
@@ -94,8 +99,7 @@ export function timelineActivity(input: {
     if (d.state !== "running") continue;
     const step = d.steps?.find(s => s.id === d.activeStepId);
     if (!step || !d.participantRoleIds.includes(step.roleId) || step.resultMessageId) continue;
-    const review = input.plans.some(p => p.reviewDiscussionId === d.id && p.taskId === d.taskId &&
-      p.roundId === d.roundId && p.candidateId === d.candidateId && p.state === "review_pending");
+    const review = input.plans.some(p => p.state === "review_pending" && isPlanReview(p, d));
     describe("disc:" + d.id, d, step.roleId, step.jobId, step.state, review ? "正在审核方案" : "正在回复");
   }
   const parents = new Set(input.rounds.map(r => r.parentRoundId));

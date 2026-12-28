@@ -320,14 +320,50 @@ test("review neighbors keep the processed anchor and skip stale, missing, unrela
   const work = query({ direct: ["a", "b", "c", "d", "e"].map(id => ({ ...direct, taskId: "task-" + id, id })) });
   const queue = reviewQueue(work.map(item => ({ item, title: item.title })));
   const [a, b, c, d, e] = queue;
-  assert.deepEqual(reviewNeighbors(queue, a, work), { position: 1, total: 5, next: b });
-  assert.deepEqual(reviewNeighbors(queue, e, work), { position: 5, total: 5, previous: d });
+  assert.deepEqual(reviewNeighbors(queue, a, work),
+    { ordinal: 1, size: 5, pendingCount: 5, position: 1, total: 5, next: b });
+  assert.deepEqual(reviewNeighbors(queue, e, work),
+    { ordinal: 5, size: 5, pendingCount: 5, position: 5, total: 5, previous: d });
   const changed = [work[4], { ...work[3], taskId: "different" }, { ...work[1], label: "写入未完成" },
     { ...work[2], id: "replacement" }, work[0]];
-  const expected = { position: 2, total: 3, previous: a, next: e };
+  const expected = { ordinal: 3, size: 5, pendingCount: 2, position: 2, total: 3, previous: a, next: e };
   assert.deepEqual(reviewNeighbors(queue, c, changed), expected);
   assert.deepEqual(reviewNeighbors(queue, c, [...changed, { ...work[2], group: "done", label: "已采纳" }]), expected);
-  assert.deepEqual(reviewNeighbors(queue, c, []), { position: 1, total: 1 });
+  assert.deepEqual(reviewNeighbors(queue, c, [...changed, { ...work[2], taskId: "other" }]), expected);
+  assert.deepEqual(reviewNeighbors(queue, c, []), { ordinal: 3, size: 5, pendingCount: 0, position: 1, total: 1 });
   assert.equal(reviewNeighbors(queue, { kind: "round", id: c.id }, work), undefined);
   assert.equal(reviewNeighbors(queue, { kind: "direct", id: "replacement" }, changed), undefined);
+});
+
+test("continuous review keeps the original ordinal through the last decision", () => {
+  const builds = ["a", "b", "c"].map(id => ({ ...direct, id, taskId: "task-" + id }));
+  const state = (applied: number) => query({
+    direct: builds.map((build, index) => index < applied ? { ...build, state: "applied" } : build),
+  });
+  const queue = reviewQueue(boardRows({ bound: true, workSummary: state(0) }));
+  const [a, b, c] = queue;
+  // Reading the last item first does not complete the previous ones.
+  assert.deepEqual(reviewNeighbors(queue, c, state(0)),
+    { ordinal: 3, size: 3, pendingCount: 3, position: 3, total: 3, previous: b });
+  assert.deepEqual(reviewNeighbors(queue, a, state(1)),
+    { ordinal: 1, size: 3, pendingCount: 2, position: 1, total: 3, next: b });
+  assert.deepEqual(reviewNeighbors(queue, b, state(1)),
+    { ordinal: 2, size: 3, pendingCount: 2, position: 1, total: 2, next: c });
+  assert.deepEqual(reviewNeighbors(queue, c, state(2)),
+    { ordinal: 3, size: 3, pendingCount: 1, position: 1, total: 1 });
+  assert.deepEqual(reviewNeighbors(queue, c, state(3)),
+    { ordinal: 3, size: 3, pendingCount: 0, position: 1, total: 1 });
+});
+
+test("conflicting task identities or eligibility cannot revive an earlier review on refresh", () => {
+  const work = query({ direct: ["a", "b", "c"].map(id => ({ ...direct, taskId: "task-" + id, id })) });
+  const queue = reviewQueue(boardRows({ bound: true, workSummary: work }));
+  const [a, , c] = queue;
+  const expected = { ordinal: 1, size: 3, pendingCount: 2, position: 1, total: 2, next: c };
+  for (const changed of [{ taskId: "unrelated" }, { review: false }, { supersededByPlanId: "new-plan" }]) {
+    const replacement = { ...work[1], ...changed };
+    assert.deepEqual(reviewNeighbors(queue, a, [replacement, ...work]), expected);
+    assert.deepEqual(reviewNeighbors(queue, a, [...work, replacement]), expected);
+  }
+  assert.equal(reviewNeighbors(queue, a, [...work, ...work])?.pendingCount, 3);
 });

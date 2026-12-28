@@ -20,6 +20,7 @@ import { hasRebuildRequiredDelivery } from "../memory/context.ts";
 import { readAllStoredResources, ResourceStore } from "../memory/resource-store.ts";
 import { createProjectDiscussionCandidate } from "../workspace/candidates.ts";
 import type { Role, WorkspaceStore } from "../workspace/project-store.ts";
+import type { FrozenDiscussionParticipantConfig } from "./collaboration-store.ts";
 
 export interface BackendProbeResult {
   available: boolean;
@@ -99,13 +100,17 @@ export function getActiveProjectDiscussionScope(store: WorkspaceStore): ProjectD
   };
 }
 
-// A request to continue a stopped discussion is a new authorization. Never
-// silently send its saved prompt to a replacement model or a reset member.
-export function currentDiscussionMember(store: WorkspaceStore, participant: {
-  roleId: string; configVersion: number; memberConfigFingerprint: string; memberGeneration?: number | null;
-}) {
+export function currentDiscussionMember(store: WorkspaceStore, participant: FrozenDiscussionParticipantConfig,
+  mode: "resume" | "dispatch" = "resume") {
   const role = store.getRole(participant.roleId);
-  if (!role || participant.configVersion !== (role.configVersion ?? 1) ||
+  if (!role || role.backend === "none") return false;
+  // A live dispatch keeps its original model and effort. A stopped discussion
+  // needs fresh authorization and must still match the entire current config.
+  if (mode === "dispatch" && role.configVersion > participant.configVersion) {
+    if (!Number.isSafeInteger(participant.configVersion) || participant.configVersion < 1 ||
+        participant.backend !== role.backend || participant.provider !== role.provider ||
+        participant.memberConfigFingerprint !== computeMemberConfigFingerprint({ ...participant, backend: role.backend })) return false;
+  } else if (participant.configVersion !== role.configVersion ||
       participant.memberConfigFingerprint !== computeRoleFingerprint(role)) return false;
   const binding = store.db.prepare("SELECT generation FROM member_bindings WHERE project_id=? AND role_id=?")
     .get(store.projectId, role.id);

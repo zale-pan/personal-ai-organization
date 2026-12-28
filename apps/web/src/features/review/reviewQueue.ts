@@ -29,23 +29,42 @@ export function reviewQueue(rows: readonly { item: WorkSummary; title: string; m
   return [...entries.values()];
 }
 
+export type ReviewNeighbors = {
+  ordinal: number;
+  size: number;
+  pendingCount: number;
+  position: number;
+  total: number;
+  previous?: ReviewQueueEntry;
+  next?: ReviewQueueEntry;
+};
+
 export function reviewNeighbors(
   queue: readonly ReviewQueueEntry[],
   current: { kind: ReviewKind; id: string },
   work: readonly WorkSummary[],
-): { position: number; total: number; previous?: ReviewQueueEntry; next?: ReviewQueueEntry } | undefined {
+): ReviewNeighbors | undefined {
   const key = current.kind + ":" + current.id;
-  const latest = new Map(work.map(item => [item.kind + ":" + item.id, item]));
-  // Keep the open review in its original slot after a decision, even if it
-  // leaves the inbox. Later refreshes can remove peers but never insert them.
-  const remaining = queue.filter(entry => {
-    if (entry.key === key) return true;
-    const item = latest.get(entry.key);
-    return item?.taskId === entry.taskId && pending(item);
-  });
-  const index = remaining.findIndex(entry => entry.key === key);
-  if (index < 0) return;
+  const original = queue.findIndex(entry => entry.key === key);
+  if (original < 0) return;
+  const anchor = queue[original];
+  const tasks = new Map<string, string | null>();
+  for (const item of work) {
+    if (item.kind !== "direct" && item.kind !== "round") continue;
+    const id = item.kind + ":" + item.id;
+    const seen = tasks.get(id);
+    // Conflicting rows must not re-enable a decision based on array order.
+    tasks.set(id, pending(item) && (seen === undefined || seen === item.taskId) ? item.taskId : null);
+  }
+  const eligible = (entry: ReviewQueueEntry) => tasks.get(entry.key) === entry.taskId;
+  // Keep the open review in its original slot after a decision. It remains
+  // navigable, but only a still-pending anchor counts towards the work left.
+  const remaining = queue.filter(entry => entry === anchor || eligible(entry));
+  const index = remaining.indexOf(anchor);
   return {
+    ordinal: original + 1,
+    size: queue.length,
+    pendingCount: remaining.length - (eligible(anchor) ? 0 : 1),
     position: index + 1,
     total: remaining.length,
     ...(index > 0 ? { previous: remaining[index - 1] } : {}),

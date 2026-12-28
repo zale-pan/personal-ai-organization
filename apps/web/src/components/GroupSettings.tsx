@@ -32,6 +32,7 @@ export interface CollaborationConfigSummary {
 
 export interface DiscussionStepSummary {
   id: string;
+  jobId?: string | null;
   stepIndex: number;
   roleId: string;
   roleKind: string;
@@ -482,7 +483,7 @@ interface State {
   };
 }
 
-export type SettingsTabId = "members" | "tasks" | "queue" | "storage" | "remote" | "appearance" | "advanced";
+export type SettingsTabId = "members" | "tasks" | "queue" | "blocker" | "storage" | "remote" | "appearance" | "advanced";
 
 const DEV_MODE_STORAGE_KEY = "pa_dev_mode";
 
@@ -498,6 +499,7 @@ export function GroupSettings({
   state,
   token = "",
   initialTab = "members",
+  queueBlocker,
   showAssignments,
   connectionTarget,
   refreshFailed,
@@ -609,6 +611,7 @@ export function GroupSettings({
   state: State;
   token?: string;
   initialTab?: SettingsTabId;
+  queueBlocker?: QueueJob;
   showAssignments?: boolean;
   connectionTarget?: "openai-api" | "deepseek-api" | "codex-cli";
   refreshFailed?: boolean;
@@ -694,7 +697,7 @@ export function GroupSettings({
   queueBusy: boolean;
   queueStatus: string;
   onEnqueueJob: (taskId: string, roundId: string) => Promise<void>;
-  onStartNextQueue: () => Promise<void>;
+  onStartNextQueue: (expectedJobId?: string) => Promise<void>;
   onCancelQueueJob: (id: string) => Promise<void>;
   onRecoverQueueJob: (id: string) => Promise<void>;
   onAcknowledgeQueueJob: (id: string) => Promise<void>;
@@ -890,12 +893,14 @@ export function GroupSettings({
   }, [onClose, hasModalAbove]);
 
   const isDiagnosticTab = activeTab === "queue" || activeTab === "advanced";
+  const queueOnly = activeTab === "blocker";
   const settingsHeading = activeTab === "appearance" ? "外观"
     : !isBound ? "设置"
     : activeTab === "members" ? "成员与模型"
     : activeTab === "tasks" ? "任务图"
     : activeTab === "remote" ? "远程与值守"
     : activeTab === "storage" ? "数据与备份"
+    : queueOnly ? "执行队列"
     : "执行与诊断";
 
   const renderAppearanceCard = () => (
@@ -981,6 +986,7 @@ export function GroupSettings({
                 ["remote", "远程与值守", RadioIcon],
                 ["storage", "数据与备份", FolderIcon],
                 ["appearance", "外观", SunIcon],
+                ...(queueBlocker || queueOnly ? ([["blocker", "执行队列", BuildIcon]] as const) : []),
                 ...(devMode || isDiagnosticTab ? ([["queue", "执行与诊断", BuildIcon]] as const) : []),
               ] as const)
             : ([
@@ -1436,11 +1442,10 @@ export function GroupSettings({
             </>
           )}
 
-          {isBound && isDiagnosticTab && (
-            <>
+          {isBound && (isDiagnosticTab || queueOnly) && (
               <ExecutionPanel
                 isRestoredReadOnly={isRestoredReadOnly}
-                devMode={devMode}
+                devMode={devMode && !queueOnly}
                 tasks={tasks}
                 rounds={rounds}
                 runs={state.runs}
@@ -1448,7 +1453,7 @@ export function GroupSettings({
                 candidates={candidates}
                 agentSessions={state.agentSessions}
                 codexStatus={state.codexStatus}
-                queue={state.queue}
+                queue={queueOnly ? (queueBlocker ? [queueBlocker] : []) : state.queue}
                 queueAcknowledgedIds={state.queueAcknowledgedIds}
                 graph={state.graph}
                 runTask={runTask}
@@ -1477,7 +1482,9 @@ export function GroupSettings({
                 onSubmitCodexTask={onSubmitCodexTask}
                 contextDeliveries={contextDeliveries}
               />
-
+          )}
+          {isBound && isDiagnosticTab && (
+            <>
               <section className="soft-card">
                 <h3>显示与诊断</h3>
                 <label className="dev-check-row">

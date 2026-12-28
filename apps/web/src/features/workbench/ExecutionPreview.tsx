@@ -188,7 +188,7 @@ export function DirectExecutionLine({ status, onSettings }: {
         {owner && onSettings && <button type="button" onClick={e => onSettings(e.currentTarget)}>成员设置</button>}
       </> : preview ? <>
         <span title={title}>{backend} · {preview.access === "patch" ? "隔离副本补丁" : "写入隔离副本"}</span>
-        <span>未经独立验收</span>
+        <span>下一条快速修改未经独立验收</span>
       </> : <span>正在核对实施成员…</span>}
     </div>
   );

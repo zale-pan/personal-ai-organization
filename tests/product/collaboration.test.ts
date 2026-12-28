@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { resolveTestRoot } from "./test-root.ts";
+import { recoveryFixture } from "./fixtures/discussion-recovery.ts";
 
 function sha256Text(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -336,6 +337,124 @@ test("restart distinguishes a spent discussion budget from cancellation or unkno
     store.close();
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
+});
+
+async function drivenDiscussionFixture() {
+  let release!: () => void;
+  const gate = new Promise<void>(done => { release = done; });
+  const enqueued = new Set<string>();
+  const fixture = await recoveryFixture({ scenario: "ready", interrupt: {
+    onStage(stage, step) {
+      if (stage !== "after_job_enqueue") return;
+      enqueued.add(step.discussionId);
+      if (enqueued.size === 1) return gate;
+    },
+  } });
+  const { host, store, collab } = fixture;
+  const waitForEnqueue = async (id: string) => {
+    for (let i = 0; i < 500 && !enqueued.has(id); i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert(enqueued.has(id), JSON.stringify(collab.getDiscussion(id)));
+    return collab.getDiscussion(id).steps![0].jobId!;
+  };
+  writeFileSync(join(store.root, "app.ts"), "export {};\n");
+  const plan = async (key: string) => {
+    const task = store.createDraftTask(key, "task-" + key);
+    const round = store.createDraftRound(task.id, key, "round-" + key);
+    const scope = { taskId: task.id, roundId: round.id };
+    const candidate = await createCandidate(store, { ...scope, projectId: store.projectId, inputs: ["app.ts"],
+      exclusions: [], operationId: "copy-" + key });
+    const item = await collab.createPlan({ ...scope, candidateId: candidate.candidateId, requestId: "plan-" + key,
+      title: key, body: "Update app.ts", paths: [{ path: "app.ts", operation: "modify" }],
+      inputs: [{ path: "app.ts", hash: sha256Text("export {};\n") }], acceptance: [{ id: "A1", assertion: "ok" }] });
+    return { scope, review: async (timeoutMs = 30_000, totalTimeMs = 30_000) => {
+      const review = await host.orchestrator!.reviewPlan(item.planId, { version: item.version, fingerprint: item.fingerprint,
+        requestId: "review-" + key, timeoutMs, totalTimeMs });
+      const id = review.reviewDiscussionId!;
+      return { id, job: await waitForEnqueue(id), state: () => collab.getPlan(item.planId).state };
+    } };
+  };
+  return { ...fixture, release, waitForEnqueue, plan, close: async () => { release(); await fixture.close(); } };
+}
+
+test("a newly dispatched plan review waits behind a live chat, with separate prompt boundaries", { timeout: 60_000 }, async () => {
+  const f = await drivenDiscussionFixture();
+  try {
+    const chat = await f.send("讨论 app.ts 的改动。");
+    const first = await f.waitForEnqueue(chat);
+    const review = await (await f.plan("linked")).review();
+    const queue = f.host.queue!;
+    assert.equal(queue.get(first).state, "queued");
+    assert.equal(queue.get(review.job).attempt, 0);
+    assert.equal(f.collab.getDiscussion(review.id).steps![0].state, "queued");
+    f.release();
+    for (const id of [chat, review.id]) {
+      const result = await f.wait(id);
+      assert.equal(result.state, "completed", result.lastError ?? result.blockedReason ?? result.state);
+      assert.equal(result.completedTurns, 1);
+      assert.equal(result.reservedTurns, 1);
+    }
+    assert.equal(queue.get(first).attempt, 1);
+    assert.equal(queue.get(review.job).attempt, 1);
+    const requests = f.requests().map(row => JSON.stringify(row));
+    assert.equal(requests.length, 2);
+    assert.match(requests[0], /本次讨论未同步项目文件.*不要运行项目验证.*不要据此判断真实项目缺少文件/);
+    assert.match(requests[1], /PLAN REVIEW APPROVED/);
+    assert.doesNotMatch(requests[1], /本次讨论未同步项目文件/);
+  } finally { await f.close(); }
+});
+
+test("a waiting review honors cancellation and both deadlines without starting or consuming another turn", { timeout: 50_000 }, async () => {
+  const f = await drivenDiscussionFixture();
+  try {
+    const first = await f.waitForEnqueue(await f.send("等待之前的成员完成。"));
+    const queue = f.host.queue!;
+    const orch = f.host.orchestrator!;
+    const cancel = await (await f.plan("cancel")).review();
+    await orch.cancelDiscussion(cancel.id, { requestId: "stop", expectedRevision: f.collab.getDiscussion(cancel.id).revision });
+    assert.equal(f.collab.getDiscussion(cancel.id).state, "cancelled");
+    const turn = await (await f.plan("turn")).review(1_000);
+    const budget = await (await f.plan("total")).review(30_000, 1_000);
+    assert.equal((await f.wait(turn.id)).state, "failed");
+    assert.equal((await f.wait(budget.id)).state, "budget_exhausted");
+    for (const item of [cancel, turn, budget]) {
+      const discussion = f.collab.getDiscussion(item.id);
+      assert.equal(discussion.steps![0].state, item === cancel ? "cancelled" : "timed_out");
+      assert.equal(discussion.reservedTurns, 1);
+      assert.equal(discussion.completedTurns, 0);
+      assert.equal(item.state(), "draft");
+      assert.equal(queue.get(item.job).state, "cancelled");
+      assert.equal(queue.get(item.job).attempt, 0);
+    }
+    const waiting = await (await f.plan("close")).review();
+    const closing = orch.close();
+    f.release();
+    await closing;
+    f.collab.reconcileOnOpen();
+    assert.equal(f.collab.getDiscussion(waiting.id).state, "paused");
+    assert.equal(f.collab.getDiscussion(waiting.id).steps![0].state, "queued");
+    for (const job of [first, waiting.job]) {
+      assert.equal(queue.get(job).state, "queued");
+      assert.equal(queue.get(job).attempt, 0);
+    }
+  } finally { await f.close(); }
+});
+
+test("cancelling a blocked review returns its linked plan to draft without touching a manual job", async () => {
+  const f = await drivenDiscussionFixture();
+  try {
+    f.release();
+    const plan = await f.plan("manual");
+    const queue = f.host.queue!;
+    const manual = queue.submit({ ...plan.scope, backend: "local-diagnostic", backendVersion: "1", requestId: "manual-head" });
+    const review = await plan.review();
+    const blocked = await f.wait(review.id);
+    assert.equal(blocked.state, "blocked");
+    await f.host.orchestrator!.cancelDiscussion(review.id, { expectedRevision: blocked.revision, requestId: "cancel-blocked" });
+    assert.equal(review.state(), "draft");
+    assert.equal(queue.get(review.job).state, "cancelled");
+    assert.equal(queue.get(manual.id).state, "queued");
+    assert.equal(queue.get(manual.id).attempt, 0);
+  } finally { await f.close(); }
 });
 
 test("CO04-CO05: crash recovery across all 3 stages, queue head isolation, and fail without auto-retry", async () => {

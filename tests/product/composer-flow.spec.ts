@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { WorkspaceHost } from "../../apps/local-server/http.ts";
 import type { WorkspaceStore } from "../../packages/workspace/project-store.ts";
+import { conversationTaskChoices } from "../../apps/web/src/components/TaskChoice.tsx";
 
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
 test.use({ launchOptions: executablePath ? { executablePath } : {}, viewport: { width: 1350, height: 830 } });
@@ -236,6 +237,38 @@ test("task search switches only on confirmation and cancels stale attachment rea
     expect(await page.locator(".composer-task-choice").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     expect(calls).toEqual([]);
   }, false, seedTaskChat);
+});
+
+test("task choices shorten only generated titles before disambiguating, keeping the original task and search text", () => {
+  const raw = "Direct Build: 导出标题去掉首尾空白 只改 title.cjs";
+  const nodes = [
+    { kind: "task", id: "same01", label: raw },
+    { kind: "task", id: "same02", label: "导出标题去掉首尾空白" },
+    { kind: "task", id: "manual", label: "Direct Build: 手写任务名" },
+    { kind: "task", id: "private", label: "私密快速修改" },
+  ];
+  const work = [{ kind: "direct" as const, id: "quick", taskId: "same01", title: "阅读列表",
+    group: "done" as const, label: "已转返修", detail: "", conversations: ["default"], updatedAt: "" }];
+  const build = { id: "quick", taskId: "same01", conversationId: "default", messageId: "source", supersededByPlanId: "p",
+    projectId: "test", roleId: "dev", roleName: "实施", candidateId: "c", roundId: "r", jobId: null, state: "ready" as const,
+    summaryMessageId: null, errorMessage: null, changedFilesCount: 0, files: [], createdAt: "", updatedAt: "" };
+  const choices = (conversationId?: string) => conversationTaskChoices(
+    nodes, [...work, { ...work[0], id: "hidden", taskId: "private" }], new Map([["quick", "manual"]]), {
+      graph: { nodes, edges: [] }, directBuilds: [build, { ...build, id: "hidden", taskId: "private" }],
+      messages: conversationId ? [{ id: "source", conversationId, author: "owner", roleId: null, attachments: [],
+        body: "导出标题去掉首尾空白\n只改 title.cjs\n不应扩展到标题之外" }] : [],
+    });
+  const options = choices("default");
+  expect(options.map(t => [t.id, t.label])).toEqual([
+    ["same01", "导出标题去掉首尾空白 · same01"], ["same02", "导出标题去掉首尾空白 · same02"],
+    ["manual", "Direct Build: 手写任务名"], ["private", "私密快速修改"],
+  ]);
+  expect(options[0].searchText).toBe(raw);
+  expect(options[2].status).toBe("已转返修");
+  expect(options[3].searchText).toBeUndefined();
+  expect(choices()[0].label).toBe("导出标题去掉首尾空白 只改 title.cjs");
+  expect(choices("another")[0].label).toBe("导出标题去掉首尾空白 只改 title.cjs");
+  expect(nodes[0].label).toBe(raw);
 });
 
 test("task lookup uses conversation names and the same priorities as the inspector", async ({ page }, info) => {

@@ -85,7 +85,7 @@ export interface ExecutionPanelProps {
   queueBusy: boolean;
   queueStatus: string;
   onEnqueueJob: (taskId: string, roundId: string) => Promise<void>;
-  onStartNextQueue: () => Promise<void>;
+  onStartNextQueue: (expectedJobId?: string) => Promise<void>;
   onCancelQueueJob: (id: string) => Promise<void>;
   onRecoverQueueJob: (id: string) => Promise<void>;
   onAcknowledgeQueueJob: (id: string) => Promise<void>;
@@ -169,19 +169,7 @@ export function ExecutionPanel({
   return (
     <>
       <section className="soft-card">
-        <div className="row-between">
-          <h3>执行队列</h3>
-          {!devMode && hasQueuedJob && (
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              disabled={isRestoredReadOnly || queueBusy}
-              onClick={() => void onStartNextQueue()}
-            >
-              执行下一项
-            </button>
-          )}
-        </div>
+        {devMode && <h3>执行队列</h3>}
         {devMode && (
           <>
             <div className="field-grid">
@@ -214,9 +202,9 @@ export function ExecutionPanel({
             </div>
           </>
         )}
-        {queueStatus && <div className="status-box" role="status">{queueStatus}</div>}
+        {devMode && queueStatus && <div className="status-box" role="status">{queueStatus}</div>}
         {(queue ?? []).length === 0 ? (
-          <div className="meta">暂无执行队列任务</div>
+          <div className="meta" role="status">{devMode ? "暂无执行队列任务" : "当前没有需要手动处理的任务。"}</div>
         ) : (
         <ul className="space-resource-list">
           {[...(queue ?? [])]
@@ -252,7 +240,11 @@ export function ExecutionPanel({
                       {acked ? " · 已确认" : ""}
                     </span>
                   </div>
-                  {job.errorMessage && <div className="error" style={{ marginTop: "4px" }}>{job.errorMessage}</div>}
+                  {devMode && job.errorMessage && <div className="error" style={{ marginTop: "4px" }}>{job.errorMessage}</div>}
+                  {!devMode && <p className="meta">{job.state === "queued"
+                    ? "这项本地诊断需要手动执行或取消。"
+                    : job.unknownLiveCleared ? "上次执行已停止，结果未知。确认后不会重发这项任务。"
+                    : "上次执行中断，请先核对进程是否已停止。"}</p>}
                   {devMode && (
                     <details className="sub-fold">
                       <summary>技术详情</summary>
@@ -264,7 +256,11 @@ export function ExecutionPanel({
                     </details>
                   )}
                   <div className="btn-row" style={{ marginTop: "6px" }}>
-                    {job.runId && (
+                    {!devMode && job.state === "queued" && <button type="button" className="btn btn-primary"
+                      disabled={isRestoredReadOnly || queueBusy} onClick={() => void onStartNextQueue(job.id)}>
+                      执行下一项
+                    </button>}
+                    {devMode && job.runId && (
                       <button type="button" className="btn btn-soft" onClick={() => onSelectRun(job.runId!)}>
                         查看运行日志
                       </button>
@@ -289,14 +285,18 @@ export function ExecutionPanel({
                         恢复队列任务
                       </button>
                     )}
-                    {job.state === "interrupted_unknown" && !acked && (
+                    {job.state === "interrupted_unknown" && !devMode && !job.unknownLiveCleared && (
+                      <button type="button" className="btn btn-primary" disabled={isRestoredReadOnly || queueBusy}
+                        onClick={() => void onRecoverQueueJob(job.id)}>核对中断</button>
+                    )}
+                    {job.state === "interrupted_unknown" && !acked && (devMode || job.unknownLiveCleared) && (
                       <button
                         type="button"
                         className="btn btn-primary"
                         disabled={isRestoredReadOnly || queueBusy}
                         onClick={() => void onAcknowledgeQueueJob(job.id)}
                       >
-                        确认未知结果
+                        {devMode ? "确认未知结果" : "允许后续任务执行"}
                       </button>
                     )}
                   </div>

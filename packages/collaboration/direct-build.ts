@@ -461,6 +461,7 @@ async function driveDirectBuildJob(params: {
   codexBackend?: CodexBackend | null;
   buildId: string;
   jobId: string;
+  messageId: string;
   conversationId: string;
   audience: string[];
   role: Role;
@@ -473,11 +474,20 @@ async function driveDirectBuildJob(params: {
   const providerStore = new ProviderStore(store);
   try {
     if (!store.db.isOpen) return;
-    await queue.startNext(jobId).catch(() => undefined);
+    const allowed = () => store.db.isOpen &&
+      !!store.db.prepare(
+        "SELECT 1 FROM direct_builds WHERE project_id=? AND id=? AND job_id=? AND state='running'",
+      ).get(store.projectId, buildId, jobId) &&
+      store.getRole(role.id)?.configVersion === role.configVersion && canReceiveChat(store, params.messageId, role.id);
+    await queue.startDriven(jobId, allowed).catch(() => undefined);
+    if (!store.db.isOpen) return;
     let job = queue.get(jobId);
+    if (job.state === "queued" && !allowed()) job = await queue.cancel(jobId);
     while (store.db.isOpen && ["queued", "starting", "running"].includes(job.state)) {
-      await resolveDirectBuildApprovals(store, providerStore, codexBackend, jobId, candidateSourcePath);
-      await sleep(50);
+      if (job.state !== "queued") {
+        await resolveDirectBuildApprovals(store, providerStore, codexBackend, jobId, candidateSourcePath);
+      }
+      await sleep(job.state === "queued" ? 250 : 50);
       if (!store.db.isOpen) return;
       job = queue.get(jobId);
     }
@@ -675,7 +685,7 @@ async function createDirectBuild(input: StartDirectBuildInput): Promise<DirectBu
       visibility: [role.id],
     });
 
-    const { job } = queue.submitResult({
+    const { job, created } = queue.submitResult({
       requestId: `direct-build-job:${buildId}`,
       taskId: task.id,
       roundId: round.id,
@@ -683,6 +693,7 @@ async function createDirectBuild(input: StartDirectBuildInput): Promise<DirectBu
       backendVersion,
       agentRequestId: agentReq.id,
     });
+    if (!created) throw new CollaborationError("conflict", "该修改已提交，请检查原任务。");
 
     store.db
       .prepare("UPDATE direct_builds SET job_id = ?, updated_at = ? WHERE id = ? AND project_id = ?")
@@ -694,6 +705,7 @@ async function createDirectBuild(input: StartDirectBuildInput): Promise<DirectBu
       codexBackend,
       buildId,
       jobId: job.id,
+      messageId: message.id,
       conversationId,
       audience,
       role,

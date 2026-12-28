@@ -23,9 +23,15 @@ function render() {
     id, key: "round:" + id, kind: "round", taskId: "task-" + id, title: "审阅 " + id,
   }));
   const index = queue.findIndex(item => item.id === id);
+  const html = document.documentElement.dataset;
   root.render(<ReviewPage id={id} kind={params.has("direct") ? "direct" : "round"}
+    onOpened={() => { html.opened = String(Number(html.opened ?? 0) + 1); }}
     continuous={index < 0 ? undefined : {
       position: index + 1, total: queue.length, previous: queue[index - 1], next: queue[index + 1],
+      ordinal: params.has("ordinal") ? Number(params.get("ordinal")) : undefined,
+      size: params.has("size") ? Number(params.get("size")) : undefined,
+      pendingCount: params.has("pending") ? Number(params.get("pending")) : undefined,
+      onFocusedChange: focused => { html.focused = String(focused); },
       focused: params.has("focused") ? params.get("focused") === "true" : undefined,
       move(entry, focused) {
         params.set("id", entry.id);

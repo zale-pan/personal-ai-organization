@@ -86,7 +86,7 @@ test("Atelier verifies the direct executor, blocks invalid selections and accoun
     await field.fill("修改 input.txt");
     await expect(preview).toContainText("实施 · 小林");
     await expect(preview).toContainText("隔离副本");
-    await expect(preview).toContainText("未经独立验收");
+    await expect(preview).toContainText("下一条快速修改未经独立验收");
     await expect(send).toBeEnabled();
     await page.setViewportSize({ width: 320, height: 568 });
     await expect(preview).toBeInViewport();

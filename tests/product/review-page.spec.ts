@@ -47,6 +47,11 @@ function snapshot(): ReviewSnapshot {
 }
 
 async function open(page: Page, data: ReviewSnapshot, params = "", readFile?: (route: Route, path: string) => Promise<void>) {
+  await mount(page, data, params, readFile);
+  await expect(page.getByRole("heading", { name: data.title })).toBeVisible();
+}
+
+async function mount(page: Page, data: ReviewSnapshot, params: string, readFile?: (route: Route, path: string) => Promise<void>) {
   page.on("pageerror", error => { throw error; });
   await page.route("http://localhost/**", route => {
     const url = new URL(route.request().url());
@@ -67,7 +72,6 @@ async function open(page: Page, data: ReviewSnapshot, params = "", readFile?: (r
   await page.goto("http://localhost/" + params);
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ type: "module", content: js });
-  await expect(page.getByRole("heading", { name: data.title })).toBeVisible();
 }
 
 function completeFile(review: ReviewSnapshot, path: string) {
@@ -818,6 +822,105 @@ test("review separates manual requirements from automation and shows only actual
 });
 
 const twoReviews = "?review=round-1&review=round-2";
+
+test("review position shows its task label only when adjacent actions lack text", async ({ page }) => {
+  const position = page.getByRole("group", { name: "连续审查" }).getByRole("status");
+  await open(page, snapshot(), twoReviews + "&ordinal=2&size=3&pending=2");
+  for (const width of [1380, 940, 941]) {
+    await page.setViewportSize({ width, height: 760 });
+    await expect(position).toHaveAccessibleName("任务 2 / 3");
+    await expect(position).toHaveText(width > 940 ? "2 / 3" : "任务 2 / 3", { useInnerText: true });
+  }
+  await page.evaluate(() => {
+    history.replaceState(null, "", "?review=round-1&ordinal=2&size=3&pending=1");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await expect(position).toHaveText("任务 2 / 3", { useInnerText: true });
+});
+
+test("continuous review keeps the original position and waits for the verified last decision", async ({ page }) => {
+  const data = snapshot();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const queue = page.getByRole("group", { name: "连续审查" });
+  const finish = button("返回列表");
+  const setPending = (count: number) => page.evaluate(count => {
+    history.replaceState(null, "", "?review=round-1&ordinal=2&size=3&pending=" + count);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, count);
+  await page.setViewportSize({ width: 320, height: 740 });
+  await open(page, data, twoReviews + "&ordinal=2&size=3&pending=2");
+  await expect(queue.getByRole("status")).toHaveText("任务 2 / 3");
+  await button("专注审查").press("Enter");
+  await expect(page.locator("html")).toHaveAttribute("data-focused", "true");
+  await expect(button("退出专注")).toBeFocused();
+  await setPending(1);
+  await expect(queue.getByRole("button")).toHaveCount(0);
+  await expect(queue.getByRole("status")).toHaveAccessibleName("任务 2 / 3");
+  await expect(finish).toHaveCount(0);
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let offline = true;
+  let writes = 0;
+  await page.route("**/api/reviews/round/round-1?*", route => offline
+    ? route.fulfill({ status: 503, json: { error: "暂时断网" } }) : route.fallback());
+  await page.route("**/api/development/rounds/round-1/apply", async route => {
+    writes++;
+    await wait;
+    data.state = "applied";
+    data.canApply = data.canFeedback = false;
+    data.applyHistory = { paths: data.files.map(file => file.path), status: "available" };
+    await route.fulfill({ json: { id: data.id, candidateId: data.candidateId, state: data.state } });
+  });
+  await button("采纳改动").click();
+  await button("确认采纳").click();
+  await expect(page.locator(".rv-status")).toHaveText("采纳中");
+  // The work list may change before the POST and the authoritative read finish.
+  await setPending(0);
+  await expect(finish).toHaveCount(0);
+  release();
+  await expect(page.getByRole("alert")).toContainText("暂时断网");
+  await expect(finish).toHaveCount(0);
+  await expect(page.getByText("本次已无待审任务")).toHaveCount(0);
+  offline = false;
+  await button("刷新审查").press("Enter");
+  await expect(page.getByText("本次已无待审任务")).toBeVisible();
+  await expect(queue.getByRole("status")).toHaveText("任务 2 / 3");
+  await expect(finish).toBeInViewport({ ratio: 1 });
+  await expect(button("回退本次采纳")).toBeVisible();
+  await expect(button("← 返回")).toBeVisible();
+  expect(await page.locator(".rv-page, .rv-foot").evaluateAll(list => list.some(el => el.scrollWidth > el.clientWidth + 1))).toBe(false);
+  await finish.press("Enter");
+  await expect(button("重新进入")).toBeVisible();
+  expect(writes).toBe(1);
+});
+
+test("an unreadable review does not consume a queue visit or report a decision", async ({ page }) => {
+  const data = snapshot();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const html = page.locator("html");
+  data.targetRoot = "/unexpected";
+  await mount(page, data, "?review=round-1&ordinal=3&size=3&pending=0");
+  await expect(page.getByRole("alert")).toContainText("项目或审查版本不一致");
+  await expect(html).not.toHaveAttribute("data-opened");
+  await expect(button("返回列表")).toHaveCount(0);
+  data.targetRoot = "/demo";
+  data.canApply = data.canFeedback = false;
+  data.conflicts = [data.files[0].path];
+  await button("刷新审查").click();
+  await expect(html).toHaveAttribute("data-opened", "1");
+  await expect(page.locator(".rv-status")).toHaveText("存在冲突");
+  await expect(page.getByText("本次已无待审任务")).toHaveCount(0);
+  await expect(page.getByText("暂无其他待审任务")).toBeVisible();
+  await expect(button("返回列表")).toBeVisible();
+  data.conflicts = [];
+  data.state = "unknown";
+  await button("刷新审查").click();
+  await expect(page.locator(".rv-status")).toHaveText("状态未知");
+  await expect(page.getByText("本次已无待审任务")).toHaveCount(0);
+  await expect(html).toHaveAttribute("data-opened", "1");
+  await button("← 返回").press("Enter");
+  await expect(button("重新进入")).toBeVisible();
+});
 
 test("continuous review waits for the draft, rejects a changed neighbor and cancels a late redirect", async ({ page }) => {
   const data = snapshot();

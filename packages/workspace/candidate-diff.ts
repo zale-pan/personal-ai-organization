@@ -55,6 +55,10 @@ export interface CandidateDiffPreview {
   candidateChanges: CandidateChange[];
 }
 
+// Only for a linked, read-only revision comparison. The bytes belong to the
+// preimage of the adopted revision, never to the live working file.
+export type AppliedRevision = { path: string; before: Uint8Array | null; after: string | null };
+
 export interface CandidateDiffPreviewOptions {
   maxTotalBytes?: number;
   maxFileBytes?: number;
@@ -70,7 +74,8 @@ export interface CandidateDiffPreviewOptions {
     only?: boolean;
     digest: string;
     manifestHash?: string;
-    collect: (file: CandidateDiffFile, proposed: SafeFileReadResult) => void;
+    appliedRevision?: AppliedRevision;
+    collect: (file: CandidateDiffFile, proposed: SafeFileReadResult, applied?: AppliedRevision) => void;
   };
 }
 
@@ -609,13 +614,15 @@ export async function buildCandidateDiffPreview(
     if (full?.only && !expand) continue;
     let before: SafeFileReadResult;
     let unavailableReason: string | undefined;
+    let applied: AppliedRevision | undefined;
+    const revision = full?.appliedRevision;
     if (application && (application.applied || application.paths.has(change.path))) {
       try {
         const prior = application.read(change.path, baselineMap.get(change.path)?.sha256 ?? null);
         change.operation = prior.before === null ? "add" : prior.after === null ? "delete" : "modify";
         if (prior.after !== (scanned?.files.get(change.path)?.sha256 ?? null) || scanned?.unsafePaths.includes(change.path)) {
           unavailableReason = "候选文件与采纳时不同，无法还原历史差异。";
-        }
+        } else if (expand && application.applied) applied = { path: change.path, ...prior };
         before = previewBytes(prior.before, maxInputFileBytes);
         if (expand && prior.before && !before.truncatedInput && (prior.before.includes(0) || !isUtf8(prior.before))) {
           before.binary = true;
@@ -623,6 +630,15 @@ export async function buildCandidateDiffPreview(
       } catch {
         unavailableReason = "采纳前快照缺失或校验失败，无法还原历史差异。";
         before = previewBytes(null, maxInputFileBytes);
+      }
+    } else if (revision && full?.only && expand && revision.path === change.path) {
+      const hash = revision.before === null ? null : sha256Hex(revision.before);
+      if (hash !== (baselineMap.get(change.path)?.sha256 ?? null)) {
+        throw new CollaborationError("stale_version", "返修采纳前的快照与上轮文件基线不同。");
+      }
+      before = previewBytes(revision.before, maxInputFileBytes);
+      if (revision.before && !before.truncatedInput && (revision.before.includes(0) || !isUtf8(revision.before))) {
+        before.binary = true;
       }
     } else if (change.operation === "add") {
       before = previewBytes(null, maxInputFileBytes);
@@ -648,7 +664,7 @@ export async function buildCandidateDiffPreview(
 
     if (expand && full) {
       const file = fullContextFile(change.path, status, before, after);
-      full.collect(file, after);
+      full.collect(file, after, applied);
       if (full.only) {
         files.push(file);
         continue;
