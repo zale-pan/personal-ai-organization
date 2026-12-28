@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { ReviewComment, ReviewDiffLine, ReviewFile, ReviewFollowUpComment, ReviewSnapshot } from "../../../../../packages/contracts/review.ts";
 import { CheckIcon, ChevronDownIcon, TrashIcon } from "../../components/Icons.tsx";
 import { criterionLabel, PreviousComment } from "./ReviewEvidence.tsx";
@@ -126,7 +126,7 @@ function CommentEditor({ comment, lines, acceptance, disabled, onChange, onClose
   );
 }
 
-export function ReviewDiff({ file, lines, comments, onComments, acceptance, enabled, locked, positions, cursors, onProgress, previous,
+export function ReviewDiff({ file, lines, comments, onComments, acceptance, enabled, locked, positions, positionReader, cursors, onProgress, previous,
   controls, choosing, onChoice, full = false, split = false, revision = false }: {
   file: ReviewFile;
   lines: ReviewDiffLine[];
@@ -136,6 +136,7 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
   enabled: boolean;
   locked: boolean;
   positions: Map<string, number>;
+  positionReader?: RefObject<(() => boolean) | null>;
   cursors?: Map<string, ReviewCursor>;
   onProgress?: () => void;
   previous?: ReviewFollowUpComment;
@@ -167,13 +168,30 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
     .filter(comment => comment.path === file.path)
     .map(comment => [comment.side + comment.line, comment])), [comments, file.path]);
 
+  // Detach the old scroll pane before a shorter preview can clamp its scrollTop.
+  const bindScroll = useCallback((scroll: HTMLDivElement) => {
+    container.current = scroll;
+    function capture() {
+      if (!scroll.isConnected || !scroll.clientHeight) return false;
+      const top = scroll.scrollTop;
+      if (positions.get(positionKey) === top) return false;
+      positions.set(positionKey, top);
+      return true;
+    }
+    if (positionReader) positionReader.current = capture;
+    return () => {
+      capture();
+      if (positionReader?.current === capture) positionReader.current = null;
+      container.current = null;
+    };
+  }, [positionKey, positions, positionReader]);
+
   useLayoutEffect(() => {
     const scroll = container.current!;
     const top = positions.get(positionKey);
     if (top !== undefined) scroll.scrollTop = top;
     else if (full && changes.length) showChange(scroll, changes[0]);
     else scroll.scrollTop = 0;
-    return () => { positions.set(positionKey, scroll.scrollTop); };
   }, [positionKey, positions, full, lines]);
 
   useLayoutEffect(() => {
@@ -269,8 +287,9 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
       {split && available && <div className="rv-split-head">
         <span>{revision ? "返修前" : "原文件"}</span><span>{revision ? "返修后" : "修改后"}</span>
       </div>}
-      <div className="rv-scroll" ref={container} aria-label="文件差异" role="region" tabIndex={0}
+      <div className="rv-scroll" key={positionKey} ref={bindScroll} aria-label="文件差异" role="region" tabIndex={0}
         onScroll={event => {
+          if (!event.currentTarget.clientHeight) return;
           positions.set(positionKey, event.currentTarget.scrollTop);
           onProgress?.();
         }}>

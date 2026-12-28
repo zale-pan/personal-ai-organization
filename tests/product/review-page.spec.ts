@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { resolve } from "node:path";
+import type { DesktopReviewProgress } from "../../apps/web/src/platform.ts";
 import type { ReviewSnapshot } from "../../packages/contracts/review.ts";
 
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
@@ -172,6 +173,68 @@ test("loaded review files restore change and line, defer focus and respect a new
   await expect(button("专注审查")).toBeFocused();
   await button("下一未看 →").press("Enter");
   await expect(area).toBeFocused();
+});
+
+test("review checkpoints the visible file before a scroll event and keeps its position across previews", async ({ page }) => {
+  const data = snapshot();
+  data.fullFileAvailable = true;
+  const { kind, id, digest, candidateId } = data;
+  const file = data.files[0];
+  const key = file.path + "\0full";
+  const scope = { kind, id, digest, candidateId, workspaceRoot: data.targetRoot, projectId: "demo", viewer: "owner" };
+  const saved = () => page.evaluate(async scope => (await window.desktopAPI!.reviewProgress!(scope)).progress?.positions, scope);
+  await page.addInitScript(() => {
+    let saved: DesktopReviewProgress | undefined;
+    Object.defineProperty(window, "desktopAPI", { value: {
+      reviewProgress({ progress }: { progress?: DesktopReviewProgress }) {
+        if (progress) saved = progress;
+        return Promise.resolve({ ok: true, progress: saved });
+      },
+    } });
+    // Chromium can dispatch scroll after the desktop has already requested its exit checkpoint.
+    document.addEventListener("scroll", event => {
+      if (event.target instanceof Element && event.target.matches(".rv-scroll")) event.stopImmediatePropagation();
+    }, true);
+  });
+  const lines = Array.from({ length: 150 }, (_, i) => i === 3 ? ["-old", "+new"] : [" context " + i]).flat();
+  const diff = ["--- a/" + file.path, "+++ b/" + file.path, "@@ -1,150 +1,150 @@", ...lines].join("\n");
+  await open(page, data, "", async route => {
+    await route.fulfill({ json: { kind, id, digest, candidateId, file: { ...file, diff } } });
+  });
+  const area = page.locator(".rv-scroll");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect(area).toContainText("context 149");
+  await expect.poll(saved).toBeDefined(); // Initial autosave has finished, no dirty draft.
+  const top = await area.evaluate(el => {
+    el.scrollTop = 1300;
+    window.dispatchEvent(new Event("beforeunload"));
+    return el.scrollTop;
+  });
+  expect(top).toBeGreaterThan(0);
+  await expect.poll(saved).toContainEqual([key, top]);
+  const next = await area.evaluate(el => { el.scrollTop = 850; return el.scrollTop; });
+  await button("只看改动").click();
+  await expect(area).not.toContainText("context 149");
+  await button("标为已看").click();
+  await expect.poll(saved).toContainEqual([key, next]);
+  await button("并排").click();
+  await expect.poll(() => area.evaluate(el => el.scrollTop)).toBe(next);
+  const refreshed = page.waitForResponse(r => r.url().includes("file="));
+  await button("刷新审查").press("Enter");
+  await refreshed;
+  await expect(area).toContainText("context 149");
+  await expect(button("刷新审查")).toBeFocused();
+  await expect.poll(() => area.evaluate(el => el.scrollTop)).toBe(next);
+  let resume!: () => void;
+  const waiting = new Promise<void>(resolve => { resume = resolve; });
+  await page.route("**/api/reviews/**", async route => { await waiting; await route.fallback(); }, { times: 1 });
+  await button("刷新审查").press("Enter");
+  await expect(button("刷新审查")).toBeDisabled();
+  await button("专注审查").focus();
+  resume();
+  await expect(button("刷新审查")).toBeEnabled();
+  await expect(button("专注审查")).toBeFocused();
+  await expect.poll(() => area.evaluate(el => el.scrollTop)).toBe(next);
 });
 
 test("complete review defers Ctrl+F until the full file is mounted in a narrow window", async ({ page }) => {

@@ -151,7 +151,7 @@ function ReviewSheet({ review, scope, locked, receipt, onApply, onDiscard, onRol
   const key = sessionKey(scope, review);
   const [memory] = useState<ReviewSession>(() => props.session?.get(key)
     ?? { path: "", positions: new Map(), comments: [] });
-  const { path, index, seen, next, count, toggle, select, saver } = useReviewProgress(review, props, memory);
+  const { path, index, seen, next, count, toggle, select, saver, positionReader } = useReviewProgress(review, props, memory);
   const [comments, setComments] = useState(memory.comments);
   const [evidence, setEvidence] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -484,7 +484,7 @@ function ReviewSheet({ review, scope, locked, receipt, onApply, onDiscard, onRol
           <div className="rv-row rv-file-head"><code>{path}</code>{controls}</div>
           <p role="status" className="rv-hint">正在读取完整文件…</p>
         </div> : display ? <ReviewDiff key={path} file={display.file} lines={display.lines} full={!!complete} split={!!complete && split}
-          positions={memory.positions} cursors={memory.cursors} onProgress={saver?.changed} previous={previous}
+          positions={memory.positions} positionReader={positionReader} cursors={memory.cursors} onProgress={saver?.changed} previous={previous}
           choosing={Boolean(choosing && hasAnchors)} onChoice={() => setChoosing(false)}
           controls={controls}
           comments={comments} onComments={updateComments} acceptance={review.acceptance} enabled={canComment} locked={locked} />
@@ -554,6 +554,20 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
   const write = useRef<Receipt | undefined>(undefined);
   const [focused, setFocused] = useState(false);
   const focusToggle = useRef<HTMLButtonElement>(null);
+  const refreshSource = useRef<HTMLButtonElement | null>(null);
+  // Disabling the refresh button drops keyboard focus. Restore it only if
+  // the user has not moved elsewhere while waiting for the new snapshot.
+  useLayoutEffect(() => {
+    const button = refreshSource.current;
+    if (!button) return;
+    const cancel = () => { refreshSource.current = null; };
+    if (loading) {
+      document.addEventListener("focusin", cancel, { once: true });
+      return () => document.removeEventListener("focusin", cancel);
+    }
+    cancel();
+    if (document.activeElement === document.body) button.focus({ preventScroll: true });
+  }, [loading]);
   const exitFocus = useCallback(() => {
     setFocused(false);
     focusToggle.current?.focus();
@@ -709,7 +723,11 @@ function ReviewWorkspace({ scope, ...props }: ReviewPageProps & { scope: string 
           </svg>{focused ? "退出专注" : "专注审查"}
         </button>}
         <button type="button" className="btn btn-ghost" disabled={loading || working} aria-label="刷新审查"
-          title="刷新审查" onClick={() => { setMessage(""); void load(true); }}><RefreshIcon />{receipt && loadError && "刷新审查"}</button>
+          title="刷新审查" onClick={event => {
+            if (document.activeElement === event.currentTarget) refreshSource.current = event.currentTarget;
+            setMessage("");
+            void load(true);
+          }}><RefreshIcon />{receipt && loadError && "刷新审查"}</button>
       </header>
       {(loadError || message) && <div className="rv-alert" role="alert">{[message, loadError].filter(Boolean).join(" ")}</div>}
       {loading && !snapshot && <p className="rv-hint" role="status">正在读取文件差异…</p>}
