@@ -1,5 +1,7 @@
 import { TaskBoard, type Board, type BoardBookmark } from "./features/tasks/TaskBoard.tsx";
 import { AssistantButton, type AssistantEntry } from "./features/delegation/AssistantButton.tsx";
+import { AwaySummary } from "./features/away/AwaySummary.tsx";
+import { useAwaySummary } from "./features/away/useAwaySummary.ts";
 import type { PlanSession } from "./features/delegation/PlanSupervision.tsx";
 import type { ReviewDraft, ReviewKind } from "../../../packages/contracts/review.ts";
 import type { WorkSummary } from "../../../packages/graph/work-summary.ts";
@@ -219,6 +221,7 @@ export function App() {
   const [desktopBootstrapping, setDesktopBootstrapping] = useState(desktopMode);
   const [board, setBoard] = useState<Board | null>(null);
   const [assistant, setAssistant] = useState<AssistantEntry | null>(null);
+  const [awayOpen, setAwayOpen] = useState(false);
   const [planSession, setPlanSession] = useState<PlanSession>();
   type ReviewTarget = { kind: ReviewKind; id: string; initialPath?: string };
   const [review, setReview] = useState<(ReviewTarget & { back?: ReviewTarget; searchEntry?: ReviewSearchEntry }) | null>(null);
@@ -1033,7 +1036,7 @@ export function App() {
     }
   };
 
-  const sseConnected = useWorkspaceUpdates({
+  const { connected: sseConnected, catchUp, caughtUp } = useWorkspaceUpdates({
     token,
     bound: isBoundWorkspace,
     queueActive: hasActiveQueueJob,
@@ -1043,6 +1046,8 @@ export function App() {
     readState: () => load(),
     readWorkbench: refreshWorkbench,
   });
+  const away = useAwaySummary(isBoundWorkspace && loadedViewer === viewer && !loadError ? state : null,
+    viewer, catchUp, caughtUp);
 
   const refreshCapabilitiesAndCredentials = useCallback(async (activeToken = tokenRef.current) => {
     if (!activeToken) return;
@@ -3142,11 +3147,11 @@ export function App() {
     setReview({kind,id,initialPath,back,searchEntry}); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
   };
   const openGraph = (item?:WorkSummary) => openSettingsFrom(null,{taskId:item?.taskId ?? "",roundId:item?.roundId,tab:"tasks"});
-  const openWork = (item:WorkSummary,fromAssistant = false, origin?: BoardBookmark | null) => {
+  const openWork = (item:WorkSummary,fromAssistant = false, origin?: BoardBookmark | null, initialPath?: string) => {
     if (item.review && viewer==="owner" && (item.kind==="direct" || item.kind==="round")) {
       const back = fromAssistant && review && (review.id !== item.id || review.kind !== item.kind)
         ? {kind:review.kind,id:review.id,initialPath:review.initialPath} : review?.back;
-      openReview(item.kind,item.id,undefined,back);
+      openReview(item.kind,item.id,initialPath,back);
       return;
     }
     const target = item.conversations.find(id=>id===currentConversationId)
@@ -3288,6 +3293,16 @@ export function App() {
             </span>
           )}
         </div>
+        {!opening && !bindingBusy && !waitingForConversation && !draftMessage && !handoffDraft &&
+          <AwaySummary key={bindingKey(state.workspaceBinding)} items={away.items} onOpenChange={setAwayOpen}
+            onOpen={(item, path) => {
+              if (viewerRef.current !== "owner" || isRestoredReadOnly || openingWorkspace.current ||
+                  bindingKey(bindingRef.current) !== bindingKey(state.workspaceBinding) ||
+                  bindingRef.current?.root !== state.workspaceBinding?.root || !work.includes(item.work) ||
+                  (path !== undefined && !item.paths.includes(path)) || !away.dismiss(item)) return;
+              openWork(item.work, true, undefined, path);
+            }}
+            onDismiss={() => away.dismiss()} />}
         <div className="atelier-topbar-right">
           {!sseConnected && (
             <span className="header-offline-pill" role="status">
@@ -3353,9 +3368,9 @@ export function App() {
           }}
           readingScope={chatVisible && loadedViewer === viewer && !waitingForConversation ? timeline.scope : undefined}
           onReadBoundary={setReadBoundary}
-          canRead={chatVisible && !findTarget && !waitingForConversation && !settings && !assistant && !showDrawerInspector &&
-            !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft &&
-            followingScope === timeline.scope && !timeline.paging.busy && !timeline.paging.after}
+          unobscured={chatVisible && !findTarget && !waitingForConversation && !settings && !assistant && !awayOpen && !showDrawerInspector &&
+            !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft}
+          following={followingScope === timeline.scope && !timeline.paging.busy && !timeline.paging.after}
           draftIds={viewer === "owner" ? draftIds : undefined}
           key={bindingKey(state.workspaceBinding)+viewer}
           page={review?"review":board ?? "chat"}
@@ -3412,8 +3427,9 @@ export function App() {
                 roleId:null,attachments:[],audience:draft.visibility},draft.taskId,draft)} /> :
             board && <TaskBoard key={board} page={board} state={state} onBoard={openBoard}
               bookmark={boardBookmark}
+              canReview={viewer === "owner" && !!state.workspaceBinding}
               readOnly={isRestoredReadOnly || viewer!=="owner"} busy={collabBusy || queueBusy || codexBusy}
-              decide={decideApproval} onWork={item => openWork(item, false, boardBookmark.current)} onGraph={openGraph}
+              decide={decideApproval} onWork={(item, path) => openWork(item, false, boardBookmark.current, path)} onGraph={openGraph}
               onCancel={cancelQueueJob} onChat={id => selectConversationAction(id ?? currentConversationId ?? "default",
                 false, id ? boardBookmark.current : null)}
               onNew={canCreateConversation ? ()=>void createConversationAction().catch(e=>setError(e.message)) : undefined}/>}
@@ -3519,7 +3535,7 @@ export function App() {
                 } : undefined}
                 conversations={conversations} current={currentConversationId}
                 switching={waitingForConversation}
-                blocked={!chatVisible || !!assistant || settings || shortcutHelpOpen || !!draftMessage || !!handoffDraft ||
+                blocked={!chatVisible || !!assistant || awayOpen || settings || shortcutHelpOpen || !!draftMessage || !!handoffDraft ||
                   (!isDesktopViewport && navOpen) || showDrawerInspector || bindingBusy || backupBusy || creatingConversation}
                 onSelect={selectConversationAction}
               />}

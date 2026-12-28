@@ -61,7 +61,7 @@ function highlight(snippet: string, query: string) {
 }
 
 export function ProjectNavigation({
-  binding, canRead, api, onMessage, readingScope, onReadBoundary,
+  binding, unobscured, following, api, onMessage, readingScope, onReadBoundary,
   open,
   pinned = false,
   collapsed = false,
@@ -92,7 +92,8 @@ export function ProjectNavigation({
   binding?: WorkspaceBinding | null;
   api: ReturnType<typeof createApiClient>;
   onMessage: (hit: MessageHit, query: string) => void;
-  canRead: boolean;
+  unobscured: boolean;
+  following: boolean;
   readingScope?: string;
   onReadBoundary: (value: { scope: string; seen: number } | null) => void;
   page: "chat" | "review" | "tasks" | "inbox";
@@ -180,21 +181,31 @@ export function ProjectNavigation({
   const desktop = isDesktopPlatform();
   const readOnly = currentMode === "restored-read-only";
   const marks = useConversationMarks(readOnly ? null : binding, viewer, conversations,
-    page === "chat" && canRead ? activeConversationId : null);
-  const opening = useRef<string | undefined>(undefined);
+    page === "chat" && unobscured && following ? activeConversationId : null);
+  const opening = useRef<{ scope: string; away: boolean } | undefined>(undefined);
   useLayoutEffect(() => {
     if (!readingScope) {
       opening.current = undefined;
       onReadBoundary(null);
       return;
     }
-    if (!marks.ready || !activeConversationId || opening.current === readingScope) return;
+    if (!marks.ready || !activeConversationId) return;
+    const current = opening.current?.scope === readingScope ? opening.current : undefined;
+    // Losing the window or covering a live conversation is different from
+    // scrolling up. History has its own reply cursor and return action.
+    if (!unobscured || !marks.visible) {
+      if (current && following) current.away = true;
+      return;
+    }
+    if (current && !current.away) return;
     const item = conversations.find(c => c.id === activeConversationId);
     if (!item) return;
-    opening.current = readingScope;
+    opening.current = { scope: readingScope, away: false };
+    if (current && !following) return;
     const seen = marks.previousCount(activeConversationId);
-    onReadBoundary(seen !== undefined && seen < item.messageCount ? { scope: readingScope, seen } : null);
-  }, [activeConversationId, conversations, marks, onReadBoundary, readingScope]);
+    if (seen !== undefined && seen < item.messageCount) onReadBoundary({ scope: readingScope, seen });
+    else if (!current) onReadBoundary(null);
+  }, [activeConversationId, conversations, marks, onReadBoundary, readingScope, unobscured, following]);
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   useEffect(() => { if (!marks.unread.size) setOnlyUnread(false); }, [marks.unread.size]);

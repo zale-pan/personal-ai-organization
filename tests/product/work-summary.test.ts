@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { summarizeWork } from "../../packages/graph/work-summary.ts";
+import { awayItems, awaySnapshot } from "../../apps/web/src/features/away/awayItems.ts";
 
 type Input = Parameters<typeof summarizeWork>[0];
 const taskId = "target";
@@ -174,4 +175,105 @@ test("project chat containers and acknowledged interruptions never become action
   });
   assert.deepEqual(projects.map(row => [row.kind, row.id, row.group]), [["task", taskId, "planned"]]);
   assert.deepEqual(query({ includeUnlinked: false }), []);
+});
+
+test("away snapshots compare work identity and outcomes only; live progress and missing rows are quiet", () => {
+  const [ready] = query({ direct: [direct] });
+  const state = { bound: true, workSummary: [ready] };
+  const before = awaySnapshot(state);
+  assert.deepEqual(before, { "task:d": "direct:direct:review" });
+  const refreshed = { ...state, workSummary: [{ ...ready, title: "new title", detail: "private text", updatedAt: "later" }] };
+  assert.deepEqual(awaySnapshot(refreshed), before);
+  assert.deepEqual(awayItems(refreshed, before), []);
+  assert.deepEqual(awaySnapshot({ bound: true, workSummary: [
+    { ...ready, taskId: "private/title" }, { ...ready, id: "C:\\credentials.txt" }, ready,
+  ] }), before);
+  assert.deepEqual(awayItems({ bound: true, workSummary: [] }, before), []);
+  const live = { bound: true, workSummary: query({ plans: [{ ...plan, state: "draft" }],
+    direct: [{ ...direct, state: "running" }], jobs: [{ ...job, state: "queued" }] }) };
+  assert.deepEqual(awayItems(live, {}), []);
+  assert.deepEqual(Object.entries(awaySnapshot(live)),
+    Object.entries(awaySnapshot({ ...live, workSummary: [...live.workSummary].reverse() })));
+  const [change] = awayItems(state, awaySnapshot(live));
+  assert.equal(change.category, "review");
+  assert.equal(change.work, ready);
+  assert.equal(change.key, "task:d");
+  assert.match(change.detail, /尚未独立验收/);
+});
+
+test("away picks the newest result from the same task, independent of ordering and UUID order", () => {
+  const [base] = query({ plans: [plan], rounds: [round] });
+  const prior = { ...base, id: "a-older" };
+  const fresh = { ...base, id: "z-newer", updatedAt: "2026-12-19T01:00:00Z" };
+  const before = awaySnapshot({ bound: true, workSummary: [prior] });
+  for (const order of [[prior, fresh], [fresh, prior]]) {
+    const changes = awayItems({ bound: true, workSummary: order }, before);
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].work, fresh);
+    assert.match(changes[0].detail, /独立验收通过/);
+  }
+  const tied = { ...fresh, updatedAt: prior.updatedAt };
+  assert.deepEqual(awaySnapshot({ bound: true, workSummary: [prior, tied] }),
+    awaySnapshot({ bound: true, workSummary: [tied, prior] }));
+  const obsolete = { ...fresh, supersededByPlanId: "new-plan" };
+  assert.deepEqual(awayItems({ bound: true, workSummary: [obsolete] }, before), []);
+});
+
+test("away prioritizes problems, returns only current review paths and never displays raw diagnostics", () => {
+  const secret = "provider log with secret-token and C:\\private.txt";
+  const workSummary = query({
+    plans: [plan, { ...plan, planId: "approval", taskId: "approve", state: "awaiting_user" }],
+    rounds: [{ ...round, state: "failed", failureReason: secret }],
+    direct: [direct, { ...direct, id: "no-changes", taskId: "empty", changedFilesCount: 0 }],
+  });
+  const state = { bound: true, workSummary, taskFilePaths: {
+    direct: { updatedAt: direct.updatedAt, paths: ["src/app.ts", "src/app.ts"] },
+    "no-changes": { updatedAt: direct.updatedAt, paths: ["stale.ts"] },
+  } };
+  const items = awayItems(state, {});
+  assert.deepEqual(items.map(item => item.category), ["blocked", "review", "attention", "done"]);
+  assert.deepEqual(items.map(item => item.paths), [[], ["src/app.ts"], [], []]);
+  assert.doesNotMatch(JSON.stringify(awaySnapshot(state)), /private|secret|app\.ts|2026|阅读页/);
+  for (const { label, detail } of items) assert.doesNotMatch(label + detail, /secret|private/);
+  const stale = { ...state, taskFilePaths: { direct: { updatedAt: "stale", paths: ["old.ts"] } } };
+  assert.deepEqual(awayItems(stale, {})[1].paths, []);
+});
+
+test("away explains known quick-change failures without ever echoing diagnostic text", () => {
+  const privateLog = "provider raw log sk-secret123 C:\\private.txt";
+  const failed = (errorMessage: string) => ({ bound: true, workSummary: query({
+    direct: [{ ...direct, state: "failed", errorMessage: errorMessage + " " + privateLog }],
+  }) });
+  for (const [raw, expected] of [
+    ["agy turn timed out after 60000ms", "响应超时，请稍后重试。"],
+    ["构建执行失败（状态：timed_out）", "响应超时，请稍后重试。"],
+    ["DSH turn failed (TRANSPORT)", "无法连接 DeepSeek，请检查网络后重试。"],
+    ["DSH turn failed (AUTH)", "DeepSeek 未通过身份验证，请检查 API Key。"],
+    ["unexpected error", "快速修改未完成，请查看原对话。"],
+  ]) {
+    const state = failed(raw);
+    const [item] = awayItems(state, {});
+    assert.equal(item.category, "blocked");
+    assert.equal(item.detail, expected);
+    assert.deepEqual(awaySnapshot(state), { "task:d": "direct:direct:failed" });
+  }
+  const build = { ...direct, state: "failed" as const, projectId: "p", candidateId: "c", messageId: "m", roleId: "r",
+    summaryMessageId: null, files: [], createdAt: direct.updatedAt, errorMessage: "timeout " + privateLog };
+  const fallback = failed("unexpected error");
+  assert.match(awayItems({ ...fallback, directBuilds: [build] }, {})[0].detail, /超时/);
+  assert.equal(awayItems({ ...fallback, directBuilds: [{ ...build, updatedAt: "stale" }] }, {})[0].detail,
+    "快速修改未完成，请查看原对话。");
+});
+
+test("away distinguishes partial writes and rollback from adoption, skipping discarded revisions", () => {
+  const build = (status: string) => ({ bound: true, workSummary: query({
+    direct: [{ ...direct, state: "applied", applyHistory: { status } }],
+  }) });
+  const adopted = awaySnapshot(build("available"));
+  assert.equal(awayItems(build("partial"), adopted)[0].category, "blocked");
+  assert.equal(awayItems(build("reverted"), adopted)[0].label, "已回退");
+  assert.deepEqual(awayItems(build("available"), adopted), []);
+  assert.deepEqual(awayItems({ bound: true, workSummary: query({
+    direct: [{ ...direct, state: "discarded" }], plans: [{ ...plan, state: "rejected" }],
+  }) }, {}), []);
 });

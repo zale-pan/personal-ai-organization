@@ -13,6 +13,8 @@ export interface ConversationMarks {
   pins: string[];
 }
 
+export type AwayRecord = { seen: [string, string][]; pending: string[] };
+
 interface DesktopRecentRecord {
   path: string;
   projectId?: string | null;
@@ -172,6 +174,8 @@ export interface DesktopBridge {
     resume?: () => Promise<DesktopNavigation>;
     marks?: (params: { workspaceRoot: string; projectId: string; viewer: string; marks?: ConversationMarks }) =>
       Promise<{ ok: boolean; marks?: ConversationMarks }>;
+    away?: (params: { workspaceRoot: string; projectId: string; viewer: string; summary?: AwayRecord }) =>
+      Promise<{ ok: boolean; summary?: AwayRecord }>;
   };
   quit: {
     request: (params: { intent: "cancelAndExit" | "forceExit" }) => Promise<{ ok: boolean; code?: string; message?: string; status?: string }>;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { connectSse } from "../sse.ts";
 
 type Scope = "workbench" | "state";
@@ -36,6 +36,10 @@ export function useWorkspaceUpdates(options: Options) {
     if (options.queueActive) sawJob.current = true;
   }, [options.queueActive]);
   const [connected, setConnected] = useState(false);
+  const requestSnapshot = useRef<() => number | undefined>(undefined);
+  const requested = useRef(0);
+  const [caughtUp, setCaughtUp] = useState(0);
+  const catchUp = useCallback(() => requestSnapshot.current?.(), []);
   const { token } = options;
   useEffect(() => {
     if (!token) {
@@ -48,6 +52,7 @@ export function useWorkspaceUpdates(options: Options) {
     let seenReady = false;
     let seenSeq: number | undefined;
     let pending: Refresh | undefined;
+    let arrival = 0;
     let running = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     function schedule() {
@@ -64,6 +69,8 @@ export function useWorkspaceUpdates(options: Options) {
       if (reads.busy()) return schedule();
       const change = pending;
       pending = undefined;
+      const ticket = arrival;
+      arrival = 0;
       // A direct action (send, switch, etc.) may already have read this revision.
       if (change.seq !== undefined && change.seq <= (reads.snapshotSeq() ?? -1)) return;
       running = true;
@@ -73,6 +80,7 @@ export function useWorkspaceUpdates(options: Options) {
           lastSync = performance.now();
         } else await reads.readWorkbench();
       } finally {
+        if (ticket && !stopped) setCaughtUp(ticket);
         running = false;
         schedule();
       }
@@ -112,6 +120,14 @@ export function useWorkspaceUpdates(options: Options) {
     const online = () => {
       if (latest.current.bound) invalidate({ scope: "state" });
     };
+    // A returning window may have missed the final SSE event. Coalesce
+    // with any pending read and include task links, file paths and messages.
+    requestSnapshot.current = () => {
+      if (!latest.current.bound) return;
+      arrival = ++requested.current;
+      online();
+      return arrival;
+    };
     window.addEventListener("online", online);
     // The server watches both queue transitions and collaboration commits.
     // An idle live stream needs only a bounded catch-up for a lost final event.
@@ -134,7 +150,8 @@ export function useWorkspaceUpdates(options: Options) {
       clearTimeout(timer);
       window.removeEventListener("online", online);
       disconnect();
+      requestSnapshot.current = undefined;
     };
   }, [token]);
-  return connected;
+  return { connected, catchUp, caughtUp };
 }

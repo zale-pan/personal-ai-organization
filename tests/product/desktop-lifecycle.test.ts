@@ -577,6 +577,63 @@ test("Desktop conversation pins and visible counts use the current binding and v
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
+test("Desktop away history is owner-only, separate from conversation marks and durable across restarts", () => {
+  const { validateAwayScope, validateMarksScope } = require("../../apps/desktop/main.cjs");
+  const tmp = makeTempDir("pa-away-");
+  const root = path.join(tmp, "project");
+  fs.mkdirSync(root);
+  try {
+    const store = new DesktopStateStore(tmp);
+    const binding = { ok: true, bound: true, root, projectId: "one", workspaceMode: "read-write" };
+    const scope = { workspaceRoot: root, projectId: "one", viewer: "owner" };
+    const marks = { pins: ["default"], seen: [["default", 3]] };
+    const summary = { seen: [["task:t", "round:old:active"], ["task:d", "direct:quick:review"]], pending: ["task:d"] };
+    const request = { ...scope, summary };
+    const valid = validateAwayScope(request, binding);
+    assert.ok(valid.ok);
+    assert.equal(validateMarksScope(request, binding).ok, false);
+    for (const fields of [{ viewer: "member" }, { marks }, { conversationId: "other" }, { title: "secret" }]) {
+      assert.equal(validateAwayScope({ ...request, ...fields }, binding).ok, false);
+    }
+    for (const fields of [{ readOnly: true }, { workspaceMode: "restored-read-only" }, { bound: false },
+      { projectId: "two" }, { root: tmp }, { ok: false }]) {
+      assert.equal(validateAwayScope(request, { ...binding, ...fields }).ok, false);
+    }
+    assert.ok(store.conversationMarks({ ...scope, marks }).ok);
+    // A legacy v2 file has no away property. An explicit empty baseline is different.
+    assert.deepEqual(new DesktopStateStore(tmp).awaySummary(scope), { ok: true });
+    assert.ok(store.awaySummary({ ...scope, summary: { seen: [], pending: [] } }).ok);
+    assert.deepEqual(new DesktopStateStore(tmp).awaySummary(scope).summary, { seen: [], pending: [] });
+    assert.ok(store.awaySummary(valid).ok);
+    const reopened = new DesktopStateStore(tmp);
+    assert.deepEqual(reopened.awaySummary(scope).summary, summary);
+    assert.deepEqual(reopened.conversationMarks(scope).marks, marks);
+    assert.equal(reopened.awaySummary({ ...scope, viewer: "member" }).ok, false);
+    assert.equal(reopened.awaySummary({ ...request, viewer: "member" }).ok, false);
+    assert.equal(reopened.awaySummary({ ...scope, workspaceRoot: tmp }).summary, undefined);
+    assert.equal(reopened.awaySummary({ ...scope, projectId: "two" }).summary, undefined);
+    const validEntries = Array.from({ length: 1024 }, (_, n) => ["task:t" + n, "round:r" + n + ":review"]);
+    const atLimit = { seen: validEntries, pending: validEntries.map(pair => pair[0]) };
+    assert.ok(reopened.awaySummary({ ...scope, projectId: "two", summary: atLimit }).ok);
+    for (const invalid of [null, { ...summary, title: "private" }, { ...summary, pending: ["task:deleted"] },
+      { ...summary, pending: ["task:d", "task:d"] }, { ...summary, seen: [...summary.seen, ...summary.seen] },
+      { seen: [["task:t", "round:q:unknown", "private"]], pending: [] },
+      { seen: [["task:../private.txt", "round:q:review"]], pending: [] },
+      { seen: [["task:d", "round:q:secret"]], pending: [] }, { seen: [["task:d", "job:q:applied"]], pending: [] },
+      { seen: [["task:d", "round:../private.txt:active"]], pending: [] },
+      { seen: [...validEntries, ["task:extra", "round:q:review"]], pending: [] }]) {
+      assert.equal(reopened.awaySummary({ ...scope, summary: invalid }).ok, false);
+    }
+    const saved = JSON.parse(fs.readFileSync(path.join(tmp, STATE_FILENAME), "utf8"));
+    assert.ok(Object.keys(saved.away).every(key => /^[a-f0-9]{64}$/.test(key)));
+    assert.doesNotMatch(JSON.stringify(saved.away), /private|secret|project|default/);
+    reopened.persistAtomic = () => ({ ok: false });
+    assert.equal(reopened.awaySummary({ ...scope, summary: { seen: [], pending: [] } }).ok, false);
+    assert.deepEqual(reopened.awaySummary(scope).summary, summary);
+    assert.deepEqual(new DesktopStateStore(tmp).awaySummary(scope).summary, summary);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test("Desktop navigation persists only the matching project selection and owner draft identifiers", () => {
   const tmp = makeTempDir("pa-navigation-");
   const root = path.join(tmp, "project");

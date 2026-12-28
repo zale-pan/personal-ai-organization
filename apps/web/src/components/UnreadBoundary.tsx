@@ -2,21 +2,31 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import "./UnreadBoundary.css";
 
-type Location = { id?: string; finding?: boolean; reached?: boolean; failed?: boolean };
+type Location = { scope?: string; first?: number; id?: string; finding?: boolean; reached?: boolean; failed?: boolean };
 
 export function useUnreadBoundary(
-  scope: string, seen: number | undefined, total: number,
+  scope: string, previousCount: number | undefined, total: number,
   messages: { id: string }[], paging?: TimelinePaging,
 ) {
-  const count = seen !== undefined ? total - seen : 0;
-  const active = count > 0 && !!paging;
+  const active = previousCount !== undefined && previousCount < total && !!paging;
   const [location, setLocation] = useState<Location>({});
+  const seen = location.scope === scope ? location.first ?? previousCount : previousCount;
+  const count = seen !== undefined ? total - seen : 0;
   const line = useRef<HTMLDivElement>(null);
   const request = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
-    setLocation({});
-    return () => request.current?.abort();
-  }, [scope, seen, active]);
+    // Repeated interruptions extend the same unread range until its first
+    // message was actually seen. Keep in-flight lookups tied to that range.
+    setLocation(previous => {
+      // Search temporarily hides the separator. Closing it must not revive
+      // a boundary already read in this conversation.
+      if (!active || previousCount === undefined) return previous.scope === scope && previous.reached ? previous : {};
+      if (previous.scope === scope && previous.first !== undefined &&
+          (previous.first === previousCount || !previous.reached && previous.first < previousCount)) return previous;
+      return { scope, first: previousCount };
+    });
+  }, [scope, previousCount, active]);
+  useLayoutEffect(() => () => request.current?.abort(), [scope, seen, active]);
 
   // The current page normally contains the first unread message. Retain its
   // real ID when older pages load. Only a user gesture may issue an OFFSET read.
@@ -30,12 +40,24 @@ export function useUnreadBoundary(
   useEffect(() => {
     const marker = line.current;
     if (!marker || !shown || location.reached || location.finding || paging?.busy) return;
+    const visible = () => document.visibilityState === "visible" && document.hasFocus();
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.intersectionRatio >= 0.5)) setLocation(prev => ({ ...prev, reached: true }));
+      if (visible() && entries.some(entry => entry.intersectionRatio >= 0.5))
+        setLocation(prev => prev.scope === scope && prev.first === seen ? { ...prev, reached: true } : prev);
     }, { root: marker.closest(".messages"), threshold: 0.5 });
-    observer.observe(marker);
-    return () => observer.disconnect();
-  }, [shown, location.reached, location.finding, paging?.busy]);
+    const update = () => {
+      observer.disconnect();
+      if (visible()) observer.observe(marker);
+    };
+    update();
+    window.addEventListener("focus", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("focus", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [scope, seen, shown, location.reached, location.finding, paging?.busy]);
 
   const [arrival, setArrival] = useState<AbortController>();
   useEffect(() => {
@@ -58,10 +80,10 @@ export function useUnreadBoundary(
       if (controller.signal.aborted) return;
       if (!shown) await paging.reveal(messageId, controller.signal);
       if (controller.signal.aborted) return;
-      setLocation({ id: messageId, finding: true });
+      setLocation(prev => ({ ...prev, id: messageId, finding: true }));
       setArrival(controller);
     } catch {
-      if (!controller.signal.aborted) setLocation({ failed: true });
+      if (!controller.signal.aborted) setLocation(prev => ({ ...prev, id: undefined, finding: false, failed: true }));
     }
   }
 

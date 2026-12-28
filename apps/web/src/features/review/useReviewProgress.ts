@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReviewSnapshot } from "../../../../../packages/contracts/review.ts";
 import type { ReviewPageProps, ReviewSession } from "./ReviewPage.tsx";
 import { registerDraftFlushHandler, type DesktopBridge, type DraftFlushResult } from "../../platform.ts";
@@ -57,7 +57,8 @@ export async function clearReview(review: ReviewSnapshot, props: ReviewPageProps
   if (target) await checkpoint({ ...target, progress: null });
 }
 
-function desktopSaver(review: ReviewSnapshot, props: ReviewPageProps, memory: ReviewSession) {
+function desktopSaver(review: ReviewSnapshot, props: ReviewPageProps, memory: ReviewSession,
+  capturePosition: () => boolean | undefined) {
   const target = scope(review, props);
   if (!target || !(review.canFeedback || review.canApply)) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -65,6 +66,8 @@ function desktopSaver(review: ReviewSnapshot, props: ReviewPageProps, memory: Re
   let saving: Promise<DraftFlushResult> | undefined;
   function flush(): Promise<DraftFlushResult> {
     clearTimeout(timer);
+    // Exit can request a checkpoint before Chromium dispatches the next scroll event.
+    if (!memory.cleared && capturePosition()) dirty = true;
     if (!dirty || memory.cleared) return saving ?? Promise.resolve({ ok: true, saved: false, dirty: false });
     dirty = false;
     const { path, seen, positions, comments, requestId } = memory;
@@ -113,7 +116,9 @@ export function useReviewProgress(review: ReviewSnapshot, props: ReviewPageProps
   const version = review.digest && JSON.stringify([review.candidateId, review.digest]);
   const paths = useMemo(() => review.files.map(file => file.path).sort(), [review.files]);
   const [saved] = useState(() => !window.desktopAPI?.reviewProgress ? savedProgress(key, version, paths) : undefined);
-  const saver = useMemo(() => desktopSaver(review, props, memory), [review, memory, props.readOnly, props.viewerRoleId]);
+  const positionReader = useRef<(() => boolean) | null>(null);
+  const saver = useMemo(() => desktopSaver(review, props, memory, () => positionReader.current?.()),
+    [review, memory, props.readOnly, props.viewerRoleId]);
   useLayoutEffect(() => {
     if (!saver) return;
     const unregister = registerDraftFlushHandler(saver.flush);
@@ -153,5 +158,5 @@ export function useReviewProgress(review: ReviewSnapshot, props: ReviewPageProps
     } catch { /* Session-only fallback above. */ }
   }, [key, version, memory, path, paths, seen, saver]);
 
-  return { path, index, seen, count, next, toggle, select, saver };
+  return { path, index, seen, count, next, toggle, select, saver, positionReader };
 }

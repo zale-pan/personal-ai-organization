@@ -10,6 +10,7 @@ const LEGACY_STATE_FILENAME = "desktop-state.v1.json";
 const MAX_RECENT_PROJECTS = 20;
 const MAX_DRAFT_BODY_BYTES = 512 * 1024;
 const MAX_MARK_SCOPES = 128;
+const MAX_AWAY_TASKS = 1024;
 const MAX_REVIEW_DRAFTS = 24;
 const MAX_REVIEW_BYTES = 256 * 1024;
 
@@ -40,6 +41,39 @@ function validMarks(value) {
     ids.add(pair[0]);
   }
   return value.pins.every(id => ids.delete(id));
+}
+
+// Only opaque identifiers and states emitted by awayItems.ts may cross this
+// boundary. In particular, a raw error, path or title is never a fingerprint.
+const awayCodes = {
+  direct: ["active", "unknown", "failed", "partial", "review", "applied", "reverted", "empty"],
+  round: ["active", "unknown", "interrupted", "conflict", "partial", "blocked", "failed", "review",
+    "start", "submit", "verify", "close", "applied", "closed", "reverted"],
+  plan: ["active", "unknown", "approve", "start"],
+  discussion: ["active", "discussion"],
+  job: ["active", "unknown"],
+};
+
+function validAway(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 2 ||
+      !Object.hasOwn(value, "seen") || !Object.hasOwn(value, "pending") ||
+      !Array.isArray(value.seen) || value.seen.length > MAX_AWAY_TASKS ||
+      !Array.isArray(value.pending) || value.pending.length > value.seen.length) return false;
+  const ids = new Set();
+  for (const pair of value.seen) {
+    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" ||
+        !/^task:[a-zA-Z0-9_-]{1,128}$/.test(pair[0]) || ids.has(pair[0]) ||
+        typeof pair[1] !== "string") return false;
+    const match = /^([a-z]{1,12}):[a-zA-Z0-9_-]{1,128}:([a-z]{1,16})$/.exec(pair[1]);
+    if (!match || !Object.hasOwn(awayCodes, match[1]) || !awayCodes[match[1]].includes(match[2])) return false;
+    ids.add(pair[0]);
+  }
+  for (const key of value.pending) if (!ids.delete(key)) return false;
+  return true;
+}
+
+function copyAway(summary) {
+  return { seen: summary.seen.map(([key, value]) => [key, value]), pending: [...summary.pending] };
 }
 
 const DEFAULT_APPEARANCE = Object.freeze({ theme: "dark", density: "compact", inspectorOpen: true });
@@ -200,6 +234,8 @@ class DesktopStateStore {
             /^[a-f0-9]{64}$/.test(key) && typeof value === "string" && value.length <= MAX_REVIEW_BYTES * 2
           ).slice(0, MAX_REVIEW_DRAFTS)),
           marks: Object.fromEntries(Object.entries(parsed.marks ?? {}).filter(([, value]) => validMarks(value)).slice(0, MAX_MARK_SCOPES)),
+          away: Object.fromEntries(Object.entries(parsed.away ?? {}).filter(([key, value]) =>
+            /^[a-f0-9]{64}$/.test(key) && validAway(value)).slice(0, MAX_MARK_SCOPES)),
           appearance: validAppearance(parsed.appearance) ? parsed.appearance : DEFAULT_APPEARANCE,
         };
         return;
@@ -372,6 +408,21 @@ class DesktopStateStore {
     ].slice(0, MAX_MARK_SCOPES));
     const saved = this.persistAtomic();
     if (!saved.ok) this.state.marks = previous;
+    return saved;
+  }
+
+  awaySummary({ workspaceRoot, projectId, viewer, summary }) {
+    const scope = makeDraftKey(workspaceRoot, projectId, viewer);
+    if (this.corrupted || !scope || viewer !== "owner") return { ok: false, code: "DESKTOP_INVALID_INPUT" };
+    const key = crypto.createHash("sha256").update(scope).digest("hex");
+    const previous = this.state.away;
+    if (summary === undefined) return previous?.[key] ? { ok: true, summary: copyAway(previous[key]) } : { ok: true };
+    if (!validAway(summary)) return { ok: false, code: "DESKTOP_INVALID_INPUT" };
+    this.state.away = Object.fromEntries([
+      [key, copyAway(summary)], ...Object.entries(previous ?? {}).filter(([name]) => name !== key),
+    ].slice(0, MAX_MARK_SCOPES));
+    const saved = this.persistAtomic();
+    if (!saved.ok) this.state.away = previous;
     return saved;
   }
 

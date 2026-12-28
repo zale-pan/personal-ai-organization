@@ -19,7 +19,8 @@ export interface BoardBookmark {
   order: string[];
   index: number;
   offset: number;
-  focus?: { conversation: string } | "detail" | "row";
+  focus: { conversation: string } | { file: string } | "detail" | "row";
+  review: boolean;
   preview?: ReadingPosition;
 }
 
@@ -82,15 +83,16 @@ function PreviewCopy({ title, detail, required, initialExpanded, onExpand }: {
   </div>;
 }
 
-export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork, onChat, onGraph, onCancel, onNew, bookmark }: {
+export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, decide, onWork, onChat, onGraph, onCancel, onNew, bookmark }: {
   page: Board;
   onBoard: (page: Board) => void;
   bookmark: { current: BoardBookmark | null };
   state: State;
+  canReview: boolean;
   readOnly: boolean;
   busy: boolean;
   decide: Parameters<typeof PendingApprovalsCard>[0]["onDecideApproval"];
-  onWork: (item:WorkSummary)=>void;
+  onWork: (item: WorkSummary, initialPath?: string) => void;
   onChat: (id?:string)=>void;
   onGraph: (item?:WorkSummary)=>void;
   onCancel: (id:string)=>Promise<void>;
@@ -109,6 +111,7 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
   const field = useRef<HTMLInputElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const preview = useRef<HTMLElement>(null);
+  const returning = useRef(!!saved);
   // Each task has its own reading position for this visit. Only the selected
   // task travels with the existing bookmark when following a conversation.
   const [positions] = useState(() => new Map<string, ReadingPosition>(
@@ -152,6 +155,11 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
     if (paths && position?.pathsTop) paths.scrollTop = position.pathsTop;
   }, [positions, selected?.key]);
   useLayoutEffect(() => {
+    if (returning.current) {
+      returning.current = false;
+      // A deliberate click on another file overrides the first search hit.
+      if (saved?.preview?.pathsTop !== undefined && selected?.key === saved.order[saved.index]) return;
+    }
     if (!selected?.matchedPath) return;
     const paths = preview.current?.querySelector<HTMLElement>(".at-paths");
     const match = paths?.querySelector("[data-found]");
@@ -218,21 +226,20 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
       if (target.dataset.boardKey === selected?.key && !collapsed) target.scrollIntoView({ block: "nearest" });
     }
   };
-  const remember = (item: WorkSummary, key: string, focus?: BoardBookmark["focus"]) => {
+  const remember = (item: WorkSummary, key: string, focus: BoardBookmark["focus"], review = false) => {
     const list = body.current;
     if (!list) return;
     const buttons = Array.from(list.querySelectorAll<HTMLButtonElement>("[data-board-key]"));
     const trigger = buttons.find(button => button.dataset.boardKey === key);
+    const detail = trigger?.closest("article")?.querySelector<HTMLElement>(".at-preview");
     bookmark.current = trigger ? {
       page, search, filter, group: item.group, taskId: item.taskId, index: buttons.indexOf(trigger), focus,
-      preview: positions.get(key),
+      review,
+      preview: detail ? { ...positions.get(key), top: detail.scrollTop,
+        pathsTop: detail.querySelector(".at-paths")?.scrollTop } : positions.get(key),
       order: buttons.map(button => button.dataset.boardKey!),
       offset: trigger.getBoundingClientRect().top - list.getBoundingClientRect().top,
     } : null;
-  };
-  const open = (item: WorkSummary, key: string, detail = false) => {
-    remember(item, key, item.review ? undefined : detail ? "detail" : "row");
-    onWork(item);
   };
   useLayoutEffect(() => {
     const list = body.current;
@@ -243,14 +250,18 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
     const group = buttons.filter(button => button.dataset.group === saved.group);
     const available = new Map(group.map(button => [button.dataset.boardKey!, button]));
     const sequence = [...saved.order.slice(saved.index), ...saved.order.slice(0, saved.index).reverse()];
-    const same = saved.focus && buttons.find(button => button.dataset.boardKey === saved.order[saved.index]);
+    const previousKey = saved.order[saved.index];
+    const same = saved.review ? available.get(previousKey) : buttons.find(button => button.dataset.boardKey === previousKey);
     const target = same ?? available.get(sequence.find(key => available.has(key)) ?? "") ?? group[0] ?? buttons[0];
     if (target) {
       setSelection(target.dataset.boardKey);
       list.scrollTop += target.getBoundingClientRect().top - list.getBoundingClientRect().top - saved.offset;
       const preview = same?.closest("article")?.querySelector<HTMLElement>(".at-preview");
-      const selector = typeof saved.focus === "object" ? '[data-board-chat="' + CSS.escape(saved.focus.conversation) + '"]'
-        : saved.focus === "detail" ? ".at-board-actions .btn-primary" : null;
+      let selector = saved.focus === "detail" ? ".at-board-actions .btn-primary" : null;
+      if (typeof saved.focus === "object") {
+        selector = "file" in saved.focus ? '[data-board-file="' + CSS.escape(saved.focus.file) + '"]'
+          : '[data-board-chat="' + CSS.escape(saved.focus.conversation) + '"]';
+      }
       const control = (selector && preview?.querySelector<HTMLButtonElement>(selector)) || target;
       control.focus({ preventScroll: true });
       control.scrollIntoView({ block: "nearest" });
@@ -311,7 +322,13 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
           {items.map(({ item, key, title, label, detail, sources, required, job, paths, changes, checkSummary, matchedPath }) => {
             const active = key === selected?.key;
             const Mark = taskMarks[item.kind];
-            const primary = item.review ? "审查改动" : item.kind === "plan" ? "查看方案" :
+            const reviewable = canReview && !!item.review && (item.kind === "direct" || item.kind === "round");
+            const open = (focus: "row" | "detail" | { file: string }) => {
+              remember(item, key, focus, reviewable);
+              const path = typeof focus === "object" ? focus.file : matchedPath;
+              onWork(item, reviewable && path ? path : undefined);
+            };
+            const primary = reviewable ? "审查改动" : item.kind === "plan" ? "查看方案" :
               item.kind === "task" || item.kind === "job" || !sources.length ? "查看详情" : "定位对话";
             return <article key={key} data-work-id={item.id} className="at-row" data-active={active || undefined}
               data-state={group}>
@@ -331,7 +348,7 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
                 onFocus={event => {
                   // A pointer press must not move the row before click on narrow screens.
                   if (event.currentTarget.matches(":focus-visible")) select(key);
-                }} onClick={() => open(item, key)}>
+                }} onClick={() => open("row")}>
                 <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor"
                   strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M3 10h13m-5-5 5 5-5 5" />
@@ -349,10 +366,15 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
                   {!!paths.length && <div className="at-paths" aria-label="涉及文件"
                     onScroll={event => rememberPosition(key, { pathsTop: event.currentTarget.scrollTop })}>
                     <div className="at-paths-title">涉及文件 <span>{paths.length}</span></div>
-                    {paths.map(path => <div key={path} data-found={path === matchedPath || undefined}>
-                      <CodeIcon size={15}/><code>{path}</code>
-                      {changes.has(path) && <Changes change={changes.get(path)!} />}
-                    </div>)}
+                    {paths.map(path => {
+                      const found = path === matchedPath || undefined;
+                      const file = <><CodeIcon size={15}/><code>{path}</code>
+                        {changes.has(path) && <Changes change={changes.get(path)!} />}</>;
+                      return reviewable ? <button type="button" key={path} data-board-file={path} data-found={found}
+                        title={"审查 " + path} aria-label={"审查文件 " + path} onClick={() => open({ file: path })}>
+                        {file}<span aria-hidden="true">→</span>
+                      </button> : <div key={path} data-found={found}>{file}</div>;
+                    })}
                   </div>}
                   {checkSummary && <p className="at-check-summary">{checkSummary}</p>}
                   {sources.length > 0 && <div className="at-references">
@@ -374,8 +396,8 @@ export function TaskBoard({ page, onBoard, state, readOnly, busy, decide, onWork
                     {job && !readOnly && <button type="button" className="btn btn-ghost" disabled={busy}
                       onClick={() => { if (window.confirm("取消当前执行？已写入的项目文件不会自动撤销。")) void onCancel(job.id); }}>取消执行</button>}
                     {item.roundId && item.review && <button type="button" className="btn btn-ghost" onClick={() => onGraph(item)}>任务记录</button>}
-                    <button type="button" className="btn btn-primary" onClick={() => open(item, key, true)}>
-                      {item.review ? "查看改动" : primary}
+                    <button type="button" className="btn btn-primary" onClick={() => open("detail")}>
+                      {reviewable ? "查看改动" : primary}
                     </button>
                   </div>
                 </div>

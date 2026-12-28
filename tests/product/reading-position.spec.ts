@@ -79,11 +79,14 @@ test("Atelier restores independent reading anchors after chat switches and backg
     await page.getByRole("button", { name: "返回对话" }).click();
     await expect.poll(offset).toBe(760);
     await expect(field).toHaveValue("未发出的草稿");
-    const unread = page.getByRole("button", { name: /有新消息/ });
-    await expect(unread).toBeVisible();
-    await unread.click();
+    const latest = page.getByRole("button", { name: "回到最新", exact: true });
+    const firstUnread = page.getByRole("button", { name: "定位首条未读消息" });
+    await expect(firstUnread).toHaveText("1 条新消息");
+    await expect(latest).toBeVisible();
+    await latest.click();
     await expect.poll(gap).toBeLessThan(2);
-    await expect(unread).toHaveCount(0);
+    await expect(latest).toHaveCount(0);
+    await expect(firstUnread).toHaveCount(0);
 
     await page.keyboard.press("Control+f");
     const search = page.getByRole("searchbox", { name: "消息关键词" });
@@ -94,6 +97,7 @@ test("Atelier restores independent reading anchors after chat switches and backg
     const before = await offset();
     store.sendMessage({ conversationId: "default", author: "owner", body: "阅读期间更新" });
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const unread = page.getByRole("button", { name: /有新消息/ });
     await expect(unread).toBeVisible();
     await expect.poll(offset).toBe(before);
     await expect(found).toBeInViewport();

@@ -887,6 +887,275 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
   }
 });
 
+test("returning from the assistant or a hidden window keeps the first unseen reply without taking over history", async ({page}) => {
+  test.setTimeout(45_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const local = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await local("apps/local-server/http.ts");
+  const { WorkspaceStore } = await local("packages/workspace/project-store.ts");
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "atelier-return-"));
+  const store = WorkspaceStore.initialize(root, "日常", [
+    {id:"editor",name:"明鉴",kind:"review",backend:"none",agentConfig:"none"},
+  ]);
+  store.sendMessage({author:"owner",body:"请逐条检查标注。"});
+  const host: WorkspaceHost = { store, autoDiscoverEnabled:false };
+  const token = "return-fixture";
+  const server = await startServer(host, {token, staticDir:resolve(PA_BUILD_DIR)});
+  const button = (name:string) => page.getByRole("button", {name,exact:true});
+  const stream = page.locator(".messages.stream-scroll");
+  const badge = page.locator(".nav-conv-row.active");
+  const jump = button("定位首条未读消息");
+  const marker = page.getByRole("separator", {name:"上次读到这里"});
+  const open = async () => {
+    await button("助手").click();
+    await expect(page.getByRole("dialog",{name:"助手"})).toBeVisible();
+  };
+  const resume = async () => {
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog",{name:"助手"})).toHaveCount(0);
+  };
+  const visibility = (hidden:boolean) => page.evaluate(value => {
+    if (value) Object.defineProperty(document,"visibilityState",{configurable:true,value:"hidden"});
+    else Reflect.deleteProperty(document,"visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  },hidden);
+  let index = 0;
+  const send = async (count:number) => {
+    const messages = Array.from({length:count}, () => store.sendMessage({author:"明鉴",roleId:"editor",
+      body:"核对结果 " + ++index + "。" + "这是第一章的标注。".repeat(14)}));
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(badge).toHaveAttribute("data-unread",String(count));
+    return messages[0].id;
+  };
+  try {
+    await page.addInitScript(value => localStorage.setItem("pa_token",value), token);
+    await page.setViewportSize({width:1250,height:700});
+    await page.goto(server.url);
+    await expect(stream).toContainText("请逐条检查标注。");
+    await page.waitForFunction(() => Object.keys(localStorage).some(k => k.startsWith("atelier:conversation-marks:")));
+    const input = page.getByTestId("message-body");
+    await input.fill("继续核对第二章");
+    await open();
+    const first = await send(12);
+    await resume();
+    await expect(jump).toHaveText("12 条新消息");
+    await expect(marker).not.toBeInViewport();
+    await expect(input).toHaveValue("继续核对第二章");
+    await open();
+    await resume();
+    await expect(jump).toHaveText("12 条新消息");
+    await visibility(true);
+    await send(3);
+    await visibility(false);
+    await expect(badge).not.toHaveAttribute("data-unread","3");
+    await expect(jump).toHaveText("15 条新消息");
+    await jump.click();
+    await expect(marker).toBeFocused();
+    await expect(stream.locator(".unread-boundary + [data-entry-id]")).toHaveAttribute("data-entry-id","msg:" + first);
+    await button("回到最新").click();
+    await open();
+    await resume();
+    await expect(jump).toHaveCount(0);
+    await visibility(true);
+    const second = await send(10);
+    await visibility(false);
+    await expect(jump).toHaveText("10 条新消息");
+    await jump.click();
+    await expect(stream.locator(".unread-boundary + [data-entry-id]")).toHaveAttribute("data-entry-id","msg:" + second);
+    await button("回到最新").click();
+    await stream.evaluate(el => { el.scrollTop = 0; });
+    await expect(button("回到最新")).toBeVisible();
+    await send(1);
+    await expect(page.locator(".incoming-reply")).toBeVisible();
+    await expect(jump).toHaveCount(0);
+    await stream.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(badge).not.toHaveAttribute("data-unread","1");
+    await expect(jump).toHaveCount(0);
+  } finally {
+    await server.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    store.close();
+    rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:150});
+  }
+});
+
+test("returning to Atelier combines only unseen work and opens a changed file without losing the draft", async ({ page }) => {
+  test.setTimeout(60_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const local = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await local("apps/local-server/http.ts");
+  const { WorkspaceStore } = await local("packages/workspace/project-store.ts");
+  const { createSnapshotCandidate } = await local("packages/workspace/candidates.ts");
+  const base = mkdtempSync(join(resolve(PA_TEST_ROOT), "atelier-away-"));
+  const [root, otherRoot] = [join(base, "main"), join(base, "other")];
+  mkdirSync(root);
+  mkdirSync(otherRoot);
+  WorkspaceStore.initialize(otherRoot, "日常", []).close();
+  const store = WorkspaceStore.initialize(root, "日常", [
+    { id: "impl", name: "知行", kind: "implementation", backend: "none" },
+    { id: "guest", name: "明鉴", kind: "review", backend: "none" },
+  ]);
+  writeFileSync(join(root, "base.txt"), "original");
+  const other = store.createConversation({ title: "附录" });
+  const add = async (id: string, name: string, conversationId = "default") => {
+    const task = store.createDraftTask("Direct Build: " + name);
+    const round = store.createDraftRound(task.id, "校对");
+    const message = store.sendMessage({ author: "owner", body: name, conversationId });
+    const candidate = await createSnapshotCandidate(store, {
+      projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: id, inputs: ["base.txt"], exclusions: [],
+    });
+    writeFileSync(join(candidate.sourcePath, "base.txt"), "modified");
+    writeFileSync(join(candidate.sourcePath, id + "-private.txt"), "private content");
+    store.db.prepare(
+      "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+      " VALUES (?,?,?,?,'impl',?,?,?,'ready','2026-12-01','2026-12-01')",
+    ).run(id, store.projectId, conversationId, message.id, candidate.candidateId, task.id, round.id);
+  };
+  await add("old", "历史结果");
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "away-local";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const field = page.getByTestId("message-body");
+  const trigger = page.getByTestId("away-trigger");
+  const panel = page.getByRole("dialog", { name: "离开期间的变化" });
+  const visibility = (hidden: boolean) => page.evaluate(value => {
+    if (value) Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    else Reflect.deleteProperty(document, "visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  const stored = () => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("atelier:away:"))
+    .map(key => localStorage.getItem(key)).join(""));
+  const refresh = async () => {
+    const response = page.waitForResponse(r => new URL(r.url()).pathname === "/api/state");
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await response;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  try {
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.setViewportSize({ width: 1280, height: 760 });
+    await page.goto(server.url);
+    await expect.poll(stored).toContain("direct:old:review");
+    await expect(trigger).toHaveCount(0);
+    await field.fill("待续的草稿");
+    await add("day", "前台结果");
+    await refresh();
+    await expect.poll(stored).toContain("direct:day:review");
+    await expect(trigger).toHaveCount(0);
+
+    await visibility(true);
+    await add("route", "整理行程", other.id);
+    await refresh();
+    await expect(trigger).toHaveCount(0);
+    expect(await stored()).not.toContain("direct:route");
+    const returned = page.waitForResponse(r => new URL(r.url()).pathname === "/api/state");
+    await visibility(false);
+    await returned;
+    await expect(trigger).toContainText("1 项待审");
+    await trigger.click();
+    await expect(panel).toContainText("整理行程");
+    const badge = page.locator(".nav-conv-row.active");
+    store.sendMessage({ author: "知行", roleId: "impl", body: "摘要打开期间的回复" });
+    await refresh();
+    await expect(badge).toHaveAttribute("data-unread", "1");
+    await page.keyboard.press("Escape");
+    await expect(badge).not.toHaveAttribute("data-unread", "1");
+    await expect(page.getByRole("separator", { name: "上次读到这里" })).toHaveCount(1);
+    await visibility(true);
+    // A delayed pre-return snapshot must not consume the fresh read. The
+    // new work itself emits no SSE / online event to rescue a missed change.
+    let release!: () => void;
+    const held = new Promise<void>(done => { release = done; });
+    let captured!: () => void;
+    const oldRead = new Promise<void>(done => { captured = done; });
+    await page.route("**/api/state?*", async route => {
+      const response = await route.fetch();
+      captured();
+      await held;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await oldRead;
+    await add("trail", "补充路线");
+    await visibility(false);
+    release();
+    await expect(trigger).toContainText("2 项待审");
+    await trigger.click();
+    await expect(panel.getByTestId("away-item")).toHaveCount(2);
+    await expect(panel).not.toContainText(/历史结果|前台结果/);
+    expect(await stored()).not.toMatch(/行程|路线|private|\.txt|away-local/);
+    await button("审查文件 route-private.txt").click();
+    await expect(page.locator('.rv-files [aria-current="true"]')).toContainText("route-private.txt");
+    await expect(trigger).toContainText("1 项待审");
+    await button("← 返回").click();
+    await expect(field).toHaveValue("待续的草稿");
+    await page.reload();
+    await expect(trigger).toContainText("1 项待审");
+    await button("应用设置").click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
+    await page.getByLabel("viewer-nav").selectOption("guest");
+    await button("关闭 (Esc)").click();
+    await expect(button("返回我的视角")).toBeVisible();
+    await expect(trigger).toHaveCount(0);
+    await button("返回我的视角").click();
+    await expect(trigger).toContainText("1 项待审");
+    const switchProject = async (path: string) => {
+      await page.locator(".toc-switcher-summary").click();
+      await button("输入路径").click();
+      await page.getByLabel("switch-project-path").fill(path);
+      await button("打开目录").click();
+      await expect(page.locator(".toc-switcher-summary")).toHaveAttribute("title", path);
+    };
+    await switchProject(otherRoot);
+    await expect(trigger).toHaveCount(0);
+    await switchProject(root);
+    await expect(trigger).toContainText("1 项待审");
+    await trigger.click();
+    await expect(panel).toContainText("补充路线");
+    await expect(panel).not.toContainText("整理行程");
+    await button("知道了").click();
+    await expect(trigger).toHaveCount(0);
+    await page.reload();
+    await expect(field).toBeVisible();
+    await expect(trigger).toHaveCount(0);
+    // Unavailable storage must not break the active window. A task handled
+    // in the foreground must immediately drop out of the pending list.
+    await page.addInitScript(() => {
+      const read = Storage.prototype.getItem;
+      Storage.prototype.getItem = function(key) {
+        if (key.startsWith("atelier:away:")) throw new Error("storage unavailable");
+        return read.call(this, key);
+      };
+    });
+    await page.reload();
+    await expect(field).toBeVisible();
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hasFocus", { configurable: true, value: () => false });
+      window.dispatchEvent(new Event("blur"));
+    });
+    host.store!.db.prepare("UPDATE direct_builds SET state = 'failed' WHERE id = 'old'").run();
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, "hasFocus");
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(trigger).toContainText("1 项受阻");
+    host.store!.db.prepare("UPDATE direct_builds SET state = 'discarded' WHERE id = 'old'").run();
+    await refresh();
+    await expect(trigger).toHaveCount(0);
+  } finally {
+    await server.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    host.store?.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});
+
 test("Atelier unread boundary survives opening the latest page and seeks older pages only on demand", async ({ page }) => {
   test.setTimeout(45_000);
   const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
