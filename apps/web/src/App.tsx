@@ -3142,11 +3142,11 @@ export function App() {
     setReview({kind,id,initialPath,back,searchEntry}); setFindOpen(false); setMobileInspectorOpen(false); setNavOpen(false);
   };
   const openGraph = (item?:WorkSummary) => openSettingsFrom(null,{taskId:item?.taskId ?? "",roundId:item?.roundId,tab:"tasks"});
-  const openWork = (item:WorkSummary,fromAssistant = false, origin?: BoardBookmark | null) => {
+  const openWork = (item:WorkSummary,fromAssistant = false, origin?: BoardBookmark | null, initialPath?: string) => {
     if (item.review && viewer==="owner" && (item.kind==="direct" || item.kind==="round")) {
       const back = fromAssistant && review && (review.id !== item.id || review.kind !== item.kind)
         ? {kind:review.kind,id:review.id,initialPath:review.initialPath} : review?.back;
-      openReview(item.kind,item.id,undefined,back);
+      openReview(item.kind,item.id,initialPath,back);
       return;
     }
     const target = item.conversations.find(id=>id===currentConversationId)
@@ -3353,9 +3353,9 @@ export function App() {
           }}
           readingScope={chatVisible && loadedViewer === viewer && !waitingForConversation ? timeline.scope : undefined}
           onReadBoundary={setReadBoundary}
-          canRead={chatVisible && !findTarget && !waitingForConversation && !settings && !assistant && !showDrawerInspector &&
-            !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft &&
-            followingScope === timeline.scope && !timeline.paging.busy && !timeline.paging.after}
+          unobscured={chatVisible && !findTarget && !waitingForConversation && !settings && !assistant && !showDrawerInspector &&
+            !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft}
+          following={followingScope === timeline.scope && !timeline.paging.busy && !timeline.paging.after}
           draftIds={viewer === "owner" ? draftIds : undefined}
           key={bindingKey(state.workspaceBinding)+viewer}
           page={review?"review":board ?? "chat"}
@@ -3412,8 +3412,9 @@ export function App() {
                 roleId:null,attachments:[],audience:draft.visibility},draft.taskId,draft)} /> :
             board && <TaskBoard key={board} page={board} state={state} onBoard={openBoard}
               bookmark={boardBookmark}
+              canReview={viewer === "owner" && !!state.workspaceBinding}
               readOnly={isRestoredReadOnly || viewer!=="owner"} busy={collabBusy || queueBusy || codexBusy}
-              decide={decideApproval} onWork={item => openWork(item, false, boardBookmark.current)} onGraph={openGraph}
+              decide={decideApproval} onWork={(item, path) => openWork(item, false, boardBookmark.current, path)} onGraph={openGraph}
               onCancel={cancelQueueJob} onChat={id => selectConversationAction(id ?? currentConversationId ?? "default",
                 false, id ? boardBookmark.current : null)}
               onNew={canCreateConversation ? ()=>void createConversationAction().catch(e=>setError(e.message)) : undefined}/>}

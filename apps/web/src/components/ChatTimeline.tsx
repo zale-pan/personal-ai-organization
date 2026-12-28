@@ -697,7 +697,7 @@ export function ChatTimeline({
               ) : visible && !conversationSwitching && (jump || paging?.after) && !chatJump && (
                 <button type="button" className="new-msg-pill" aria-live="polite"
                   title="跳转到最新消息" onClick={latestPage}>
-                  <span aria-hidden="true">↓</span>{paging?.after ? "回到最新" : jump}
+                  <span aria-hidden="true">↓</span>{paging?.after || unread.jump ? "回到最新" : jump}
                 </button>
               )}
             </div>

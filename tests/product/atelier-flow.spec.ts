@@ -887,6 +887,100 @@ test("Atelier dual agents stop before adoption and rollback survives closure", a
   }
 });
 
+test("returning from the assistant or a hidden window keeps the first unseen reply without taking over history", async ({page}) => {
+  test.setTimeout(45_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const local = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await local("apps/local-server/http.ts");
+  const { WorkspaceStore } = await local("packages/workspace/project-store.ts");
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "atelier-return-"));
+  const store = WorkspaceStore.initialize(root, "日常", [
+    {id:"editor",name:"明鉴",kind:"review",backend:"none",agentConfig:"none"},
+  ]);
+  store.sendMessage({author:"owner",body:"请逐条检查标注。"});
+  const host: WorkspaceHost = { store, autoDiscoverEnabled:false };
+  const token = "return-fixture";
+  const server = await startServer(host, {token, staticDir:resolve(PA_BUILD_DIR)});
+  const button = (name:string) => page.getByRole("button", {name,exact:true});
+  const stream = page.locator(".messages.stream-scroll");
+  const badge = page.locator(".nav-conv-row.active");
+  const jump = button("定位首条未读消息");
+  const marker = page.getByRole("separator", {name:"上次读到这里"});
+  const open = async () => {
+    await button("助手").click();
+    await expect(page.getByRole("dialog",{name:"助手"})).toBeVisible();
+  };
+  const resume = async () => {
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog",{name:"助手"})).toHaveCount(0);
+  };
+  const visibility = (hidden:boolean) => page.evaluate(value => {
+    if (value) Object.defineProperty(document,"visibilityState",{configurable:true,value:"hidden"});
+    else Reflect.deleteProperty(document,"visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  },hidden);
+  let index = 0;
+  const send = async (count:number) => {
+    const messages = Array.from({length:count}, () => store.sendMessage({author:"明鉴",roleId:"editor",
+      body:"核对结果 " + ++index + "。" + "这是第一章的标注。".repeat(14)}));
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(badge).toHaveAttribute("data-unread",String(count));
+    return messages[0].id;
+  };
+  try {
+    await page.addInitScript(value => localStorage.setItem("pa_token",value), token);
+    await page.setViewportSize({width:1250,height:700});
+    await page.goto(server.url);
+    await expect(stream).toContainText("请逐条检查标注。");
+    await page.waitForFunction(() => Object.keys(localStorage).some(k => k.startsWith("atelier:conversation-marks:")));
+    const input = page.getByTestId("message-body");
+    await input.fill("继续核对第二章");
+    await open();
+    const first = await send(12);
+    await resume();
+    await expect(jump).toHaveText("12 条新消息");
+    await expect(marker).not.toBeInViewport();
+    await expect(input).toHaveValue("继续核对第二章");
+    await open();
+    await resume();
+    await expect(jump).toHaveText("12 条新消息");
+    await visibility(true);
+    await send(3);
+    await visibility(false);
+    await expect(badge).not.toHaveAttribute("data-unread","3");
+    await expect(jump).toHaveText("15 条新消息");
+    await jump.click();
+    await expect(marker).toBeFocused();
+    await expect(stream.locator(".unread-boundary + [data-entry-id]")).toHaveAttribute("data-entry-id","msg:" + first);
+    await button("回到最新").click();
+    await open();
+    await resume();
+    await expect(jump).toHaveCount(0);
+    await visibility(true);
+    const second = await send(10);
+    await visibility(false);
+    await expect(jump).toHaveText("10 条新消息");
+    await jump.click();
+    await expect(stream.locator(".unread-boundary + [data-entry-id]")).toHaveAttribute("data-entry-id","msg:" + second);
+    await button("回到最新").click();
+    await stream.evaluate(el => { el.scrollTop = 0; });
+    await expect(button("回到最新")).toBeVisible();
+    await send(1);
+    await expect(page.locator(".incoming-reply")).toBeVisible();
+    await expect(jump).toHaveCount(0);
+    await stream.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(badge).not.toHaveAttribute("data-unread","1");
+    await expect(jump).toHaveCount(0);
+  } finally {
+    await server.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    store.close();
+    rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:150});
+  }
+});
+
 test("Atelier unread boundary survives opening the latest page and seeks older pages only on demand", async ({ page }) => {
   test.setTimeout(45_000);
   const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;

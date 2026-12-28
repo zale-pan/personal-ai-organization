@@ -2,21 +2,29 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import "./UnreadBoundary.css";
 
-type Location = { id?: string; finding?: boolean; reached?: boolean; failed?: boolean };
+type Location = { scope?: string; first?: number; id?: string; finding?: boolean; reached?: boolean; failed?: boolean };
 
 export function useUnreadBoundary(
-  scope: string, seen: number | undefined, total: number,
+  scope: string, previousCount: number | undefined, total: number,
   messages: { id: string }[], paging?: TimelinePaging,
 ) {
-  const count = seen !== undefined ? total - seen : 0;
-  const active = count > 0 && !!paging;
+  const active = previousCount !== undefined && previousCount < total && !!paging;
   const [location, setLocation] = useState<Location>({});
+  const seen = location.scope === scope ? location.first ?? previousCount : previousCount;
+  const count = seen !== undefined ? total - seen : 0;
   const line = useRef<HTMLDivElement>(null);
   const request = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
-    setLocation({});
-    return () => request.current?.abort();
-  }, [scope, seen, active]);
+    // Repeated interruptions extend the same unread range until its first
+    // message was actually seen. Keep in-flight lookups tied to that range.
+    setLocation(previous => {
+      if (!active || previousCount === undefined) return {};
+      if (previous.scope === scope && !previous.reached && previous.first !== undefined &&
+          previous.first <= previousCount) return previous;
+      return { scope, first: previousCount };
+    });
+  }, [scope, previousCount, active]);
+  useLayoutEffect(() => () => request.current?.abort(), [scope, seen, active]);
 
   // The current page normally contains the first unread message. Retain its
   // real ID when older pages load. Only a user gesture may issue an OFFSET read.
@@ -58,10 +66,10 @@ export function useUnreadBoundary(
       if (controller.signal.aborted) return;
       if (!shown) await paging.reveal(messageId, controller.signal);
       if (controller.signal.aborted) return;
-      setLocation({ id: messageId, finding: true });
+      setLocation(prev => ({ ...prev, id: messageId, finding: true }));
       setArrival(controller);
     } catch {
-      if (!controller.signal.aborted) setLocation({ failed: true });
+      if (!controller.signal.aborted) setLocation(prev => ({ ...prev, id: undefined, finding: false, failed: true }));
     }
   }
 

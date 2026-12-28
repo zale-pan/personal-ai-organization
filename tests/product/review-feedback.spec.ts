@@ -143,6 +143,107 @@ test("task board finds visible task titles, states and cross-conversation files 
   }
 });
 
+test("task board opens the matched review file and returns to the precise trigger without losing notes", async ({ page }) => {
+  test.setTimeout(60_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const local = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await local("apps/local-server/http.ts");
+  const { WorkspaceStore } = await local("packages/workspace/project-store.ts");
+  const { createSnapshotCandidate } = await local("packages/workspace/candidates.ts");
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "board-review-files-"));
+  const store = WorkspaceStore.initialize(root, "书目", [
+    { id: "editor", name: "校订", kind: "implementation", backend: "none" },
+  ]);
+  writeFileSync(join(root, "base.txt"), "before");
+  const appendix = store.createConversation({ title: "附录" }).id;
+  for (const [id, name, chat] of [["alpha", "卷首索引", "default"], ["beta", "卷末索引", appendix]]) {
+    const task = store.createDraftTask("Direct Build: " + name);
+    const round = store.createDraftRound(task.id, "草稿");
+    const message = store.sendMessage({ author: "owner", body: name, conversationId: chat });
+    const candidate = await createSnapshotCandidate(store, {
+      projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: id, inputs: ["base.txt"], exclusions: [],
+    });
+    const folder = join(candidate.sourcePath, "src", id);
+    mkdirSync(folder, { recursive: true });
+    for (let i = 0; i < 15; i++) writeFileSync(join(folder, i + ".txt"), "第 " + i + " 页");
+    writeFileSync(join(folder, "z-index.txt"), name);
+    store.db.prepare(
+      "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+      " VALUES (?,?,?,?,'editor',?,?,?,'ready','2026-12-01','2026-12-01')",
+    ).run(id, store.projectId, chat, message.id, candidate.candidateId, task.id, round.id);
+  }
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "board-review-fixture";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  try {
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.setViewportSize({ width: 1380, height: 690 });
+    await page.goto(server.url);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const search = page.getByLabel("筛选任务");
+    const back = button("← 返回");
+    const review = page.locator('.rv-files [aria-current="true"]');
+    const files = page.locator(".at-paths");
+    const path = "src/alpha/z-index.txt";
+    const query = "SRC\\ALPHA\\Z-INDEX.TXT";
+    await button("项目任务").click();
+    await search.fill(query);
+    await expect(files.locator("[data-found]")).toContainText(path);
+    await search.press("Enter");
+    await expect(review).toHaveAttribute("title", path);
+    await expect(page.locator(".rv-scroll")).toContainText("卷首索引");
+    await button("批注新文件第 1 行").click();
+    await page.getByLabel("行批注").fill("确认这是卷首索引。");
+    await button("完成批注").click();
+    await back.click();
+    await expect(search).toHaveValue(query);
+    await expect(button("审查改动")).toBeFocused();
+
+    // A file explicitly chosen inside the preview takes priority over a filter.
+    const another = "src/alpha/6.txt";
+    const openFile = button("审查文件 " + another);
+    await openFile.scrollIntoViewIfNeeded();
+    const top = await files.evaluate(node => node.scrollTop);
+    expect(top).toBeGreaterThan(0);
+    await openFile.press("Enter");
+    await expect(review).toHaveAttribute("title", another);
+    await back.click();
+    await expect(openFile).toBeFocused();
+    await expect(search).toHaveValue(query);
+    expect(Math.abs(await files.evaluate(node => node.scrollTop) - top)).toBeLessThanOrEqual(2);
+    await search.fill("卷首索引");
+    await button("查看改动").click();
+    await expect(review).toHaveAttribute("title", another);
+    await back.click();
+    await expect(button("查看改动")).toBeFocused();
+    await search.fill(query);
+    await button("查看改动").click();
+    await expect(review).toHaveAttribute("title", path);
+    await expect(page.getByText("确认这是卷首索引。", { exact: true })).toBeVisible();
+    await back.click();
+
+    // Opening a different row must not forward the selected task's path.
+    await search.fill("z-index.txt");
+    await page.locator('[data-work-id="alpha"] .at-title button').click();
+    const second = page.locator('[data-work-id="beta"] .at-open');
+    await second.click();
+    await expect(review).toHaveAttribute("title", "src/beta/z-index.txt");
+    await expect(page.locator(".rv-scroll")).toContainText("卷末索引");
+    await expect(button("提交返修 · 1")).toHaveCount(0);
+    await back.click();
+    await expect(second).toBeFocused();
+    await expect(search).toHaveValue("z-index.txt");
+  } finally {
+    await server.close();
+    await host.developmentLoop?.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});
+
 test("discard from a filtered inbox confirms only the current review and leaves the project and copy untouched", async ({ page }) => {
   if (!process.env.PA_TEST_ROOT || !process.env.PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
   const moduleURL = (path: string) => pathToFileURL(resolve(path)).href;
