@@ -740,6 +740,20 @@ test("chapter picker follows the current long reply, jumps by keyboard and retur
     await expect(current).toBeFocused();
     await expect(current).toContainText("第13节");
     await page.screenshot({ path: info.outputPath("reply-chapters.png") });
+    // Close and reopen within a single task. Chromium coalesces the pending
+    // toggle events, so React may never observe the intermediate closed state.
+    const reopened = await trigger.evaluate(async (button: HTMLButtonElement) => {
+      const panel = button.popoverTargetElement as HTMLElement;
+      const toggled = new Promise<void>(done => panel.addEventListener("toggle", () => done(), { once: true }));
+      panel.hidePopover();
+      document.querySelector<HTMLElement>('[data-testid="message-body"]')!.focus();
+      button.focus();
+      button.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      await toggled;
+      return panel.matches(":popover-open");
+    });
+    expect(reopened).toBe(true);
+    await expect(current).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(trigger).toBeFocused();
     await expect(menu).toBeHidden();
