@@ -648,10 +648,23 @@ test("long replies keep the visible paragraph or list item across reflow, return
     const offset = (target: typeof paragraph) => target.evaluate(el =>
       el.getBoundingClientRect().top - el.closest(".messages")!.getBoundingClientRect().top);
     const read = async (target: typeof paragraph, y = -8) => {
-      await target.evaluate((el, desired) => {
+      await target.evaluate((el, desired) => new Promise<void>(resolve => {
         const viewport = el.closest(".messages")!;
-        viewport.scrollTop += el.getBoundingClientRect().top - viewport.getBoundingClientRect().top - desired;
-      }, y);
+        // The jump button can already be visible. Let reflow finish, then
+        // commit this new scroll anchor before the next viewport change.
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          const before = viewport.scrollTop;
+          const done = () => {
+            viewport.removeEventListener("scroll", done);
+            resolve();
+          };
+          viewport.addEventListener("scroll", done);
+          viewport.scrollTop += el.getBoundingClientRect().top - viewport.getBoundingClientRect().top - desired;
+          if (viewport.scrollTop === before) done();
+        });
+        observer.observe(viewport);
+      }), y);
       await expect(page.locator(".new-msg-pill")).toBeVisible();
       await expect.poll(async () => Math.abs(await offset(target) - y)).toBeLessThan(2);
     };
