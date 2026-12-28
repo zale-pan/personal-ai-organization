@@ -8,7 +8,7 @@ import { truncateUtf8Safe } from "../memory/context.ts";
 import { requireCurrentReview, reviewSuccessor } from "../memory/review-links.ts";
 import { checkApplyTarget, getApplyHistory } from "../workspace/apply-history.ts";
 import { scanCandidateDirectoryFiles } from "../workspace/apply-verified.ts";
-import { buildCandidateDiffPreview, reviewDigest, revisionDiff, type SafeFileReadResult } from "../workspace/candidate-diff.ts";
+import { buildCandidateDiffPreview, reviewDigest, revisionDiff, type AppliedRevision, type SafeFileReadResult } from "../workspace/candidate-diff.ts";
 import { getCandidate, type CandidateBaseline } from "../workspace/candidates.ts";
 import type { WorkspaceStore } from "../workspace/project-store.ts";
 import { CollaborationStore, validateAllowedJsonBody } from "./collaboration-store.ts";
@@ -55,7 +55,8 @@ function reviewFollowUp(loop: DevelopmentLoopController, collab: CollaborationSt
 }
 
 export async function readReview(loop: DevelopmentLoopController, kind: ReviewKind, id: string,
-    context?: { digest: unknown; paths: ReadonlySet<string>; only?: boolean; onProposed?: (file: SafeFileReadResult) => void }) {
+    context?: { digest: unknown; paths: ReadonlySet<string>; only?: boolean; appliedRevision?: AppliedRevision;
+      onProposed?: (file: SafeFileReadResult, applied?: AppliedRevision) => void }) {
   const store = loop.store;
   const collab = new CollaborationStore(store);
   const round = kind === "round" ? loop.getRound(id) : null;
@@ -73,6 +74,12 @@ export async function readReview(loop: DevelopmentLoopController, kind: ReviewKi
   const candidate = await getCandidate(store, candidateId);
   checkDelegatedScope(store, candidate);
   const applyHistory = getApplyHistory(store, kind, id);
+  // A rollback can remove the stored preimage. A normal file preview can
+  // validate the restored original, but it cannot stand in for a receipt here.
+  if (context?.onProposed && (state === "applied" || applyHistory) &&
+      (context.appliedRevision || applyHistory?.status !== "available")) {
+    throw new CollaborationError("stale_version", "采纳记录不完整或已回退，无法对比。");
+  }
   const feedback = feedbackHistory(store, kind, id);
   const conflicts = new Set<string>();
   let digest = sha256Hex(JSON.stringify([store.projectId, kind, id, candidateId, "cleaned"]));
@@ -92,9 +99,10 @@ export async function readReview(loop: DevelopmentLoopController, kind: ReviewKi
       includeUnscopedCandidateFiles: true, reviewOwner: { kind, id },
       fullContext: context && {
         paths: context.paths, only: context.only, digest, manifestHash: round?.manifestHash,
-        collect(file, proposed) {
+        appliedRevision: context.appliedRevision,
+        collect(file, proposed, applied) {
           complete.set(file.path, file);
-          context.onProposed?.(proposed);
+          context.onProposed?.(proposed, applied);
         },
       },
     });
@@ -108,8 +116,12 @@ export async function readReview(loop: DevelopmentLoopController, kind: ReviewKi
       const scope = round ? new Set(round.manifest.paths.map(p => p.path)) : null;
       for (const file of files) {
         if (scope && !scope.has(file.path)) conflicts.add(file.path);
-        if (round?.appliedPaths.includes(file.path)) continue;
-        try { checkApplyTarget(store, file.path, original.get(file.path) ?? null); }
+        if (!context?.appliedRevision && round?.appliedPaths.includes(file.path)) continue;
+        // For the old proposal the legitimate write is the linked revision.
+        // Still reject a manual edit or a later overwrite of the adopted file.
+        const expected = context?.appliedRevision?.path === file.path
+          ? context.appliedRevision.after : original.get(file.path) ?? null;
+        try { checkApplyTarget(store, file.path, expected); }
         catch { conflicts.add(file.path); }
       }
       for (const file of round?.submission?.files ?? []) {
@@ -125,7 +137,7 @@ export async function readReview(loop: DevelopmentLoopController, kind: ReviewKi
   const reviewVerdict = reviewResult ? parseReviewVerdict(String(reviewResult.body)) : null;
   const supersededByPlanId = reviewSuccessor(store, kind, id)?.plan_id;
   const closed = round?.closure.status === "complete";
-  const writable = store.workspaceMode === "read-write" && !conflicts.size && !supersededByPlanId && !closed;
+  const writable = !context?.appliedRevision && store.workspaceMode === "read-write" && !conflicts.size && !supersededByPlanId && !closed;
   const canApply = writable && (direct ? state === "ready" && !applyHistory :
     (state === "verified" || state === "apply_conflict" || state === "applying") && reviewVerdict === "approved");
   const snapshot: ReviewSnapshot = {
@@ -160,26 +172,30 @@ export async function readReviewRevision(loop: DevelopmentLoopController, id: st
       (origin.kind === "round" && !loop.getRound(origin.id).manifest.paths.some(entry => entry.path === path))) {
     throw new CollaborationError("not_found", "该文件不在本次返修对比范围内。");
   }
-  async function proposed(kind: ReviewKind, reviewId: string, expected: string, candidateId: string) {
+  async function proposed(kind: ReviewKind, reviewId: string, expected: string, candidateId: string, appliedRevision?: AppliedRevision) {
     let file: SafeFileReadResult | undefined;
+    let applied: AppliedRevision | undefined;
     const { snapshot } = await readReview(loop, kind, reviewId, {
-      digest: expected, paths: new Set([path]), only: true, onProposed(value) { file = value; },
+      digest: expected, paths: new Set([path]), only: true, appliedRevision,
+      onProposed(value, receipt) { file = value; applied = receipt; },
     });
-    if (snapshot.digest !== expected || snapshot.candidateId !== candidateId || !file || snapshot.conflicts.includes(path)) {
+    if (snapshot.digest !== expected || snapshot.candidateId !== candidateId || !file || snapshot.conflicts.includes(path) ||
+        (snapshot.state === "applied" && applied?.path !== path)) {
       throw new CollaborationError("stale_version", "文件已清理或版本已变化，无法对比。");
     }
-    return file;
+    return { file, applied };
   }
-  const before = await proposed(origin.kind, origin.id, previousDigest, origin.candidateId);
   const after = await proposed("round", id, digest, current.candidateId);
+  const before = await proposed(origin.kind, origin.id, previousDigest, origin.candidateId, after.applied);
   const successor = reviewSuccessor(loop.store, origin.kind, origin.id);
-  if (successor?.plan_id !== plan.planId || successor.request_id !== feedbackId || successor.digest !== previousDigest) {
+  if (successor?.plan_id !== plan.planId || successor.request_id !== feedbackId || successor.digest !== previousDigest ||
+      (after.applied && getApplyHistory(loop.store, "round", id)?.status !== "available")) {
     throw new CollaborationError("stale_version", "返修来源已变化，请刷新审查。");
   }
   return {
     id, kind: "round", candidateId: current.candidateId, digest,
     previous: { kind: origin.kind, id: origin.id, candidateId: origin.candidateId, requestId: feedbackId, digest: previousDigest },
-    ...revisionDiff(path, before, after),
+    ...revisionDiff(path, before.file, after.file),
   };
 }
 

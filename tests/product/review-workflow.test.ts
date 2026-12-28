@@ -387,6 +387,91 @@ test("multi-file direct feedback is private, durable, idempotent and tied to com
   } finally { await ro.close(); }
 });
 
+test("a closed revision compares both linked proposals after reopening, never later workspace edits", async t => {
+  const root = createTempTestDir("review-adopted-revision-");
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const store = project(root);
+  const { candidate, taskId, roundId, messageId } = await fixture(store);
+  store.db.prepare(
+    "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+    " VALUES ('first',?,'default',?,'dev',?,?,?,'ready','2026-12-01','2026-12-01')",
+  ).run(store.projectId, messageId, candidate.candidateId, taskId, roundId);
+  const original = join(root, "input.txt");
+  const firstFile = join(candidate.sourcePath, "input.txt");
+  writeFileSync(firstFile, "first proposal\n");
+  const collab = new CollaborationStore(store);
+  collab.setConfig({ expectedRevision: 0, requestId: "roles", implementationRoleId: "dev",
+    reviewRoleId: "review", discussionRoleId: null });
+  const first = "/api/reviews/direct/first";
+  const api = await serve(store);
+  let compare: string, control: string, nextFile: string, reviewPath: string;
+  try {
+    const { request, owner } = api;
+    const prior: ReviewSnapshot = await request(first + "?viewerRoleId=owner");
+    const feedback: ReviewFeedback = await request(first + "/feedback", {
+      ...owner, requestId: "notes", digest: prior.digest, comments: [
+        { path: "input.txt", side: "new", line: 1, text: "改为 alpha-verified" },
+      ],
+    });
+    const round = store.createDraftRound(taskId, feedback.draft.title);
+    const next = await createSnapshotCandidate(store, {
+      projectId: store.projectId, taskId, roundId: round.id, operationId: "revise", inputs: ["input.txt"], exclusions: [],
+    });
+    nextFile = join(next.sourcePath, "input.txt");
+    const plan = await request("/api/collaboration/plans", {
+      workspaceBinding: owner.workspaceBinding, reviewSource: feedback.draft.reviewSource, requestId: "revision",
+      taskId, roundId: round.id, candidateId: next.candidateId, sourceMessageId: messageId,
+      visibility: feedback.draft.visibility, title: feedback.draft.title, body: feedback.draft.body, paths: feedback.draft.paths,
+      inputs: [{ path: "input.txt", hash: sha256Hex("alpha\n") }],
+      acceptance: feedback.draft.acceptance.map(assertion => ({ id: "A1", assertion })),
+    }, 201);
+    const frozen = await freeze(api, collab, plan);
+    control = "/api/development/rounds/" + frozen.id;
+    const input = { ...owner, expectedRevision: frozen.revision, manifestHash: frozen.manifestHash, confirmed: true };
+    const run = await request(control + "/execute", input);
+    assert.equal(run.state, "verified", run.failureReason);
+    reviewPath = "/api/reviews/round/" + frozen.id + "?viewerRoleId=owner";
+    const revised: ReviewSnapshot = await request(reviewPath);
+    compare = reviewPath + "&" + new URLSearchParams({
+      file: "input.txt", digest: revised.digest, previousDigest: prior.digest, feedbackId: feedback.requestId,
+    });
+    assert.match((await request(compare)).file.diff, /\n-first proposal\n\+alpha-verified$/);
+    const applied = await request(control + "/apply", {
+      ...input, requestId: "firm", expectedRevision: revised.revision, reviewDigest: revised.digest, closeAfterApply: true,
+    });
+    assert.equal(applied.closure.status, "complete", applied.closureWarning);
+  } finally { await api.close(); }
+
+  const reopened = WorkspaceStore.open(root);
+  const { request, owner, close } = await serve(reopened);
+  try {
+    const compared = await request(compare);
+    assert.match(compared.file.diff, /\n-first proposal\n\+alpha-verified$/);
+    assert.doesNotMatch(compared.file.diff, /\n-alpha\n/);
+    assert.equal((await request(first + "?viewerRoleId=owner")).canApply, false);
+    await request(compare.replace("feedbackId=notes", "feedbackId=other"), undefined, 409);
+    await request(compare.replace("file=input.txt", "file=other.txt"), undefined, 404);
+    writeFileSync(original, "a later edit\n");
+    await request(compare, undefined, 409);
+    assert.equal(readFileSync(original, "utf8"), "a later edit\n");
+    writeFileSync(original, "alpha-verified\n");
+    writeFileSync(firstFile, "other first proposal\n");
+    await request(compare, undefined, 409);
+    writeFileSync(firstFile, "first proposal\n");
+    writeFileSync(nextFile, "other revision\n");
+    const altered = await request(reviewPath);
+    await request(compare.replace("digest=" + compared.digest, "digest=" + altered.digest), undefined, 409);
+    writeFileSync(nextFile, "alpha-verified\n");
+    const snapshot = reopened.db.prepare("UPDATE apply_snapshots SET before_bytes=? WHERE owner=? AND path='input.txt'");
+    snapshot.run(Buffer.from("forged"), compared.id);
+    await request(compare, undefined, 409);
+    snapshot.run(Buffer.from("alpha\n"), compared.id);
+    assert.deepEqual(await request(compare), compared);
+    await request(control + "/rollback", { ...owner, confirmed: true, paths: ["input.txt"] });
+    await request(compare, undefined, 409);
+  } finally { await close(); }
+});
+
 for (const action of ["adopt", "revise"]) test("approved round rejects stale evidence before " + action, async () => {
   const root = createTempTestDir("review-round-");
   const store = project(root);
@@ -521,6 +606,12 @@ for (const action of ["adopt", "revise"]) test("approved round rejects stale evi
       const verified = await loadRevision();
       assert.equal((await request(compare(verified))).unchanged, true);
       assert.equal(readFileSync(join(root, "input.txt"), "utf8"), "alpha\n");
+      const accepted = await request("/api/development/rounds/" + revised.id + "/apply", {
+        ...owner, requestId: "apply-revision", expectedRevision: verified.revision, manifestHash: revised.manifestHash,
+        confirmed: true, reviewDigest: verified.digest,
+      });
+      assert.equal(accepted.state, "applied");
+      assert.equal((await request(compare(verified))).unchanged, true);
       return;
     }
     const applied = await request(control + "/apply", adopt);
