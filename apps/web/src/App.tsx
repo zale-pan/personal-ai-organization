@@ -3798,6 +3798,11 @@ export function App() {
         )}
 
         {isBound && <ChatComposer
+          reuse={chatVisible && loadedViewer === viewer && viewer === "owner" && !waitingForConversation &&
+            !isRestoredReadOnly && currentConversationId && !loadError ? {
+              latest: timeline.paging.tail, more: !!state.messagePage?.hasMore, earlier: timeline.earlierQuestions,
+              readMessage, conversationId: currentConversationId,
+            } : undefined}
           quoteRef={quoteInComposer}
           onDraftPresence={flagDraft}
           workspaceBinding={state.workspaceBinding}

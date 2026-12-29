@@ -917,6 +917,211 @@ test("Recovered draft attachments with no saved metadata require an explicit cho
   });
 });
 
+test("reuse questions inserts text after the selection and keeps mentions, files, quotes and IME local", async ({ page }) => {
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const dialog = page.getByRole("dialog", { name: "复用提问" });
+    const search = dialog.getByRole("combobox");
+    const posts: string[] = [];
+    page.on("request", req => { if (req.method() === "POST" && req.url().endsWith("/api/messages")) posts.push(req.url()); });
+    await page.getByLabel("对话列表", { exact: true }).getByText("行程", { exact: true }).click();
+    await expect(button("复用提问")).toBeEnabled();
+    await field.fill("前文后文 @Im");
+    await field.press("Enter");
+    await page.getByLabel("attachment", { exact: true }).setInputFiles({
+      name: "原稿.txt", mimeType: "text/plain", buffer: Buffer.from("草稿附件"),
+    });
+    await page.locator(".msg-user-right").filter({ hasText: "讨论下周的行程" })
+      .getByRole("button", { name: "引用", exact: true }).press("Enter");
+    await button("展开编辑").click();
+    await field.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 2, "backward"));
+    await field.dispatchEvent("keydown", { key: "ArrowUp", altKey: true, isComposing: true, keyCode: 229 });
+    await expect(dialog).toHaveCount(0);
+    await field.press("Alt+ArrowUp");
+    await expect(search).toBeFocused();
+    await expect(dialog.getByRole("option")).toHaveCount(2);
+    await expect(dialog).not.toContainText(/私密邀请|系统记录|午后渡河|原始引文/);
+    await search.dispatchEvent("keydown", { key: "Enter", isComposing: true, keyCode: 229 });
+    await expect(dialog).toBeVisible();
+    await search.press("Escape");
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([0, 2]);
+    await button("复用提问").click();
+    await dialog.getByRole("option", { name: "确认天气" }).click();
+    await expect(field).toHaveValue("前文\n确认天气\n后文 @Implementation ");
+    await expect(field).toBeFocused();
+    await expect(button("收起编辑")).toBeVisible();
+    await expect(button("移除 Implementation")).toBeVisible();
+    await expect(button("移除附件 原稿.txt")).toBeVisible();
+    await expect(page.getByLabel("引用内容", { exact: true })).toHaveValue("讨论下周的行程");
+    expect(posts).toHaveLength(0);
+  }, false, store => {
+    quoteMessages(store);
+    store.sendMessage({ author: "owner", body: "> 原始引文\n\n确认天气" });
+  });
+});
+
+test("reuse questions retrieves a full older prompt and never dispatches a previous @recipient", async ({ page }) => {
+  const prompt = "@校对员 " + "再核对一下目录与页码。\n".repeat(22) + "最后检查版权页";
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const dialog = page.getByRole("dialog", { name: "复用提问" });
+    const search = dialog.getByRole("combobox");
+    await page.getByLabel("对话列表", { exact: true }).getByText("手稿", { exact: true }).click();
+    await expect(button("复用提问")).toBeEnabled();
+    await page.setViewportSize({ width: 320, height: 540 });
+    await field.fill("保留原稿");
+    await button("复用提问").click();
+    await button("更早提问").click();
+    await expect(button("较新提问")).toBeVisible();
+    await expect(dialog).not.toContainText("私下核对");
+    await expect.poll(() => dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    await search.fill("私下核对");
+    await expect(dialog.getByRole("status")).toContainText("没有匹配");
+    await search.fill("v1.2[注]");
+    const matches = dialog.getByRole("option");
+    await expect(matches).toHaveCount(1);
+    await expect(matches).toHaveAccessibleName("核对 V1.2[注] 的页码");
+    await expect(matches.locator("mark")).toHaveText("V1.2[注]");
+    await search.press("Escape");
+    await expect(field).toHaveValue("保留原稿");
+    await field.fill("");
+    await field.press("Alt+ArrowUp");
+    await search.fill("最后检查版权页");
+    await search.press("Enter");
+    await expect(field).toHaveValue(prompt);
+    await expect(field).toBeFocused();
+    await expect(button("移除 校对员")).toHaveCount(0);
+    await expect(button("发送")).toBeDisabled();
+    await expect(button("提及 @校对员")).toBeVisible();
+    await button("仅作文字").click();
+    await expect(button("发送")).toBeEnabled();
+  }, false, store => {
+    store.renameConversation("default", "手稿");
+    store.sendMessage({ author: "user", body: prompt, mentions: ["review"] });
+    store.sendMessage({ author: "owner", body: "核对 V1.2[注] 的页码" });
+    for (let i = 0; i < 30; i++) store.sendMessage({ author: "owner", body: "章节 " + i });
+    store.sendMessage({ author: "owner", body: "私下核对", audience: ["review"] });
+    for (let i = 0; i < 54; i++) store.sendMessage({ author: "owner", body: "图注 " + i });
+  });
+});
+
+test("reuse questions keeps native undo and redo local to the current editor", async ({ page }) => {
+  const prompt = "请逐一核对书签。\n".repeat(40) + "完成后列出结果。";
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const nav = page.getByLabel("对话列表", { exact: true });
+    const inserted = "old draft\n" + prompt;
+    // A controlled textarea can keep its native undo history when switching
+    // to a different conversation whose cached draft has identical text.
+    await nav.getByText("其他对话", { exact: true }).click();
+    await field.fill(inserted);
+    await nav.getByText("手稿", { exact: true }).click();
+    await field.pressSequentially("old draft");
+    await field.press("Alt+ArrowUp");
+    const picker = page.getByRole("dialog", { name: "复用提问" });
+    await picker.getByRole("combobox").press("Enter");
+    await expect(field).toHaveValue(inserted);
+    await expect.poll(() => field.evaluate(el =>
+      el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
+    await field.press("Control+z");
+    await expect(field).toHaveValue("old draft");
+    await field.press("Control+y");
+    await expect(field).toHaveValue(inserted);
+    await field.pressSequentially("!");
+    await field.press("Control+z");
+    await expect(field).toHaveValue(inserted);
+    await nav.getByText("其他对话", { exact: true }).click();
+    await expect(page.locator(".masthead-title")).toHaveText("其他对话");
+    await expect(field).toBeEnabled();
+    await expect(field).toHaveValue(inserted);
+    await field.press("Control+z");
+    await expect(field).toHaveValue(inserted);
+    await nav.getByText("手稿", { exact: true }).click();
+    await expect(field).toHaveValue(inserted);
+  }, false, store => {
+    store.renameConversation("default", "手稿");
+    store.sendMessage({ author: "owner", body: prompt });
+  });
+});
+
+test("reuse questions respects shortcuts, new replies and the current viewer", async ({ page }) => {
+  let project: WorkspaceStore;
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const nav = page.getByLabel("对话列表", { exact: true });
+    const row = nav.locator('[data-conversation-id="default"]');
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const dialog = page.getByRole("dialog", { name: "复用提问" });
+    await nav.getByText("行程", { exact: true }).click();
+    await expect(button("复用提问")).toBeEnabled();
+    await field.fill("还在编辑");
+    await field.press("Control+ArrowUp");
+    await expect(dialog).toHaveCount(0);
+    await field.press("Alt+ArrowUp");
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Control+Shift+k");
+    await page.keyboard.press("Control+n");
+    await expect(page.locator("dialog[open]")).toHaveCount(1);
+    await expect(dialog).toBeVisible();
+    project.sendMessage({ roleId: "review", author: "校对员", body: "新的回复" });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(row).toHaveAttribute("data-unread", "1");
+    await expect(dialog.getByRole("option")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue("还在编辑");
+    await button("应用设置").click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
+    await page.getByLabel("viewer-nav").selectOption("review");
+    await button("关闭 (Esc)").click();
+    await expect(button("返回我的视角")).toBeVisible();
+    await expect(button("复用提问")).toHaveCount(0);
+  }, false, store => { project = store; quoteMessages(store); });
+});
+
+test("reuse questions rejects private or stale responses and cancels delayed insertions", async ({ page }) => {
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const dialog = page.getByRole("dialog", { name: "复用提问" });
+    await page.getByLabel("对话列表", { exact: true }).getByText("行程", { exact: true }).click();
+    await expect(page.getByRole("button", { name: "复用提问" })).toBeEnabled();
+    await field.fill("保留正文");
+    let i = 0;
+    let resume!: () => void;
+    const wait = new Promise<void>(done => { resume = done; });
+    await page.route("**/messages?around=**", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      if (++i === 1) data.messages[0].audience = ["review"];
+      else if (i === 2) data.workspaceBinding.epoch++;
+      else await wait;
+      await route.fulfill({ response, json: data });
+    });
+    try {
+      await field.press("Alt+ArrowUp");
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await dialog.getByRole("option").click();
+        await expect.poll(() => i).toBe(attempt + 1);
+        await expect(dialog.getByRole("alert")).toBeVisible();
+        await expect(field).toHaveValue("保留正文");
+      }
+      await dialog.getByRole("option").click();
+      await expect.poll(() => i).toBe(3);
+      await page.keyboard.press("Escape");
+      await field.fill("后续输入");
+    } finally {
+      resume();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+    await expect(dialog).toHaveCount(0);
+    await expect(field).toHaveValue("后续输入");
+  }, false, quoteMessages);
+});
+
 test("Atelier quotes a selection without sending, dispatching quoted names or replacing draft and attachments", async ({ page }) => {
   await withWorkspace(page, async () => {
     const field = page.getByTestId("message-body");

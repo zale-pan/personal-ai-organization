@@ -1,6 +1,7 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { AtIcon, CloseIcon, PaperclipIcon, PencilIcon, SendIcon } from "./Icons.tsx";
 import { TaskChoice } from "./TaskChoice.tsx";
+import { QuestionPicker, type QuestionHistory } from "./QuestionPicker.tsx";
 import { formatShortcut } from "../platform.ts";
 import { discussionGroupIssue } from "../../../../packages/contracts/review.ts";
 import { labelFor, mentionPattern } from "../../../../packages/contracts/mentions.ts";
@@ -116,6 +117,7 @@ export function ChatComposer({
   modeError,
   onWorkModeChange,
   onCreatePlan,
+  reuse,
   quoteRef,
   starterPrompt = null,
   mentionInsert = null,
@@ -147,6 +149,7 @@ export function ChatComposer({
   modeError?: string;
   onWorkModeChange?: (mode: "plan" | "build") => void;
   onCreatePlan?: (text: string, taskId?: string) => void;
+  reuse?: QuestionHistory;
   quoteRef?: Ref<(text: string) => boolean>;
   starterPrompt?: { text: string; seq: number } | null;
   mentionInsert?: { roleId: string; roleName: string; seq: number } | null;
@@ -220,6 +223,34 @@ export function ChatComposer({
   const fileInput = useRef<HTMLInputElement>(null);
   const listId = useId();
   const nextCaret = useRef<number | null>(null);
+  const [picker, setPicker] = useState<{
+    scope: typeof sendScope; content: DraftContent; start: number; caret: number;
+    direction: HTMLTextAreaElement["selectionDirection"]; top: number;
+  }>();
+  const canReuse = !!reuse && !disabled && !overlayOpen && !preparing && !modePending && viewer === "owner" &&
+    !!conversationId && reuse.conversationId === conversationId && !!reuse.latest.length;
+  const picking = canReuse && picker?.scope === sendScope && picker.content === content;
+  useLayoutEffect(() => {
+    if (picker && !picking) setPicker(undefined);
+  }, [picker, picking]);
+  const openPicker = () => {
+    if (!canReuse || composing.current || !area.current || document.querySelector("dialog[open]")) return;
+    setMenu(null);
+    setMoreOpen(false);
+    const el = area.current;
+    // Keep selected text too. Inserting a previous question never replaces it.
+    setPicker({ scope: sendScope, content, start: el.selectionStart, caret: el.selectionEnd,
+      direction: el.selectionDirection, top: el.scrollTop });
+    el.focus({ preventScroll: true });
+  };
+  const closePicker = () => {
+    const el = area.current;
+    setPicker(undefined);
+    if (picker && el && draft.getSnapshot().content === picker.content && sendScopeRef.current === picker.scope) {
+      el.setSelectionRange(picker.start, picker.caret, picker.direction);
+      el.scrollTop = picker.top;
+    }
+  };
   const beforeToggle = useRef<ReturnType<typeof editorPosition> | null>(null);
   const toggleExpanded = () => {
     const el = area.current;
@@ -326,11 +357,13 @@ export function ChatComposer({
       el.removeEventListener("scroll", recordScroll);
       observer.disconnect();
     };
-  }, [body, expanded]);
+  }, [body, expanded, targetScope]);
 
   useLayoutEffect(() => {
     if (nextCaret.current !== null) {
-      area.current?.setSelectionRange(nextCaret.current, nextCaret.current);
+      const el = area.current;
+      el?.setSelectionRange(nextCaret.current, nextCaret.current);
+      if (el && nextCaret.current === el.value.length) el.scrollTop = el.scrollHeight;
       nextCaret.current = null;
     }
   }, [body]);
@@ -339,6 +372,34 @@ export function ChatComposer({
     draft.update({ ...content, selected, workTaskId: taskMissing ? choice : workTaskId ?? "", ...partial });
     setError("");
     setNotice("");
+  };
+
+  const insertQuestion = (text: string, dismiss: () => void) => {
+    const el = area.current;
+    if (!el || !picking || !picker || composing.current || sendScopeRef.current !== picker.scope ||
+        draft.getSnapshot().content !== picker.content) return false;
+    const head = body.slice(0, picker.caret);
+    const tail = body.slice(picker.caret);
+    const addition = (head && !head.endsWith("\n") ? "\n" : "") + text.replace(/\r\n?/g, "\n") +
+      (tail && !tail.startsWith("\n") ? "\n" : "");
+    const value = head + addition + tail;
+    // Existing recipients belong to this draft. Don't split an active @name
+    // or turn a name found in the previous question into a new delivery.
+    if (validMentions(value).length !== selected.length) return false;
+    dismiss();
+    // Put the edit on the textarea's own undo stack, like a single paste.
+    // The native input event normally updates the draft through onChange.
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(picker.caret, picker.caret);
+    nextCaret.current = head.length + addition.length;
+    try {
+      if (document.activeElement === el) document.execCommand("insertText", false, addition);
+    } catch { /* Browsers without insertText still support controlled input. */ }
+    if (draft.getSnapshot().content === picker.content) {
+      edit({ body: value });
+    }
+    setMenu(null);
+    return true;
   };
 
   const chooseTask = (id: string) => {
@@ -639,7 +700,8 @@ export function ChatComposer({
             {expanded && <span id={editHint} className="composer-edit-hint" role="status">
               Enter 换行 · {formatShortcut("Enter")} 发送
             </span>}
-            <textarea
+            {/* Identical drafts must not share the browser's native undo history. */}
+            <textarea key={targetScope}
               ref={area} className="composer-input" rows={1}
               aria-label="输入消息" data-testid="message-body" value={body} disabled={disabled}
               aria-describedby={expanded ? editHint : undefined}
@@ -658,6 +720,12 @@ export function ChatComposer({
               onCompositionEnd={() => { composing.current = false; }}
               onKeyDown={event => {
                 if (disabled || composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                if (canReuse && !menu && event.altKey && !event.ctrlKey && !event.metaKey &&
+                    !event.shiftKey && event.key === "ArrowUp") {
+                  event.preventDefault();
+                  if (!event.repeat) openPicker();
+                  return;
+                }
                 // Chromium skips scrolling if Ctrl+End leaves the caret at the
                 // same offset, e.g. after scrolling up to compare earlier lines.
                 if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === "End") {
@@ -724,6 +792,15 @@ export function ChatComposer({
                 }}>
                 <AtIcon size={16} /><span>成员</span>
               </button>
+              {reuse && reuse.latest.length > 0 && <button type="button" className="composer-tool-btn composer-reuse"
+                title="复用提问 (Alt+↑)" aria-label="复用提问" aria-haspopup="dialog" aria-expanded={!!picking}
+                aria-keyshortcuts="Alt+ArrowUp" disabled={!canReuse}
+                onMouseDown={e => e.preventDefault()} onClick={openPicker}>
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"
+                  strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 4v5h5M3.7 9a9 9 0 1 1 .2 6M12 7v5l3 2"/>
+                </svg>
+              </button>}
               <div className="composer-modes" role="radiogroup" aria-label="工作模式切换" aria-busy={modePending}
                 onKeyDown={event => {
                   if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key) || disabled) return;
@@ -808,6 +885,7 @@ export function ChatComposer({
           )}
         </div>
       </div>
+      {picking && reuse && <QuestionPicker history={reuse} insert={insertQuestion} close={closePicker} />}
     </section>
   );
 }
