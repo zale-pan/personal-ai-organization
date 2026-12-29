@@ -28,6 +28,7 @@ import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDi
 import { captureHandoffHit, startPublicHandoff, taskDigest, type HandoffHit, type HandoffSources } from "./components/handoffSources.ts";
 import { ConversationHistory } from "./components/ConversationHistory.tsx";
 import { RecentConversations } from "./components/RecentConversations.tsx";
+import { ConversationOverlay } from "./components/useConversationOverlay.ts";
 import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.tsx";
 import { ChatTimeline, type PendingTimelineMessage, type TimelineMessage } from "./components/ChatTimeline.tsx";
 import { chatActivity, timelineActivity } from "./components/timelineActivity.ts";
@@ -580,6 +581,7 @@ export function App() {
   const planPrivacy = planAccessIssue(draftMessage?.audience, planReadiness);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const [recentOpen, setRecentOpen] = useState(false);
+  const [readerCount, setReaderCount] = useState(0);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsOpenerRef = useRef<HTMLElement | null>(null);
   const prevSettingsRef = useRef(false);
@@ -3155,7 +3157,7 @@ export function App() {
     setNavCollapsed(value => !value);
   } : undefined;
   shortcutHandlersRef.current = {
-    hasDialogModal: Boolean(draftMessage || handoffDraft || shortcutHelpOpen || mobileInspectorOpen),
+    hasDialogModal: Boolean(readerCount || draftMessage || handoffDraft || shortcutHelpOpen || mobileInspectorOpen),
     navOpen: !isDesktopViewport && navOpen,
     settingsOpen: settings,
     canEditWorkspace: Boolean(isBound && !isRestoredReadOnly),
@@ -3302,7 +3304,7 @@ export function App() {
   };
   const showAttachedInspector = chatVisible && isBound && isWideViewport && inspectorOpen;
   const showDrawerInspector = chatVisible && isBound && !isWideViewport && mobileInspectorOpen;
-  const navigationBlocked = !chatVisible || !!assistant || awayOpen || settings || shortcutHelpOpen ||
+  const navigationBlocked = !chatVisible || readerCount > 0 || !!assistant || awayOpen || settings || shortcutHelpOpen ||
     !!draftMessage || !!handoffDraft || (!isDesktopViewport && navOpen) || showDrawerInspector ||
     bindingBusy || backupBusy || creatingConversation;
   const showInspector = showAttachedInspector || showDrawerInspector;
@@ -3357,7 +3359,7 @@ export function App() {
   };
 
   return (
-    <>
+    <ConversationOverlay.Provider value={setReaderCount}>
     {transition}
     <main inert={!!opening} style={opening ? { display: "none" } : undefined}
       className={`workbench at-workspace ${isBound ? "bound":"welcome"} ${settings ? "settings-open" : ""}`}>
@@ -3494,7 +3496,7 @@ export function App() {
           }}
           readingScope={chatVisible && loadedViewer === viewer && !waitingForConversation ? timeline.scope : undefined}
           onReadBoundary={setReadBoundary}
-          unobscured={chatVisible && !recentOpen && !findTarget && !waitingForConversation && !settings && !assistant && !awayOpen && !showDrawerInspector &&
+          unobscured={chatVisible && !readerCount && !recentOpen && !findTarget && !waitingForConversation && !settings && !assistant && !awayOpen && !showDrawerInspector &&
             !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft}
           following={followingScope === timeline.scope && !timeline.paging.busy && !timeline.paging.after}
           draftIds={viewer === "owner" ? draftIds : undefined}
@@ -4040,6 +4042,6 @@ export function App() {
         />
       )}
     </main>
-    </>
+    </ConversationOverlay.Provider>
   );
 }

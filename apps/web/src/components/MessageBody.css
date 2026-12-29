@@ -112,6 +112,18 @@
   background: color-mix(in srgb, var(--ink-primary) 4%, transparent);
 }
 .message-code[data-wrap] { min-width: 0; max-width: 100%; }
+/* Only manually opened chat fences pin the toolbar. Clip the rounded
+   corners without making the figure a scroll container of its own. */
+.messages.stream-scroll .md-reading .message-code[data-expanded] {
+  overflow: clip;
+  isolation: isolate;
+}
+.messages.stream-scroll .md-reading .message-code[data-expanded] > .message-code-header {
+  position: sticky;
+  /* The scroll container's top padding is inside the visible viewport. */
+  top: calc(0px - var(--stream-padding, 0px));
+  z-index: 1;
+}
 .message-code .message-code-header {
   padding: 3px 8px 3px 14px;
   background: var(--paper-ground);
@@ -135,16 +147,16 @@
   line-height: 1.62;
   background: color-mix(in srgb, var(--paper-code) 55%, var(--paper-surface));
 }
-.message-code .syntax-keyword { color: #943e36; }
-.message-code .syntax-value { color: #714b84; }
-.message-code :is(.syntax-call, .syntax-key) { color: #345e86; }
-.message-code .syntax-string { color: #246656; }
-.message-code .syntax-comment { color: #69645b; }
-:root[data-theme="dark"] .message-code .syntax-keyword { color: #ec9f90; }
-:root[data-theme="dark"] .message-code .syntax-value { color: #c9a7e4; }
-:root[data-theme="dark"] .message-code :is(.syntax-call, .syntax-key) { color: #99c4ed; }
-:root[data-theme="dark"] .message-code .syntax-string { color: #91c9ac; }
-:root[data-theme="dark"] .message-code .syntax-comment { color: #a9a69c; }
+:is(.message-code, .code-reader) .syntax-keyword { color: #943e36; }
+:is(.message-code, .code-reader) .syntax-value { color: #714b84; }
+:is(.message-code, .code-reader) :is(.syntax-call, .syntax-key) { color: #345e86; }
+:is(.message-code, .code-reader) .syntax-string { color: #246656; }
+:is(.message-code, .code-reader) .syntax-comment { color: #69645b; }
+:root[data-theme="dark"] :is(.message-code, .code-reader) .syntax-keyword { color: #ec9f90; }
+:root[data-theme="dark"] :is(.message-code, .code-reader) .syntax-value { color: #c9a7e4; }
+:root[data-theme="dark"] :is(.message-code, .code-reader) :is(.syntax-call, .syntax-key) { color: #99c4ed; }
+:root[data-theme="dark"] :is(.message-code, .code-reader) .syntax-string { color: #91c9ac; }
+:root[data-theme="dark"] :is(.message-code, .code-reader) .syntax-comment { color: #a9a69c; }
 .message-code pre:focus-visible, .md-reading .message-table-wrap:focus-visible { outline-offset: -2px; }
 .message-code[data-wrap] pre, .message-code[data-wrap] pre code, .message-code[data-wrap] .diff-line {
   white-space: pre-wrap;

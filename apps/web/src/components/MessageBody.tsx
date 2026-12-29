@@ -1,7 +1,8 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Lexer, type MarkedToken, type Token, type Tokens } from "marked";
 import { CheckIcon, CopyIcon } from "./Icons.tsx";
 import { SyntaxCode } from "./SyntaxCode.tsx";
+import { CodeReader, WrapIcon } from "./CodeReader.tsx";
 import { isDesktopPlatform } from "../platform.ts";
 import "./MessageBody.css";
 
@@ -32,7 +33,7 @@ export async function copyText(text: string): Promise<boolean> {
     input.value = text;
     input.readOnly = true;
     input.style.cssText = "position:fixed;opacity:0;pointer-events:none";
-    document.body.appendChild(input);
+    (previous?.closest("dialog[open]") ?? document.body).appendChild(input);
     input.select();
     return document.execCommand("copy");
   } catch {
@@ -123,6 +124,8 @@ export function CodeBlock({
   }, [code, isLong]);
   const [copyState, setCopyState] = useState<"idle" | "pending" | "copied" | "failed">("idle");
   const copySeq = useRef(0);
+  const [reader, setReader] = useState<HTMLButtonElement | null>(null);
+  const closeReader = useCallback(() => setReader(null), []);
 
   useEffect(() => {
     setCopyState("idle");
@@ -144,7 +147,8 @@ export function CodeBlock({
 
   const visible = isLong && !expanded ? lines.slice(0, previewLines) : lines;
   return (
-    <figure ref={figure} className={"message-code" + (isDiff ? " message-code-diff" : "")} data-wrap={wrap}>
+    <figure ref={figure} className={"message-code" + (isDiff ? " message-code-diff" : "")} data-wrap={wrap}
+      data-expanded={isLong && opened && !peek || undefined}>
       <figcaption className="message-code-header">
         <span className="message-code-lang" title={lang}>{lang}</span>
         <div className="message-code-actions">
@@ -156,9 +160,13 @@ export function CodeBlock({
           )}
           <button type="button" className="message-code-btn code-wrap-toggle" aria-label="自动换行"
             aria-pressed={wrap} title={wrap ? "取消自动换行" : "自动换行"} onClick={() => setWrap(value => !value)}>
+            <WrapIcon />
+          </button>
+          <button type="button" className="message-code-btn" aria-label="放大阅读" aria-haspopup="dialog"
+            title="放大阅读" onClick={event => setReader(event.currentTarget)}>
             <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor"
               strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M2 4h16M2 9h13a3 3 0 0 1 0 6h-4m2.5-2.5L11 15l2.5 2.5M2 15h4" />
+              <path d="M12 3h5v5m0-5-6 6M3 12v5h5m-5 0 6-6" />
             </svg>
           </button>
           <button type="button" className="message-code-btn" disabled={copyState === "pending"}
@@ -168,7 +176,14 @@ export function CodeBlock({
           </button>
         </div>
       </figcaption>
-      {copyState === "failed" && <p role="alert" className="code-copy-error">复制失败，请选中代码手动复制。</p>}
+      {reader && <CodeReader trigger={reader} source={code} language={lang} lineCount={lines.length}
+        readingKey={readingKey} defaultWrap={wrap} onClose={closeReader}
+        copyState={copyState} onCopy={handleCopy}>
+        {isDiff ? lines.map((line, i) =>
+          <span key={i} data-line={i + 1} className={diffLineClass(line)}>{line}{i < lines.length - 1 && "\n"}</span>)
+          : <SyntaxCode source={code} language={lang} numbered />}
+      </CodeReader>}
+      {!reader && copyState === "failed" && <p role="alert" className="code-copy-error">复制失败，请选中代码手动复制。</p>}
       <pre ref={pre} className={isLong && expanded ? "is-expanded" : undefined} tabIndex={0} aria-label={lang + " 代码"}>
         <code>
           {isDiff
