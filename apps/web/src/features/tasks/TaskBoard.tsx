@@ -11,6 +11,7 @@ import { reviewQueue, type ReviewQueueEntry } from "../review/reviewQueue.ts";
 import { OutcomeOverview, type OverviewPosition } from "./OutcomeOverview.tsx";
 import { InboxFilters, inboxRows, LaterMenu, type InboxFilter } from "./InboxFilters.tsx";
 import { useInboxTriage } from "./useInboxTriage.ts";
+import "../../components/settings/PendingApprovalsCard.css";
 import "./TaskBoard.css";
 
 export type Board = "tasks" | "inbox";

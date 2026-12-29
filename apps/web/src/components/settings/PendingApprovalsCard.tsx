@@ -3,7 +3,6 @@ import { roleToneClass } from "../../role-tone.ts";
 import type { AgentApprovalSummary } from "../GroupSettings.tsx";
 import { ChevronDownIcon, ShieldIcon } from "../Icons.tsx";
 import { approvalSummary, type ApprovalRole } from "./approvalSummary.ts";
-import "./PendingApprovalsCard.css";
 
 function resolveApprovalRoleName(roles: readonly ApprovalRole[] | undefined, roleId: string): string {
   const found = roles?.find((r) => r.id === roleId);
