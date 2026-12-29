@@ -37,6 +37,33 @@
   overflow-anchor: none;
 }
 .composer-context { display: contents; }
+.composer-editor .composer-parked {
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 7px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 29px;
+  padding: 4px 9px;
+  border: 1px solid var(--rule-hair);
+  border-radius: var(--radius-ctrl);
+  background: var(--paper-ground);
+  color: var(--seal-text);
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.composer-parked strong { flex: none; font-weight: 550; }
+.composer-parked svg { flex: none; }
+.composer-parked span {
+  max-width: 38ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-secondary);
+}
+.composer-editor .composer-parked:enabled:hover { background: var(--accent-soft); border-color: var(--seal-line); }
+.composer-editor .composer-mode-check { margin: 0 3px; color: var(--seal-text); font-size: 14px; }
 .composer-expand {
   flex: none;
   display: grid;
@@ -309,6 +336,8 @@
 .question-picker-pages button:hover { background: var(--bg-recessed); }
 .question-picker-pages button:last-child { margin-left: auto; }
 .composer-more-panel {
+  display: grid;
+  width: max-content;
   position: absolute;
   z-index: 2;
   inset: auto 0 calc(100% + 5px) auto;
@@ -320,7 +349,7 @@
 }
 .composer-editor .composer-tool-btn,
 .composer-editor .composer-modes button,
-.composer-editor .composer-plan {
+.composer-editor .composer-more-panel button {
   padding: 0 8px;
   min-height: 32px;
   display: inline-flex;
@@ -335,7 +364,7 @@
   background: transparent;
 }
 .composer-editor .composer-tool-btn:hover:enabled,
-.composer-editor .composer-plan:hover:enabled {
+.composer-editor .composer-more-panel button:hover:enabled {
   color: var(--ink-primary);
   background: var(--paper-ground);
 }
@@ -580,15 +609,15 @@
 }
 @container compose (max-width: 452px) {
   .composer .composer-editor { padding: 9px 8px; }
-  .composer-editor .composer-modes button, .composer-editor .composer-plan { padding: 0 6px; font-size: 12px; }
-  .composer-editor .composer-plan svg, .composer-editor .send-circle span { display: none; }
+  .composer-editor .composer-modes button, .composer-editor .composer-more-panel button { padding: 0 6px; font-size: 12px; }
+  .composer-editor .composer-more-panel svg, .composer-editor .send-circle span { display: none; }
   .composer-editor .composer-toolbar { gap: 4px; }
   .composer-editor .send-circle { width: 34px; min-width: 34px; padding: 0; }
   .composer-editor .composer-input { font-size: 16px; }
 }
 @container compose (max-width: 308px) {
   .composer-editor .composer-tool-btn { width: 27px; }
-  .composer-editor .composer-modes button, .composer-editor .composer-plan { padding: 0 4px; }
+  .composer-editor .composer-modes button, .composer-editor .composer-more-panel button { padding: 0 4px; }
   .composer-modes { margin: 0; }
 }
 @media (max-height: 500px) {

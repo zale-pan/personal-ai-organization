@@ -28,6 +28,46 @@ const {
   validateCredentialClearRequest,
 } = require("../../apps/desktop/credentials-store.cjs");
 
+test("desktop parked drafts are owner-only, reject malformed records and roll back both slots atomically", () => {
+  const { DesktopStateStore, makeDraftKey } = require("../../apps/desktop/state-store.cjs");
+  const root = createTempTestDir("parked-draft-");
+  try {
+    const store = new DesktopStateStore(root);
+    const scope = { workspaceRoot: root, projectId: "alpha", viewer: "owner", conversationId: "A" };
+    const parked = { body: "保存", intent: "plan", selectedRoleIds: [], hadAttachments: true,
+      attachmentDescriptions: [{ name: "a.txt", size: 3 }] };
+    const write = { ...scope, expectedRevision: 0, body: "正在编辑", parked };
+    assert.equal(store.writeDraft({ ...write, viewer: "review" }).ok, false);
+    for (const patch of [{ intent: "bogus" }, { workTaskId: [] }, { selectedRoleIds: [false] },
+        { attachmentDescriptions: [{ name: "x", size: -1 }] }, { hadAttachments: false },
+        { body: "文".repeat(180_000) }, { caret: { start: 1, end: 3, backward: true } }]) {
+      assert.equal(store.writeDraft({ ...write, parked: { ...parked, ...patch } }).ok, false);
+    }
+    const result = store.writeDraft({ ...write, parked: { ...parked, viewer: "member", revision: 90,
+      conversationId: "B", parked, attachmentDescriptions: [{ name: "a.txt", size: 3, data: "bytes" }] } });
+    assert.deepEqual(result.data.parked, parked);
+    assert.equal(store.readDraft({ ...scope, conversationId: "B" }).data.parked, undefined);
+    assert.equal(store.readDraft({ ...scope, viewer: "member" }).data.parked, undefined);
+    assert.equal(store.writeDraft({ ...write, parked: null }).code, "DESKTOP_STATE_CONFLICT");
+    const legacyWrite = { ...scope, expectedRevision: 1, body: "旧窗口" };
+    assert.deepEqual(store.writeDraft(legacyWrite).data.parked, parked);
+    const clear = { ...scope, expectedRevision: 2, body: "", parked: null };
+    store.persistAtomic = () => ({ ok: false });
+    assert.equal(store.writeDraft(clear).ok, false);
+    assert.equal(store.readDraft(scope).data.body, "旧窗口");
+    assert.deepEqual(store.readDraft(scope).data.parked, parked);
+    const saved = JSON.parse(fs.readFileSync(store.filePath, "utf8"));
+    const key = makeDraftKey(root, "alpha", "owner", "A");
+    saved.drafts[key].parked.intent = "broken";
+    const damaged = JSON.stringify(saved);
+    fs.writeFileSync(store.filePath, damaged);
+    const reopened = new DesktopStateStore(root);
+    assert.equal(reopened.readDraft(scope).ok, false);
+    assert.equal(reopened.writeDraft(clear).ok, false);
+    assert.equal(fs.readFileSync(store.filePath, "utf8"), damaged);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test("desktop message marks store only ids, bind to the open project and survive a restart", () => {
   const { DesktopStateStore } = require("../../apps/desktop/state-store.cjs");
   const tmp = createTempTestDir("message-marks-");

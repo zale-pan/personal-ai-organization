@@ -3197,7 +3197,11 @@ export function App() {
       }
     },
     toggleWorkMode: () => {
-      changeWorkMode(effectiveWorkMode === "plan" ? "build" : "plan");
+      // Use the same explicit choice as a click, including the active draft's intent.
+      const next = effectiveWorkMode === "plan" ? "build" : "plan";
+      const button = document.querySelector<HTMLButtonElement>(`.composer-modes [data-mode="${next}"]`);
+      if (button) button.click();
+      else changeWorkMode(next);
     },
     toggleShortcutHelp: () => {
       setNavOpen(false);
@@ -3712,7 +3716,8 @@ export function App() {
               renderTitle={title => <RecentConversations key={conversationScope}
                 title={title} current={currentConversationId} conversations={conversations}
                 projectId={state.workspaceBinding?.projectId}
-                switching={waitingForConversation} blocked={navigationBlocked || !!loadError}
+                switching={waitingForConversation} blocked={navigationBlocked || !!loadError || loadedViewer !== viewer}
+                taskData={loadedViewer === viewer ? state : undefined} viewer={viewer}
                 drafts={viewer === "owner" ? draftIds : undefined}
                 onOpenChange={setRecentOpen} onSelect={selectConversationAction} />}
               folioNumber={folioNumber}

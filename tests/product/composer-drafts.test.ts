@@ -74,6 +74,102 @@ test("desktop quotes stay editable, preserve a legacy Markdown body, and clear p
   }
 });
 
+test("a single desktop revision swaps two drafts, preserving handles in memory and only reminders after restart", async () => {
+  const root = createTempTestDir("composer-swap-");
+  const scope = { workspaceRoot: root, projectId: "p", viewer: "owner", conversationId: "A" };
+  let store = new DesktopStateStore(root);
+  const bridge: DesktopBridge["draft"] = {
+    read: async request => store.readDraft(request),
+    write: async request => store.writeDraft(request),
+  };
+  Object.defineProperty(globalThis, "window", {
+    value: { desktopAPI: { bootstrap: () => {}, draft: bridge } }, configurable: true,
+  });
+  try {
+    const draft = new ComposerDraft(scope, false);
+    const reader = new ComposerDraft(scope, true);
+    const member = new ComposerDraft({ ...scope, viewer: "member" }, false);
+    assert.equal(draft.canSwap, false);
+    await Promise.all([draft.load(), reader.load(), member.load()]);
+    assert.equal(reader.canSwap, false);
+    assert.equal(member.canSwap, false);
+    assert.equal(draft.swap("plan", undefined), false);
+    const file = new File(["secret-body"], "notes.md", { type: "text/markdown" });
+    const caret = { start: 0, end: 3, backward: true };
+    const original = { ...emptyContent(), body: "说明 @成员", quote: "两段\n引文", selected: ["id"],
+      workTaskId: "task", files: [file] };
+    draft.update(original);
+    assert.ok(draft.swap("build", caret));
+    assert.deepEqual(draft.getSnapshot().content, { ...emptyContent(), workTaskId: "", intent: "plan" });
+    assert.equal((await draft.flush()).data?.revision, 1);
+    assert.deepEqual(store.readNavigation({ root, projectId: "p" }).draftIds, ["A"]);
+    const side = { ...draft.getSnapshot().content, body: "先问一句" };
+    draft.update(side);
+    assert.ok(draft.swap("plan", undefined));
+    assert.equal(draft.getSnapshot().content.files[0], file);
+    assert.deepEqual(draft.getSnapshot().parked, { ...side, caret: undefined });
+    assert.ok(draft.swap("plan", caret));
+    assert.equal((await draft.flush()).data?.revision, 2);
+    store = new DesktopStateStore(root);
+    assert.equal(JSON.stringify(store.readDraft(scope)).includes("secret-body"), false);
+    const reopened = new ComposerDraft(scope, false);
+    await reopened.load();
+    assert.equal(reopened.getSnapshot().content.body, side.body);
+    assert.deepEqual(reopened.getSnapshot().parked, { ...original, intent: "build", caret, files: [],
+      missing: [{ name: file.name, size: file.size, mime: file.type }] });
+    reopened.update(emptyContent());
+    await reopened.flush();
+    assert.ok(reopened.swap("plan", undefined));
+    assert.equal(reopened.getSnapshot().content.intent, "build");
+    assert.equal((await reopened.flush()).data?.parked, undefined);
+    assert.equal(store.readDraft(scope).data.workTaskId, "task");
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("web draft conflicts and malformed records preserve both the stored bytes and unsaved local edits", async () => {
+  const scope = { workspaceRoot: "demo", projectId: "p", viewer: "owner", conversationId: "A" };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  let raw: string | null = null;
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: () => raw,
+    setItem: (_key: string, value: string) => { raw = value; },
+    removeItem: () => { raw = null; },
+  } });
+  try {
+    const current = new ComposerDraft(scope, false), stale = new ComposerDraft(scope, false);
+    await Promise.all([current.load(), stale.load()]);
+    current.update({ ...emptyContent(), body: "原文" });
+    current.swap("plan", undefined);
+    await current.flush();
+    const saved = raw;
+    stale.update({ ...emptyContent(), body: "另一个窗口" });
+    assert.equal((await stale.flush()).code, "DESKTOP_STATE_CONFLICT");
+    assert.equal(stale.getSnapshot().content.body, "另一个窗口");
+    assert.equal(raw, saved);
+    const record = JSON.parse(String(saved));
+    for (const broken of ["", "{", "null", "[]", "{}", JSON.stringify({ ...record, revision: -1 }),
+        ...[{ intent: "unknown" }, { body: 1 }, { workTaskId: [] }, { selectedRoleIds: [null] },
+          { attachmentDescriptions: [{ name: "original.txt" }], hadAttachments: false },
+          { caret: { start: -1, end: 5 } }].map(change =>
+            JSON.stringify({ ...record, parked: { ...record.parked, ...change } }))]) {
+      raw = broken;
+      const draft = new ComposerDraft(scope, false);
+      await draft.load();
+      assert.match(draft.getSnapshot().warning, /读取失败/);
+      draft.update({ ...emptyContent(), body: "新输入" });
+      assert.equal(draft.swap("plan", undefined), false);
+      assert.equal((await draft.flush()).ok, false);
+      assert.equal(raw, broken);
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
 test("concurrent desktop saves stay bound to each conversation, coalesce, and never persist file bytes", async () => {
   const root = createTempTestDir("composer-queue-");
   const store = new DesktopStateStore(root);

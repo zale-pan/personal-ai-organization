@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type K
 import type { WorkSummary } from "../../../../packages/graph/work-summary.ts";
 import { workProgressText } from "./reviewMessage.ts";
 import { chatActivity } from "./timelineActivity.ts";
-import { conversationHints } from "./conversationHints.ts";
+import { conversationLabels } from "./conversationHints.ts";
 import { boardRows, matchRows } from "../features/tasks/boardRows.ts";
 import type { ReviewSearchEntry } from "../features/review/ReviewPage.tsx";
 import { TasksIcon, AtelierLogo, ChevronDownIcon, CloseIcon, FolderIcon, KeyboardIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./Icons.tsx";
@@ -16,7 +16,7 @@ import "./ProjectNavigation.css";
 import { RecentProjectRow, recentKey } from "./RecentProjectRow.tsx";
 
 const TASK_PAGE = 12;
-type ConversationFilter = "all" | "unread" | "working";
+type ConversationFilter = "all" | "unread" | "working" | "drafts";
 type ConversationStatus = Pick<WorkSummary, "group" | "label">;
 const statusRank = { attention: 0, running: 1, queued: 2, planned: 3, done: 4 };
 
@@ -134,8 +134,7 @@ export function ProjectNavigation({
   onOpenShortcutHelp?: () => void;
 }) {
   const [searchQuery, updateSearchQuery] = useState("");
-  const [selection, setKbdIndex] = useState(-1);
-  const [selectedProject, setSelectedProject] = useState<string>();
+  const [selection, setSelection] = useState<string>();
   const [taskLimit, setTaskLimit] = useState(TASK_PAGE);
   const [cursors, setCursors] = useState<string[]>([]);
   const [compositionBase, setCompositionBase] = useState<string | null>(null);
@@ -145,10 +144,9 @@ export function ProjectNavigation({
     setCompositionBase(null);
     updateSearchQuery(text);
     enterWhenReady.current = false;
-    setSelectedProject(undefined);
     setTaskLimit(TASK_PAGE);
     setCursors([]);
-    setKbdIndex(text.trim() ? 0 : -1);
+    setSelection(text.trim() ? "first" : undefined);
   };
   const [manualPath, setManualPath] = useState("");
   const [manualName, setManualName] = useState("");
@@ -172,14 +170,22 @@ export function ProjectNavigation({
     onClose();
   };
   const inlineEditor = editingConvId ?? confirmDeleteConvId;
+  const cancelRename = () => {
+    setEditingConvId(null);
+    setEditingTitle("");
+    setNavError("");
+  };
   const lastEditor = useRef<string | null>(null);
+  const renameFromTitle = useRef<string | null>(null);
   useLayoutEffect(() => {
     const previous = lastEditor.current;
     lastEditor.current = inlineEditor;
     if (!previous || inlineEditor || document.activeElement !== document.body) return;
     const row = drawerRef.current?.querySelector<HTMLElement>('[data-conversation-id="' + CSS.escape(previous) + '"]');
     const more = row?.querySelector<HTMLButtonElement>(".nav-conv-more");
-    const trigger = more?.offsetWidth ? more : row?.querySelector<HTMLButtonElement>(".nav-conv-main");
+    const trigger = more?.offsetWidth && renameFromTitle.current !== previous
+      ? more : row?.querySelector<HTMLButtonElement>(".nav-conv-main");
+    renameFromTitle.current = null;
     (trigger ?? searchInputRef.current)?.focus({ preventScroll: true });
   }, [inlineEditor]);
   const desktop = isDesktopPlatform();
@@ -218,7 +224,11 @@ export function ProjectNavigation({
   // Keep duplicate titles distinguishable even when a filter hides their peers.
   const projectConversations = useMemo(() => conversations.filter(c =>
     c.projectId === binding?.projectId && !c.archivedAt), [conversations, binding?.projectId]);
-  const hints = useMemo(() => conversationHints(projectConversations), [projectConversations]);
+  const { details: hints, ordinals } = useMemo(() => conversationLabels(projectConversations), [projectConversations]);
+  const drafts = useMemo(() => new Set(
+    viewer === "owner" && !readOnly && draftIds?.size
+      ? projectConversations.filter(c => draftIds.has(c.id)).map(c => c.id) : [],
+  ), [viewer, readOnly, projectConversations, draftIds]);
 
   // A conversation can need a decision on one task and have another still
   // running. Its primary status and its membership in the live list differ.
@@ -255,29 +265,34 @@ export function ProjectNavigation({
     }
     return { byConversation, working, unfinished, attention };
   }, [projectConversations, work, binding, taskData]);
-  const hasWorking = summary.working.size > 0;
-  const hasUnread = marks.unread.size > 0;
+  const filters = [
+    { key: "working", label: "进行中", title: "只看进行中和排队中的对话", count: summary.working.size },
+    { key: "unread", label: "未读", title: "只看有新消息的对话", count: marks.unread.size },
+    { key: "drafts", label: "草稿", title: "只看有未发送草稿的对话", count: drafts.size },
+  ] as const;
+  const options = filters.filter(option => option.count || option.key === filter);
+  const expiredFilter = filter !== "all" && !filters.some(option => option.key === filter && option.count);
   const changeFilter = (next: ConversationFilter) => {
     setFilter(next);
-    setKbdIndex(-1);
-    setSelectedProject(undefined);
+    setSelection(undefined);
     enterWhenReady.current = false;
     setExpanded(null);
   };
   useLayoutEffect(() => {
-    if ((filter === "working" && !hasWorking) || (filter === "unread" && !hasUnread)) {
+    if (expiredFilter) {
       // Hand off keyboard focus before the last matching item removes its filter.
       if (drawerRef.current?.querySelector(".nav-conv-filters [aria-pressed=true]:focus")) {
         searchInputRef.current?.focus({ preventScroll: true });
       }
       changeFilter("all");
     }
-  }, [filter, hasWorking, hasUnread]);
-  const keepWorkingFilter = (id: string | null) => pinned && filter === "working" && !!id && summary.working.has(id);
+  }, [expiredFilter]);
+  const keepFilter = (id: string | null) => pinned && !!id &&
+    ((filter === "working" && summary.working.has(id)) || (filter === "drafts" && drafts.has(id)));
   // Opening the filter from an idle chat is valid. Reconsider it on a
   // conversation switch (including history and shortcuts), not on each poll.
   useLayoutEffect(() => {
-    if (!keepWorkingFilter(activeConversationId)) changeFilter("all");
+    if (!keepFilter(activeConversationId)) changeFilter("all");
   }, [activeConversationId]);
   useLayoutEffect(() => { changeFilter("all"); }, [viewer, binding?.projectId, collapsed, pinned]);
 
@@ -289,10 +304,17 @@ export function ProjectNavigation({
     const pinOrder = new Map(marks.pins.map((id, i) => [id, i]));
     const items = projectConversations.filter(conv => (filter !== "unread" || marks.unread.has(conv.id)) &&
       (filter !== "working" || summary.working.has(conv.id)) &&
+      (filter !== "drafts" || drafts.has(conv.id)) &&
       (!normalizedQuery || conv.title.toLowerCase().includes(normalizedQuery)));
     return !pinOrder.size ? items : items.sort((a,b) =>
       (pinOrder.get(a.id) ?? pinOrder.size) - (pinOrder.get(b.id) ?? pinOrder.size));
-  }, [bound, projectConversations, normalizedQuery, marks.pins, marks.unread, filter, summary.working]);
+  }, [bound, projectConversations, normalizedQuery, marks.pins, marks.unread, filter, summary.working, drafts]);
+  // A hidden editor must not block F2 on another result or reappear on Escape.
+  useLayoutEffect(() => {
+    if (!inlineEditor || convBusy || filteredConversations.some(item => item.id === inlineEditor)) return;
+    if (editingConvId) cancelRename();
+    else setConfirmDeleteConvId(null);
+  }, [inlineEditor, editingConvId, convBusy, filteredConversations]);
 
   const day = useConversationDay();
   const conversationGroups = useMemo(() => {
@@ -342,12 +364,12 @@ export function ProjectNavigation({
   // Late results from a deleted conversation have no title and are dropped.
   const hits = useMemo(() => {
     if (!body.hits.length) return [];
-    const names = new Map(conversations.map(c => [c.id, c.title]));
+    const names = new Map(projectConversations.map(c => [c.id, c.title]));
     return body.hits.flatMap(hit => {
       const title = names.get(hit.conversationId);
       return title === undefined ? [] : [{ ...hit, title }];
     });
-  }, [body.hits, conversations]);
+  }, [body.hits, projectConversations]);
   const moreTasksIndex = filteredConversations.length + visibleTasks.length;
   const messageStart = moreTasksIndex + (moreTasks ? 1 : 0);
   const earlierIndex = messageStart + hits.length;
@@ -355,18 +377,30 @@ export function ProjectNavigation({
   const projectStart = newerIndex + (cursors.length ? 1 : 0);
   const count = summary.attention + approvalCount;
   const projects = term && !body.pending ? filteredRecent : [];
-  const totalSelectable = projectStart + projects.length;
-  const position = Math.min(selection, totalSelectable - 1);
-  // Only an explicit arrow-key selection can switch projects. An empty search
-  // response or a disappearing task must never promote a recent project.
-  const kbdIndex = position >= projectStart && recentKey(projects[position - projectStart]) !== selectedProject ? -1 : position;
-  const moveSelection = (index: number) => {
-    setSelectedProject(recentKey(projects[index - projectStart]));
-    setKbdIndex(index);
-  };
+  // Pin a result by identity as soon as it appears. A live reply can reorder
+  // conversations or remove a match while the reader is about to press Enter.
+  const keys = [
+    ...filteredConversations.map(item => "chat:" + item.id),
+    ...visibleTasks.map(item => "task:" + item.key),
+    ...(moreTasks ? ["more-tasks"] : []),
+    ...hits.map(hit => "message:" + hit.id),
+    ...(body.more ? ["earlier"] : []), ...(cursors.length ? ["newer"] : []),
+    ...projects.map(item => "project:" + recentKey(item)),
+  ];
+  const totalSelectable = keys.length;
+  // Projects remain opt-in, even if the local results disappear.
+  const first = selection === "first" ? (projectStart > 0 ? keys[0] : undefined) :
+    selection === "first-message" && !body.pending && messageStart < projectStart ? keys[messageStart] : undefined;
+  const kbdIndex = selection ? keys.indexOf(first ?? selection) : -1;
+  useLayoutEffect(() => {
+    if (first) setSelection(first);
+    // Once the selected result vanishes, only a fresh keystroke can select it again.
+    else if (selection && kbdIndex < 0 && selection !== "first" && selection !== "first-message") setSelection(undefined);
+  }, [first, selection, kbdIndex]);
+  const moveSelection = (index: number) => setSelection(keys[index]);
   const showMoreTasks = () => {
     setTaskLimit(limit => limit + TASK_PAGE);
-    moveSelection(moreTasksIndex);
+    setSelection("task:" + matches[taskLimit].key);
     searchInputRef.current?.focus({ preventScroll: true });
   };
   const openTask = (row: typeof visibleTasks[number], keyboard: boolean) => {
@@ -404,7 +438,6 @@ export function ProjectNavigation({
     if (!open) {
       setFilter("all");
       setSearchQuery("");
-      setKbdIndex(-1);
       setEditingConvId(null);
       setEditingTitle("");
       setConfirmDeleteConvId(null);
@@ -433,8 +466,7 @@ export function ProjectNavigation({
       if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
         if (editingConvId) {
-          setEditingConvId(null);
-          setEditingTitle("");
+          if (!convBusy) cancelRename();
           return;
         }
         if (confirmDeleteConvId) {
@@ -450,7 +482,7 @@ export function ProjectNavigation({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pinned, open, editingConvId, confirmDeleteConvId, manualOpen]);
+  }, [pinned, open, editingConvId, confirmDeleteConvId, manualOpen, convBusy]);
 
   useLayoutEffect(() => {
     if (kbdIndex >= 0 && document.activeElement === searchInputRef.current) {
@@ -473,7 +505,7 @@ export function ProjectNavigation({
 
   const prepareSelection = (id: string) => {
     setSearchQuery("");
-    if (!keepWorkingFilter(id)) setFilter("all");
+    if (!keepFilter(id)) setFilter("all");
     setExpanded(null);
   };
   const selectConversation = (id: string, keyboard = false) => {
@@ -490,7 +522,7 @@ export function ProjectNavigation({
     const last = body.hits.at(-1);
     if (body.pending || (older && !last)) return;
     setCursors(older && last ? [...cursors, last.id] : cursors.slice(0, -1));
-    setKbdIndex(messageStart);
+    setSelection("first-message");
     searchInputRef.current?.focus({ preventScroll: true });
   };
   useEffect(() => {
@@ -518,27 +550,20 @@ export function ProjectNavigation({
     }
   };
 
-  const startRename = (conv: ConversationItem) => {
+  const startRename = (conv: ConversationItem, fromTitle = false) => {
     if (readOnly || convBusy) return;
+    renameFromTitle.current = fromTitle ? conv.id : null;
     setNavError("");
     setConfirmDeleteConvId(null);
     setEditingConvId(conv.id);
     setEditingTitle(conv.title);
   };
 
-  const cancelRename = () => {
-    setEditingConvId(null);
-    setEditingTitle("");
-  };
-
   const commitRename = async (convId: string) => {
+    if (convBusy || readOnly || !onRenameConversation) return;
     const trimmed = editingTitle.trim();
     if (!trimmed) {
       setNavError("对话标题不能为空");
-      return;
-    }
-    if (!onRenameConversation || convBusy) {
-      cancelRename();
       return;
     }
     setNavError("");
@@ -632,7 +657,8 @@ export function ProjectNavigation({
       changeFilter("all");
       return;
     }
-    if (event.key === "Enter" && body.pending && messageStart === 0) {
+    if (event.key === "Enter" && body.pending && messageStart === 0 &&
+        (selection === "first" || selection === "first-message")) {
       enterWhenReady.current = true;
       event.preventDefault();
       return;
@@ -658,7 +684,7 @@ export function ProjectNavigation({
         if (body.more && kbdIndex === earlierIndex) { messagePage(true); return; }
         if (cursors.length && kbdIndex === newerIndex) { messagePage(false); return; }
         const proj = projects[kbdIndex - projectStart];
-        if (proj && recentKey(proj) === selectedProject) {
+        if (proj && selection === "project:" + recentKey(proj)) {
           void handleOpenPath(proj.path, proj.name, proj.projectId ?? null);
         }
       }
@@ -852,17 +878,18 @@ export function ProjectNavigation({
           {marks.temporary && marks.pins.length > 0 && <span className="meta" role="status">本机存储不可用，置顶只在本次打开时有效。</span>}
           <div className="nav-conv-list" aria-label="对话列表" data-filter={filter}>
             <div className="nav-section-head"><span>{conversationGroups[0] ?? "对话"}</span>
-              {(hasWorking || hasUnread || filter !== "all") && <div className="nav-conv-filters" role="group" aria-label="筛选对话">
-                {(hasWorking || filter === "working") && <button type="button" className="nav-working-filter"
-                  aria-pressed={filter === "working"} title={filter === "working" ? "显示全部对话" : "只看进行中和排队中的对话"}
-                  onClick={() => changeFilter(filter === "working" ? "all" : "working")}>
-                  {filter === "working" ? "显示全部" : summary.working.size + " 个进行中"}
-                </button>}
-                {(hasUnread || filter === "unread") && <button type="button" className="nav-unread-filter"
-                  aria-pressed={filter === "unread"} title={filter === "unread" ? "显示全部对话" : "只看有新消息的对话"}
-                  onClick={() => changeFilter(filter === "unread" ? "all" : "unread")}>
-                  {filter === "unread" ? "显示全部" : marks.unread.size + " 个未读"}
-                </button>}
+              {options.length > 0 && <div className="nav-conv-filters" role="group" aria-label="筛选对话">
+                {options.map(({ key, label, title, count }) => {
+                  const active = filter === key;
+                  const name = count + " 个" + label;
+                  return <button key={key} type="button" className={"nav-" + key + "-filter"}
+                    aria-pressed={active} aria-label={active ? "显示全部" : name}
+                    title={active ? "显示全部对话" : title}
+                    onClick={() => changeFilter(active ? "all" : key)}>
+                    {active ? "显示全部" : options.length < 3 ? name :
+                      (options.some(option => option.count > 9) ? "" : count + " ") + label}
+                  </button>;
+                })}
               </div>}
             </div>
             {filteredConversations.length === 0 ? (
@@ -874,9 +901,10 @@ export function ProjectNavigation({
               const isConfirmingDelete = confirmDeleteConvId === conv.id;
               const isKbdActive = idx === kbdIndex;
               const isPinned = marks.pins.includes(conv.id);
-              const hasDraft = draftIds?.has(conv.id);
+              const hasDraft = drafts.has(conv.id);
               const unread = marks.unread.get(conv.id);
               const hint = hints.get(conv.id);
+              const ordinal = ordinals.get(conv.id);
               const isExpanded = expanded === conv.id;
               const pinLabel = isPinned ? "取消置顶" : "置顶对话";
               return (
@@ -901,9 +929,10 @@ export function ProjectNavigation({
                         className="ctrl nav-conv-edit-input"
                         aria-label="重命名对话标题"
                         autoFocus
-                        disabled={convBusy}
+                        onFocus={event => { if (renameFromTitle.current === conv.id) event.currentTarget.select(); }}
+                        readOnly={convBusy}
                         value={editingTitle}
-                        onChange={(e) => setEditingTitle(e.target.value)}
+                        onChange={(e) => { setEditingTitle(e.target.value); setNavError(""); }}
                         onKeyDown={(e) => {
                           if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                           if (e.key === "Enter") {
@@ -912,7 +941,7 @@ export function ProjectNavigation({
                           } else if (e.key === "Escape") {
                             e.preventDefault();
                             e.stopPropagation();
-                            cancelRename();
+                            if (!convBusy) cancelRename();
                           }
                         }}
                       />
@@ -941,7 +970,15 @@ export function ProjectNavigation({
                         type="button"
                         className="nav-conv-main"
                         aria-current={isActive ? "true" : undefined}
+                        aria-keyshortcuts={!readOnly && onRenameConversation ? "F2" : undefined}
                         aria-description={[hint, isPinned && "已置顶", hasDraft && "有未发送的草稿", unread && unread + " 条新消息"].filter(Boolean).join("，") || undefined}
+                        onKeyDown={event => {
+                          if (event.key !== "F2" || !onRenameConversation || readOnly || convBusy || inlineEditor ||
+                              event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat ||
+                              event.nativeEvent.isComposing || event.keyCode === 229) return;
+                          event.preventDefault();
+                          startRename(conv, true);
+                        }}
                         onClick={() => selectConversation(conv.id)}
                       >
                         {isPinned && <span className="nav-pin-mark" title="已置顶"><PinIcon filled /></span>}
@@ -949,7 +986,10 @@ export function ProjectNavigation({
                           <PencilIcon size={13} />
                         </span> : null}
                         <span className="nav-conv-label">
-                          <span className="nav-conv-title" title={hint ? conv.title + " · " + hint : conv.title}>{conv.title}</span>
+                          <span className="nav-conv-name">
+                            <span className="nav-conv-title" title={hint ? conv.title + " · " + hint : conv.title}>{conv.title}</span>
+                            {ordinal && <span className="nav-conv-ordinal" aria-hidden="true">{ordinal}</span>}
+                          </span>
                           {status && <WorkMark {...status} />}
                         </span>
                         {unread && <span className="nav-unread-count" title={unread + " 条新消息"} aria-hidden="true">
@@ -1003,7 +1043,7 @@ export function ProjectNavigation({
                               <button
                                 type="button"
                                 className="nav-conv-action-btn icon-only"
-                                title="重命名"
+                                title="重命名 (F2)"
                                 aria-label="重命名"
                                 disabled={convBusy}
                                 onClick={() => startRename(conv)}
@@ -1057,9 +1097,14 @@ export function ProjectNavigation({
           {body.pending ? "查找消息中…" : body.error || (hits.length ? "消息" : "无匹配消息")}
         </div>
         {hits.map((hit, i) => <button type="button" key={hit.id}
+          aria-description={hints.get(hit.conversationId)}
           className={kbdIndex === messageStart + i ? "kbd-active" : ""} onClick={() => showMessage(hit)}>
           <span>{highlight(hit.snippet, normalizedQuery)}</span>
-          <span>{hit.title}</span>
+          <span className="nav-conv-name">
+            <span>{hit.title}</span>
+            {ordinals.has(hit.conversationId) &&
+              <span className="nav-conv-ordinal" aria-hidden="true">{ordinals.get(hit.conversationId)}</span>}
+          </span>
         </button>)}
         {!body.pending && (!!cursors.length || body.more) && <div className="nav-message-pager">
           {body.more && <button type="button" className={kbdIndex === earlierIndex ? "kbd-active" : ""}

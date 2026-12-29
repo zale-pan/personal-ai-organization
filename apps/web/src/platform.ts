@@ -50,18 +50,24 @@ export interface DesktopAttachmentDesc {
   mime?: string;
 }
 
-export interface PersistedDraftRecord {
+export interface DraftSlot {
   workTaskId?: string;
-  workspaceRoot?: string;
-  canonicalWorkspaceRoot?: string;
-  projectId: string;
-  viewer: string;
-  revision: number;
+  intent?: "plan" | "build";
+  caret?: { start: number; end: number; backward: boolean };
   body: string;
   quotePrefixLength?: number;
   selectedRoleIds: string[];
   hadAttachments: boolean;
   attachmentDescriptions: DesktopAttachmentDesc[];
+}
+
+export interface PersistedDraftRecord extends DraftSlot {
+  workspaceRoot?: string;
+  canonicalWorkspaceRoot?: string;
+  projectId: string;
+  viewer: string;
+  revision: number;
+  parked?: DraftSlot;
 }
 
 export interface DraftReadResult {
@@ -148,6 +154,8 @@ export interface DesktopBridge {
   draft: {
     read: (params: { workspaceRoot: string; projectId: string; viewer: string; conversationId?: string }) => Promise<DraftReadResult>;
     write: (params: {
+      parked?: DraftSlot | null;
+      intent?: DraftSlot["intent"];
       workTaskId?: string;
       workspaceRoot: string;
       projectId: string;
@@ -363,6 +371,46 @@ export function browserDraftIds(root: string, projectId: string, ids: string[]) 
   }
 }
 
+// A malformed task, recipient or attachment flag must never degrade into a
+// sendable message with different routing or a missing attachment.
+function validSlot(slot: DraftSlot, parked = false) {
+  if (!slot || typeof slot.body !== "string" ||
+      (slot.workTaskId !== undefined && (typeof slot.workTaskId !== "string" || slot.workTaskId.length > 256)) ||
+      ((parked || slot.intent !== undefined) && slot.intent !== "plan" && slot.intent !== "build")) return false;
+  const { selectedRoleIds: ids, hadAttachments, attachmentDescriptions: files, quotePrefixLength, caret } = slot;
+  if (!Array.isArray(ids) || ids.length > 2 || new Set(ids).size !== ids.length ||
+      !ids.every(id => typeof id === "string" && id.trim()) ||
+      typeof hadAttachments !== "boolean" || !Array.isArray(files) || (files.length && !hadAttachments) ||
+      !files.every(file => typeof file?.name === "string" && file.name.trim() &&
+        (file.size === undefined || (Number.isSafeInteger(file.size) && file.size >= 0)) &&
+        (file.mime === undefined || typeof file.mime === "string"))) return false;
+  if (quotePrefixLength !== undefined && (!Number.isSafeInteger(quotePrefixLength) ||
+      quotePrefixLength <= 0 || quotePrefixLength > slot.body.length)) return false;
+  if (caret !== undefined && (!caret || !Number.isSafeInteger(caret.start) || !Number.isSafeInteger(caret.end) ||
+      caret.start < 0 || caret.start > caret.end || caret.end > slot.body.length - (quotePrefixLength ?? 0) ||
+      typeof caret.backward !== "boolean")) return false;
+  return !parked || Boolean(slot.body || ids.length || hadAttachments);
+}
+
+function parseWebDraft(raw: string, viewer: string) {
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+      (parsed.version !== undefined && parsed.version !== 2)) return;
+  // Keep the original v2 field name and older drafts without file metadata.
+  const slot: DraftSlot = {
+    body: parsed.body, workTaskId: parsed.workTaskId, intent: parsed.intent,
+    quotePrefixLength: parsed.quotePrefixLength,
+    selectedRoleIds: parsed.selected === undefined ? [] : parsed.selected,
+    hadAttachments: parsed.hadAttachments === undefined ? false : parsed.hadAttachments,
+    attachmentDescriptions: parsed.attachmentDescriptions === undefined ? [] : parsed.attachmentDescriptions,
+  };
+  const revision = parsed.revision === undefined ? 1 : parsed.revision;
+  const parked: DraftSlot | undefined = parsed.parked;
+  if (!Number.isSafeInteger(revision) || revision < 1 || !validSlot(slot) ||
+      (parked !== undefined && (viewer !== "owner" || !validSlot(parked, true)))) return;
+  return { ...slot, revision, parked };
+}
+
 export async function readPlatformDraft(
   workspaceRoot: string,
   projectId: string,
@@ -393,37 +441,23 @@ export async function readPlatformDraft(
   }
   try {
     const raw = localStorage.getItem(key);
-    if (!raw) {
+    if (raw === null) {
       return {
         ok: true,
         data: { workspaceRoot: root, projectId: pid, viewer: v, revision: 0, body: "", selectedRoleIds: [], hadAttachments: false, attachmentDescriptions: [] },
       };
     }
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const body = typeof parsed.body === "string" ? parsed.body : "";
-    const quotePrefixLength = typeof parsed.quotePrefixLength === "number" ? parsed.quotePrefixLength : undefined;
-    const selectedRoleIds = Array.isArray(parsed.selected)
-      ? [...new Set(parsed.selected.filter((x): x is string => typeof x === "string" && x.trim().length > 0))].slice(0, 2)
-      : [];
-    const hadAttachments = Boolean(parsed.hadAttachments);
-    const attachmentDescriptions = Array.isArray(parsed.attachmentDescriptions)
-      ? (parsed.attachmentDescriptions as DesktopAttachmentDesc[])
-      : [];
-    return {
-      ok: true,
-      data: { workspaceRoot: root, projectId: pid, viewer: v, revision: Number(parsed.revision) || 1, body,
-        ...(typeof parsed.workTaskId === "string" && { workTaskId: parsed.workTaskId }),
-        quotePrefixLength, selectedRoleIds, hadAttachments, attachmentDescriptions },
-    };
+    const parsed = parseWebDraft(raw, v);
+    if (!parsed) return { ok: false, message: "草稿读取失败，已保留本地记录。" };
+    return { ok: true, data: { workspaceRoot: root, projectId: pid, viewer: v, ...parsed } };
   } catch {
-    return {
-      ok: true,
-      data: { workspaceRoot: root, projectId: pid, viewer: v, revision: 0, body: "", selectedRoleIds: [], hadAttachments: false, attachmentDescriptions: [] },
-    };
+    return { ok: false, message: "草稿读取失败，已保留本地记录。" };
   }
 }
 
 export async function writePlatformDraft(params: {
+  parked?: DraftSlot | null;
+  intent?: DraftSlot["intent"];
   workTaskId?: string;
   workspaceRoot: string;
   projectId: string;
@@ -445,6 +479,8 @@ export async function writePlatformDraft(params: {
       return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "缺少工作区目录，无法写入桌面草稿。" };
     }
     return await window.desktopAPI.draft.write({
+      parked: params.parked,
+      intent: params.intent,
       workTaskId: params.workTaskId,
       workspaceRoot: root,
       projectId: pid,
@@ -461,20 +497,28 @@ export async function writePlatformDraft(params: {
   const key = webDraftStorageKey(root, pid, v, params.conversationId);
   if (!key) return { ok: true };
   try {
-    if (!params.body && params.selectedRoleIds.length === 0 && !params.hadAttachments) {
+    const raw = localStorage.getItem(key);
+    const current = raw === null ? undefined : parseWebDraft(raw, v);
+    if (raw !== null && !current) return { ok: false, code: "WEB_INVALID_DRAFT", message: "草稿读取失败，已保留本地记录。" };
+    const revision = current?.revision ?? 0;
+    if (revision !== params.expectedRevision) return { ok: false, code: "DESKTOP_STATE_CONFLICT" };
+    const parked = (params.parked === undefined ? current?.parked : params.parked) ?? undefined;
+    if (parked !== undefined && (v !== "owner" || !validSlot(parked, true))) return { ok: false, code: "WEB_INVALID_DRAFT" };
+    if (!parked && !params.body && params.selectedRoleIds.length === 0 && !params.hadAttachments) {
       localStorage.removeItem(key);
       return {
         ok: true,
-        data: { workspaceRoot: root, projectId: pid, viewer: v, revision: params.expectedRevision + 1, body: "", selectedRoleIds: [], hadAttachments: false, attachmentDescriptions: [] },
+        data: { workspaceRoot: root, projectId: pid, viewer: v, revision: 0, body: "", selectedRoleIds: [], hadAttachments: false, attachmentDescriptions: [] },
       };
     }
-    const nextRev = params.expectedRevision + 1;
+    const nextRev = Math.max(Date.now(), revision + 1);
     localStorage.setItem(
       key,
       JSON.stringify({
         version: 2,
         workspaceRoot: root,
         revision: nextRev,
+        parked, intent: params.intent,
         workTaskId: params.workTaskId,
         body: params.body,
         quotePrefixLength: params.quotePrefixLength,
@@ -490,6 +534,7 @@ export async function writePlatformDraft(params: {
         projectId: pid,
         viewer: v,
         revision: nextRev,
+        parked, intent: params.intent,
         body: params.body,
         workTaskId: params.workTaskId,
         quotePrefixLength: params.quotePrefixLength,
