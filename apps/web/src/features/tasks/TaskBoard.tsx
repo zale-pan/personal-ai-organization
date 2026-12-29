@@ -2,12 +2,15 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Keybo
 import type { State } from "../../types.ts";
 import type { WorkSummary, WorkGroup } from "../../../../../packages/graph/work-summary.ts";
 import { PendingApprovalsCard } from "../../components/settings/PendingApprovalsCard.tsx";
+import { matchingApprovals } from "../../components/settings/approvalSummary.ts";
 import { BuildIcon, CheckIcon, CodeIcon, PlanIcon, RadioIcon, SearchIcon, TasksIcon, UsersIcon } from "../../components/Icons.tsx";
 import { FoldedSheet } from "../../components/StudioMarks.tsx";
 import { formatShortcut } from "../../platform.ts";
 import { boardRows, filterLabels, groupLabels, groups, matchRows } from "./boardRows.ts";
 import { reviewQueue, type ReviewQueueEntry } from "../review/reviewQueue.ts";
 import { OutcomeOverview, type OverviewPosition } from "./OutcomeOverview.tsx";
+import { InboxFilters, inboxRows, LaterMenu, type InboxFilter } from "./InboxFilters.tsx";
+import { useInboxTriage } from "./useInboxTriage.ts";
 import "./TaskBoard.css";
 
 export type Board = "tasks" | "inbox";
@@ -17,6 +20,7 @@ export interface BoardBookmark {
   taskId?: string;
   search: string;
   filter?: WorkGroup;
+  inboxFilter?: InboxFilter;
   group: WorkGroup;
   order: string[];
   index: number;
@@ -37,15 +41,22 @@ function Changes({ change }: { change: string }) {
   return delta ? <span className="at-delta"><span>{delta[1]}</span> <span>{delta[2]}</span></span> : <span>{change}</span>;
 }
 
-const Updated = memo(function Updated({ value, dayStart }: { value: string; dayStart: number }) {
+const Updated = memo(function Updated({ value, dayStart, due }: { value: string; dayStart: number; due?: boolean }) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return null;
   const today = new Date(dayStart);
+  const tomorrow = new Date(dayStart);
+  tomorrow.setDate(tomorrow.getDate() + 1);
   const pad = (part: number) => String(part).padStart(2, "0");
   const day = today.toDateString() === date.toDateString() ? "今天" :
+    due && tomorrow.toDateString() === date.toDateString() ? "明天" :
     (today.getFullYear() === date.getFullYear() ? "" : date.getFullYear() + "年") +
     (date.getMonth() + 1) + "月" + date.getDate() + "日";
-  return <time dateTime={value} title={"更新于 " + date.toLocaleString()}>
+  return <time dateTime={value} title={(due ? "回到当前列表 " : "更新于 ") + date.toLocaleString()}>
+    {due && <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      strokeWidth="1.35" strokeLinecap="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.5"/><path d="M8 4v4l2.8 1.7"/>
+    </svg>}
     {day} {pad(date.getHours())}:{pad(date.getMinutes())}
   </time>;
 });
@@ -86,7 +97,7 @@ function PreviewCopy({ title, detail, required, initialExpanded, onExpand }: {
   </div>;
 }
 
-export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, decide, onWork, onChat, onGraph, onCancel, onNew, bookmark }: {
+type TaskBoardProps = {
   page: Board;
   onBoard: (page: Board) => void;
   bookmark: { current: BoardBookmark | null };
@@ -100,11 +111,27 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
   onGraph: (item?:WorkSummary)=>void;
   onCancel: (id:string)=>Promise<void>;
   onNew?: ()=>void;
-}) {
+};
+
+export function TaskBoard(props: TaskBoardProps) {
+  const triage = useInboxTriage(props.state, props.page === "inbox" && props.canReview && !props.readOnly);
+  // Wait for the desktop preferences before forming any review queue or
+  // applying a return bookmark. Deferred rows must never flash into view.
+  if (triage.loading) return <section className="at-board" aria-label="待我处理">
+    <div className="at-empty"><p role="status">正在打开待我处理…</p>
+      <button type="button" className="btn btn-ghost" onClick={() => props.onChat()}>返回对话</button>
+    </div>
+  </section>;
+  return <BoardContent {...props} triage={triage}/>;
+}
+
+function BoardContent({ page, onBoard, state, canReview, readOnly, busy, decide, onWork, onChat, onGraph,
+  onCancel, onNew, bookmark, triage }: TaskBoardProps & { triage: ReturnType<typeof useInboxTriage> }) {
   const [saved] = useState(() => bookmark.current?.page === page ? bookmark.current : null);
   const [search,setSearch] = useState(saved?.search ?? "");
   const [composing, setComposing] = useState<string | null>(null);
   const [filter, setFilter] = useState(saved?.filter);
+  const [inboxFilter, setInboxFilter] = useState<InboxFilter>(saved?.inboxFilter ?? "current");
   const [selection, setSelection] = useState(saved?.order[saved.index]);
   const [collapsed, setCollapsed] = useState(false);
   const select = (key?: string) => {
@@ -115,6 +142,7 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
   const body = useRef<HTMLDivElement>(null);
   const preview = useRef<HTMLElement>(null);
   const returning = useRef(!!saved);
+  const focusAfterMove = useRef(false);
   // Each task has its own reading position for this visit. Only the selected
   // task travels with the existing bookmark when following a conversation.
   const [positions] = useState(() => new Map<string, ReadingPosition>(
@@ -134,24 +162,47 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
     for (const row of matches) byGroup.get(row.item.group)!.push(row);
     return { matches, byGroup };
   }, [all, search, inbox]);
-  const rows = filter ? byGroup.get(filter)! : matches;
+  const pending = state.agentApprovals?.filter(a => a.state === "pending").length ?? 0;
+  const approvals = matchingApprovals(state.agentApprovals, state.roles, inbox ? search : "");
+  const showApprovals = approvals.length > 0 && (!inbox || inboxFilter === "current" || inboxFilter === "approvals");
+  const results = useMemo(() => inbox
+    ? inboxRows(all, matches, triage.category, inboxFilter, pending, approvals.length) : undefined,
+    [inbox, all, matches, triage.category, inboxFilter, pending, approvals.length]);
+  const rows = results?.rows ?? (filter ? byGroup.get(filter)! : matches);
   const queue = useMemo(() => canReview && !readOnly ? reviewQueue(rows) : [], [canReview, readOnly, rows]);
   const firstReview = queue.length > 1 ? rows.find(row => row.key === queue[0].key) : undefined;
-  const pending = state.agentApprovals?.filter(a => a.state === "pending").length ?? 0;
   const count = all.filter(row => row.item.group === "attention").length + pending;
   const selected = rows.find(row => row.key === selection) ?? rows[0];
+  const moveSelected = (choice: "hour" | "tomorrow" | "restore") => {
+    if (!selected || !triage.canChange(selected.item)) return;
+    const changed = choice === "restore" ? triage.restore(selected.item) : triage.defer(selected.item, choice);
+    if (!changed) return;
+    const index = rows.indexOf(selected);
+    focusAfterMove.current = true;
+    select((rows[index + 1] ?? rows[index - 1])?.key);
+  };
+  useLayoutEffect(() => {
+    // Pin the active row across incoming work and timer-based restores.
+    if (inbox && selection !== selected?.key) select(selected?.key);
+    if (!focusAfterMove.current) return;
+    focusAfterMove.current = false;
+    const next = body.current?.querySelector<HTMLButtonElement>("[data-active] .at-title button");
+    (next ?? field.current)?.focus({ preventScroll: true });
+  }, [inbox, selection, selected?.key]);
   useLayoutEffect(() => {
     const list = body.current;
     const row = preview.current?.closest("article");
     const control = document.activeElement;
-    if (!list || !row || !control || !row.contains(control) || !control.matches(".at-title button, .at-open")) return;
+    const filtering = inbox && control?.matches(".at-filter input, .at-inbox-filters button");
+    if (!list || !row || !control || (!filtering &&
+        (!row.contains(control) || !control.matches(".at-title button, .at-open")))) return;
     // On narrow screens selecting a row moves the inline preview from its
     // previous position. Measure after that move, before the browser paints.
     const area = list.getBoundingClientRect();
     const rect = row.getBoundingClientRect();
     if (rect.top < area.top || rect.height > area.height) list.scrollTop += rect.top - area.top;
     else if (rect.bottom > area.bottom) list.scrollTop += rect.bottom - area.bottom;
-  }, [selected?.key, collapsed]);
+  }, [selected?.key, collapsed, inbox, search, inboxFilter]);
   useLayoutEffect(() => {
     if (!selected || !preview.current) return;
     const position = positions.get(selected.key);
@@ -175,18 +226,24 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
     if (row.top < area.top) paths.scrollTop += row.top - area.top;
     else if (row.bottom > area.bottom) paths.scrollTop += row.bottom - area.bottom;
   }, [selected?.key, selected?.matchedPath]);
-  const filtered = !!search.trim() || !!filter;
+  const filtered = !!search.trim() || !!filter || inboxFilter !== "current";
+  const changeInboxFilter = (next: InboxFilter) => {
+    setInboxFilter(next);
+    setCollapsed(false);
+    body.current?.scrollTo(0, 0);
+  };
   const commitSearch = (text: string) => {
     setComposing(null);
     if (text === search) return;
-    select();
+    select(inbox ? selected?.key : undefined);
     setSearch(text);
     body.current?.scrollTo(0, 0);
   };
   const reset = () => {
-    select();
+    select(inbox ? selected?.key : undefined);
     setSearch("");
     setFilter(undefined);
+    setInboxFilter("current");
     field.current?.focus();
     body.current?.scrollTo(0, 0);
   };
@@ -208,15 +265,22 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
     const input = event.currentTarget === field.current;
     if (event.key === "Escape") {
       event.preventDefault();
-      if (input) reset();
+      if (input && inbox && search) commitSearch("");
+      else if (input) reset();
       else field.current?.focus();
       return;
     }
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown" && !(input && event.key === "Enter")) return;
     event.preventDefault();
     const buttons = Array.from(body.current.querySelectorAll<HTMLButtonElement>("[data-board-key]"));
+    if (inbox && !buttons.length && showApprovals) {
+      const requests = body.current.closest(".at-task-board")?.querySelectorAll<HTMLButtonElement>(".inbox-approval-toggle");
+      requests?.[event.key === "ArrowUp" ? requests.length - 1 : 0]?.focus();
+      return;
+    }
     if (event.key === "Enter") {
-      buttons[0]?.click();
+      const action = inbox ? buttons.find(button => button.dataset.boardKey === selected?.key) : buttons[0];
+      action?.click();
       return;
     }
     const current = event.currentTarget.closest("article");
@@ -239,7 +303,7 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
     const trigger = buttons.find(button => button.dataset.boardKey === key);
     const detail = trigger?.closest("article")?.querySelector<HTMLElement>(".at-preview");
     bookmark.current = trigger ? {
-      page, search, filter, group: item.group, taskId: item.taskId, index: buttons.indexOf(trigger), focus,
+      page, search, filter, inboxFilter, group: item.group, taskId: item.taskId, index: buttons.indexOf(trigger), focus,
       review, overview,
       preview: detail ? { ...positions.get(key), top: detail.scrollTop,
         pathsTop: detail.querySelector(".at-paths")?.scrollTop } : positions.get(key),
@@ -275,7 +339,14 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
       }
     } else field.current?.focus();
   }, [saved]);
-  return <section className="at-board at-task-board" aria-label={inbox ? "待我处理" : "项目任务"}>
+  const later = results?.counts.later ?? 0;
+  const onlyLater = later > 0 && !results?.counts.current && inboxFilter !== "later";
+  const emptyCategory = inboxFilter !== "current" && !search.trim();
+  return <section className="at-board at-task-board" data-inbox={inbox || undefined} aria-label={inbox ? "待我处理" : "项目任务"}
+    onKeyDown={event => {
+      if (inbox && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing &&
+          event.keyCode !== 229 && !(event.target as Element).closest("dialog")) field.current?.focus();
+    }}>
     <header className="at-head">
       <div className="at-switch">
         <h1>{inbox ? "待我处理" : "项目任务"}</h1>
@@ -283,7 +354,7 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
           <button type="button" onClick={() => onBoard("inbox")}>待我处理{count > 0 && <> <span>{count}</span></>}</button>}
       </div>
       <div className="at-batch-actions">
-        <OutcomeOverview state={state} all={all} queue={queue} saved={saved?.overview} onReview={(entry, entries, position) => {
+        <OutcomeOverview state={state} all={all} queue={queue} visibleOnly={inbox} saved={saved?.overview} onReview={(entry, entries, position) => {
           const row = rows.find(r => r.key === entry.key && r.item.taskId === entry.taskId);
           if (!row) return;
           remember(row.item, entry.key, "row", true, position);
@@ -314,9 +385,10 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
           onCompositionEnd={event => commitSearch(event.currentTarget.value)}
           onBlur={event => { if (composing !== null) commitSearch(event.currentTarget.value); }}
           onChange={event => composing === null ? commitSearch(event.target.value) : setComposing(event.target.value)}
-          placeholder="搜索任务、状态、对话或文件" />
+          placeholder={inbox ? "搜索任务、文件或审批" : "搜索任务、状态、对话或文件"} />
         {!(composing ?? search) && <kbd aria-hidden="true">{formatShortcut("F")}</kbd>}
       </label>
+      {results && <InboxFilters active={inboxFilter} results={results} onChange={changeInboxFilter} />}
       {!inbox && (categories.length > 1 || filter) && <div className="at-groups" role="group" aria-label="按状态筛选">
         {[undefined, ...categories].map(group => <button type="button" key={group ?? "all"}
           aria-pressed={filter === group} onClick={() => {
@@ -329,26 +401,35 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
         </button>)}
       </div>}
     </div>
-    {pending > 0 && <div className="at-approvals">
-      <PendingApprovalsCard approvals={state.agentApprovals} roles={state.roles} isRestoredReadOnly={readOnly}
+    {inbox && triage.error && <div className="at-inbox-error" role="alert">{triage.error}</div>}
+    {showApprovals && <div className="at-approvals" data-only={inbox && !rows.length || undefined}>
+      <PendingApprovalsCard inbox={inbox} approvals={approvals} roles={state.roles} isRestoredReadOnly={readOnly}
         busy={busy} onDecideApproval={decide}/>
     </div>}
     <div className="at-board-layout" data-split={!!rows.length || undefined}>
       <div className="at-board-body" ref={body}>
-      {!rows.length && (!pending || filtered) && <div className="at-empty">
-        {filtered ? <SearchIcon size={26}/> : inbox ? <CheckIcon size={26}/> : <FoldedSheet />}
-        <h2>{filtered ? "未找到匹配项" : inbox ? "暂时没有需要你处理的事项" : "项目还没有任务"}</h2>
-        {filtered ? <button className="btn btn-soft" onClick={reset}>{filter ? "清除筛选" : "清除搜索"}</button> :
+      {!rows.length && (!showApprovals || (!inbox && filtered)) && <div className="at-empty">
+        {filtered && !emptyCategory ? <SearchIcon size={26}/> : inbox ? <CheckIcon size={26}/> : <FoldedSheet />}
+        <h2>{onlyLater ? (search.trim() ? "匹配的事项都在「稍后」" : "当前没有待办") :
+          emptyCategory ? (inboxFilter === "later" ? "没有留到稍后的事项" : "暂时没有这类事项") :
+          filtered ? "未找到匹配项" : inbox ? "暂时没有需要你处理的事项" : "项目还没有任务"}</h2>
+        {onlyLater ? <button className="btn btn-soft" onClick={() => changeInboxFilter("later")}>查看稍后 · {later} 项</button> :
+         emptyCategory ? <button className="btn btn-soft" onClick={reset}>返回当前</button> :
+         filtered ? <button className="btn btn-soft" onClick={reset}>{filter || inboxFilter !== "current" ? "清除筛选" : "清除搜索"}</button> :
          !readOnly && <button className="btn btn-soft" disabled={!onNew} onClick={onNew}>从新对话开始</button>}
       </div>}
       {groups.map(group => {
-        if (filter && group !== filter) return null;
-        const items = byGroup.get(group)!;
+        if (inbox ? group !== "attention" : filter && group !== filter) return null;
+        const items = inbox ? rows : byGroup.get(group)!;
         if (!items.length) return null;
         return <section className="at-group" key={group}>
           {!inbox && <h2><i className={"at-signal " + group} aria-hidden="true"/>{groupLabels[group]} <small>{items.length}</small></h2>}
           {items.map(({ item, key, title, label, detail, sources, required, job, paths, changes, checkSummary, matchedPath }) => {
             const active = key === selected?.key;
+            const kind = inbox ? triage.category(item) : undefined;
+            const when = kind === "later" ? triage.until(item) : undefined;
+            const previewDetail = inbox && item.kind === "direct" && label === "待采纳" && detail.endsWith(` · ${paths.length} 个文件`)
+              ? detail.replace(/ · \d+ 个文件$/, "") : detail;
             const Mark = taskMarks[item.kind];
             const reviewable = canReview && !!item.review && (item.kind === "direct" || item.kind === "round");
             const open = (focus: "row" | "detail" | { file: string }) => {
@@ -360,15 +441,16 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
             const primary = reviewable ? "审查改动" : item.kind === "plan" ? "查看方案" :
               item.kind === "task" || item.kind === "job" || !sources.length ? "查看详情" : "定位对话";
             return <article key={key} data-work-id={item.id} className="at-row" data-active={active || undefined}
-              data-state={group}>
+              data-state={group} data-category={kind}>
               <div className="at-title">
                 <button type="button" title={title} aria-pressed={active} onKeyDown={navigate}
                   onClick={() => select(key)}>
                   <Mark className="at-task-kind" size={16} />
                   <strong>{title}</strong>
                   <span className="at-meta">
-                    <span>{label}</span>
-                    <Updated value={item.updatedAt} dayStart={dayStart} />
+                    <span title={label}>{label}</span>
+                    {inbox && !!paths.length && !when && <small>{paths.length} 个文件</small>}
+                    <Updated value={when ? new Date(when).toISOString() : item.updatedAt} dayStart={dayStart} due={!!when}/>
                   </span>
                 </button>
               </div>
@@ -388,8 +470,14 @@ export function TaskBoard({ page, onBoard, state, canReview, readOnly, busy, dec
                 <div className="at-preview-page">
                   <div className="at-preview-status">
                     <span><i className={"at-signal " + group} aria-hidden="true"/>{label}</span>
+                    {when && <div className="at-restore-time">
+                      <Updated value={new Date(when).toISOString()} dayStart={dayStart} due/> 回到当前
+                    </div>}
+                    {triage.canChange(item) && (when
+                      ? <button type="button" className="btn btn-ghost at-later" onClick={() => moveSelected("restore")}>移回当前</button>
+                      : <LaterMenu onChange={moveSelected}/>)}
                   </div>
-                  <PreviewCopy title={title} detail={detail} required={required}
+                  <PreviewCopy title={title} detail={previewDetail} required={required}
                     initialExpanded={positions.get(key)?.expanded}
                     onExpand={expanded => rememberPosition(key, { expanded })} />
                   {!!paths.length && <div className="at-paths" aria-label="涉及文件"

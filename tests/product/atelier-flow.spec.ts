@@ -1678,6 +1678,167 @@ test("continuous review keeps filtered order, private drafts, decisions and the 
   }
 });
 
+test("Atelier inbox triage keeps deferred work out of filtered reviews but warns about shared files", async ({ page }, info) => {
+  test.setTimeout(60_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const local = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await local("apps/local-server/http.ts");
+  const { WorkspaceStore } = await local("packages/workspace/project-store.ts");
+  const { createSnapshotCandidate } = await local("packages/workspace/candidates.ts");
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "inbox-triage-"));
+  const store = WorkspaceStore.initialize(root, "游记", [
+    { id: "writer", name: "编辑", kind: "implementation", backend: "none" },
+  ]);
+  const shared = "index.md";
+  writeFileSync(join(root, shared), "目录");
+  for (const [n, title] of ["附录", "正文", "序言"].entries()) {
+    const id = "part-" + n;
+    const task = store.createDraftTask("Direct Build: " + title);
+    const round = store.createDraftRound(task.id, "整理目录");
+    const message = store.sendMessage({ author: "owner", body: title });
+    const candidate = await createSnapshotCandidate(store, {
+      projectId: store.projectId, taskId: task.id, roundId: round.id, operationId: id, inputs: [shared], exclusions: [],
+    });
+    writeFileSync(join(candidate.sourcePath, shared), title);
+    const date = new Date(Date.now() - (3 - n) * 60000).toISOString();
+    store.db.prepare(
+      "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+      " VALUES (?,?,'default',?,'writer',?,?,?,'ready',?,?)",
+    ).run(id, store.projectId, message.id, candidate.candidateId, task.id, round.id, date, date);
+  }
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "inbox-triage";
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const search = page.getByRole("searchbox", { name: "筛选任务" });
+  const rows = page.locator(".at-row");
+  const inbox = button("待我处理");
+  const overview = page.getByRole("dialog", { name: "成果总览" });
+  const writes: string[] = [];
+  try {
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    page.on("request", request => {
+      if (request.method() === "POST" && /\/(apply|discard|feedback|decide)$/.test(request.url())) writes.push(request.url());
+    });
+    await page.route("**/api/state?*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const updatedAt = new Date().toISOString();
+      const item = { group: "attention", detail: "", conversations: ["default"], updatedAt };
+      json.workSummary.push(
+        { ...item, kind: "direct", id: "error", taskId: "error", title: "核对拼写", label: "修改失败" },
+        { ...item, kind: "plan", id: "plan", taskId: "plan", title: "增补封面", label: "待批准" },
+      );
+      json.agentApprovals = [{ id: "request", roleId: "writer", state: "pending",
+        kind: "command", payload: { command: "npm test" }, createdAt: updatedAt }];
+      await route.fulfill({ response, json });
+    });
+    await page.setViewportSize({ width: 1360, height: 800 });
+    await page.goto(server.url);
+    await inbox.click();
+    await expect(inbox).toContainText("6");
+    await expect(button("当前")).toContainText("6");
+    await expect(rows.locator(".at-title strong")).toHaveText(["序言", "正文", "附录", "核对拼写", "增补封面"]);
+    await expect(button("看改动")).toContainText("3");
+    await button("需解决").click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText("修改失败");
+    await button("待推进").click();
+    await expect(rows).toContainText("待批准");
+    await button("看改动").click();
+    await search.fill(shared);
+    await expect(button("需解决")).toContainText("0");
+    await expect(button("待审批")).toContainText("0");
+    await button("稍后处理").press("Enter");
+    await expect(button("1 小时后")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(button("明早 9 点")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(button("稍后处理")).toBeFocused();
+    await button("稍后处理").click();
+    await button("1 小时后").click();
+    await expect(rows.first().locator(".at-title button")).toBeFocused();
+    await expect(rows.locator(".at-title strong")).toHaveText(["正文", "附录"]);
+    await expect(inbox).toContainText("6");
+    await expect(button("稍后")).toContainText("1");
+    await expect(page.locator(".at-review-start")).toContainText("2");
+    await page.locator(".at-outcome-trigger").click();
+    await expect(overview).toContainText("另有 1 项改动不在当前列表");
+    await expect(overview).not.toContainText("序言");
+    const sharedReview = overview.getByRole("button", { name: /审查这 2 项/ });
+    await sharedReview.click();
+    await expect(page.getByRole("group", { name: "连续审查" })).toContainText("1 / 2");
+    await button("下一个任务：附录").click();
+    await button("← 返回").click();
+    await expect(sharedReview).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveValue(shared);
+    await expect(button("看改动")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".at-row[data-active] strong")).toHaveText("附录");
+    await search.press("Escape");
+    await expect(button("看改动")).toHaveAttribute("aria-pressed", "true");
+    await search.press("Escape");
+    await expect(button("当前")).toHaveAttribute("aria-pressed", "true");
+    await page.screenshot({ path: info.outputPath("inbox.png") });
+    await page.reload();
+    await inbox.click();
+    await expect(button("当前")).toContainText("5");
+    await expect(button("稍后")).toContainText("1");
+    await button("稍后").click();
+    await expect(rows).toContainText("序言");
+    await rows.locator(".at-open").click();
+    await expect(page.locator(".rv-head h2")).toHaveText("序言");
+    await expect(page.getByRole("group", { name: "连续审查" })).toHaveCount(0);
+    await button("← 返回").click();
+    await expect(button("稍后")).toHaveAttribute("aria-pressed", "true");
+    await expect(rows.locator(".at-open")).toBeFocused();
+    await button("当前").click();
+    await page.setViewportSize({ width: 320, height: 700 });
+    await expect(button("稍后")).toBeInViewport({ ratio: 1 });
+    await button("稍后处理").click();
+    await expect(button("明早 9 点")).toBeInViewport({ ratio: 1 });
+    expect(await page.locator(".at-board,.at-board-body,.at-row,.at-tools,.at-head").evaluateAll(nodes =>
+      nodes.every(el => el.scrollWidth <= el.clientWidth + 1))).toBe(true);
+    await page.screenshot({ path: info.outputPath("inbox-narrow.png") });
+    await button("明早 9 点").click();
+    await expect(button("稍后")).toContainText("2");
+    await search.fill("正文");
+    await button("查看稍后 · 1 项").click();
+    await expect(page.locator(".at-restore-time")).toContainText("明天 09:00 回到当前");
+    await button("移回当前").click();
+    await expect(search).toBeFocused();
+    await expect(button("稍后")).toHaveAttribute("aria-pressed", "true");
+    await button("当前").click();
+    await expect(rows).toContainText("正文");
+    await search.fill("npm");
+    await expect(rows).toHaveCount(0);
+    await expect(page.locator(".at-empty")).toHaveCount(0);
+    await search.press("Enter");
+    await expect(page.locator(".inbox-approval-toggle")).toBeFocused();
+    await search.fill("");
+    await button("稍后").click();
+    await expect(rows).toContainText("序言");
+    await page.clock.setFixedTime(new Date(Date.now() + 3_700_000));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.locator(".at-empty h2")).toHaveText("没有留到稍后的事项");
+    await button("返回当前").click();
+    await expect(button("稍后")).toHaveCount(0);
+    await expect(button("当前")).toContainText("6");
+    await expect(rows.first()).toContainText("序言");
+    expect(writes).toEqual([]);
+    expect(readFileSync(join(root, shared), "utf8")).toBe("目录");
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+    await server.close();
+    await host.developmentLoop?.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});
+
 test("Atelier unread boundary survives opening the latest page and seeks older pages only on demand", async ({ page }) => {
   test.setTimeout(45_000);
   const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
