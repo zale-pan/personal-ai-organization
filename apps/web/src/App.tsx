@@ -3197,7 +3197,11 @@ export function App() {
       }
     },
     toggleWorkMode: () => {
-      changeWorkMode(effectiveWorkMode === "plan" ? "build" : "plan");
+      // Use the same explicit choice as a click, including the active draft's intent.
+      const next = effectiveWorkMode === "plan" ? "build" : "plan";
+      const button = document.querySelector<HTMLButtonElement>(`.composer-modes [data-mode="${next}"]`);
+      if (button) button.click();
+      else changeWorkMode(next);
     },
     toggleShortcutHelp: () => {
       setNavOpen(false);

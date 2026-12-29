@@ -6,7 +6,7 @@ import { formatShortcut } from "../platform.ts";
 import { discussionGroupIssue } from "../../../../packages/contracts/review.ts";
 import { labelFor, mentionPattern } from "../../../../packages/contracts/mentions.ts";
 import { roleToneClass } from "../role-tone.ts";
-import { draftText, emptyContent, type DraftContent } from "./composer-draft.ts";
+import { draftText, emptyContent, hasDraftContent, type DraftContent } from "./composer-draft.ts";
 import { codeQuotePreview } from "./codeQuote.ts";
 import { useComposerDraft } from "./useComposerDraft.ts";
 import type { WorkspaceBinding } from "../types.ts";
@@ -156,16 +156,18 @@ export function ChatComposer({
   mentionInsert?: { roleId: string; roleName: string; seq: number } | null;
   onSend: (message: ComposerMessage, requestId: string) => Promise<boolean | { saved: boolean; notice: string }>;
 }) {
-  const { draft, content, warning, loading, restored } =
+  const { draft, content, parked, swaps = 0, warning, loading, restored } =
     useComposerDraft(workspaceRoot, projectId, viewer, conversationId ?? "default", readOnly);
   const { body, quote, files, missing } = content;
   const messageText = useMemo(() => draftText(content), [body, quote]);
-  const hasDraft = Boolean(messageText || files.length || missing || content.selected.length);
+  const hasDraft = hasDraftContent(content);
+  const hasEitherDraft = hasDraft || !!parked;
+  const editorKey = JSON.stringify([targetScope, swaps]);
   useEffect(() => {
     if (viewer === "owner" && conversationId && !loading && !readOnly && !switching) {
-      onDraftPresence?.(conversationId, hasDraft);
+      onDraftPresence?.(conversationId, hasEitherDraft);
     }
-  }, [viewer, conversationId, loading, readOnly, switching, hasDraft, onDraftPresence]);
+  }, [viewer, conversationId, loading, readOnly, switching, hasEitherDraft, onDraftPresence]);
   const [taskChoices, setTaskChoices] = useState<Record<string, string>>({});
   const [handledEntry, setHandledEntry] = useState<typeof boardEntry>();
   const disabled = readOnly || switching || loading;
@@ -176,11 +178,11 @@ export function ChatComposer({
   // Each board click creates a new bookmark, including a second click on
   // the same task. Consume it once, after the destination draft has loaded.
   const entering = boardEntry && boardEntry !== handledEntry && !disabled;
-  const fromBoard = entering && !hasDraft && !quote ? tasks.find(t => t.id === boardEntry.taskId)?.id : undefined;
-  const choice = hasDraft ? content.workTaskId ?? "" :
+  const fromBoard = entering && !hasEitherDraft && !quote ? tasks.find(t => t.id === boardEntry.taskId)?.id : undefined;
+  const choice = hasEitherDraft ? content.workTaskId ?? "" :
     fromBoard ?? chosen ?? (tasks.length === 1 ? tasks[0].id : "");
   const workTaskId = tasks.find(t => t.id === choice)?.id;
-  const taskMissing = !!choice && !workTaskId && hasDraft;
+  const taskMissing = !!choice && !workTaskId && hasEitherDraft;
   useLayoutEffect(() => {
     if (!loading && !switching) onTarget({ scope: targetScope, id: workTaskId });
   }, [workTaskId, targetScope, loading, switching, onTarget]);
@@ -195,8 +197,8 @@ export function ChatComposer({
     }
   }, [entering, boardEntry, fromBoard, chosen, choiceKey, restoredChoice]);
   // A fresh identity cancels a pending attachment read even after A → B → A.
-  const sendScope = useMemo(() => ({ draft, targetScope, workTaskId, taskMissing, workMode, disabled, modePending }),
-    [draft, targetScope, workTaskId, taskMissing, workMode, disabled, modePending]);
+  const sendScope = useMemo(() => ({ draft, targetScope, workTaskId, taskMissing, workMode, disabled, modePending, swaps }),
+    [draft, targetScope, workTaskId, taskMissing, workMode, disabled, modePending, swaps]);
   const sendScopeRef = useRef<typeof sendScope | null>(sendScope);
   useLayoutEffect(() => {
     sendScopeRef.current = sendScope;
@@ -220,6 +222,7 @@ export function ChatComposer({
   const [preparing, setPreparing] = useState(false);
   const composing = useRef(false);
   const area = useRef<HTMLTextAreaElement>(null);
+  const focusAfterSwap = useRef<typeof draft | null>(null);
   const quoteArea = useRef<HTMLTextAreaElement>(null);
   const preview = useMemo(() => codeQuotePreview(quote), [quote]);
   const [editingQuote, setEditingQuote] = useState(false);
@@ -280,12 +283,17 @@ export function ChatComposer({
   });
   const selected = validMentions(body);
   const direct = workMode === "build";
+  // The project owns the conversation mode. Switching a draft must neither
+  // change it silently nor execute a question as a quick change.
+  const intent = content.intent ?? (parked ? "plan" : undefined);
+  const chooseMode = !!intent && workMode !== intent;
+  const staleMember = !!intent && selected.length !== content.selected.length;
   const limit = direct ? 1 : 2;
   const mentionLimitText = direct ? "快速修改只能指定一位实施成员" : "每条消息最多提及 2 位成员";
   const invalidMention = direct && (content.selected.length !== selected.length ||
     members.some(m => !selected.includes(m.id) && mentionPattern(m.label).test(body)));
   const preflight = useDirectExecution({
-    enabled: direct && !disabled && !taskMissing && !overlayOpen, owner: viewer === "owner", binding: workspaceBinding,
+    enabled: direct && !disabled && !taskMissing && !overlayOpen && !chooseMode, owner: viewer === "owner", binding: workspaceBinding,
     conversationId, workTaskId, selected, members, invalidMention, post: previewPost,
   });
   const { directExecution } = preflight;
@@ -293,7 +301,8 @@ export function ChatComposer({
     members.filter(m => selected.includes(m.id)).map(m => m.backend || m.agentConfig),
   );
   const address = !direct && !disabled ? unresolvedAddress(body, members, selected, literal) : undefined;
-  const blocked = taskMissing || modePending || missing !== null || !!address || (direct ? !directExecution : !!groupIssue);
+  const blocked = chooseMode || staleMember || taskMissing || modePending || missing !== null || !!address ||
+    (direct ? !directExecution : !!groupIssue);
   const pin = JSON.stringify([directExecution, groupIssue]);
   const pinRef = useRef(pin);
   useLayoutEffect(() => { pinRef.current = pin; }, [pin]);
@@ -368,7 +377,18 @@ export function ChatComposer({
       el.removeEventListener("scroll", recordScroll);
       observer.disconnect();
     };
-  }, [body, expanded, targetScope]);
+  }, [body, expanded, editorKey]);
+
+  useLayoutEffect(() => {
+    const el = area.current;
+    const request = focusAfterSwap.current;
+    focusAfterSwap.current = null;
+    if (!el || request !== draft || disabled) return;
+    el.focus({ preventScroll: true });
+    const caret = content.caret;
+    el.setSelectionRange(caret?.start ?? el.value.length, caret?.end ?? el.value.length,
+      caret?.backward ? "backward" : "forward");
+  }, [draft, swaps]);
 
   useLayoutEffect(() => {
     if (nextCaret.current !== null) {
@@ -380,9 +400,36 @@ export function ChatComposer({
   }, [body]);
 
   const edit = (partial: Partial<DraftContent>) => {
-    draft.update({ ...content, selected, workTaskId: taskMissing ? choice : workTaskId ?? "", ...partial });
+    draft.update({ ...content, selected, workTaskId: taskMissing ? choice : workTaskId ?? "", intent, ...partial });
     setError("");
     setNotice("");
+  };
+
+  const canPark = !!conversationId && !unbound && draft.canSwap;
+  const swapDisabled = disabled || overlayOpen || preparing || modePending || picking;
+  const swapLabel = parked ? hasDraft ? "切换草稿" : "继续草稿" : "暂存草稿";
+  const swapDraft = () => {
+    const el = area.current;
+    if (!el || !canPark || swapDisabled || composing.current || !hasEitherDraft ||
+        draft.getSnapshot().content !== content) return;
+    focusAfterSwap.current = draft;
+    if (!draft.swap(workMode, { start: el.selectionStart, end: el.selectionEnd,
+      backward: el.selectionDirection === "backward" })) {
+      focusAfterSwap.current = null;
+      return;
+    }
+    setMenu(null);
+    setMoreOpen(false);
+    setEditingQuote(false);
+    setLiteral([]);
+    setError("");
+    setNotice("");
+    nextCaret.current = null;
+    void draft.flush();
+  };
+  const selectMode = (mode: "build" | "plan") => {
+    if (intent && intent !== mode) draft.update({ ...content, intent: mode });
+    onWorkModeChange?.(mode);
   };
 
   const insertQuestion = (text: string, dismiss: () => void) => {
@@ -416,7 +463,7 @@ export function ChatComposer({
   const chooseTask = (id: string) => {
     if (disabled || (id && !tasks.some(task => task.id === id))) return;
     setTaskChoices(previous => ({ ...previous, [choiceKey]: id }));
-    if (hasDraft) draft.update({ ...content, workTaskId: id });
+    if (hasEitherDraft) draft.update({ ...content, workTaskId: id });
     setMenu(null);
     setError("");
     setNotice("");
@@ -643,13 +690,25 @@ export function ChatComposer({
           )}
 
           <div className="composer-context">
+          {parked && canPark && !switching && <button type="button" disabled={swapDisabled}
+            className="composer-parked" aria-label={swapLabel} aria-keyshortcuts="Control+S Meta+S"
+            title={swapLabel + " (" + formatShortcut("S") + ")"} onClick={swapDraft}>
+            <PencilIcon size={14} />
+            <strong>{swapLabel}</strong>
+            <span>{(parked.body.trim() || parked.quote?.trim() || parked.files[0]?.name ||
+              parked.missing?.[0]?.name || "未发出的草稿").slice(0, 96)}</span>
+          </button>}
           {(tasks.length > 0 || taskMissing) && !switching && <TaskChoice key={choiceKey}
             tasks={tasks} value={workTaskId ?? ""} unavailable={taskMissing}
             onTaskMessages={onTaskMessages}
             disabled={disabled} overlayOpen={overlayOpen} onChoose={chooseTask}
             focusComposer={() => area.current?.focus({ preventScroll: true })} />}
 
-          {direct && !taskMissing && !readOnly && !switching && <DirectExecutionLine status={preflight} onSettings={onMembers} />}
+          {chooseMode && !modePending && !switching && <p role="status" className="composer-mode-check">
+            请先选择「讨论」或「快速修改」，再发送消息。
+          </p>}
+          {staleMember && <p role="alert" className="composer-mode-check">草稿中的成员有变化，请编辑消息核对提及。</p>}
+          {direct && !chooseMode && !taskMissing && !readOnly && !switching && <DirectExecutionLine status={preflight} onSettings={onMembers} />}
 
           {(selected.length > 0 || files.length > 0) && (
             <div className="composer-chips">
@@ -664,7 +723,7 @@ export function ChatComposer({
                   </span>
                 );
               })}
-              {files.length > 0 && <Attachments key={choiceKey} files={files} disabled={disabled}
+              {files.length > 0 && <Attachments key={editorKey} files={files} disabled={disabled}
                 remove={index => edit({ files: files.filter((_, i) => i !== index) })} />}
             </div>
           )}
@@ -676,7 +735,7 @@ export function ChatComposer({
                 <strong><span>{preview.label}</span>{preview.earlier && <small>另有引用</small>}<PencilIcon /></strong>
                 <code>{preview.summary}</code>
               </button>}
-              <textarea key={"quote-" + choiceKey} ref={quoteArea} aria-label="引用内容" title="编辑引用" rows={1} value={quote} disabled={disabled}
+              <textarea key={"quote-" + editorKey} ref={quoteArea} aria-label="引用内容" title="编辑引用" rows={1} value={quote} disabled={disabled}
                 hidden={!!preview && !editingQuote}
                 onFocus={() => setEditingQuote(true)}
                 onChange={event => edit({ quote: event.target.value })}
@@ -720,7 +779,7 @@ export function ChatComposer({
               Enter 换行 · {formatShortcut("Enter")} 发送
             </span>}
             {/* Identical drafts must not share the browser's native undo history. */}
-            <textarea key={targetScope}
+            <textarea key={editorKey}
               ref={area} className="composer-input" rows={1}
               aria-label="输入消息" data-testid="message-body" value={body} disabled={disabled}
               aria-describedby={expanded ? editHint : undefined}
@@ -738,6 +797,13 @@ export function ChatComposer({
               onCompositionStart={() => { composing.current = true; }}
               onCompositionEnd={() => { composing.current = false; }}
               onKeyDown={event => {
+                if (event.key === "Tab" && (event.ctrlKey || event.metaKey || event.altKey)) return;
+                if (canPark && (event.ctrlKey || event.metaKey) && !event.altKey &&
+                    !event.shiftKey && event.key.toLowerCase() === "s") {
+                  event.preventDefault();
+                  if (!event.repeat && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) swapDraft();
+                  return;
+                }
                 if (disabled || composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
                 if (canReuse && !menu && event.altKey && !event.ctrlKey && !event.metaKey &&
                     !event.shiftKey && event.key === "ArrowUp") {
@@ -825,23 +891,23 @@ export function ChatComposer({
                   if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key) || disabled) return;
                   event.preventDefault();
                   const next = workMode === "plan" ? "build" : "plan";
-                  onWorkModeChange?.(next);
+                  selectMode(next);
                   event.currentTarget.querySelector<HTMLButtonElement>("[data-mode=" + next + "]")?.focus();
                 }}>
                 <button type="button" role="radio" data-mode="plan" disabled={disabled} aria-checked={workMode === "plan"}
                   tabIndex={workMode === "plan" ? 0 : -1}
                   title={"讨论需求、整理方案，不修改文件 (" + formatShortcut(".") + ")"}
-                  onClick={() => onWorkModeChange?.("plan")}>
+                  onClick={() => selectMode("plan")}>
                   讨论
                 </button>
                 <button type="button" role="radio" data-mode="build" disabled={disabled} aria-checked={workMode === "build"}
                   tabIndex={workMode === "build" ? 0 : -1}
                   title={"一位成员在副本中修改，你确认后应用 (" + formatShortcut(".") + ")"}
-                  onClick={() => onWorkModeChange?.("build")}>
+                  onClick={() => selectMode("build")}>
                   快速修改
                 </button>
               </div>
-              {canPlan && !!body.trim() && (
+              {((canPlan && !!body.trim()) || (canPark && hasDraft && !parked)) && (
                 <div className="composer-more"
                   onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false); }}
                   onKeyDown={event => {
@@ -859,10 +925,15 @@ export function ChatComposer({
                     </svg>
                   </button>
                   {moreOpen && <div className="composer-more-panel">
-                    <button type="button" className="composer-plan" onClick={openPlan} disabled={disabled}
+                    {canPark && !parked && <button type="button" onClick={swapDraft}
+                      aria-keyshortcuts="Control+S Meta+S" disabled={swapDisabled}
+                      title={"暂存草稿 (" + formatShortcut("S") + ")"}>
+                      <PencilIcon size={15}/> 暂存草稿
+                    </button>}
+                    {canPlan && !!body.trim() && <button type="button" className="composer-plan" onClick={openPlan} disabled={disabled}
                       title="用草稿拟定文件范围和验收条件">
                       <PencilIcon size={15}/> 整理为方案
-                    </button>
+                    </button>}
                   </div>}
                 </div>
               )}

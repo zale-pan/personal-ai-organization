@@ -141,6 +141,60 @@ function isValidExpectedRevision(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+// A parked draft is a second set of fields in the same atomic record. It
+// cannot choose another workspace, viewer, conversation, or revision.
+function draftFields(input) {
+  const body = typeof input.body === "string" ? input.body : "";
+  const selectedRoleIds = Array.isArray(input.selectedRoleIds)
+    ? [...new Set(input.selectedRoleIds.filter(x => typeof x === "string" && x.trim()))].slice(0, 2) : [];
+  const attachmentDescriptions = Array.isArray(input.attachmentDescriptions)
+    ? input.attachmentDescriptions.filter(a => a && typeof a.name === "string" && a.name.trim())
+      .map(a => ({
+        name: a.name.trim(),
+        ...(typeof a.size === "number" && { size: a.size }),
+        ...(typeof a.mime === "string" && { mime: a.mime }),
+      })) : [];
+  return {
+    body,
+    ...(typeof input.workTaskId === "string" && { workTaskId: input.workTaskId }),
+    ...(input.intent && { intent: input.intent }),
+    ...(Number.isSafeInteger(input.quotePrefixLength) && input.quotePrefixLength > 0 &&
+      input.quotePrefixLength <= body.length && { quotePrefixLength: input.quotePrefixLength }),
+    selectedRoleIds, attachmentDescriptions,
+    hadAttachments: Boolean(input.hadAttachments) || attachmentDescriptions.length > 0,
+  };
+}
+
+function validStoredFields(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input) ||
+      typeof input.body !== "string" || Buffer.byteLength(input.body, "utf8") > MAX_DRAFT_BODY_BYTES ||
+      (input.workTaskId !== undefined && (typeof input.workTaskId !== "string" || input.workTaskId.length > 256)) ||
+      (input.intent !== undefined && !["plan", "build"].includes(input.intent))) return false;
+  const { selectedRoleIds: ids, hadAttachments, attachmentDescriptions: files, quotePrefixLength } = input;
+  return Array.isArray(ids) && ids.length <= 2 && new Set(ids).size === ids.length &&
+    ids.every(id => typeof id === "string" && id.trim()) &&
+    (quotePrefixLength === undefined || (isValidExpectedRevision(quotePrefixLength) &&
+      quotePrefixLength > 0 && quotePrefixLength <= input.body.length)) &&
+    typeof hadAttachments === "boolean" && Array.isArray(files) && (!files.length || hadAttachments) &&
+    files.every(file => typeof file?.name === "string" && file.name.trim() &&
+      (file.size === undefined || isValidExpectedRevision(file.size)) &&
+      (file.mime === undefined || typeof file.mime === "string"));
+}
+
+function parkedDraft(input) {
+  if (!validStoredFields(input) || !input.intent) return;
+  const slot = draftFields(input);
+  if (!slot.body && !slot.selectedRoleIds.length && !slot.hadAttachments) return;
+  const caret = input.caret;
+  if (caret !== undefined) {
+    if (!caret || !isValidExpectedRevision(caret.start) || !isValidExpectedRevision(caret.end) ||
+        caret.start > caret.end || caret.end > slot.body.length - (slot.quotePrefixLength ?? 0) ||
+        typeof caret.backward !== "boolean") return;
+    slot.caret = { start: caret.start, end: caret.end, backward: caret.backward };
+  }
+  return slot;
+}
+
 function validateStateObject(parsed, expectedVersion) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return "desktop state root must be a JSON object";
@@ -387,7 +441,7 @@ class DesktopStateStore {
     const draftIds = [];
     for (const [key, draft] of Object.entries(this.state.drafts)) {
       if (draft?.projectId !== projectId || draft.viewer !== "owner" ||
-          !(draft.body || draft.hadAttachments || draft.selectedRoleIds?.length)) continue;
+          !(draft.body || draft.hadAttachments || draft.selectedRoleIds?.length || draft.parked)) continue;
       let parts;
       try { parts = JSON.parse(key); } catch { continue; }
       if (!Array.isArray(parts) || parts.length < 3 || parts.length > 4 ||
@@ -584,7 +638,7 @@ class DesktopStateStore {
     const pid = String(projectId).trim();
     const v = String(viewer || "owner").trim() || "owner";
     const entry = this.state.drafts[key];
-    if (!entry) {
+    if (entry === undefined) {
       return {
         ok: true,
         legacyUnboundDraftCount: this.legacyUnboundDraftCount,
@@ -602,6 +656,12 @@ class DesktopStateStore {
         },
       };
     }
+    const parked = v === "owner" && parkedDraft(entry?.parked);
+    if (!entry || entry.projectId !== pid || entry.viewer !== v || !isValidExpectedRevision(entry.revision) ||
+        (entry.canonicalWorkspaceRoot !== undefined && entry.canonicalWorkspaceRoot !== canonicalRoot) ||
+        !validStoredFields({ attachmentDescriptions: [], ...entry }) || (entry.parked !== undefined && !parked)) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "草稿读取失败，已保留本地记录。" };
+    }
     return {
       ok: true,
       legacyUnboundDraftCount: this.legacyUnboundDraftCount,
@@ -611,13 +671,9 @@ class DesktopStateStore {
         canonicalWorkspaceRoot: entry.canonicalWorkspaceRoot || canonicalRoot,
         projectId: entry.projectId,
         viewer: entry.viewer,
-        revision: Number(entry.revision) || 0,
-        body: typeof entry.body === "string" ? entry.body : "",
-        ...(typeof entry.workTaskId === "string" && { workTaskId: entry.workTaskId }),
-        ...(Number.isSafeInteger(entry.quotePrefixLength) && { quotePrefixLength: entry.quotePrefixLength }),
-        selectedRoleIds: Array.isArray(entry.selectedRoleIds) ? entry.selectedRoleIds.slice(0, 2) : [],
-        hadAttachments: Boolean(entry.hadAttachments),
-        attachmentDescriptions: Array.isArray(entry.attachmentDescriptions) ? entry.attachmentDescriptions : [],
+        revision: entry.revision,
+        ...(parked && { parked }),
+        ...draftFields(entry),
       },
     };
   }
@@ -660,39 +716,24 @@ class DesktopStateStore {
     const normalizedRoot = path.resolve(String(input.workspaceRoot).trim());
     const pid = String(input.projectId).trim();
     const v = String(input.viewer || "owner").trim() || "owner";
-    const current = this.state.drafts[key];
-    const currentRev = current ? Number(current.revision) || 0 : 0;
+    const previous = this.readDraft(input);
+    if (!previous.ok) return previous;
+    const current = previous.data;
+    const currentRev = current.revision;
     if (input.expectedRevision !== currentRev) {
       return {
         ok: false,
         code: "DESKTOP_STATE_CONFLICT",
         message: `draft revision conflict: expected ${input.expectedRevision}, actual ${currentRev}`,
-        data: current ?? {
-          workspaceRoot: normalizedRoot,
-          canonicalWorkspaceRoot: canonicalRoot,
-          projectId: pid,
-          viewer: v,
-          revision: 0,
-          body: "",
-          selectedRoleIds: [],
-          hadAttachments: false,
-          attachmentDescriptions: [],
-        },
+        data: current,
       };
     }
-    const selectedRoleIds = Array.isArray(input.selectedRoleIds)
-      ? [...new Set(input.selectedRoleIds.filter((x) => typeof x === "string" && x.trim()))].slice(0, 2)
-      : [];
-    const attachmentDescriptions = Array.isArray(input.attachmentDescriptions)
-      ? input.attachmentDescriptions
-          .filter((a) => a && typeof a.name === "string" && a.name.trim())
-          .map((a) => ({
-            name: a.name.trim(),
-            ...(typeof a.size === "number" ? { size: a.size } : {}),
-            ...(typeof a.mime === "string" ? { mime: a.mime } : {}),
-          }))
-      : [];
-    const hadAttachments = Boolean(input.hadAttachments) || attachmentDescriptions.length > 0;
+    // An older renderer omits parked. Only explicit null clears that slot.
+    const candidate = input.parked === undefined ? current.parked : input.parked;
+    const parked = v === "owner" && parkedDraft(candidate);
+    if ((candidate != null && !parked) || (input.intent !== undefined && !["plan", "build"].includes(input.intent))) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT", message: "无法保存暂存草稿，请检查草稿内容和长度。" };
+    }
     const nextRev = currentRev + 1;
     const nextEntry = {
       workspaceRoot: normalizedRoot,
@@ -700,13 +741,8 @@ class DesktopStateStore {
       projectId: pid,
       viewer: v,
       revision: nextRev,
-      body,
-      ...(typeof input.workTaskId === "string" && { workTaskId: input.workTaskId }),
-      ...(Number.isSafeInteger(input.quotePrefixLength) && input.quotePrefixLength > 0 &&
-        input.quotePrefixLength <= body.length && { quotePrefixLength: input.quotePrefixLength }),
-      selectedRoleIds,
-      hadAttachments,
-      attachmentDescriptions,
+      ...draftFields(input),
+      ...(parked && { parked }),
       updatedAt: new Date().toISOString(),
     };
     const prevEntry = this.state.drafts[key];

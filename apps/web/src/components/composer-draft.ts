@@ -1,6 +1,6 @@
 import {
   readPlatformDraft, writePlatformDraft,
-  type DesktopAttachmentDesc, type DraftWriteResult,
+  type DesktopAttachmentDesc, type DraftSlot, type DraftWriteResult,
 } from "../platform.ts";
 
 interface Scope {
@@ -13,6 +13,8 @@ interface Scope {
 export interface DraftContent {
   body: string;
   quote?: string;
+  intent?: DraftSlot["intent"];
+  caret?: DraftSlot["caret"];
   // The empty string explicitly targets the conversation, not its sole task.
   workTaskId?: string;
   selected: string[];
@@ -46,8 +48,47 @@ export function emptyContent(): DraftContent {
   return { body: "", selected: [], files: [], missing: null };
 }
 
+export function hasDraftContent(content: DraftContent) {
+  return Boolean(content.body || content.quote?.trim() || content.files.length ||
+    content.missing !== null || content.selected.length);
+}
+
+function fromSlot(data: DraftSlot): DraftContent {
+  return {
+    ...readDraftText(data.body, data.quotePrefixLength),
+    ...(typeof data.workTaskId === "string" && { workTaskId: data.workTaskId }),
+    ...(data.intent && { intent: data.intent }),
+    ...(data.caret && { caret: data.caret }),
+    selected: data.selectedRoleIds ?? [],
+    files: [],
+    missing: data.hadAttachments
+      ? (data.attachmentDescriptions ?? []).filter(item => item && typeof item.name === "string")
+      : null,
+  };
+}
+
+function toSlot(content: DraftContent): DraftSlot {
+  const { files, missing } = content;
+  const body = draftText(content);
+  const descriptions = files.map(f => ({
+    name: f.name, size: f.size, mime: f.type || "application/octet-stream",
+  }));
+  return {
+    body,
+    workTaskId: hasDraftContent(content) ? content.workTaskId : undefined,
+    quotePrefixLength: body.length - content.body.length || undefined,
+    intent: content.intent,
+    selectedRoleIds: content.selected,
+    hadAttachments: files.length > 0 || missing !== null,
+    // Never turn legacy unknown attachments into a complete list on reload.
+    attachmentDescriptions: missing?.length === 0 ? [] : [...descriptions, ...(missing ?? [])],
+  };
+}
+
 interface DraftSnapshot {
   content: DraftContent;
+  parked?: DraftContent;
+  swaps?: number;
   restored?: boolean;
   loading: boolean;
   warning: string;
@@ -96,15 +137,8 @@ export class ComposerDraft {
         loading: false,
         restored: true,
         warning: result.legacyRecoveryNotice || "",
-        content: {
-          ...readDraftText(data?.body ?? "", data?.quotePrefixLength),
-          ...(typeof data?.workTaskId === "string" && { workTaskId: data.workTaskId }),
-          selected: data?.selectedRoleIds ?? [],
-          files: [],
-          missing: data?.hadAttachments
-            ? (data.attachmentDescriptions ?? []).filter(item => item && typeof item.name === "string")
-            : null,
-        },
+        content: data ? fromSlot(data) : emptyContent(),
+        parked: viewer === "owner" && data?.parked ? fromSlot(data.parked) : undefined,
       });
     } catch (error) {
       // Fail closed on draft reads. Never overwrite an unknown revision.
@@ -113,12 +147,31 @@ export class ComposerDraft {
     }
   }
 
+  get canSwap() {
+    return !this.readOnly && !this.snapshot.loading && this.scope.viewer === "owner" &&
+      !!this.scope.projectId && this.revision >= 0;
+  }
+
+  // A swap is one change on the same revision, never a delete followed by
+  // a second write. The active and parked File handles stay in this scope.
+  swap(mode: "plan" | "build", caret: DraftSlot["caret"]) {
+    const { content, parked, swaps = 0 } = this.snapshot;
+    if (!this.canSwap || (!parked && !hasDraftContent(content))) return false;
+    const next = parked ?? { ...emptyContent(), workTaskId: "", intent: "plan" as const };
+    this.change(next, hasDraftContent(content) ? { ...content, intent: content.intent ?? mode, caret } : undefined, swaps + 1);
+    return true;
+  }
+
   update(content: DraftContent) {
     if (this.readOnly || this.snapshot.loading) return;
-    this.publish({ content, restored: false });
+    this.change(content, this.snapshot.parked, this.snapshot.swaps);
+  }
+
+  private change(content: DraftContent, parked?: DraftContent, swaps?: number) {
+    this.publish({ content, parked, swaps, restored: false });
     if (!this.scope.projectId) return;
     if (this.revision < 0) {
-      this.dirty = Boolean(content.body || content.quote || content.files.length);
+      this.dirty = Boolean(parked || hasDraftContent(content));
       return;
     }
     this.dirty = true;
@@ -137,20 +190,10 @@ export class ComposerDraft {
     if (!this.dirty) return { ok: true };
     if (this.revision < 0) return { ok: false, message: this.snapshot.warning };
     this.dirty = false;
-    const { selected, files, missing } = this.snapshot.content;
-    const body = draftText(this.snapshot.content);
-    const quotePrefixLength = body.length - this.snapshot.content.body.length;
-    const attachmentDescriptions = files.map(f => ({
-      name: f.name, size: f.size, mime: f.type || "application/octet-stream",
-    }));
+    const { content, parked } = this.snapshot;
     const write = writePlatformDraft({
-      ...this.scope, expectedRevision: this.revision, body, selectedRoleIds: selected,
-      workTaskId: body || selected.length || files.length || missing !== null ? this.snapshot.content.workTaskId : undefined,
-      quotePrefixLength: quotePrefixLength || undefined,
-      hadAttachments: files.length > 0 || missing !== null,
-      // Until the user acknowledges a legacy draft with unknown attachments,
-      // a reload must not turn the newly picked files into a complete list.
-      attachmentDescriptions: missing?.length === 0 ? [] : [...attachmentDescriptions, ...(missing ?? [])],
+      ...this.scope, expectedRevision: this.revision, ...toSlot(content),
+      parked: parked ? { ...toSlot(parked), caret: parked.caret } : null,
     }).catch((): DraftWriteResult => ({ ok: false }));
     this.writing = write;
     const result = await write;

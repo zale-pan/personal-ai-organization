@@ -126,7 +126,11 @@ test("composer task targets stay pinned as links change, and missing targets blo
     await expect(field).toHaveValue("这条只发给主屏排版");
     await expect(page.getByRole("alert").filter({ hasText: "草稿原来的任务已不可用" })).toBeVisible();
     await expect(send).toBeDisabled();
-    await expect(button("更多操作")).toHaveCount(0);
+    // Parking is still safe even though creating a plan is blocked.
+    await button("更多操作").click();
+    await expect(button("暂存草稿")).toBeEnabled();
+    await expect(page.locator(".composer-plan")).toHaveCount(0);
+    await page.keyboard.press("Escape");
     const calls: string[] = [];
     page.on("request", request => {
       if (request.method() === "POST" && request.url().endsWith("/api/messages")) calls.push(request.postDataJSON().workTaskId);
@@ -142,6 +146,108 @@ test("composer task targets stay pinned as links change, and missing targets blo
     expect((await saved).ok()).toBeTruthy();
     await expect.poll(() => calls).toEqual([second]);
   }, false, seedTaskChat);
+});
+
+test("parked drafts isolate a side message from the sole task, quote, mention and file across swaps and reload", async ({ page }) => {
+  await withWorkspace(page, async () => {
+    const nav = page.getByLabel("对话列表", { exact: true });
+    const visit = (title: string) => nav.getByText(title, { exact: true }).click();
+    const field = page.getByTestId("message-body");
+    const picker = page.getByLabel("当前任务", { exact: true });
+    const quote = page.getByLabel("引用内容", { exact: true });
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const file = { name: "outline.md", mimeType: "text/plain", buffer: Buffer.from("private-bytes") };
+    await visit("阅读列表");
+    const task = await addTask(page, "整理章节");
+    await expect(picker).toHaveValue(task);
+    await field.fill("请看大纲 @校");
+    await field.press("Enter");
+    await expect(field).toHaveValue("请看大纲 @校对员 ");
+    await button("引用").first().click();
+    await expect(quote).toHaveValue("检查可用性");
+    await page.getByLabel("attachment", { exact: true }).setInputFiles(file);
+    await field.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(1, 4, "backward"));
+    await field.dispatchEvent("keydown", { key: "s", ctrlKey: true, isComposing: true });
+    await field.dispatchEvent("keydown", { key: "s", ctrlKey: true, repeat: true });
+    await expect(field).toHaveValue("请看大纲 @校对员 ");
+    await button("更多操作").click();
+    await button("暂存草稿").click();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue("");
+    await expect(picker).toHaveValue("");
+    await expect(quote).toHaveCount(0);
+    await expect(button("移除 校对员")).toHaveCount(0);
+    await expect(button("移除附件 outline.md")).toHaveCount(0);
+    await field.fill("几点开会？");
+    await visit("其他对话");
+    await expect(button("切换草稿")).toHaveCount(0);
+    await visit("阅读列表");
+    await expect(field).toHaveValue("几点开会？");
+    await button("切换草稿").click();
+    await expect(button("移除附件 outline.md")).toBeVisible();
+    await expect(picker).toHaveValue(task);
+    await expect(quote).toHaveValue("检查可用性");
+    const caret = () => field.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd, el.selectionDirection]);
+    expect(await caret()).toEqual([1, 4, "backward"]);
+    await field.press("Control+s");
+    await expect(field).toHaveValue("几点开会？");
+    const post = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/api/messages"));
+    await field.press("Enter");
+    const payload = (await post).postDataJSON();
+    expect(payload).toMatchObject({ body: "几点开会？", mentions: [], attachments: [], mode: "plan" });
+    expect(payload.workTaskId).toBeUndefined();
+    await expect(button("继续草稿")).toBeVisible();
+    await expect(picker).toHaveValue("");
+    await expect(page.locator(".msg-user-body").filter({ hasText: "几点开会？" })).toBeVisible();
+    await page.reload();
+    await visit("阅读列表");
+    await expect(picker).toHaveValue("");
+    await button("继续草稿").click();
+    await expect(field).toHaveValue("请看大纲 @校对员 ");
+    expect(await caret()).toEqual([1, 4, "backward"]);
+    await expect(picker).toHaveValue(task);
+    await expect(quote).toHaveValue("检查可用性");
+    await expect(button("移除 校对员")).toBeVisible();
+    await expect(page.locator(".draft-attachments")).toContainText("outline.md");
+    await expect(button("发送")).toBeDisabled();
+    await page.getByLabel("attachment", { exact: true }).setInputFiles(file);
+    await expect(button("发送")).toBeEnabled();
+    await expect(button("移除附件 outline.md")).toBeVisible();
+  }, false, seedTaskChat);
+});
+
+test("parked drafts require an explicit mode choice and Ctrl+. only changes the active draft", async ({ page }) => {
+  await withWorkspace(page, async () => {
+    const field = page.getByTestId("message-body");
+    const mode = page.getByRole("radiogroup", { name: "工作模式切换" });
+    const hint = page.locator(".composer-mode-check");
+    const send = page.getByRole("button", { name: "发送", exact: true });
+    const sent: string[] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith("/api/messages")) sent.push(request.postDataJSON().mode);
+    });
+    await field.fill("先讨论设计");
+    await field.press("Control+s");
+    await field.fill("临时修改");
+    await field.press("Control+.");
+    await expect(mode.getByRole("radio", { name: "快速修改" })).toBeChecked();
+    await expect(mode).toHaveAttribute("aria-busy", "false");
+    await expect(hint).toHaveCount(0);
+    await field.press("Control+s");
+    await expect(field).toHaveValue("先讨论设计");
+    await expect(hint).toContainText("请先选择「讨论」或「快速修改」");
+    await expect(send).toBeDisabled();
+    await field.press("Enter");
+    await field.press("Control+.");
+    await expect(send).toBeEnabled();
+    await field.press("Control+s");
+    await expect(field).toHaveValue("临时修改");
+    await expect(hint).toContainText("请先选择「讨论」或「快速修改」");
+    await expect(send).toBeDisabled();
+    await mode.getByRole("radio", { name: "讨论" }).click();
+    await expect(send).toBeEnabled();
+    expect(sent).toEqual([]);
+  });
 });
 
 test("task search switches only on confirmation and cancels stale attachment reads", async ({ page }, info) => {
