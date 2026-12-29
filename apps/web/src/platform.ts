@@ -187,6 +187,8 @@ export interface DesktopBridge {
       Promise<{ ok: boolean; ids?: string[]; code?: string }>;
     away?: (params: { workspaceRoot: string; projectId: string; viewer: string; summary?: AwayRecord }) =>
       Promise<{ ok: boolean; summary?: AwayRecord }>;
+    inbox?: (params: { workspaceRoot: string; projectId: string; viewer: "owner"; change?: { key: string; until: number | null } }) =>
+      Promise<{ ok: boolean; entries?: Record<string, number> }>;
   };
   quit: {
     request: (params: { intent: "cancelAndExit" | "forceExit" }) => Promise<{ ok: boolean; code?: string; message?: string; status?: string }>;

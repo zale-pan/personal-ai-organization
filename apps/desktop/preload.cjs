@@ -104,6 +104,7 @@ const desktopAPI = Object.freeze({
     marks: (params) => ipcRenderer.invoke("desktop:recent:marks", params),
     messageMarks: (params) => ipcRenderer.invoke("desktop:recent:message-marks", params),
     away: (params) => ipcRenderer.invoke("desktop:recent:away", params),
+    inbox: (params) => ipcRenderer.invoke("desktop:recent:inbox", params),
     record: (params) => ipcRenderer.invoke("desktop:recent:record", params),
   }),
 
