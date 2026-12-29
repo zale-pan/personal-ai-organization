@@ -85,6 +85,116 @@ function completeFile(review: ReviewSnapshot, path: string) {
   return { kind, id, digest, candidateId, file: { ...file, diff } };
 }
 
+async function openLines(page: Page, entries: string[], count: number) {
+  const data = snapshot();
+  data.fullFileAvailable = true;
+  const file = data.files[0];
+  file.diff = ["--- a/" + file.path, "+++ b/" + file.path, "@@ -1," + count + " +1," + count + " @@", ...entries].join("\n");
+  await open(page, data, "", async route => {
+    const { kind, id, candidateId, digest } = data;
+    await route.fulfill({ json: { kind, id, candidateId, digest, file } });
+  });
+  await expect(page.locator(".rv-split")).toBeVisible();
+}
+
+test("inline changes preserve syntax, graphemes and literal selection across review views", async ({ page }) => {
+  const oldText = 'const label = "阅读 👩🏾‍💻 · 海边笔记 / 12 篇";';
+  const nextText = 'const label = "阅读 👩🏾‍🔬 · 湖边笔记 / 18 篇";';
+  await openLines(page, ["-" + oldText, "+" + nextText, " // margin", "-  indent", "+    indent", " // long",
+    "-" + "x".repeat(3000), "+" + "y".repeat(3000), " // tide", "-潮位平稳", "+潮位持平"], 7);
+  const row = page.locator(".rv-add").first();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const parts = row.locator(".rv-inline");
+  expect(await parts.allTextContents()).toEqual(["👩🏾‍🔬", "湖", "8"]);
+  expect(await page.locator(".rv-delete").first().locator(".rv-inline").allTextContents()).toEqual(["👩🏾‍💻", "海", "2"]);
+  await expect(row.locator(".syntax-string .rv-inline")).toHaveCount(3);
+  expect(await page.locator(".rv-add").nth(1).locator(".rv-inline").textContent()).toBe("  ");
+  await expect(page.locator(".rv-add").nth(2).locator(".rv-inline")).toHaveCount(0);
+  await expect(page.locator(".rv-delete").last().locator(".rv-inline")).toHaveText("平稳");
+  await expect(page.locator(".rv-add").last().locator(".rv-inline")).toHaveText("持平");
+  expect(await row.locator("code").evaluate(el => {
+    const selection = document.getSelection()!;
+    selection.selectAllChildren(el);
+    return selection.toString();
+  })).toBe(nextText);
+  await page.keyboard.press("Control+f");
+  const input = page.getByLabel("差异关键词");
+  await input.fill("湖边笔记");
+  await expect(row.locator("mark[aria-current]")).toHaveText("湖边笔记");
+  await expect(parts).toHaveCount(0);
+  await input.press("Escape");
+  for (const mode of ["单栏", "只看改动", "并排"]) {
+    await button(mode).click();
+    await expect(parts).toHaveCount(3);
+    expect(await row.locator("code").textContent()).toBe(nextText);
+  }
+});
+
+test("F7 moves between visible review edits without intercepting note or search input", async ({ page }) => {
+  const entries = Array.from({ length: 180 }, (_, i) => i === 6 || i === 130
+    ? ["-const a = " + i + ";", "+const a = " + (i + 1) + ";"] : [" line " + i]).flat();
+  await openLines(page, entries, 180);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const progress = page.locator(".rv-changes span");
+  const destination = page.locator(".rv-line[data-destination]");
+  await page.keyboard.press("F7");
+  await expect(progress).toHaveText("2 / 2");
+  await expect(destination).toBeFocused();
+  await expect(destination).toContainText("const a = 130;");
+  await expect(destination).toBeInViewport();
+  await page.keyboard.press("Shift+F7");
+  await expect(destination).toContainText("const a = 6;");
+  await button("批注新文件第 7 行").click();
+  const note = page.getByLabel("行批注");
+  await note.fill("请确认");
+  await note.press("F7");
+  await expect(note).toBeFocused();
+  await expect(progress).toHaveText("1 / 2");
+  await note.press("Control+f");
+  const find = page.getByLabel("差异关键词");
+  await find.press("Shift+F7");
+  await expect(find).toBeFocused();
+  await expect(progress).toHaveText("1 / 2");
+  await find.press("Escape");
+  await expect(note).toHaveValue("请确认");
+  await note.press("Escape");
+  await button("只看改动").click();
+  await page.keyboard.press("Shift+F7");
+  await expect(destination).toContainText("const a = 130;");
+  await expect(destination).toBeInViewport();
+  await expect(button("提交返修 · 1")).toBeVisible();
+});
+
+async function verifyReadingLine(page: Page) {
+  await page.setViewportSize({ width: 1430, height: 908 });
+  const entries = Array.from({ length: 240 }, (_, n) => {
+    const text = "line " + n + " " + (n % 4 === 0 ? "阅读代码 ".repeat(18) : "");
+    return n % 9 === 0 ? ["-" + text + "1", "+" + text + "2"] : [" " + text];
+  }).flat();
+  await openLines(page, entries, 240);
+  const pane = page.locator(".rv-scroll");
+  const first = () => pane.evaluate(el => {
+    const top = el.getBoundingClientRect().top;
+    const row = [...el.querySelectorAll<HTMLElement>(".rv-line")].find(row => row.getBoundingClientRect().top >= top)!;
+    return row.querySelector(".rv-num[data-anchor]")!.textContent;
+  });
+  await pane.evaluate(el => { el.scrollTop = 1370; });
+  const start = await first();
+  expect(Number(start)).toBeGreaterThan(10);
+  const cycle = ["单栏", "并排", "自动换行", "单栏", "自动换行", "并排"];
+  for (const name of [...cycle, ...cycle]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect.poll(first, { message: name }).toEqual(start);
+  }
+}
+
+for (const deviceScaleFactor of [1, 1.5]) test.describe("display " + deviceScaleFactor, () => {
+  test.use({ deviceScaleFactor });
+  test("review keeps the reading line when columns and wrapping change", async ({ page }) => {
+    await verifyReadingLine(page);
+  });
+});
+
 test("complete review loads one file, preserves notes and search across views, and locates a full-file line", async ({ page }) => {
   const data = snapshot();
   data.fullFileAvailable = true;

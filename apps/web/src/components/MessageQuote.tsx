@@ -1,6 +1,10 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { createContext, useEffect, useRef, useState, type RefObject } from "react";
 
 type Quote = (text: string) => boolean;
+
+// The enlarged code reader is a portal. Only an eligible message can
+// expose the active conversation's quote action to its code blocks.
+export const CodeQuote = createContext<Quote | undefined>(undefined);
 
 export function QuoteAction({ text, onQuote }: { text: string; onQuote: Quote }) {
   const clip = text.length > 1200;

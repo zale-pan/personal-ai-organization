@@ -148,7 +148,7 @@ export function CodeBlock({
   const visible = isLong && !expanded ? lines.slice(0, previewLines) : lines;
   return (
     <figure ref={figure} className={"message-code" + (isDiff ? " message-code-diff" : "")} data-wrap={wrap}
-      data-expanded={isLong && opened && !peek || undefined}>
+      data-expanded={isLong && expanded || undefined}>
       <figcaption className="message-code-header">
         <span className="message-code-lang" title={lang}>{lang}</span>
         <div className="message-code-actions">
@@ -178,7 +178,7 @@ export function CodeBlock({
       </figcaption>
       {reader && <CodeReader trigger={reader} source={code} language={lang} lineCount={lines.length}
         readingKey={readingKey} defaultWrap={wrap} onClose={closeReader}
-        copyState={copyState} onCopy={handleCopy}>
+        copyState={copyState} onCopy={handleCopy} copyText={copyText}>
         {isDiff ? lines.map((line, i) =>
           <span key={i} data-line={i + 1} className={diffLineClass(line)}>{line}{i < lines.length - 1 && "\n"}</span>)
           : <SyntaxCode source={code} language={lang} numbered />}

@@ -7,6 +7,7 @@ import { discussionGroupIssue } from "../../../../packages/contracts/review.ts";
 import { labelFor, mentionPattern } from "../../../../packages/contracts/mentions.ts";
 import { roleToneClass } from "../role-tone.ts";
 import { draftText, emptyContent, type DraftContent } from "./composer-draft.ts";
+import { codeQuotePreview } from "./codeQuote.ts";
 import { useComposerDraft } from "./useComposerDraft.ts";
 import type { WorkspaceBinding } from "../types.ts";
 import { DirectExecutionLine, useDirectExecution, type PreviewPost } from "../features/workbench/ExecutionPreview.tsx";
@@ -220,6 +221,15 @@ export function ChatComposer({
   const composing = useRef(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const quoteArea = useRef<HTMLTextAreaElement>(null);
+  const preview = useMemo(() => codeQuotePreview(quote), [quote]);
+  const [editingQuote, setEditingQuote] = useState(false);
+  useLayoutEffect(() => {
+    const el = quoteArea.current;
+    if (editingQuote && preview && el && document.activeElement !== el) {
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(preview.start, preview.start);
+    }
+  }, [editingQuote]);
   const fileInput = useRef<HTMLInputElement>(null);
   const listId = useId();
   const nextCaret = useRef<number | null>(null);
@@ -295,6 +305,7 @@ export function ChatComposer({
 
   useLayoutEffect(() => {
     setMenu(null);
+    setEditingQuote(false);
     setMoreOpen(false);
     setExpanded(false);
     setError("");
@@ -660,11 +671,19 @@ export function ChatComposer({
 
           {quote !== undefined && (
             <div className="composer-quote">
-              <textarea ref={quoteArea} aria-label="引用内容" title="编辑引用" rows={1} value={quote} disabled={disabled}
+              {preview && !editingQuote && <button type="button" className="composer-code-quote" disabled={disabled}
+                aria-label={"编辑引用 · " + preview.label} title="编辑引用" onClick={() => setEditingQuote(true)}>
+                <strong><span>{preview.label}</span>{preview.earlier && <small>另有引用</small>}<PencilIcon /></strong>
+                <code>{preview.summary}</code>
+              </button>}
+              <textarea key={"quote-" + choiceKey} ref={quoteArea} aria-label="引用内容" title="编辑引用" rows={1} value={quote} disabled={disabled}
+                hidden={!!preview && !editingQuote}
+                onFocus={() => setEditingQuote(true)}
                 onChange={event => edit({ quote: event.target.value })}
                 onCompositionStart={() => { composing.current = true; }}
                 onCompositionEnd={() => { composing.current = false; }}
                 onBlur={event => {
+                  setEditingQuote(false);
                   event.currentTarget.scrollTop = 0;
                   if (!quote.trim()) edit({ quote: undefined });
                   void draft.flush();

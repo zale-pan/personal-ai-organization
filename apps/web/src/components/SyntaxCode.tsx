@@ -20,7 +20,7 @@ const languages = new Map([
 
 // A small lexical pass, not an HTML renderer or parser. Consume unfinished
 // literals once to the end of the preview instead of retrying from each quote.
-function syntaxParts(source: string, language: string) {
+export function syntaxParts(source: string, language: string) {
   const words = languages.get(language.toLowerCase());
   if (!words || source.length > 48_000) return [];
   const py = words === python;

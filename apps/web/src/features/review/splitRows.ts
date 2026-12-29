@@ -1,4 +1,5 @@
 import type { ReviewDiffLine } from "../../../../../packages/contracts/review.ts";
+import { inlineChanges } from "./inlineChanges.ts";
 
 // Cells point into the original diff. A context line has one search position
 // but two independently addressable gutters, even after a line-number shift.
@@ -9,8 +10,13 @@ export function reviewRows(lines: ReviewDiffLine[], split: boolean, full: boolea
   const changes: number[] = [];
   const removed: number[] = [];
   const added: number[] = [];
+  const inline = inlineChanges();
 
   function flush() {
+    for (let i = 0; i < Math.min(removed.length, added.length); i++) {
+      const old = removed[i], next = added[i];
+      inline.pair(old, next, lines[old].text.slice(1), lines[next].text.slice(1));
+    }
     if (split) {
       for (let i = 0; i < Math.max(removed.length, added.length); i++) {
         rows.push({ old: removed[i], next: added[i] });
@@ -57,5 +63,5 @@ export function reviewRows(lines: ReviewDiffLine[], split: boolean, full: boolea
       }
     }
   }
-  return { blocks, order, anchorBlock, lineBlock, changes };
+  return { blocks, order, anchorBlock, lineBlock, changes, inline: inline.spans };
 }

@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { highlightMessage } from "./messageHighlight.ts";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { findInMessage } from "./messageHighlight.ts";
 import type { Message } from "../../types.ts";
-import { CloseIcon } from "../../components/Icons.tsx";
+import { ChevronDownIcon, CloseIcon } from "../../components/Icons.tsx";
+import { formatShortcut, isMacPlatform } from "../../platform.ts";
 import type { TimelinePaging } from "../../workspace/useTimelineWindow.ts";
 
 interface SearchProps {
+  input: RefObject<HTMLInputElement | null>;
   initial?: { id: string; query: string };
   messages: Message[];
   total?: number;
@@ -14,22 +16,25 @@ interface SearchProps {
   close: () => void;
 }
 
-export function ConversationSearch({ initial, messages, total, search, reveal, close, markOrigin }: SearchProps) {
+export function ConversationSearch({ input, initial, messages, total, search, reveal, close, markOrigin }: SearchProps) {
   const [term, setTerm] = useState(initial?.query ?? "");
   const [target, setTarget] = useState(initial?.id);
-  const [index, setIndex] = useState(0);
-  const input = useRef<HTMLInputElement>(null);
+  const [composing, setComposing] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [place, setPlace] = useState<{ id: string; query: string; index: number; count: number }>();
+  const fromEnd = useRef(false);
+  const cursor = useRef<ReturnType<typeof findInMessage> | undefined>(undefined);
   const [results, setResults] = useState<{ query: string; ids: string[]; failed?: boolean }>();
   const actions = useRef({ search, reveal, close });
   actions.current = { search, reveal, close };
-  const query = term.trim();
+  const query = composing ? "" : term.trim();
   const needle = query.toLocaleLowerCase();
   const remote = !!search;
   const pending = remote && !!query && results?.query !== query;
   const ids = !query || pending ? [] : remote ? results?.ids ?? [] :
     messages.filter(m => m.body.toLocaleLowerCase().includes(needle) ||
       m.attachments?.some(file => file.name.toLocaleLowerCase().includes(needle))).map(m => m.id);
-  const selected = target ? ids.indexOf(target) : index < ids.length ? index : 0;
+  const selected = target ? ids.indexOf(target) : 0;
   const current = ids[selected];
   const inWindow = messages.some(m => m.id === current);
   const visited = useRef(false);
@@ -46,7 +51,7 @@ export function ConversationSearch({ initial, messages, total, search, reveal, c
     // A preview returns focus to its attachment button. Let the next Escape
     // exit find without intercepting the preview, project search or drafts.
     const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat ||
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing || event.repeat ||
           !input.current?.getClientRects().length ||
           document.querySelector('dialog[open], [aria-modal="true"], .msg-selection-quote')) return;
       const target = event.target;
@@ -59,7 +64,7 @@ export function ConversationSearch({ initial, messages, total, search, reveal, c
     };
     document.addEventListener("keydown", dismiss);
     return () => document.removeEventListener("keydown", dismiss);
-  }, []);
+  }, [composing, input]);
   useEffect(() => {
     if (!query || !remote) {
       setResults(undefined);
@@ -86,30 +91,68 @@ export function ConversationSearch({ initial, messages, total, search, reveal, c
     void actions.current.reveal(current, controller.signal);
     return () => controller.abort();
     // Only navigate for a newly selected result, not when the reader manually loads other pages.
-  }, [current]);
+  }, [current, retry]);
   // Code blocks in a newly mounted page register in their layout effects.
   useEffect(() => {
     if (!current || !inWindow) return;
     const el = document.querySelector<HTMLElement>('[data-entry-id="msg:' + CSS.escape(current) + '"]');
-    if (el) return highlightMessage(el, query);
+    if (!el) return;
+    const view = findInMessage(el, query, fromEnd.current, (index, count) => {
+      setPlace({ id: current, query, index, count });
+    });
+    cursor.current = view;
+    return () => {
+      cursor.current = undefined;
+      view.clear();
+    };
   }, [current, inWindow, query]);
 
-  const advance = (n: number) => {
+  const advance = (n: number, skipMessage = false) => {
     if (!ids.length) return;
+    if (!skipMessage && inWindow && cursor.current?.step(n, ids.length === 1)) return;
+    fromEnd.current = n < 0 && !skipMessage;
+    const next = ids[selected < 0 ? 0 : (selected + n + ids.length) % ids.length];
+    if (!inWindow && current === next) setRetry(value => value + 1);
+    setTarget(next);
+  };
+  const change = (value: string) => {
+    fromEnd.current = false;
     setTarget(undefined);
-    if (ids.length === 1 && !inWindow) void reveal(ids[0]);
-    setIndex(selected < 0 ? 0 : (selected + n + ids.length) % ids.length);
+    setTerm(value);
+  };
+  const multiple = inWindow && place && place.id === current && place.query === query && place.count > 1 ? place : null;
+  const arrows = (messages: boolean) => {
+    const action = (n: number) => {
+      input.current?.focus({ preventScroll: true });
+      advance(n, messages);
+    };
+    const prev = messages ? "上一条匹配消息" : "上一处匹配";
+    const next = messages ? "下一条匹配消息" : "下一处匹配";
+    return <>
+      <button type="button" className="btn btn-ghost at-find-up" disabled={!ids.length}
+        title={prev + " (" + (messages ? isMacPlatform() ? "⌘⇧Enter" : "Ctrl+Shift+Enter" : "Shift+Enter") + ")"} aria-label={prev}
+        onClick={() => action(-1)}><ChevronDownIcon /></button>
+      <button type="button" className="btn btn-ghost" disabled={!ids.length}
+        title={next + " (" + (messages ? formatShortcut("Enter") : "Enter") + ")"} aria-label={next}
+        onClick={() => action(1)}><ChevronDownIcon /></button>
+    </>;
   };
   return <div className="at-search" role="search" aria-label="搜索当前对话">
     <input className="ctrl" type="search" aria-label="消息关键词" ref={input} placeholder="查找当前对话中的消息" value={term}
-      onChange={e => { setTarget(undefined); setIndex(0); setTerm(e.target.value); }} onKeyDown={e => {
-        if (e.nativeEvent.isComposing) return;
-        if (e.key === "Enter") { e.preventDefault(); advance(e.shiftKey ? -1 : 1); }
+      autoComplete="off" spellCheck={false}
+      onCompositionStart={() => setComposing(true)}
+      onCompositionEnd={e => { change(e.currentTarget.value); setComposing(false); }}
+      onChange={e => change(e.currentTarget.value)} onKeyDown={e => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229 || composing) return;
+        if (e.key === "Enter") { e.preventDefault(); advance(e.shiftKey ? -1 : 1, e.ctrlKey || e.metaKey); }
       }}/>
-    <span aria-live="polite">{pending ? "查找中" : results?.failed ? "查找失败" :
-      selected < 0 ? "消息不可用" : (ids.length ? selected + 1 : 0) + "/" + ids.length}</span>
-    <button type="button" className="btn btn-ghost" disabled={!ids.length} aria-label="上一条匹配消息" onClick={() => advance(-1)}>↑</button>
-    <button type="button" className="btn btn-ghost" disabled={!ids.length} aria-label="下一条匹配消息" onClick={() => advance(1)}>↓</button>
+    <span className="at-find-count" aria-live="polite">{!query ? "" : pending ? "查找中" : results?.failed ? "查找失败" :
+      selected < 0 ? "消息不可用" : (ids.length ? selected + 1 : 0) + "/" + ids.length + " 条"}</span>
+    {multiple && <>
+      {ids.length > 1 && arrows(true)}
+      <span className="at-find-count at-find-place" aria-live="polite">{multiple.index + 1}/{multiple.count} 处</span>
+    </>}
+    {arrows(false)}
     <button type="button" className="btn btn-ghost" aria-label="关闭查找" onClick={close}><CloseIcon/></button>
   </div>;
 }

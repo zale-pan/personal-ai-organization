@@ -112,7 +112,7 @@
   background: color-mix(in srgb, var(--ink-primary) 4%, transparent);
 }
 .message-code[data-wrap] { min-width: 0; max-width: 100%; }
-/* Only manually opened chat fences pin the toolbar. Clip the rounded
+/* Expanded chat fences, including search previews, pin the toolbar. Clip the rounded
    corners without making the figure a scroll container of its own. */
 .messages.stream-scroll .md-reading .message-code[data-expanded] {
   overflow: clip;

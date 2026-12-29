@@ -255,6 +255,7 @@ export function App() {
   const [findOpen, setFindOpen] = useState<boolean | {
     id: string; query: string; conversationId: string; request: string;
   }>(false);
+  const findInput = useRef<HTMLInputElement>(null);
   const [revision, setRevision] = useState<ReviewDraft>();
   const [draftTaskId, setDraftTaskId] = useState<string>();
   const [anchor, setAnchor] = useState<{ kind: string; id: string; scope?: string; taskQuery?: string } | null>(null);
@@ -3162,7 +3163,15 @@ export function App() {
     settingsOpen: settings,
     canEditWorkspace: Boolean(isBound && !isRestoredReadOnly),
     canCreateConversation,
-    find: () => { if (isBound && !board && !review) setFindOpen(true); },
+    find: () => {
+      if (!isBound || board || review) return;
+      if (!findOpen) setFindOpen(true);
+      else {
+        // A repeated shortcut should keep the hit selected by project search.
+        findInput.current?.focus({ preventScroll: true });
+        findInput.current?.select();
+      }
+    },
     toggleDesktopNav,
     toggleNav: () => {
       if (!isBound) {
@@ -3512,7 +3521,7 @@ export function App() {
           }}
           readingScope={chatVisible && loadedViewer === viewer && !waitingForConversation ? timeline.scope : undefined}
           onReadBoundary={setReadBoundary}
-          unobscured={chatVisible && !readerCount && !recentOpen && !findTarget && !waitingForConversation && !settings && !assistant && !awayOpen && !showDrawerInspector &&
+          unobscured={chatVisible && !readerCount && !recentOpen && !findOpen && !waitingForConversation && !settings && !assistant && !awayOpen && !showDrawerInspector &&
             !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft}
           following={followingScope === timeline.scope && !timeline.paging.busy && !timeline.paging.after}
           draftIds={viewer === "owner" ? draftIds : undefined}
@@ -3661,7 +3670,7 @@ export function App() {
         ) : (
           <>
             {findOpen && !waitingForConversation && <ConversationSearch key={timeline.scope + (findTarget?.request ?? "")}
-              initial={findTarget}
+              initial={findTarget} input={findInput}
               messages={timeline.messages} search={timeline.search} reveal={timeline.paging.reveal}
               markOrigin={timeline.paging.markOrigin}
               total={activeMessageCount}

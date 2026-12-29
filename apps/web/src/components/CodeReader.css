@@ -47,6 +47,27 @@
 .code-reader button[aria-pressed="true"] { color: var(--seal-text); background: var(--accent-soft); }
 .code-reader button:disabled { opacity: .48; cursor: default; }
 .reader-language { min-width: 0; flex: 1; gap: 9px; }
+.reader-excerpt {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+  white-space: nowrap;
+}
+.reader-excerpt button:first-child {
+  min-width: 0;
+  background: var(--accent-soft);
+  color: var(--seal-text);
+}
+.reader-excerpt > span, .reader-excerpt button:first-child span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.reader-excerpt button:last-child { flex: none; }
+@media (max-width: 770px) {
+  .reader-excerpt ~ .reader-controls button span { display: none; }
+}
 .reader-language strong {
   font: 600 14px var(--font-mono);
   color: var(--ink-primary);
@@ -143,6 +164,8 @@
   .code-reader { --edge: 0px; width: 100vw; border-radius: 0; border: 0; }
   .code-reader header { flex-wrap: wrap; padding: 8px; gap: 6px; }
   .reader-language { gap: 6px; }
+  .reader-excerpt { gap: 3px; }
+  .reader-excerpt button { padding-inline: 4px; }
   .reader-find { order: 1; width: 100%; }
   .code-reader button { min-height: 34px; min-width: 34px; }
   .code-reader pre { font-size: 13px; }

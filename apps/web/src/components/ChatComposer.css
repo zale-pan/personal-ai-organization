@@ -175,6 +175,32 @@
   color: var(--ink-primary);
   background: var(--paper-surface);
 }
+.composer-quote .composer-code-quote {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  padding-block: 2px;
+  gap: 2px;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: stretch;
+  text-align: left;
+}
+.composer-code-quote strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--seal-text);
+  font: 500 13px/18px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+.composer-code-quote small { flex: none; font: inherit; color: var(--ink-muted); }
+.composer-code-quote svg { flex: none; color: var(--ink-muted); }
+.composer-code-quote code { color: var(--ink-primary); font: 400 13px/20px var(--font-mono); }
+.composer-code-quote :is(span, code) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .composer-editor .composer-toolbar {
   border-top: 0;
   padding: 0;

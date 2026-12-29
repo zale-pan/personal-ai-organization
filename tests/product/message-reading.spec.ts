@@ -1,5 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { WorkspaceHost } from "../../apps/local-server/http.ts";
 
 const executablePath = process.env.PA_CHROMIUM_EXECUTABLE;
 test.use({ launchOptions: executablePath ? { executablePath } : {} });
@@ -362,4 +365,270 @@ test("an expanded chat fence keeps its toolbar in view and the reader clears nat
   await page.screenshot({ path: info.outputPath("reader-toolbar.png") });
   await stream.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await expect(toolbar).not.toBeInViewport();
+});
+
+async function selectCode(page: Page, text: string) {
+  await page.locator(".code-reader pre code").evaluate((code, text) => {
+    const start = code.textContent!.indexOf(text);
+    if (start < 0) throw new Error("Missing source");
+    const tree = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    let offset = 0;
+    for (let node = tree.nextNode(); node; node = tree.nextNode()) {
+      const next = offset + node.textContent!.length;
+      if (start >= offset && start < next) range.setStart(node, start - offset);
+      if (start + text.length <= next) {
+        range.setEnd(node, start + text.length - offset);
+        window.getSelection()!.setBaseAndExtent(range.endContainer, range.endOffset, range.startContainer, range.startOffset);
+        return;
+      }
+      offset = next;
+    }
+  }, text);
+}
+
+test("code selections copy source without line numbers, ignore controls and clear stale ranges", async ({ page }) => {
+  const piece = "+done\n\n-\told\n";
+  await page.setViewportSize({ width: 320, height: 510 });
+  await open(page, "~~~diff\n@@ patch @@\n" + piece + " final\n~~~");
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true, value: { writeText: async (text: string) => { document.body.dataset.copied = text; } },
+    });
+  });
+  await page.getByRole("button", { name: "放大阅读" }).click();
+  const dialog = page.getByRole("dialog", { name: "代码阅读" });
+  const copy = dialog.getByRole("button", { name: "复制选段" });
+  await expect(copy).toHaveCount(0);
+  await dialog.getByRole("button", { name: "自动换行" }).click();
+  const line = await dialog.locator("[data-line='2']").evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const rect = range.getClientRects()[0];
+    return { start: rect.left + 1, end: rect.right - 1, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.move(line.start, line.y);
+  await page.mouse.down();
+  await page.mouse.move(line.end, line.y, { steps: 5 });
+  await page.mouse.up();
+  await copy.click();
+  await expect(page.locator("body")).toHaveAttribute("data-copied", "+done");
+  await selectCode(page, piece);
+  await expect(dialog.getByText("第 2–4 行")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /引用/ })).toHaveCount(0);
+  await expect(copy).toBeInViewport({ ratio: 1 });
+  await copy.click();
+  await expect(page.locator("body")).toHaveAttribute("data-copied", piece);
+  await expect(copy).toHaveText("已复制");
+  await page.keyboard.press("Control+f");
+  await expect(copy).toHaveCount(0);
+  await dialog.getByLabel("查找代码").fill("old");
+  await expect(dialog.getByRole("status")).toHaveText("1 / 1");
+  await expect(copy).toHaveCount(0);
+  await dialog.locator("pre").focus();
+  await selectCode(page, "old");
+  await expect(dialog.getByText("第 4 行")).toBeVisible();
+  await dialog.evaluate(el => {
+    const sel = window.getSelection()!;
+    sel.selectAllChildren(el);
+    (el.querySelector('[aria-label="复制选段"]') as HTMLButtonElement).click();
+  });
+  await expect(copy).toHaveCount(0);
+  await expect(page.locator("body")).toHaveAttribute("data-copied", piece);
+});
+
+async function withChat(page: Page, body: string, run: () => Promise<void>) {
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const local = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await local("apps/local-server/http.ts");
+  const { WorkspaceStore } = await local("packages/workspace/project-store.ts");
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "code-quote-"));
+  const store = WorkspaceStore.initialize(root, "代码阅读", []);
+  const host: WorkspaceHost = { store, autoDiscoverEnabled: false };
+  const token = "code-reader-fixture";
+  store.addRole({ id: "impl", name: "知行", kind: "implementation", agentConfig: "none", backend: "none" });
+  store.sendMessage({ author: "owner", body: "先前的引用" });
+  store.sendMessage({ author: "owner", audience: ["impl"], body: "私密\n~~~ts\nconst secret = true;\n~~~" });
+  store.sendMessage({ author: "impl", roleId: "impl", body: "公开示例\n" + body });
+  const server = await startServer(host, { token, staticDir: resolve(PA_BUILD_DIR) });
+  try {
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.goto(server.url);
+    await run();
+  } finally {
+    await server.close();
+    await host.orchestrator?.close();
+    await host.queue?.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+}
+
+test("a code excerpt appends to the owner's editable quote, preserving draft, selection permissions and focus", async ({ page }, info) => {
+  const piece = "n = 42;\n\n    const note = '@知行 ```';\n\treturn n";
+  const code = "function sample() {\n    const " + piece + ";\n}";
+  await withChat(page, "~~~ts\n" + code + "\n~~~", async () => {
+    const input = page.getByTestId("message-body");
+    const quote = page.getByLabel("引用内容", { exact: true });
+    const openCode = (text: string) => page.locator(".proof-entry").filter({ hasText: text })
+      .getByRole("button", { name: "放大阅读" }).click();
+    const dialog = page.getByRole("dialog", { name: "代码阅读" });
+    const action = dialog.getByRole("button", { name: /引用/ });
+    const sent: Array<{ body: string; mentions: string[] }> = [];
+    page.on("request", request => {
+      if (request.url().endsWith("/api/messages") && request.method() === "POST") sent.push(request.postDataJSON());
+    });
+    await page.getByRole("radio", { name: "讨论", exact: true }).click();
+    await input.fill("帮我解释这段");
+    await page.locator(".proof-entry").filter({ hasText: "先前的引用" }).getByRole("button", { name: "引用", exact: true }).click();
+    await openCode("私密");
+    await selectCode(page, "secret");
+    await expect(dialog.getByRole("button", { name: "复制选段" })).toBeVisible();
+    await expect(action).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await openCode("公开示例");
+    await page.keyboard.press("Control+g");
+    await dialog.getByLabel("查找代码").fill(":5");
+    await page.keyboard.press("Enter");
+    await selectCode(page, piece);
+    await expect(action).toContainText("第 2–5 行");
+    for (const width of [320, 685, 960]) {
+      await page.setViewportSize({ width, height: 560 });
+      await expect(action).toBeInViewport({ ratio: 1 });
+      expect(await dialog.evaluate(el =>
+        el.scrollWidth <= el.clientWidth && el.querySelector("header")!.getBoundingClientRect().bottom <=
+          el.querySelector("pre")!.getBoundingClientRect().top + 1)).toBe(true);
+    }
+    await page.screenshot({ path: info.outputPath("excerpt.png") });
+    await action.click();
+    await expect(dialog).toHaveCount(0);
+    const raw = "先前的引用\n\n第 2–5 行\n````ts\n" + piece + "\n````";
+    await expect(quote).toHaveValue(raw);
+    await expect(input).toHaveValue("帮我解释这段");
+    await expect(input).toBeFocused();
+    const preview = page.getByRole("button", { name: "编辑引用 · ts · 第 2–5 行" });
+    await expect(preview).toContainText("另有引用");
+    await expect(preview.locator("code")).toContainText("n = 42; const note");
+    await expect(quote).not.toBeVisible();
+    await page.screenshot({ path: info.outputPath("excerpt-preview.png") });
+    await preview.press("Enter");
+    await expect(quote).toBeFocused();
+    await quote.press("Escape");
+    await expect(input).toBeFocused();
+    await expect(preview).toBeVisible();
+    await expect(page.getByRole("button", { name: "提及 @知行" })).toHaveCount(0);
+    expect(sent).toEqual([]);
+    await input.press("Enter");
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0].body).toBe(raw.split("\n").map(s => "> " + s).join("\n") + "\n\n帮我解释这段");
+    expect(sent[0].mentions).toEqual([]);
+    await expect(preview).toHaveCount(0);
+    await page.setViewportSize({ width: 1320, height: 740 });
+    await page.getByRole("button", { name: "应用设置" }).click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
+    await page.getByLabel("viewer-nav").selectOption("impl");
+    await page.getByRole("button", { name: "关闭 (Esc)", exact: true }).click();
+    await expect(quote).toHaveCount(0);
+    await openCode("公开示例");
+    await selectCode(page, piece);
+    await expect(dialog.getByRole("button", { name: "复制选段" })).toBeVisible();
+    await expect(action).toHaveCount(0);
+  });
+});
+
+test("the latest quoted snippet survives reload and switching, and remains editable and removable", async ({ page }) => {
+  const last = "return value + '" + "档案".repeat(400) + "';";
+  await page.setViewportSize({ width: 1320, height: 710 });
+  await withChat(page, "~~~js\nfunction read(value) {\n  " + last + "\n}\n~~~", async () => {
+    const input = page.getByTestId("message-body");
+    const editor = page.getByLabel("引用内容", { exact: true });
+    const preview = page.getByRole("button", { name: /编辑引用 · js/ });
+    const add = async (text: string) => {
+      await page.locator(".proof-entry").filter({ hasText: "公开示例" }).getByRole("button", { name: "放大阅读" }).click();
+      await selectCode(page, text);
+      await page.getByRole("dialog").getByRole("button", { name: /引用/ }).click();
+      await expect(preview).toBeVisible();
+    };
+    await input.fill("追问");
+    await add("read(value)");
+    await expect(preview).toContainText("read(value)");
+    await add(last);
+    await expect(preview).toContainText("return value");
+    await expect(preview).not.toContainText("read(value)");
+    expect(await preview.evaluate(el => el.clientHeight < 58 && el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.getByRole("button", { name: "新建", exact: true }).click();
+    await expect(preview).toHaveCount(0);
+    await expect(input).toHaveValue("");
+    const previous = page.getByLabel("对话列表", { exact: true }).getByText("先前的引用", { exact: true });
+    await previous.click();
+    await expect(preview).toContainText("return value");
+    await page.reload();
+    await previous.click();
+    await expect(preview).toContainText("return value");
+    await preview.click();
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveValue("第 1 行\n```js\nread(value)\n```\n\n第 2 行\n```js\n" + last + "\n```");
+    await editor.fill("");
+    await expect(editor).toBeFocused();
+    await editor.press("Escape");
+    await expect(editor).toHaveCount(0);
+    await expect(input).toHaveValue("追问");
+    await expect(input).toBeFocused();
+    await add("read(value)");
+    await page.getByRole("button", { name: "移除引用" }).click();
+    await expect(preview).toHaveCount(0);
+    await expect(input).toHaveValue("追问");
+  });
+});
+
+test("temporary code previews pin the toolbar and transfer only the current match into the reader", async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 630 });
+  const lines = Array.from({ length: 130 }, (_, i) =>
+    [21, 103, 107].includes(i) ? "const level = '潮位' + " + i : "const row" + i + " = 1;");
+  const body = "~~~ts\n" + lines.join("\n") + "\n~~~\n\n~~~diff\n@@ patch @@\n-潮位\n+潮位\n~~~";
+  await withChat(page, body, async () => {
+    const blocks = page.locator(".proof-entry .message-code").filter({ hasText: /row1|patch/ });
+    const block = blocks.first();
+    const stream = page.locator(".stream-scroll");
+    const search = page.getByLabel("消息关键词");
+    const dialog = page.getByRole("dialog", { name: "代码阅读" });
+    const open = (index: number) => blocks.nth(index).getByRole("button", { name: "放大阅读" });
+    const query = dialog.getByLabel("查找代码");
+    const step = async (index: number) => {
+      await search.press("Enter");
+      await expect(page.getByRole("search")).toContainText(index + "/5 处");
+    };
+    await expect(block.getByRole("button", { name: /展开剩余/ })).toBeVisible();
+    await page.keyboard.press("Control+f");
+    await search.fill("潮位");
+    await expect(page.getByRole("search")).toContainText("1/5 处");
+    await step(2);
+    await expect(open(0)).toBeInViewport({ ratio: 1 });
+    await expect(block.locator(".message-code-header")).toHaveCSS("position", "sticky");
+    const scroll = () => stream.evaluate(el => [el.scrollTop, el.querySelector(".message-code pre")!.scrollTop]);
+    const before = await scroll();
+    await open(0).click();
+    await expect(query).toHaveValue("潮位");
+    await expect(dialog.getByRole("status")).toHaveText("2 / 3");
+    await expect(dialog.locator("[data-line='104']")).toBeInViewport();
+    await query.fill("row5");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(search).toHaveValue("潮位");
+    await expect.poll(scroll).toEqual(before);
+    await open(1).click();
+    await expect(query).toHaveValue("");
+    await page.keyboard.press("Escape");
+    for (const index of [3, 4, 5]) await step(index);
+    await open(1).click();
+    await expect(query).toHaveValue("潮位");
+    await expect(dialog.getByRole("status")).toHaveText("2 / 2");
+    await page.keyboard.press("Escape");
+    await search.press("Escape");
+    await expect(block.getByRole("button", { name: /展开剩余/ })).toBeVisible();
+    await open(0).click();
+    await expect(query).toHaveValue("");
+  });
 });
