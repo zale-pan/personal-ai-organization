@@ -1,4 +1,4 @@
-import { TaskBoard, type Board, type BoardBookmark } from "./features/tasks/TaskBoard.tsx";
+import { TaskBoard, type Board, type BoardBookmark } from "./features/tasks/DeferredTaskBoard.tsx";
 import { AssistantButton, type AssistantEntry } from "./features/delegation/AssistantButton.tsx";
 import { AwaySummary } from "./features/away/AwaySummary.tsx";
 import { useAwaySummary } from "./features/away/useAwaySummary.ts";
@@ -3569,7 +3569,7 @@ export function App() {
               readOnly={isRestoredReadOnly || viewer!=="owner"} busy={collabBusy || queueBusy || codexBusy}
               decide={decideApproval} onWork={(item, path, entries) => openWork(item, false, boardBookmark.current, path, entries)} onGraph={openGraph}
               onCancel={cancelQueueJob} onChat={id => selectConversationAction(id ?? currentConversationId ?? "default",
-                false, id ? boardBookmark.current : null)}
+                !id, id ? boardBookmark.current : null)}
               onNew={canCreateConversation ? ()=>void createConversationAction().catch(e=>setError(e.message)) : undefined}/>}
         </div>}
 

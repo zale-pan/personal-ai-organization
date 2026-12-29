@@ -168,6 +168,63 @@ test("background chat activity follows visible requests and becomes unread only 
   });
 });
 
+test("task board loads on demand and a late import cannot replace the chat or its draft", async ({ page }) => {
+  await withProject(page, async (_store, url) => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const requested: string[] = [];
+    await page.route(/\/TaskBoard-[^/]+\.(js|css)$/, async route => {
+      const kind = route.request().resourceType();
+      requested.push(kind);
+      if (kind === "script") await pending;
+      await route.continue();
+    });
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const field = page.getByTestId("message-body");
+    await page.goto(url);
+    try {
+      await field.fill("留在聊天中");
+      expect(requested).toEqual([]);
+      await button("项目任务").press("Enter");
+      await expect(page.getByText("正在打开项目任务…")).toBeVisible();
+      await expect.poll(() => requested).toEqual(expect.arrayContaining(["script", "stylesheet"]));
+      await button("返回对话").press("Enter");
+      await expect(field).toBeFocused();
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+    await expect(field).toHaveValue("留在聊天中");
+    await button("项目任务").click();
+    const board = page.getByRole("region", { name: "项目任务", exact: true });
+    await expect(board).toBeVisible();
+    await expect(board).toHaveCSS("container-type", "inline-size");
+    await page.keyboard.press("Control+f");
+    await expect(board.getByRole("searchbox", { name: "筛选任务" })).toBeFocused();
+    await board.getByRole("button", { name: "返回对话" }).press("Enter");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue("留在聊天中");
+  });
+});
+
+test("task board loading failure keeps the conversation, draft and attachments usable", async ({ page }) => {
+  await withProject(page, async (_store, url) => {
+    await page.route(/\/TaskBoard-[^/]+\.js$/, route => route.abort());
+    await page.goto(url);
+    const field = page.getByTestId("message-body");
+    await field.fill("不丢失附件");
+    await page.getByLabel("attachment", { exact: true }).setInputFiles({
+      name: "书签.txt", mimeType: "text/plain", buffer: Buffer.from("附录"),
+    });
+    await page.getByRole("button", { name: "待我处理", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText("待我处理加载失败");
+    await page.getByRole("button", { name: "返回对话" }).click();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue("不丢失附件");
+    await expect(page.getByRole("button", { name: "移除附件 书签.txt" })).toBeVisible();
+  });
+});
+
 test("switching tasks preserves expanded previews, file matches and committed IME results", async ({ page }) => {
   await withProject(page, async (store, url) => {
     const long = store.createDraftTask("核对整本书的图片来源与所有章节的目录页码。".repeat(52));
