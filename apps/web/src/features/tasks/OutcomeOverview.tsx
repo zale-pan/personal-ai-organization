@@ -8,7 +8,7 @@ import type { boardRows } from "./boardRows.ts";
 type Rows = ReturnType<typeof boardRows>;
 export type OverviewPosition = { button: string; top: number; expanded?: string };
 
-function summarize(state: State, all: Rows, queue: ReviewQueueEntry[]) {
+function summarize(state: State, all: Rows, queue: ReviewQueueEntry[], visibleOnly: boolean) {
   if (!queue.length || all.length < 2) return null;
   const index = outcomeIndex(state);
   const rows = new Map(all.map(row => [row.key, row]));
@@ -29,7 +29,7 @@ function summarize(state: State, all: Rows, queue: ReviewQueueEntry[]) {
   });
   if (!tasks.length || (tasks.length === 1 && !shared.length)) return null;
   return {
-    tasks, shared, selected, incomplete: index.incomplete, fileCount: paths.size,
+    tasks, shared, selected, visibleOnly, incomplete: index.incomplete, fileCount: paths.size,
     entries: tasks.map(task => task.entry),
     allEntries: new Map(reviewQueue(all).map(entry => [entry.key, entry])),
   };
@@ -38,10 +38,10 @@ function summarize(state: State, all: Rows, queue: ReviewQueueEntry[]) {
 type Summary = NonNullable<ReturnType<typeof summarize>>;
 type Open = (entry: ReviewQueueEntry, entries: ReviewQueueEntry[], position: OverviewPosition) => void;
 
-export function OutcomeOverview({ state, all, queue, saved, onReview }: {
-  state: State; all: Rows; queue: ReviewQueueEntry[]; saved?: OverviewPosition; onReview: Open;
+export function OutcomeOverview({ state, all, queue, saved, onReview, visibleOnly = false }: {
+  state: State; all: Rows; queue: ReviewQueueEntry[]; saved?: OverviewPosition; onReview: Open; visibleOnly?: boolean;
 }) {
-  const summary = useMemo(() => summarize(state, all, queue), [state, all, queue]);
+  const summary = useMemo(() => summarize(state, all, queue, visibleOnly), [state, all, queue, visibleOnly]);
   const [open, setOpen] = useState(summary ? saved : undefined);
   const trigger = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -87,16 +87,18 @@ function OverviewDialog({ summary, position, onReview, onClose }: {
       const entry = allEntries.get(key);
       return entry ? [{ ...entry, initialPath: path }] : [];
     });
-    // Keep filtered tasks first. No ordinary task or file click widens the queue.
+    // A deferred or filtered proposal is still a conflict risk, but cannot
+    // join the inbox review even through an explicit shared-file click.
     const inside = matches.filter(entry => selected.has(entry.key));
     const outside = matches.filter(entry => !selected.has(entry.key));
-    const batch = [...inside, ...outside];
+    const batch = summary.visibleOnly ? inside : [...inside, ...outside];
     const key = "shared:" + file.path;
     return <button type="button" className="at-shared-file" data-overview-key={key} key={key}
       onClick={() => start(key, inside[0], batch)}>
       <span><code>{file.path}</code><span>审查这 {batch.length} 项 →</span></span>
       <span>{batch.map(entry => entry.title).join("、")}</span>
-      {!!outside.length && <span className="at-overlap">包含筛选外的 {outside.length} 项</span>}
+      {!!outside.length && <span className="at-overlap">{summary.visibleOnly
+        ? `另有 ${outside.length} 项改动不在当前列表` : `包含筛选外的 ${outside.length} 项`}</span>}
     </button>;
   }
   function close() {

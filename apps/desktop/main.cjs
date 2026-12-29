@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const childProcess = require("node:child_process");
 const path = require("node:path");
 const { DesktopServiceHost } = require("./service-host.cjs");
-const { DesktopStateStore, canonicalizePath, isValidExpectedRevision } = require("./state-store.cjs");
+const { DesktopStateStore, canonicalizePath, isValidExpectedRevision, validInboxChange } = require("./state-store.cjs");
 const {
   DesktopCredentialsStore,
   validateCredentialSaveRequest,
@@ -223,6 +223,13 @@ function validateMessageMarksScope(payload, binding) {
 function validateAwayScope(payload, binding) {
   if (payload?.viewer !== "owner") return { ok: false, code: "DESKTOP_INVALID_INPUT" };
   return validateRecentScope(payload, binding, "summary");
+}
+
+function validateInboxScope(payload, binding) {
+  if (payload?.viewer !== "owner" || (payload.change !== undefined && !validInboxChange(payload.change))) {
+    return { ok: false, code: "DESKTOP_INVALID_INPUT" };
+  }
+  return validateRecentScope(payload, binding, "change");
 }
 
 function watchCloseOptions(activity) {
@@ -663,6 +670,7 @@ function startDesktopApp() {
     recentState("desktop:recent:marks", validateMarksScope, valid => stateStore.conversationMarks(valid));
     recentState("desktop:recent:message-marks", validateMessageMarksScope, valid => stateStore.messageMarks(valid));
     recentState("desktop:recent:away", validateAwayScope, valid => stateStore.awaySummary(valid));
+    recentState("desktop:recent:inbox", validateInboxScope, valid => stateStore.inbox(valid));
 
     handleGuarded("desktop:recent:resume", async () => {
       const binding = await serviceHost.queryWorkspaceBinding();
@@ -820,6 +828,7 @@ module.exports = {
   validateMarksScope,
   validateMessageMarksScope,
   validateAwayScope,
+  validateInboxScope,
   watchCloseOptions,
   taskExitOptions,
   validateCredentialSaveRequest,

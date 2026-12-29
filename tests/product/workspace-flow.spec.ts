@@ -289,6 +289,147 @@ test("switching tasks preserves expanded previews, file matches and committed IM
   });
 });
 
+test("inbox approvals search only visible requests and require opening the exact pending action", async ({ page }) => {
+  await withProject(page, async (store, url) => {
+    store.sendMessage({ conversationId: "default", roleId: "proof", author: "校订", body: "请核对本次操作。" });
+    const request = (id: string, kind: string, payload: object) => ({
+      id, roleId: "proof", kind, state: "pending", payload, createdAt: new Date().toISOString(),
+      attempt: 1, threadId: "internal-thread-" + id, turnId: "internal-turn-" + id, itemId: "internal-item-" + id,
+    });
+    const command = request("check", "command", { command: "npm run lint", cwd: "C:\\Users\\HiddenHome", secret: "private-field" });
+    const files = request("edit", "file", { itemChanges: [
+      { path: "docs/title.md", kind: "modify", diff: "private-diff" },
+      { path: "src/附录/Proof.ts", kind: "add" },
+      { path: "docs/old.md", kind: { type: "update", move_path: "docs/new.md" } },
+      { path: "docs/unused.md", operation: "delete" },
+    ] });
+    const permission = request("network", "permissions", { permissions: { network: { enabled: true } } });
+    const approvals = [
+      command, files, permission,
+      request("unclear", "file", { reason: "unverified.txt", grantRoot: "C:\\Users\\HiddenHome" }),
+      request("conflict", "file", { changes: [{ path: "uncertain.md", kind: "add", operation: "delete" }] }),
+      request("sensitive", "command", { command: "npm publish --token HIDDEN_VALUE" }),
+      { ...request("done", "command", { command: "git status" }), state: "decided" },
+      { ...request("stale", "command", { command: "git diff" }), state: "expired" },
+    ];
+    let readOnly = false;
+    const decisions: unknown[] = [];
+    await page.route("**/api/state?*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.agentApprovals = approvals;
+      if (readOnly) json.workspaceMode = "restored-read-only";
+      await route.fulfill({ response, json });
+    });
+    await page.route("**/api/agent-approvals", route => route.fulfill({ json: approvals }));
+    await page.route("**/api/agent-approvals/*/decision", async route => {
+      const id = route.request().url().split("/").at(-2);
+      const current = approvals.find(item => item.id === id)!;
+      const { decision, threadId, turnId, attempt } = route.request().postDataJSON();
+      decisions.push({ id, decision, threadId, turnId, attempt });
+      current.state = "decided";
+      await route.fulfill({ json: { ...current, decision } });
+    });
+    const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.goto(url);
+    const chatColor = await page.locator(".msg-agent-name").filter({ hasText: "校订" })
+      .evaluate(node => getComputedStyle(node).color);
+    await page.getByRole("button", { name: "待我处理", exact: true }).click();
+    const inbox = page.getByRole("region", { name: "待审批操作" });
+    const rows = inbox.getByRole("listitem");
+    const button = (name: string | RegExp) => inbox.getByRole("button", { name });
+    const search = page.getByRole("searchbox", { name: "筛选任务" });
+    const filters = page.getByRole("group", { name: "按下一步筛选" });
+    await expect(rows).toHaveCount(6);
+    await expect(rows.first().locator(".role-identity")).toHaveCSS("color", chatColor);
+    await expect(button("允许一次")).toHaveCount(0);
+    await expect(inbox).not.toContainText(/internal-|private-|HiddenHome|unverified|HIDDEN_VALUE|git status|git diff/);
+    await filters.getByRole("button", { name: "待审批" }).click();
+    await search.fill("校订");
+    await expect(rows).toHaveCount(6);
+    await search.fill("文件变更");
+    await expect(rows).toHaveCount(3);
+    await button(/无法确认完整文件范围/).click();
+    await expect(button("拒绝本次")).toBeVisible();
+    await expect(button("拒绝并中止")).toBeVisible();
+    await expect(button("允许一次")).toHaveCount(0);
+    await expect(inbox).toContainText("核对原始请求");
+    await button(/uncertain/).click();
+    await expect(button("允许一次")).toHaveCount(0);
+    await search.fill("docs\\new.md");
+    await expect(rows).toHaveCount(1);
+    await search.fill("src\\附录\\PROOF");
+    await expect(rows).toHaveCount(1);
+    await search.press("Enter");
+    await expect(button(/文件变更/)).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(inbox.locator("code")).toHaveText([
+      "修改 docs/title.md", "新增 src/附录/Proof.ts", "修改并移动 docs/old.md → docs/new.md", "删除 docs/unused.md",
+    ]);
+    await inbox.getByText("技术详情").press("Enter");
+    await expect(inbox).toContainText("第 1 次尝试");
+    await expect(inbox).not.toContainText(/internal-|private-/);
+    await button("允许一次").press("Escape");
+    await expect(button(/文件变更/)).toBeFocused();
+    await expect(button("允许一次")).toHaveCount(0);
+
+    for (const hidden of ["internal-thread", "private-diff", "HIDDEN_VALUE", "HiddenHome", "git status"]) {
+      await search.fill(hidden);
+      await expect(inbox).toHaveCount(0);
+      await expect(filters.getByRole("button", { name: "待审批" })).toHaveText("待审批0");
+    }
+    await search.fill("");
+    await button(/无法完整显示命令/).click();
+    await expect(button("允许一次")).toHaveCount(0);
+    await button(/文件变更.*docs/).click();
+    await expect(button("允许一次")).toBeVisible();
+    await button(/扩展权限/).click();
+    await expect(button("拒绝扩权")).toBeVisible();
+    await expect(button("允许一次")).toHaveCount(0);
+    await search.fill("NPM RUN LINT");
+    await button(/执行命令/).click();
+    await expect(button("允许一次")).toBeVisible();
+    command.attempt++;
+    await refresh();
+    await expect(button(/执行命令/)).toHaveAttribute("aria-expanded", "false");
+    expect(decisions).toEqual([]);
+    await page.setViewportSize({ width: 360, height: 660 });
+    await button(/执行命令/).click();
+    await expect(button("允许一次")).toBeInViewport();
+    expect(await inbox.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await button("允许一次").click();
+    await expect(inbox).toHaveCount(0);
+    await expect(search).toBeFocused();
+    expect(decisions).toEqual([{ id: "check", decision: "accept", threadId: command.threadId, turnId: command.turnId, attempt: 2 }]);
+    await search.fill("");
+    await expect(rows).toHaveCount(5);
+    await button(/扩展权限/).click();
+    await button("拒绝扩权").click();
+    await expect(rows).toHaveCount(4);
+    await expect(button(/无法确认完整文件范围/)).toBeFocused();
+    await expect(button("拒绝本次")).toHaveCount(0);
+    expect(decisions[1]).toEqual({ id: "network", decision: "decline", threadId: permission.threadId, turnId: permission.turnId, attempt: 1 });
+    approvals.push(
+      request("folder", "file", { changes: [{ path: "release.md", operation: "add" }], grantRoot: "C:\\Users\\HiddenHome" }),
+      request("extended", "command", { command: "npm test", additionalPermissions: { network: { enabled: true } } }),
+    );
+    await refresh();
+    await button(/release.md/).click();
+    await expect(button("允许一次")).toHaveCount(0);
+    await button(/npm test/).click();
+    await expect(button("允许一次")).toHaveCount(0);
+    await expect(inbox).not.toContainText("HiddenHome");
+    await button(/文件变更.*docs/).click();
+    readOnly = true;
+    await refresh();
+    await expect(button(/文件变更.*docs/)).toHaveAttribute("aria-expanded", "false");
+    await button(/文件变更.*docs/).click();
+    await expect(inbox).toContainText("当前为只读");
+    await expect(button(/允许一次|拒绝本次|拒绝并中止/)).toHaveCount(0);
+    expect(decisions).toHaveLength(2);
+  });
+});
+
 test("Atelier handoff shares one task across two conversations, appends a round and retires drafts", async ({ page }) => {
   const configured = process.env.PA_TEST_ROOT;
   const build = process.env.PA_BUILD_DIR;

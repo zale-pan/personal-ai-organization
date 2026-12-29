@@ -18,6 +18,7 @@ const {
   validateDraftScope,
   validateRecentRecordRequest,
   validateMessageMarksScope,
+  validateInboxScope,
 } = require("../../apps/desktop/main.cjs");
 const { DesktopServiceHost, verifyPackagedResources, sha256File } = require("../../apps/desktop/service-host.cjs");
 const { createBuildConfig, desktopIdentity } = require("../../apps/desktop/build-config.cjs");
@@ -105,6 +106,64 @@ test("desktop message marks store only ids, bind to the open project and survive
     assert.deepEqual(reopened.messageMarks(scope).ids, ids);
     assert.ok(store.messageMarks({ ...scope, ids: [] }).ok);
     assert.deepEqual(new DesktopStateStore(tmp).messageMarks(scope).ids, []);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("desktop inbox changes bind to the writable owner, reject free text and roll back independently", () => {
+  const { DesktopStateStore } = require("../../apps/desktop/state-store.cjs");
+  const tmp = createTempTestDir("desktop-inbox-");
+  try {
+    const root = path.join(tmp, "private-project");
+    fs.mkdirSync(root);
+    const scope = { workspaceRoot: root, projectId: "alpha", viewer: "owner" };
+    const binding = { ok: true, bound: true, root, projectId: "alpha", workspaceMode: "read-write" };
+    const change = { key: "a".repeat(16), until: Date.now() + 3_600_000 };
+    const valid = validateInboxScope({ ...scope, change }, binding);
+    assert.ok(valid.ok && validateInboxScope(scope, binding).ok);
+    for (const patch of [{ viewer: "member" }, { text: "private" }, { conversationId: "other" }]) {
+      assert.equal(validateInboxScope({ ...scope, ...patch }, binding).ok, false);
+    }
+    for (const patch of [{ bound: false }, { root: tmp }, { projectId: "beta" }, { readOnly: true },
+      { workspaceMode: "restored-read-only" }]) {
+      assert.equal(validateInboxScope(scope, { ...binding, ...patch }).ok, false);
+    }
+    const store = new DesktopStateStore(tmp);
+    for (const invalid of [null, [], {}, { ...change, key: "path/file" }, { ...change, body: "private" },
+      { ...change, until: "today" }, { ...change, until: -1 }, { ...change, until: Date.now() + 2 * 86400000 }]) {
+      assert.equal(validateInboxScope({ ...scope, change: invalid }, binding).ok, false);
+      assert.equal(store.inbox({ ...scope, change: invalid }).ok, false);
+    }
+    assert.ok(store.writeDraft({ ...scope, expectedRevision: 0, body: "existing draft" }).ok);
+    assert.ok(store.awaySummary({ ...scope, summary: { seen: [], pending: [] } }).ok);
+    const before = JSON.parse(fs.readFileSync(store.filePath, "utf8"));
+    assert.ok(store.inbox(valid).ok);
+    const other = { ...change, key: "b".repeat(16) };
+    assert.ok(store.inbox({ ...scope, change: other }).ok);
+    const saved = JSON.parse(fs.readFileSync(store.filePath, "utf8"));
+    const { inbox, ...untouched } = saved;
+    assert.deepEqual(untouched, before);
+    assert.match(Object.keys(inbox)[0], /^[a-f0-9]{64}$/);
+    const expected = { [change.key]: change.until, [other.key]: other.until };
+    assert.deepEqual(Object.values(inbox), [expected]);
+    const reopened = new DesktopStateStore(tmp);
+    assert.deepEqual(reopened.inbox(scope).entries, expected);
+    assert.equal(reopened.inbox({ ...scope, viewer: "member" }).ok, false);
+    for (const patch of [{ projectId: "beta" }, { workspaceRoot: tmp }]) {
+      assert.deepEqual(reopened.inbox({ ...scope, ...patch }).entries, {});
+    }
+    const restore = { ...scope, change: { key: change.key, until: null } };
+    reopened.persistAtomic = () => ({ ok: false });
+    assert.equal(reopened.inbox(restore).ok, false);
+    assert.deepEqual(reopened.inbox(scope).entries, expected);
+    assert.ok(store.inbox(restore).ok);
+    assert.deepEqual(new DesktopStateStore(tmp).inbox(scope).entries, { [other.key]: other.until });
+    const scopeKey = Object.keys(inbox)[0];
+    inbox[scopeKey] = { [other.key]: other.until, [change.key]: 1, "private/path": change.until };
+    fs.writeFileSync(store.filePath, JSON.stringify(saved));
+    const cleaned = new DesktopStateStore(tmp);
+    assert.deepEqual(cleaned.inbox(scope).entries, { [other.key]: other.until });
+    assert.ok(cleaned.inbox({ ...scope, change: { ...other, until: null } }).ok);
+    assert.deepEqual(new DesktopStateStore(tmp).inbox(scope).entries, {});
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 

@@ -11,6 +11,7 @@ const MAX_RECENT_PROJECTS = 20;
 const MAX_DRAFT_BODY_BYTES = 512 * 1024;
 const MAX_MARK_SCOPES = 128;
 const MAX_AWAY_TASKS = 1024;
+const MAX_INBOX_ITEMS = 1024;
 const MAX_REVIEW_DRAFTS = 24;
 const MAX_REVIEW_BYTES = 256 * 1024;
 
@@ -82,6 +83,34 @@ function validAway(value) {
 
 function copyAway(summary) {
   return { seen: summary.seen.map(([key, value]) => [key, value]), pending: [...summary.pending] };
+}
+
+function validInboxTime(until, now) {
+  return Number.isSafeInteger(until) && until > now && until <= now + 36 * 60 * 60 * 1000;
+}
+
+function validInboxChange(change) {
+  return !!change && typeof change === "object" && !Array.isArray(change) && Object.keys(change).length === 2 &&
+    Object.hasOwn(change, "key") && typeof change.key === "string" && /^[a-f0-9]{16}$/.test(change.key) &&
+    Object.hasOwn(change, "until") && (change.until === null || validInboxTime(change.until, Date.now()));
+}
+
+function inboxEntries(value, now) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter(([id, until]) =>
+    /^[a-f0-9]{16}$/.test(id) && validInboxTime(until, now)).slice(0, MAX_INBOX_ITEMS));
+}
+
+function activeInboxes(value) {
+  const now = Date.now();
+  const result = {};
+  for (const [key, items] of Object.entries(value ?? {})) {
+    if (!/^[a-f0-9]{64}$/.test(key)) continue;
+    const entries = inboxEntries(items, now);
+    if (Object.keys(entries).length) result[key] = entries;
+    if (Object.keys(result).length === MAX_MARK_SCOPES) break;
+  }
+  return result;
 }
 
 const DEFAULT_APPEARANCE = Object.freeze({ theme: "dark", density: "compact", inspectorOpen: true });
@@ -300,6 +329,7 @@ class DesktopStateStore {
             /^[a-f0-9]{64}$/.test(key) && validMessageIds(value) && value.length).slice(0, MAX_MARK_SCOPES)),
           away: Object.fromEntries(Object.entries(parsed.away ?? {}).filter(([key, value]) =>
             /^[a-f0-9]{64}$/.test(key) && validAway(value)).slice(0, MAX_MARK_SCOPES)),
+          inbox: activeInboxes(parsed.inbox),
           appearance: validAppearance(parsed.appearance) ? parsed.appearance : DEFAULT_APPEARANCE,
         };
         return;
@@ -507,6 +537,29 @@ class DesktopStateStore {
     ].slice(0, MAX_MARK_SCOPES));
     const saved = this.persistAtomic();
     if (!saved.ok) this.state.away = previous;
+    return saved;
+  }
+
+  inbox({ workspaceRoot, projectId, viewer, change }) {
+    const scope = makeDraftKey(workspaceRoot, projectId, viewer);
+    if (this.corrupted || !scope || viewer !== "owner" || (change !== undefined && !validInboxChange(change))) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT" };
+    }
+    const key = crypto.createHash("sha256").update(scope).digest("hex");
+    const previous = this.state.inbox;
+    if (change === undefined) return { ok: true, entries: inboxEntries(previous?.[key], Date.now()) };
+    const next = activeInboxes(previous);
+    const entries = next[key] ?? {};
+    if (change.until === null) delete entries[change.key];
+    else entries[change.key] = change.until;
+    if (Object.keys(entries).length) next[key] = entries;
+    else delete next[key];
+    if (Object.keys(next).length > MAX_MARK_SCOPES || Object.keys(entries).length > MAX_INBOX_ITEMS) {
+      return { ok: false, code: "DESKTOP_INBOX_FULL" };
+    }
+    this.state.inbox = next;
+    const saved = this.persistAtomic();
+    if (!saved.ok) this.state.inbox = previous;
     return saved;
   }
 
@@ -769,4 +822,5 @@ module.exports = {
   canonicalizePath,
   makeDraftKey,
   isValidExpectedRevision,
+  validInboxChange,
 };
