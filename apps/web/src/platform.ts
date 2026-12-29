@@ -175,6 +175,8 @@ export interface DesktopBridge {
     resume?: () => Promise<DesktopNavigation>;
     marks?: (params: { workspaceRoot: string; projectId: string; viewer: string; marks?: ConversationMarks }) =>
       Promise<{ ok: boolean; marks?: ConversationMarks }>;
+    messageMarks?: (params: { workspaceRoot: string; projectId: string; viewer: string; conversationId: string; ids?: string[] }) =>
+      Promise<{ ok: boolean; ids?: string[]; code?: string }>;
     away?: (params: { workspaceRoot: string; projectId: string; viewer: string; summary?: AwayRecord }) =>
       Promise<{ ok: boolean; summary?: AwayRecord }>;
   };

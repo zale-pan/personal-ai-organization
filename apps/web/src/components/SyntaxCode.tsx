@@ -20,14 +20,14 @@ const languages = new Map([
 
 // A small lexical pass, not an HTML renderer or parser. Consume unfinished
 // literals once to the end of the preview instead of retrying from each quote.
-export const SyntaxCode = memo(function SyntaxCode({ source, language }: { source: string; language: string }) {
+function syntaxParts(source: string, language: string) {
   const words = languages.get(language.toLowerCase());
-  if (!words || source.length > 48_000) return source;
+  if (!words || source.length > 48_000) return [];
   const py = words === python;
   const tokens = py
     ? /#[^\n]*|'''|"""|['"]|[\p{ID_Start}_]\p{ID_Continue}*|0[xob][\da-f_]+|\d[\d_]*(?:\.[\d_]*)?(?:e[+-]?\d+)?/giu
     : /\/\/[^\n]*|\/\*|['"`]|[\p{ID_Start}_$][\p{ID_Continue}$]*|0[xob][\da-f_]+|\d[\d_]*(?:\.[\d_]*)?(?:e[+-]?\d+)?/giu;
-  const parts: ReactNode[] = [];
+  const parts: { text: string; kind?: string }[] = [];
   let plain = 0;
   for (let match; (match = tokens.exec(source));) {
     const [token] = match;
@@ -57,11 +57,34 @@ export const SyntaxCode = memo(function SyntaxCode({ source, language }: { sourc
 
     // Cap DOM work as well as source length. The fallback keeps every byte
     // selectable and searchable, including minified or generated code.
-    if (parts.length >= 1600) return source;
-    if (plain < match.index) parts.push(source.slice(plain, match.index));
+    if (parts.length >= 1600) return [];
+    if (plain < match.index) parts.push({ text: source.slice(plain, match.index) });
     plain = tokens.lastIndex;
-    parts.push(<span className={"syntax-" + kind} key={match.index}>{source.slice(match.index, plain)}</span>);
+    parts.push({ kind, text: source.slice(match.index, plain) });
   }
-  if (plain < source.length) parts.push(source.slice(plain));
+  if (plain < source.length) parts.push({ text: source.slice(plain) });
   return parts;
+}
+
+function paint(text: string, index: number, kind?: string) {
+  return kind ? <span className={"syntax-" + kind} key={index}>{text}</span> : text;
+}
+
+export const SyntaxCode = memo(function SyntaxCode({ source, language, numbered }: {
+  source: string; language: string; numbered?: boolean;
+}) {
+  const parts = syntaxParts(source, language);
+  if (!numbered) return parts.length ? parts.map(({ text, kind }, i) => paint(text, i, kind)) : source;
+
+  // Split after lexing so multiline strings and comments retain their colour.
+  // Real newlines keep the original source selectable. CSS supplies the numbers.
+  const lines: ReactNode[][] = [[]];
+  if (!parts.length) parts.push({ text: source });
+  parts.forEach(({ text, kind }, i) => {
+    text.split("\n").forEach((piece, offset) => {
+      if (offset) lines.push([]);
+      if (piece) lines.at(-1)!.push(paint(piece, i, kind));
+    });
+  });
+  return lines.map((line, i) => <span key={i} data-line={i + 1}>{line}{i < lines.length - 1 && "\n"}</span>);
 });

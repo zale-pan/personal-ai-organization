@@ -1,4 +1,4 @@
-import { TaskBoard, type Board, type BoardBookmark } from "./features/tasks/TaskBoard.tsx";
+import { TaskBoard, type Board, type BoardBookmark } from "./features/tasks/DeferredTaskBoard.tsx";
 import { AssistantButton, type AssistantEntry } from "./features/delegation/AssistantButton.tsx";
 import { AwaySummary } from "./features/away/AwaySummary.tsx";
 import { useAwaySummary } from "./features/away/useAwaySummary.ts";
@@ -28,6 +28,7 @@ import { HandoffDialog, type HandoffSubmitPayload } from "./components/HandoffDi
 import { captureHandoffHit, startPublicHandoff, taskDigest, type HandoffHit, type HandoffSources } from "./components/handoffSources.ts";
 import { ConversationHistory } from "./components/ConversationHistory.tsx";
 import { RecentConversations } from "./components/RecentConversations.tsx";
+import { ConversationOverlay } from "./components/useConversationOverlay.ts";
 import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.tsx";
 import { ChatTimeline, type PendingTimelineMessage, type TimelineMessage } from "./components/ChatTimeline.tsx";
 import { chatActivity, timelineActivity } from "./components/timelineActivity.ts";
@@ -580,6 +581,7 @@ export function App() {
   const planPrivacy = planAccessIssue(draftMessage?.audience, planReadiness);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const [recentOpen, setRecentOpen] = useState(false);
+  const [readerCount, setReaderCount] = useState(0);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsOpenerRef = useRef<HTMLElement | null>(null);
   const prevSettingsRef = useRef(false);
@@ -3155,7 +3157,7 @@ export function App() {
     setNavCollapsed(value => !value);
   } : undefined;
   shortcutHandlersRef.current = {
-    hasDialogModal: Boolean(draftMessage || handoffDraft || shortcutHelpOpen || mobileInspectorOpen),
+    hasDialogModal: Boolean(readerCount || draftMessage || handoffDraft || shortcutHelpOpen || mobileInspectorOpen),
     navOpen: !isDesktopViewport && navOpen,
     settingsOpen: settings,
     canEditWorkspace: Boolean(isBound && !isRestoredReadOnly),
@@ -3302,7 +3304,7 @@ export function App() {
   };
   const showAttachedInspector = chatVisible && isBound && isWideViewport && inspectorOpen;
   const showDrawerInspector = chatVisible && isBound && !isWideViewport && mobileInspectorOpen;
-  const navigationBlocked = !chatVisible || !!assistant || awayOpen || settings || shortcutHelpOpen ||
+  const navigationBlocked = !chatVisible || readerCount > 0 || !!assistant || awayOpen || settings || shortcutHelpOpen ||
     !!draftMessage || !!handoffDraft || (!isDesktopViewport && navOpen) || showDrawerInspector ||
     bindingBusy || backupBusy || creatingConversation;
   const showInspector = showAttachedInspector || showDrawerInspector;
@@ -3323,6 +3325,22 @@ export function App() {
     ? Math.max(0, syncedConversations.findIndex((c) => c.id === currentConversation.id))
     : 0;
   const folioNumber = `P.${String(activeConversationIndex + 1).padStart(2, "0")}`;
+  // Reading a bookmark or reusing a question must not move the timeline.
+  const readMessage = async (id: string, signal: AbortSignal) => {
+    const expected = state.workspaceBinding;
+    if (!expected || waitingForConversation || loadedViewer !== viewer || !currentConversationId || signal.aborted)
+      throw new Error("对话不可用。");
+    const params = new URLSearchParams({ around: id, limit: "1" });
+    if (viewer !== "owner") params.set("roleId", viewer);
+    const page = await api.fetchJson<{ workspaceBinding: WorkspaceBinding; conversationId: string; messages: Message[] }>(
+      `/api/conversations/${encodeURIComponent(currentConversationId)}/messages?${params}`, signal);
+    const message = page.messages[0];
+    if (signal.aborted || viewerRef.current !== viewer || activeConversationIdRef.current !== currentConversationId ||
+        page.conversationId !== currentConversationId || (message?.conversationId ?? "default") !== currentConversationId ||
+        [page.workspaceBinding, bindingRef.current].some(b => b?.root !== expected.root || bindingKey(b) !== bindingKey(expected)) ||
+        page.messages.length !== 1 || message?.id !== id) throw new Error("消息已不可用。");
+    return message;
+  };
   const readTaskMessages = async (taskId: string, signal: AbortSignal, before?: string, limit = 16, taskQuery?: string) => {
     const params = new URLSearchParams({ taskId, limit: String(limit) });
     if (before) params.set("before", before);
@@ -3357,7 +3375,7 @@ export function App() {
   };
 
   return (
-    <>
+    <ConversationOverlay.Provider value={setReaderCount}>
     {transition}
     <main inert={!!opening} style={opening ? { display: "none" } : undefined}
       className={`workbench at-workspace ${isBound ? "bound":"welcome"} ${settings ? "settings-open" : ""}`}>
@@ -3494,7 +3512,7 @@ export function App() {
           }}
           readingScope={chatVisible && loadedViewer === viewer && !waitingForConversation ? timeline.scope : undefined}
           onReadBoundary={setReadBoundary}
-          unobscured={chatVisible && !recentOpen && !findTarget && !waitingForConversation && !settings && !assistant && !awayOpen && !showDrawerInspector &&
+          unobscured={chatVisible && !readerCount && !recentOpen && !findTarget && !waitingForConversation && !settings && !assistant && !awayOpen && !showDrawerInspector &&
             !(!isDesktopViewport && navOpen) && !shortcutHelpOpen && !draftMessage && !handoffDraft}
           following={followingScope === timeline.scope && !timeline.paging.busy && !timeline.paging.after}
           draftIds={viewer === "owner" ? draftIds : undefined}
@@ -3569,7 +3587,7 @@ export function App() {
               readOnly={isRestoredReadOnly || viewer!=="owner"} busy={collabBusy || queueBusy || codexBusy}
               decide={decideApproval} onWork={(item, path, entries) => openWork(item, false, boardBookmark.current, path, entries)} onGraph={openGraph}
               onCancel={cancelQueueJob} onChat={id => selectConversationAction(id ?? currentConversationId ?? "default",
-                false, id ? boardBookmark.current : null)}
+                !id, id ? boardBookmark.current : null)}
               onNew={canCreateConversation ? ()=>void createConversationAction().catch(e=>setError(e.message)) : undefined}/>}
         </div>}
 
@@ -3657,6 +3675,8 @@ export function App() {
                 });
               }}/>}
             <ChatTimeline
+              readMessage={readMessage}
+              workspaceBinding={state.workspaceBinding}
               focusTaskId={focusTaskId}
               directTasks={directTasks}
               taskLabels={taskLabels}
@@ -3778,6 +3798,11 @@ export function App() {
         )}
 
         {isBound && <ChatComposer
+          reuse={chatVisible && loadedViewer === viewer && viewer === "owner" && !waitingForConversation &&
+            !isRestoredReadOnly && currentConversationId && !loadError ? {
+              latest: timeline.paging.tail, more: !!state.messagePage?.hasMore, earlier: timeline.earlierQuestions,
+              readMessage, conversationId: currentConversationId,
+            } : undefined}
           quoteRef={quoteInComposer}
           onDraftPresence={flagDraft}
           workspaceBinding={state.workspaceBinding}
@@ -4040,6 +4065,6 @@ export function App() {
         />
       )}
     </main>
-    </>
+    </ConversationOverlay.Provider>
   );
 }

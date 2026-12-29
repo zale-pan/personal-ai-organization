@@ -25,7 +25,7 @@
 .at-workspace .proofing-sheet .msg-user-block {border:0;padding:0}
 .at-workspace .proofing-sheet .msg-user-mark {display:none}
 .at-workspace .msg-agent-row .msg-agent-col {min-width:0}
-.at-workspace .proofing-sheet .messages.stream-scroll {padding:20px 0;scrollbar-gutter:stable both-edges}
+.at-workspace .proofing-sheet .messages.stream-scroll {--stream-padding:var(--timeline-padding,20px);padding:var(--stream-padding) 0;scrollbar-gutter:stable both-edges}
 .at-workspace .proofing-sheet .composer.float-bottom-wrap {padding:10px 0 20px;border:0}
 .at-workspace .proofing-sheet .stream-inner:has(> .proof-empty-entry) {min-height:100%;justify-content:safe center}
 .at-workspace .masthead-right-col {min-width:0;max-width:72%}
@@ -172,7 +172,8 @@
 }
 @media(max-width:760px) {
   .at-head,.at-board-body {padding:13px 15px}
-  .at-workspace .proofing-sheet .messages.stream-scroll,.at-workspace .proofing-pinned-head {padding-block:10px}
+  .at-workspace .proofing-sheet .messages.stream-scroll {--stream-padding:var(--timeline-padding,10px)}
+  .at-workspace .proofing-pinned-head {padding-block:10px}
   .at-workspace .proofing-sheet .composer.float-bottom-wrap {padding-block:6px 12px}
   .at-workspace .masthead-title {font-size:15px}
   .at-workspace .proofing-pinned-head .proofing-masthead.compact-context-header {gap:8px}
