@@ -234,6 +234,13 @@ test("project message search opens the selected page, respects IME, and keeps Ct
     await expect(found).toContainText("第328页");
     await expect(found).toBeInViewport();
     await expect(page.getByRole("search")).toContainText("2/2");
+    await composer.focus();
+    await page.keyboard.press("Control+f");
+    await expect(local).toBeFocused();
+    await expect(local).toHaveValue("蓝印");
+    expect(await local.evaluate((input: HTMLInputElement) => input.value.slice(input.selectionStart!, input.selectionEnd!))).toBe("蓝印");
+    await expect(page.getByRole("search")).toContainText("2/2");
+    await expect(found).toContainText("第328页");
     await local.press("Escape");
     const activeThread = threads.getByRole("button", { name: "正文", exact: true });
     await expect(activeThread).toHaveAttribute("aria-current", "true");
@@ -794,6 +801,121 @@ test("project and local find reveal exact text in folded code and long replies a
     await local.press("Escape");
     await expect(blocks.last().locator(".diff-line")).toHaveCount(90);
     expect(await page.evaluate(() => CSS.highlights.has("atelier-message"))).toBe(false);
+  });
+});
+
+test("find traverses text, folded code and filenames in both directions and skips by message across pages", async ({ page }) => {
+  await withTimeline(page, async store => {
+    const code = Array.from({ length: 120 }, (_, i) => i === 107 ? "const mark = '航标';" : "line" + i).join("\n");
+    const file = (name: string) => ({ name, mime: "text/plain", bytes: Buffer.from("原件") });
+    store.db.prepare("UPDATE messages SET body = ? WHERE id = 'item-5'").run("远处的航标和岸边的航标。");
+    store.sendMessage({ author: "editor", roleId: "editor",
+      body: "检查航标。\n\n~~~js\n" + code + "\n~~~\n\n| 类型 |\n| --- |\n| 航标 |",
+      attachments: [file("甲航标.txt"), file("乙航标.txt")] });
+    const reads: string[] = [];
+    page.on("request", req => {
+      if (req.url().includes("/api/objects/")) reads.push(req.url());
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(page.locator(".message-code")).toBeVisible();
+    const input = page.getByLabel("消息关键词");
+    const search = page.getByRole("search");
+    const active = () => page.evaluate(() => {
+      const range = CSS.highlights.get("atelier-message")?.values().next().value;
+      if (!(range instanceof Range)) return "";
+      const target = range.startContainer.parentElement!;
+      const box = range.getBoundingClientRect();
+      for (const area of [target.closest("pre"), target.closest(".stream-scroll")]) {
+        if (!area) continue;
+        const viewport = area.getBoundingClientRect();
+        if (box.top < viewport.top || box.bottom > viewport.bottom) return "outside";
+      }
+      return target.closest(".attachment-name")?.textContent || (target.closest("pre") ? "code" :
+        target.closest("td") ? "table" : target.closest("p")?.textContent ?? "");
+    });
+    await page.keyboard.press("Control+f");
+    await input.fill("航标");
+    await expect(search).toContainText("1/2 条");
+    await expect(search).toContainText("1/2 处");
+    await input.press("Control+Enter");
+    await expect(search).toContainText("2/2 条");
+    await expect(search).toContainText("1/5 处");
+    await expect.poll(active).toContain("检查航标");
+    await input.press("Enter");
+    await expect.poll(active).toBe("code");
+    await expect(search).toContainText("2/5 处");
+    expect(await page.evaluate(() => CSS.highlights.get("atelier-message-others")?.size)).toBe(5);
+    await page.setViewportSize({ width: 390, height: 780 });
+    expect(await search.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await search.getByRole("button", { name: "下一处匹配" }).click();
+    await expect.poll(active).toBe("table");
+    await expect(input).toBeFocused();
+    await input.press("Enter");
+    await expect.poll(active).toBe("甲航标.txt");
+    await input.press("Enter");
+    await expect.poll(active).toBe("乙航标.txt");
+    await input.press("Enter");
+    await expect(search).toContainText("1/2 处");
+    await input.press("Shift+Enter");
+    await expect(search).toContainText("5/5 处");
+    await expect.poll(active).toBe("乙航标.txt");
+    await search.getByRole("button", { name: "上一条匹配消息" }).click();
+    await expect(search).toContainText("1/2 处");
+    await input.press("Escape");
+    await expect(page.locator(".at-found")).toHaveCount(0);
+    expect(await page.evaluate(() => CSS.highlights.has("atelier-message-others"))).toBe(false);
+    expect(reads).toEqual([]);
+  });
+});
+
+test("a single reply can cycle past the highlight budget and returns to the first occurrence", async ({ page }) => {
+  await withTimeline(page, async store => {
+    const content = "航向 ".repeat(360);
+    store.sendMessage({ author: "editor", roleId: "editor", body: content });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(page.locator(".masthead-title")).toHaveAttribute("title", "正文 · 352 条消息");
+    await page.keyboard.press("Control+f");
+    const input = page.getByLabel("消息关键词");
+    await input.fill("航向");
+    const search = page.getByRole("search");
+    await expect(search).toContainText("1/360 处");
+    await input.press("Shift+Enter");
+    await expect(search).toContainText("360/360 处");
+    const offset = () => page.evaluate(() => CSS.highlights.get("atelier-message")?.values().next().value?.startOffset);
+    expect(await offset()).toBe(content.lastIndexOf("航向"));
+    await input.press("Enter");
+    await expect(search).toContainText("1/360 处");
+    expect(await offset()).toBe(0);
+  });
+});
+
+test("local find waits for IME, rejects unrelated hits, and protects new replies during search", async ({ page }) => {
+  await withTimeline(page, async (store, other) => {
+    const requests: string[] = [];
+    await page.route("**/api/conversations/default/messages?*", async route => {
+      const q = new URL(route.request().url()).searchParams.get("q");
+      if (q) requests.push(q);
+      if (q !== "错误来源") return route.continue();
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), conversationId: other, messageIds: ["item-5"] } });
+    });
+    await page.keyboard.press("Control+f");
+    const field = page.getByLabel("消息关键词");
+    await field.dispatchEvent("compositionstart");
+    await field.fill("蓝印");
+    await field.press("Enter");
+    store.sendMessage({ author: "editor", roleId: "editor", body: "新到的回复" });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const main = page.locator(".nav-conv-row").filter({ hasText: "正文" });
+    await expect(main).toHaveAttribute("data-unread", "1");
+    await expect(field).toBeFocused();
+    expect(requests).toEqual([]);
+    await field.dispatchEvent("compositionend");
+    await expect(page.locator(".stream-scroll .at-found")).toContainText("第5页");
+    await field.fill("错误来源");
+    await expect(page.getByRole("search")).toContainText("查找失败");
+    await expect(page.locator(".stream-scroll .at-found")).toHaveCount(0);
+    await expect(main).toHaveAttribute("data-unread", "1");
   });
 });
 

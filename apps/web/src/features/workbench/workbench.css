@@ -116,10 +116,14 @@
 .at-preflight b {font-weight:500}
 .at-preflight span {font:12px/1.55 var(--font-mono)}
 .at-preflight p {margin:5px 0 0;line-height:1.6;font-size:12px}
-.at-search {padding:8px 20px;flex-wrap:nowrap;border-bottom:1px solid var(--rule-hair);font-size:12px}
-.at-search input {flex:1;min-width:40px}
+.at-search {padding:8px 20px;gap:2px;flex-wrap:nowrap;border-bottom:1px solid var(--rule-hair);font-size:12px}
+.at-search input {flex:1;min-width:40px;margin-inline-end:6px}
 .at-search button {padding:5px;min-width:28px}
+.at-find-count {font-variant-numeric:tabular-nums;color:var(--ink-secondary);padding-inline:4px;overflow-wrap:anywhere}
+.at-find-place {color:var(--seal-text);font-weight:600;border-inline-start:1px solid var(--rule-hair);padding-inline-start:10px}
+.at-find-up svg {transform:rotate(180deg)}
 .at-found:not(.at-highlighted) {outline:2px solid var(--seal-line);outline-offset:5px;border-radius:6px}
+::highlight(atelier-message-others) {color:var(--ink-primary);background-color:color-mix(in srgb, var(--seal-line) 23%, var(--paper-elevated))}
 ::highlight(atelier-message) {color:var(--ink-on-primary);background-color:var(--seal-line)}
 .task-draft-tools form {display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
 .task-draft-tools .ctrl {flex:1 1 130px;min-width:0}
@@ -182,7 +186,9 @@
   .at-workspace .topbar-project-crumb {display:none}
   .at-workspace .proofing-sheet .msg-user-body {padding:9px 12px}
   .at-row {gap:10px}
-  .at-search {padding:8px;gap:4px}
+  .at-search {padding:8px;gap:0}
+  .at-search input {margin-inline-end:2px}
+  .at-find-place {padding-inline-start:6px}
 }
 @media(max-width:430px) {
   .at-workspace .masthead-right-col {gap:4px}

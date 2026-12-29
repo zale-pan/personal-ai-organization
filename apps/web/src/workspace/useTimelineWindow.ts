@@ -142,7 +142,8 @@ export function useTimelineWindow({ api, viewer, conversationId, binding, messag
   }
 
   const search = async (q: string, signal: AbortSignal) => {
-    const data = await read<{ workspaceBinding: WorkspaceBinding; messageIds: string[] }>({ q }, signal);
+    const data = await read<{ workspaceBinding: WorkspaceBinding; conversationId: string; messageIds: string[] }>({ q }, signal);
+    if (data.conversationId !== conversationId) throw new Error("对话已切换，请重新查找。");
     return data.messageIds;
   };
   const firstUnread = useCallback(async (seen: number, signal: AbortSignal) => {
