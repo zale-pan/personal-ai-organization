@@ -144,6 +144,25 @@ function BoardContent({ page, onBoard, state, canReview, readOnly, busy, decide,
   const preview = useRef<HTMLElement>(null);
   const returning = useRef(!!saved);
   const focusAfterMove = useRef(false);
+  const approvalFocus = useRef<{ trigger: HTMLButtonElement; index: number } | null>(null);
+  useLayoutEffect(() => {
+    approvalFocus.current = null;
+  }, [page, search, inboxFilter, readOnly, state.workspaceBinding?.projectId]);
+  // A decision can resolve before React commits the refreshed rows. The board
+  // survives removal of the last approval and can return focus to search.
+  useLayoutEffect(() => {
+    const request = approvalFocus.current;
+    if (!request) return;
+    const cancel = () => { approvalFocus.current = null; };
+    if (busy) {
+      document.addEventListener("focusin", cancel, { once: true });
+      return () => document.removeEventListener("focusin", cancel);
+    }
+    cancel();
+    if (request.trigger.isConnected || document.activeElement !== document.body) return;
+    const buttons = body.current?.closest(".at-task-board")?.querySelectorAll<HTMLButtonElement>(".inbox-approval-toggle");
+    (buttons?.[request.index] ?? buttons?.[request.index - 1] ?? field.current)?.focus();
+  }, [busy, state.agentApprovals]);
   // Each task has its own reading position for this visit. Only the selected
   // task travels with the existing bookmark when following a conversation.
   const [positions] = useState(() => new Map<string, ReadingPosition>(
@@ -405,6 +424,7 @@ function BoardContent({ page, onBoard, state, canReview, readOnly, busy, decide,
     {inbox && triage.error && <div className="at-inbox-error" role="alert">{triage.error}</div>}
     {showApprovals && <div className="at-approvals" data-only={inbox && !rows.length || undefined}>
       <PendingApprovalsCard inbox={inbox} approvals={approvals} roles={state.roles} isRestoredReadOnly={readOnly}
+        onInboxDecisionStart={(trigger, index) => { approvalFocus.current = { trigger, index }; }}
         busy={busy} onDecideApproval={decide}/>
     </div>}
     <div className="at-board-layout" data-split={!!rows.length || undefined}>

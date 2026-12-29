@@ -1125,6 +1125,7 @@ test("reuse questions keeps native undo and redo local to the current editor", a
     await nav.getByText("其他对话", { exact: true }).click();
     await field.fill(inserted);
     await nav.getByText("手稿", { exact: true }).click();
+    await expect(page.getByRole("button", { name: "复用提问", exact: true })).toBeEnabled();
     await field.pressSequentially("old draft");
     await field.press("Alt+ArrowUp");
     const picker = page.getByRole("dialog", { name: "复用提问" });

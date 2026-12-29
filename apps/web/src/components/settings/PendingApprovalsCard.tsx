@@ -15,10 +15,11 @@ interface ApprovalProps {
   roles?: readonly ApprovalRole[];
   isRestoredReadOnly: boolean;
   busy: boolean;
+  onInboxDecisionStart?: (trigger: HTMLButtonElement, index: number) => void;
   onDecideApproval?: (approval: AgentApprovalSummary, decision: "accept" | "decline" | "cancel") => Promise<void>;
 }
 
-function InboxApprovals({ approvals, roles, isRestoredReadOnly, busy, onDecideApproval }:
+function InboxApprovals({ approvals, roles, isRestoredReadOnly, busy, onInboxDecisionStart, onDecideApproval }:
   ApprovalProps & { approvals: AgentApprovalSummary[] }) {
   const [open, setOpen] = useState<string>();
   const active = useRef<HTMLButtonElement>(null);
@@ -45,17 +46,10 @@ function InboxApprovals({ approvals, roles, isRestoredReadOnly, busy, onDecideAp
         const decide = async (decision: "accept" | "decline" | "cancel") => {
           const trigger = active.current;
           if (!trigger || busy || readOnly || !expanded || (decision === "accept" && !canAccept)) return;
-          const board = trigger.closest(".at-task-board");
           trigger.focus({ preventScroll: true });
+          onInboxDecisionStart?.(trigger, index);
           setOpen(undefined);
           await onDecideApproval(approval, decision);
-          // Restore focus only if the request disappeared after refresh and
-          // the user didn't move elsewhere while the server was responding.
-          requestAnimationFrame(() => {
-            if (trigger.isConnected || !board?.isConnected || document.activeElement !== document.body) return;
-            const buttons = board.querySelectorAll<HTMLButtonElement>(".inbox-approval-toggle");
-            (buttons[index] ?? buttons[index - 1] ?? board.querySelector<HTMLInputElement>("input[type=search]"))?.focus();
-          });
         };
         return <li key={key} onKeyDown={event => {
           if (expanded && event.key === "Escape" && !event.nativeEvent.isComposing) {
