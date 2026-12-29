@@ -322,6 +322,131 @@ test("Atelier task selection keeps a readable preview when switching boards and 
   }
 });
 
+test("Atelier recent conversations finds linked task names and changed paths without retargeting the draft", async ({ page }, info) => {
+  test.setTimeout(60_000);
+  const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;
+  if (!PA_TEST_ROOT || !PA_BUILD_DIR) throw new Error("Requires isolated test root and build");
+  const local = (path: string) => import(pathToFileURL(resolve(path)).href);
+  const { startServer } = await local("apps/local-server/http.ts");
+  const { WorkspaceStore } = await local("packages/workspace/project-store.ts");
+  const { createSnapshotCandidate } = await local("packages/workspace/candidates.ts");
+  const root = mkdtempSync(join(resolve(PA_TEST_ROOT), "recent-tasks-"));
+  const store = WorkspaceStore.initialize(root, "校样", [{ id: "editor", name: "编辑", kind: "implementation", backend: "none" }]);
+  store.renameConversation("default", "正文");
+  store.createConversation({ title: "地图索引" });
+  const appendix = store.createConversation({ title: "附录" }).id;
+  const task = store.createDraftTask("核对地名");
+  const round = store.createDraftRound(task.id, "草稿");
+  const source = store.sendMessage({ conversationId: appendix, author: "owner", body: "内部批注" });
+  store.db.prepare(
+    "INSERT INTO collaboration_plans(plan_id,version,project_id,request_id,task_id,round_id,candidate_id,title,body," +
+    "paths_json,inputs_json,acceptance_json,budget_json,visibility_json,state,fingerprint,source_message_id,created_at,updated_at) " +
+    "VALUES (?,1,?,?,?,?,'candidate','补充注释','说明','[]','[]','[]','{}','[]','draft','fp',?,'2026','2026')",
+  ).run(task.id, store.projectId, task.id, task.id, round.id, source.id);
+  const change = store.createDraftTask("Direct Build: 重绘地图");
+  const edit = store.createDraftRound(change.id, "绘制");
+  const message = store.sendMessage({ conversationId: appendix, author: "owner", body: "重绘地图" });
+  writeFileSync(join(root, "base.txt"), "before");
+  const candidate = await createSnapshotCandidate(store, {
+    projectId: store.projectId, taskId: change.id, roundId: edit.id, operationId: "map", inputs: ["base.txt"], exclusions: [],
+  });
+  const directory = "illustrations/second-edition/appendix/maps/src";
+  mkdirSync(join(candidate.sourcePath, directory), { recursive: true });
+  writeFileSync(join(candidate.sourcePath, directory, "Map.txt"), "文件内容不应命中");
+  store.db.prepare(
+    "INSERT INTO direct_builds (id,project_id,conversation_id,message_id,role_id,candidate_id,task_id,round_id,state,created_at,updated_at)" +
+    " VALUES ('map',?,?,?,'editor',?,?,?,'ready','2026-12-01','2026-12-01')",
+  ).run(store.projectId, appendix, message.id, candidate.candidateId, change.id, edit.id);
+  const token = "local-recent-tasks";
+  const server = await startServer({ store, autoDiscoverEnabled: false }, { token, staticDir: resolve(PA_BUILD_DIR) });
+  try {
+    await page.addInitScript(value => localStorage.setItem("pa_token", value), token);
+    await page.goto(server.url);
+    const nav = page.getByLabel("对话列表", { exact: true });
+    const field = page.getByTestId("message-body");
+    const target = page.getByLabel("当前任务", { exact: true });
+    const picker = page.getByRole("dialog", { name: "最近访问" });
+    const query = picker.getByRole("combobox");
+    const selected = picker.getByRole("option", { selected: true });
+    const heading = page.locator(".masthead-title");
+    await nav.getByText("附录", { exact: true }).click();
+    await expect(heading).toHaveText("附录");
+    await target.selectOption(task.id);
+    await field.fill("待发送批注");
+    await nav.getByText("正文", { exact: true }).click();
+    await expect(heading).toHaveText("正文");
+    await field.fill("正文草稿");
+    // Ctrl+Tab belongs to the browser, even after visiting another chat.
+    expect(await field.evaluate(el => el.dispatchEvent(new KeyboardEvent("keydown",
+      { key: "Tab", ctrlKey: true, bubbles: true, cancelable: true })))).toBe(true);
+    await expect(picker).toHaveCount(0);
+    await field.press("Control+Shift+k");
+    await query.fill("地图");
+    await expect(selected).toHaveAccessibleName("地图索引");
+    await query.press("ArrowDown");
+    await expect(selected).toHaveAccessibleDescription("任务 · 重绘地图，草稿");
+    for (const term of ["内部批注", "待发送批注", "文件内容不应命中", task.id]) {
+      await query.fill(term);
+      await expect(picker.getByRole("option")).toHaveCount(0);
+    }
+    for (const term of ["补充注释", "核对地名"]) {
+      await query.fill(term);
+      await expect(selected).toHaveAccessibleName("附录");
+      await expect(selected).toHaveAccessibleDescription("任务 · " + term + "，草稿");
+    }
+    await query.fill(" SRC\\map ");
+    await expect(selected).toHaveAccessibleDescription("文件 · " + directory + "/Map.txt，草稿");
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(picker).toBeInViewport({ ratio: 1 });
+    expect(await selected.locator(".recent-path").evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const path = el.querySelector("bdi")!.getBoundingClientRect();
+      return path.left < box.left && Math.abs(path.right - box.right) < 1;
+    })).toBe(true);
+    await picker.screenshot({ path: info.outputPath("recent-file.png") });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await query.press("Enter");
+    await expect(field).toHaveValue("待发送批注");
+    await expect(field).toBeFocused();
+    await expect(target).toHaveValue(task.id);
+    await field.press("Control+Shift+k");
+    await query.press("Enter");
+    await expect(field).toHaveValue("正文草稿");
+    await field.press("Control+Shift+k");
+    await query.fill("src/map");
+    await expect(selected).toHaveAccessibleName("附录");
+    await page.route("**/api/state?**", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.taskFilePaths.map.updatedAt = "stale";
+      await route.fulfill({ response, json });
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(picker.getByRole("option")).toHaveCount(0);
+    await query.press("Enter");
+    await expect(query).toBeFocused();
+    await query.press("Escape");
+    await page.unrouteAll({ behavior: "wait" });
+    await expect(heading).toHaveText("正文");
+    await page.getByRole("button", { name: "应用设置" }).click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
+    await page.getByLabel("viewer-nav").selectOption("editor");
+    await page.getByRole("button", { name: "关闭 (Esc)" }).click();
+    await expect(page.getByRole("button", { name: "返回我的视角" })).toBeVisible();
+    await heading.getByRole("button", { name: "最近访问" }).click();
+    await query.fill("src/map");
+    await expect(picker.getByRole("option")).toHaveCount(0);
+    await query.fill("核对地名");
+    await expect(selected).toHaveAccessibleDescription("任务 · 核对地名");
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+    await server.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
 test("Atelier returns to the selected filtered task from a linked conversation without replacing history", async ({ page }) => {
   test.setTimeout(60_000);
   const { PA_TEST_ROOT, PA_BUILD_DIR } = process.env;

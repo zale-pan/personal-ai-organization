@@ -46,6 +46,10 @@
   font-size: 15px;
 }
 .recent-query input::placeholder { color: var(--ink-secondary); }
+.recent-cycle { justify-content: space-between; padding: 12px 18px 7px; border-bottom: 0; font-size: 13px; }
+.recent-cycle strong { font-weight: 550; color: var(--ink-primary); }
+.recent-cycle + .recent-list:focus { outline: none; }
+.recent-cycle + .recent-list:focus [aria-selected="true"] { box-shadow: inset 3px 0 var(--seal-line); }
 .recent-heading { padding: 10px 12px 5px; color: var(--ink-secondary); font-size: 13px; }
 .recent-list [role="option"] + .recent-heading { margin-top: 4px; border-top: 1px solid var(--rule-hair); }
 .recent-list {
@@ -75,5 +79,28 @@
 }
 .recent-list [role="option"] > :not(:first-child) { flex: none; font-size: 13px; color: var(--ink-secondary); }
 .recent-list [role="option"] .recent-draft { color: var(--warn-ink); }
+.recent-ordinal {
+  display: inline-block;
+  padding-inline: 4px;
+  margin-right: 7px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border-radius: 4px;
+  color: var(--ink-secondary);
+  background: var(--bg-recessed);
+}
+.recent-ordinal::before { content: "#"; }
+.recent-list [role="option"] .recent-clue {
+  flex: 0 0 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.recent-clue:has(.recent-path) { display: flex; gap: 4px; }
+/* Clip the parent directories first. The isolated path keeps its reading order. */
+.recent-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .recent-list [role="option"] .recent-detail { flex: 0 0 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
 .recent-picker [role="status"] { padding: 10px 16px 30px; color: var(--ink-secondary); text-align: center; }

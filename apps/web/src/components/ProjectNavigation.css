@@ -84,7 +84,10 @@
   background: color-mix(in srgb,var(--rule-hair) 65%, transparent);
   flex: 1;
 }
-.at-workspace .nav-conv-section .nav-section-head:has(.nav-conv-filters) {
+/* A first keystroke can reveal the draft filter. Keep the date heading and
+   every conversation below it in place when that happens. */
+.at-workspace .nav-conv-section .nav-section-head:first-child {
+  min-height: 32px;
   padding-inline-end: 4px;
   gap: 5px;
   white-space: nowrap;
@@ -92,7 +95,6 @@
 .nav-conv-filters {
   order: 1;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   justify-content: flex-end;
@@ -116,6 +118,7 @@
   padding: 4px 5px;
   white-space: nowrap;
 }
+.nav-conv-filters:has(> :nth-child(3)) button { padding-inline: 3px; }
 .nav-conv-filters .nav-unread-filter { color: var(--seal-text); }
 .nav-conv-filters button:hover { background: var(--bg-pane-hover); }
 .nav-conv-filters button[aria-pressed=true] { color: var(--seal-text); background: var(--accent-soft); }
@@ -161,7 +164,27 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
 }
-.at-workspace .nav-conv-row.active .nav-conv-label .nav-conv-title {
+.nav-conv-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.at-workspace .nav-conv-name .nav-conv-title { flex: 0 1 auto; }
+.nav-conv-name .nav-conv-ordinal {
+  flex: none;
+  font: 500 12px/17px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  background: var(--bg-recessed);
+  color: var(--ink-secondary);
+  border-radius: 4px;
+  padding-inline: 4px;
+  min-width: 17px;
+  text-align: center;
+}
+.nav-conv-ordinal::before { content: "#"; }
+.at-workspace .nav-conv-row.active .nav-conv-label .nav-conv-name {
   flex-basis: auto;
   max-width: 100%;
 }
@@ -173,7 +196,15 @@
   -webkit-box-orient: vertical;
 }
 .nav-pin-mark, .nav-unread-count, .nav-draft-mark { flex: none; display: inline-flex; }
-.nav-draft-mark { margin-inline: -2px; color: var(--seal-line); }
+.nav-draft-mark { margin-inline: -2px; color: var(--seal-line); order: 1; }
+.nav-unread-count { order: 2; }
+/* Reserve the pencil's width on the active line only, so editing a long
+   title's draft never changes the line count. */
+.nav-conv-row.active .nav-conv-main:not(:has(.nav-draft-mark))::after {
+  content: "";
+  order: 1;
+  flex: 0 0 9px;
+}
 .nav-pin-mark { margin-inline: -3px; color: var(--ink-secondary); }
 .nav-unread-count {
   min-width: 19px;
@@ -248,6 +279,7 @@
   .at-workspace .at-nav .at-start-chat kbd { display: none; }
   .at-workspace .nav-conv-row .nav-conv-main { padding-inline-end: 0; }
   .nav-conv-filters button { min-height: 34px; }
+  .at-workspace .nav-conv-section .nav-section-head:first-child { min-height: 40px; }
   .at-workspace .nav-conv-more {
     display: inline-block;
     color: var(--ink-secondary);

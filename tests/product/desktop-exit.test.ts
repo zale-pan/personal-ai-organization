@@ -113,6 +113,113 @@ function desktopFixture(tmp: string) {
   return { profile, project, launch, open };
 }
 
+test("desktop cycles actual visits on Ctrl+Tab release, cancels safely and keeps each draft",
+    { skip: process.platform !== "win32", timeout: 70_000 }, async t => {
+  const tmp = createTempTestDir("atelier-cycle-");
+  t.after(() => rm(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }));
+  const { project, launch, open } = desktopFixture(tmp);
+  const store = WorkspaceStore.initialize(project, "切换", []);
+  let appendix: string;
+  try {
+    store.createConversation({ title: "未访问" });
+    appendix = store.createConversation({ title: "附录" }).id;
+    store.createConversation({ title: "图录" });
+    store.renameConversation("default", "正文");
+    store.db.prepare("UPDATE conversations SET updated_at=? WHERE id='default'")
+      .run(new Date(Date.parse(store.listConversations()[0].updatedAt) + 1).toISOString());
+  } finally { store.close(); }
+  await launch(async (_, page) => {
+    const field = page.getByTestId("message-body");
+    const heading = page.locator(".masthead-title");
+    const picker = page.getByRole("dialog", { name: "最近访问" });
+    const selected = picker.getByRole("option", { selected: true });
+    const trigger = heading.getByRole("button", { name: "最近访问" });
+    const visit = async (title: string) => {
+      await page.locator(".nav-conv-title").and(page.getByText(title, { exact: true })).click({ timeout: 6_000 });
+      await expect(heading).toHaveText(title);
+      await expect(field).toBeEnabled();
+    };
+    await open(page).click();
+    await expect(heading).toHaveText("正文", { timeout: 15_000 });
+    await field.focus();
+    await page.keyboard.press("Control+Tab");
+    await expect(picker).toHaveCount(0);
+    await expect(heading).toHaveText("正文");
+    await visit("附录");
+    await field.fill("附录草稿");
+    await visit("图录");
+    await field.fill("图录草稿");
+    await field.dispatchEvent("keydown", { key: "Tab", ctrlKey: true, isComposing: true });
+    await expect(picker).toHaveCount(0);
+    await page.keyboard.down("Control");
+    await page.keyboard.press("Tab");
+    await expect(selected).toHaveAccessibleName("附录");
+    await expect(picker.getByRole("option")).toHaveCount(2);
+    await expect(picker).not.toContainText("未访问");
+    await page.keyboard.press("Tab");
+    await expect(selected).toHaveAccessibleName("正文");
+    await page.keyboard.press("Shift+Tab");
+    await expect(selected).toHaveAccessibleName("附录");
+    await expect(heading).toHaveText("图录");
+    await page.keyboard.press("Escape");
+    await page.keyboard.up("Control");
+    await expect(heading).toHaveText("图录");
+    await expect(field).toBeFocused();
+    await page.keyboard.down("Control");
+    await page.keyboard.press("Shift+Tab");
+    await expect(selected).toHaveAccessibleName("正文");
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await page.keyboard.up("Control");
+    await expect(picker).toHaveCount(0);
+    await expect(field).toHaveValue("图录草稿");
+    // Same-task dispatch catches a keyup listener attached a paint too late.
+    const tap = () => page.evaluate(() => {
+      const send = (type: string, key: string, ctrlKey: boolean) => document.activeElement!.dispatchEvent(
+        new KeyboardEvent(type, { key, ctrlKey, bubbles: true, cancelable: true }));
+      send("keydown", "Tab", true);
+      send("keyup", "Tab", true);
+      send("keyup", "Control", false);
+    });
+    let release!: () => void;
+    const wait = new Promise<void>(done => { release = done; });
+    await page.route("**/api/state?**", async route => {
+      if (new URL(route.request().url()).searchParams.get("conversationId") === appendix) await wait;
+      await route.continue();
+    });
+    try {
+      await tap();
+      await expect(trigger).toBeDisabled();
+      await tap();
+      await expect(picker).toHaveCount(0);
+    } finally { release(); }
+    await expect(field).toHaveValue("附录草稿");
+    await expect(field).toBeFocused();
+    await page.unrouteAll({ behavior: "wait" });
+    await page.keyboard.press("Control+Tab");
+    await expect(field).toHaveValue("图录草稿");
+    await expect(field).toBeFocused();
+    await page.keyboard.down("Control");
+    await page.keyboard.press("Tab");
+    await expect(selected).toHaveAccessibleName("附录");
+    // A refresh hides the selected conversation while Ctrl is held. Never
+    // select the neighbour at the same index on release.
+    await page.route("**/api/state?**", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const item = data.conversations.find((item: { id: string }) => item.id === appendix);
+      if (item) item.archivedAt = new Date().toISOString();
+      await route.fulfill({ response, json: data });
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(picker.getByRole("option")).toHaveCount(1);
+    await expect(selected).toHaveCount(0);
+    await page.keyboard.up("Control");
+    await expect(picker).toHaveCount(0);
+    await expect(field).toHaveValue("图录草稿");
+    await page.unrouteAll({ behavior: "wait" });
+  });
+});
+
 test("desktop keeps conversations with their projects and never recreates a moved recent folder",
     { skip: process.platform !== "win32", timeout: 105_000 }, async t => {
   const tmp = createTempTestDir("atelier-projects-");

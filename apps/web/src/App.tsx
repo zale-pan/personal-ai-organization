@@ -3716,7 +3716,8 @@ export function App() {
               renderTitle={title => <RecentConversations key={conversationScope}
                 title={title} current={currentConversationId} conversations={conversations}
                 projectId={state.workspaceBinding?.projectId}
-                switching={waitingForConversation} blocked={navigationBlocked || !!loadError}
+                switching={waitingForConversation} blocked={navigationBlocked || !!loadError || loadedViewer !== viewer}
+                taskData={loadedViewer === viewer ? state : undefined} viewer={viewer}
                 drafts={viewer === "owner" ? draftIds : undefined}
                 onOpenChange={setRecentOpen} onSelect={selectConversationAction} />}
               folioNumber={folioNumber}
