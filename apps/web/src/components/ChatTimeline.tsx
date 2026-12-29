@@ -10,7 +10,7 @@ import { useHandoffNavigation, type HandoffLinks } from "./HandoffNavigation.tsx
 import type { TimelinePaging } from "../workspace/useTimelineWindow.ts";
 import type { RollbackHandler } from "./RollbackAction.tsx";
 import { copyText, MessageBody } from "./MessageBody.tsx";
-import { QuoteAction, QuoteSelection } from "./MessageQuote.tsx";
+import { CodeQuote, QuoteAction, QuoteSelection } from "./MessageQuote.tsx";
 import { isFileSubmission } from "../../../../packages/contracts/handoff.ts";
 import { reviewMessageText } from "./reviewMessage.ts";
 import { isVerificationReply, roundRejection, verificationAttempts } from "./roundProgress.ts";
@@ -1031,7 +1031,9 @@ export function ChatTimeline({
                         <span className="msg-user-mark" aria-hidden="true">我</span>
                       </div>
                       <div className="msg-user-body" data-can-quote={canQuote || undefined}>
-                        <MessageBody body={displayBody} readingKey={readerScope + ":" + entry.id} />
+                        <CodeQuote.Provider value={canQuote ? quote : undefined}>
+                          <MessageBody body={displayBody} readingKey={readerScope + ":" + entry.id} />
+                        </CodeQuote.Provider>
                       </div>
                       {message.attachments.length > 0 && (
                         <div className="attach-row right">
@@ -1186,9 +1188,11 @@ export function ChatTimeline({
                     </div>
                   )}
                   <div className="bubble msg-agent-card msg-agent-body" data-can-quote={canQuote || undefined}>
-                    {entry.planReview && !submission
-                      ? <PlanReviewReply raw={entry.planReview.body} canQuote={!!canQuote} />
-                      : <AgentReply body={message.body} submission={submission} readingKey={readerScope + ":" + entry.id} />}
+                    <CodeQuote.Provider value={canQuote ? quote : undefined}>
+                      {entry.planReview && !submission
+                        ? <PlanReviewReply raw={entry.planReview.body} canQuote={!!canQuote} />
+                        : <AgentReply body={message.body} submission={submission} readingKey={readerScope + ":" + entry.id} />}
+                    </CodeQuote.Provider>
                     {message.attachments.length > 0 && (
                       <div className="attach-row">
                         <Attachments key={JSON.stringify([workspaceKey, viewer, conversationId, message.id])}

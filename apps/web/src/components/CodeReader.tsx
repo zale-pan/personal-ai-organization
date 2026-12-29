@@ -1,7 +1,9 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { CheckIcon, ChevronDownIcon, CloseIcon, CodeIcon, CopyIcon, SearchIcon } from "./Icons.tsx";
 import { useConversationOverlay } from "./useConversationOverlay.ts";
+import { CodeQuote } from "./MessageQuote.tsx";
+import { codeQuote } from "./codeQuote.ts";
 import "./CodeReader.css";
 
 export function WrapIcon() {
@@ -70,6 +72,45 @@ function restorePoint(box: HTMLElement, point: ReturnType<typeof readingPoint>) 
   if (row) box.scrollTop += row.top - box.getBoundingClientRect().top + point.fraction * row.height - inset;
 }
 
+// Read DOM offsets rather than Selection.toString(), which can include
+// visual separators. The source carries the real indentation and newlines.
+function sourceRange(code: Element, range: Range, source: string) {
+  if (!code.contains(range.commonAncestorContainer)) return;
+  const before = document.createRange();
+  before.selectNodeContents(code);
+  before.setEnd(range.startContainer, range.startOffset);
+  let offset = before.toString().length;
+  // Inline diffs render block rows, omitting their separating newline.
+  // The full reader keeps literal newlines even for a diff.
+  const row = range.startContainer.parentElement?.closest(".message-code-diff .diff-line");
+  if (row) offset += Array.prototype.indexOf.call(code.children, row);
+  const selected = range.toString();
+  if (!selected || !source.startsWith(selected, offset)) return;
+  return { text: source.slice(offset, offset + selected.length), offset };
+}
+
+// Only inherit the active match in this exact block, never another block
+// containing the same query. The conversation keeps its own search state.
+function chatMatch(trigger: HTMLElement, source: string) {
+  const range = CSS.highlights?.get("atelier-message")?.values().next().value;
+  const code = trigger.closest("figure")?.querySelector("pre > code");
+  if (code && range instanceof Range) return sourceRange(code, range, source);
+}
+
+function selectedCode(box: HTMLPreElement | null, source: string) {
+  const code = box?.firstElementChild;
+  const selection = window.getSelection();
+  if (!code || !selection || selection.isCollapsed || selection.rangeCount !== 1 ||
+      document.activeElement?.closest(".reader-find")) return;
+  const match = sourceRange(code, selection.getRangeAt(0), source);
+  if (!match) return;
+  const { text, offset } = match;
+  const start = source.slice(0, offset).split("\n").length;
+  const end = start + text.replace(/\n$/, "").split("\n").length - 1;
+  const lines = "第 " + (start === end ? start : start + "–" + end) + " 行";
+  return { text, offset, lines };
+}
+
 type Props = {
   trigger: HTMLButtonElement;
   source: string;
@@ -80,17 +121,23 @@ type Props = {
   onClose: () => void;
   copyState: "idle" | "pending" | "copied" | "failed";
   onCopy: () => void;
+  copyText: (text: string) => Promise<boolean>;
   children: ReactNode;
 };
 
 export function CodeReader({ trigger, source, readingKey, language, lineCount, defaultWrap, onClose,
-  copyState, onCopy, children }: Props) {
+  copyState, onCopy, copyText, children }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const scroll = useRef<HTMLPreElement>(null);
+  const quote = useContext(CodeQuote);
+  const [excerpt, setExcerpt] = useState<ReturnType<typeof selectedCode>>();
+  const [feedback, setFeedback] = useState<"copied" | "failed" | "blocked">();
+  const copyId = useRef(0);
   const search = useRef<HTMLInputElement>(null);
   const [wrap, setWrap] = useState(defaultWrap);
-  const [query, setQuery] = useState("");
-  const [index, setIndex] = useState(0);
+  const [inherited] = useState(() => chatMatch(trigger, source));
+  const [query, setQuery] = useState(inherited?.text ?? "");
+  const [literal, setLiteral] = useState(!!inherited);
   const lastPoint = useRef<ReturnType<typeof readingPoint>>(undefined);
   useConversationOverlay();
   const initial = useRef({ source, readingKey });
@@ -112,12 +159,61 @@ export function CodeReader({ trigger, source, readingKey, language, lineCount, d
     observer.observe(trigger);
     return () => {
       observer.disconnect();
-      element.close();
-      if (trigger.isConnected && trigger.getClientRects().length) trigger.focus({ preventScroll: true });
+      if (element.open) {
+        element.close();
+        if (trigger.isConnected && trigger.getClientRects().length) trigger.focus({ preventScroll: true });
+      }
     };
   }, [trigger, onClose, source]);
 
-  const toLine = /^:\d*$/.test(query);
+  useEffect(() => {
+    // Avoid measuring a long file on every mouse move while selecting.
+    let dragging = false;
+    const refresh = () => {
+      if (dragging) return;
+      copyId.current++;
+      setFeedback(undefined);
+      setExcerpt(selectedCode(scroll.current, source));
+    };
+    const controller = new AbortController();
+    const { signal } = controller;
+    scroll.current!.addEventListener("pointerdown", () => { dragging = true; }, { signal });
+    const finish = () => { if (dragging) { dragging = false; refresh(); } };
+    window.addEventListener("pointerup", finish, { signal });
+    window.addEventListener("pointercancel", finish, { signal });
+    window.addEventListener("blur", finish, { signal });
+    document.addEventListener("selectionchange", refresh, { signal });
+    search.current!.addEventListener("focus", refresh, { signal });
+    return () => controller.abort();
+  }, [source]);
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = setTimeout(() => setFeedback(undefined), 2000);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+  const actOnExcerpt = async (action: "copy" | "quote") => {
+    const active = selectedCode(scroll.current, source);
+    if (!active || active.offset !== excerpt?.offset || active.text !== excerpt.text) {
+      setExcerpt(active);
+      return;
+    }
+    if (action === "copy") {
+      const id = ++copyId.current;
+      const copied = await copyText(active.text);
+      if (id === copyId.current) setFeedback(copied ? "copied" : "failed");
+    } else if (quote && trigger.getClientRects().length && !trigger.closest("[hidden], [inert]")) {
+      // Release the dialog's focus trap before the composer takes focus.
+      const element = dialog.current!;
+      element.close();
+      if (quote(codeQuote(active.lines, language, active.text))) onClose();
+      else {
+        element.showModal();
+        setFeedback("blocked");
+      }
+    }
+  };
+
+  const toLine = !literal && /^:\d*$/.test(query);
   const line = toLine ? Number(query.slice(1)) : 0;
   const validLine = line >= 1 && line <= lineCount;
   const hits = useMemo(() => {
@@ -125,6 +221,7 @@ export function CodeReader({ trigger, source, readingKey, language, lineCount, d
     const literal = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return Array.from(source.matchAll(new RegExp(literal, "giu")), hit => hit.index);
   }, [source, query, toLine]);
+  const [index, setIndex] = useState(() => inherited ? Math.max(0, hits.indexOf(inherited.offset)) : 0);
   const current = hits[index];
   const step = (by: number) => {
     if (hits.length) setIndex(i => (i + by + hits.length) % hits.length);
@@ -179,6 +276,7 @@ export function CodeReader({ trigger, source, readingKey, language, lineCount, d
           search.current?.focus();
           if (key === "f") search.current?.select();
           else {
+            setLiteral(false);
             setQuery(":");
             setIndex(0);
             search.current?.setSelectionRange(1, 1);
@@ -190,14 +288,21 @@ export function CodeReader({ trigger, source, readingKey, language, lineCount, d
         }
       }}>
       <header>
-        <div className="reader-language"><CodeIcon size={17} />
+        {excerpt ? <div className="reader-excerpt" onMouseDown={event => event.preventDefault()}>
+          {quote ? <button type="button" title={"引用" + excerpt.lines} onClick={() => void actOnExcerpt("quote")}>
+            {feedback === "blocked" ? "暂时无法引用" : <>引用<span>{excerpt.lines}</span></>}
+          </button> : <span>{excerpt.lines}</span>}
+          <button type="button" aria-label="复制选段" onClick={() => void actOnExcerpt("copy")}>
+            <span aria-live="polite">{feedback === "copied" ? "已复制" : feedback === "failed" ? "复制失败" : "复制选段"}</span>
+          </button>
+        </div> : <div className="reader-language"><CodeIcon size={17} />
           <strong title={language}>{language}</strong><span>{lineCount} 行</span>
-        </div>
+        </div>}
         <div className="reader-find">
           <SearchIcon size={15} />
           <input ref={search} aria-label="查找代码" placeholder="查找代码或 :行号" title="查找代码 (Ctrl+F) · 转到行 (Ctrl+G)"
             autoComplete="off" spellCheck={false} maxLength={2048}
-            value={query} onChange={event => { setQuery(event.target.value); setIndex(0); }} />
+            value={query} onChange={event => { setLiteral(false); setQuery(event.target.value); setIndex(0); }} />
           {toLine ? <span role="status">{validLine ? "第 " + line + " 行" : "1 – " + lineCount + " 行"}</span> : query && <>
             <span role="status">{hits.length ? (index + 1) + " / " + hits.length : "未找到"}</span>
             <button type="button" disabled={!hits.length} title="上一个匹配 (Shift+Enter)"
@@ -214,7 +319,7 @@ export function CodeReader({ trigger, source, readingKey, language, lineCount, d
             }}><WrapIcon /></button>
           <button type="button" aria-label="复制完整代码" title="复制完整代码" disabled={copyState === "pending"} onClick={onCopy}>
             {copyState === "copied" ? <CheckIcon /> : <CopyIcon />}
-            <span aria-live="polite">{copyState === "copied" ? "已复制" : "复制"}</span>
+            <span aria-live="polite">{copyState === "copied" ? "已复制" : excerpt ? "复制全部" : "复制"}</span>
           </button>
           <button type="button" aria-label="关闭代码阅读" title="关闭 (Esc)" onClick={onClose}><CloseIcon size={18} /></button>
         </div>
