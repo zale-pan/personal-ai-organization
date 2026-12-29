@@ -30,6 +30,14 @@ function validReviewProgress(value) {
       (c.acceptanceId === undefined || typeof c.acceptanceId === "string"));
 }
 
+// WorkspaceStore assigns UUIDs. Never accept free text, previews or filenames
+// in the preferences file, including when restoring an older desktop session.
+function validMessageIds(ids) {
+  return Array.isArray(ids) && ids.length <= 100 && Object.keys(ids).length === ids.length &&
+    new Set(ids).size === ids.length && ids.every(id =>
+      typeof id === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id));
+}
+
 function validMarks(value) {
   if (!value || typeof value !== "object" || Object.keys(value).length !== 2 ||
       !Array.isArray(value.seen) || value.seen.length > 10_000 ||
@@ -234,6 +242,8 @@ class DesktopStateStore {
             /^[a-f0-9]{64}$/.test(key) && typeof value === "string" && value.length <= MAX_REVIEW_BYTES * 2
           ).slice(0, MAX_REVIEW_DRAFTS)),
           marks: Object.fromEntries(Object.entries(parsed.marks ?? {}).filter(([, value]) => validMarks(value)).slice(0, MAX_MARK_SCOPES)),
+          messageMarks: Object.fromEntries(Object.entries(parsed.messageMarks ?? {}).filter(([key, value]) =>
+            /^[a-f0-9]{64}$/.test(key) && validMessageIds(value) && value.length).slice(0, MAX_MARK_SCOPES)),
           away: Object.fromEntries(Object.entries(parsed.away ?? {}).filter(([key, value]) =>
             /^[a-f0-9]{64}$/.test(key) && validAway(value)).slice(0, MAX_MARK_SCOPES)),
           appearance: validAppearance(parsed.appearance) ? parsed.appearance : DEFAULT_APPEARANCE,
@@ -408,6 +418,26 @@ class DesktopStateStore {
     ].slice(0, MAX_MARK_SCOPES));
     const saved = this.persistAtomic();
     if (!saved.ok) this.state.marks = previous;
+    return saved;
+  }
+
+  messageMarks({ workspaceRoot, projectId, viewer, conversationId, ids }) {
+    const scope = makeDraftKey(workspaceRoot, projectId, viewer, conversationId);
+    if (this.corrupted || !scope || ![viewer, conversationId].every(value =>
+      typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value))) {
+      return { ok: false, code: "DESKTOP_INVALID_INPUT" };
+    }
+    const key = crypto.createHash("sha256").update(scope).digest("hex");
+    const previous = this.state.messageMarks;
+    if (ids === undefined) return { ok: true, ids: [...(previous?.[key] ?? [])] };
+    if (!validMessageIds(ids)) return { ok: false, code: "DESKTOP_INVALID_INPUT" };
+    const next = { ...previous };
+    if (ids.length) next[key] = [...ids];
+    else delete next[key];
+    if (Object.keys(next).length > MAX_MARK_SCOPES) return { ok: false, code: "DESKTOP_MARKS_FULL" };
+    this.state.messageMarks = next;
+    const saved = this.persistAtomic();
+    if (!saved.ok) this.state.messageMarks = previous;
     return saved;
   }
 

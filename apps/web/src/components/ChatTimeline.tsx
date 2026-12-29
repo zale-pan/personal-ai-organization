@@ -1,4 +1,6 @@
 import "./ChatTimeline.css";
+import { useMessageMarks, type ReadMarkedMessage } from "./MessageMarks.tsx";
+import type { WorkspaceBinding } from "../types.ts";
 import { Attachments, type ReadAttachment } from "./Attachments.tsx";
 import { useReadingPosition } from "./useReadingPosition.ts";
 import { ReplyChapters } from "./ReplyChapters.tsx";
@@ -191,6 +193,8 @@ function roleKindLabel(kind?: string): string {
 export function ChatTimeline({
   workspaceName = "当前工作区",
   workspaceKey = workspaceName,
+  workspaceBinding,
+  readMessage,
   visible = true,
   conversationId = null,
   conversationTitle,
@@ -268,6 +272,8 @@ export function ChatTimeline({
 }: {
   workspaceName?: string;
   workspaceKey?: string;
+  workspaceBinding?: WorkspaceBinding | null;
+  readMessage?: ReadMarkedMessage;
   visible?: boolean;
   conversationId?: string | null;
   conversationTitle?: string;
@@ -490,6 +496,16 @@ export function ChatTimeline({
   const navigation = useHandoffNavigation(handoffLinks, JSON.stringify([workspaceKey, viewer]),
     conversationId, conversationSwitching, visible, paging);
   const readerScope = JSON.stringify([workspaceKey, viewer, conversationId]);
+  const marks = useMessageMarks({
+    binding: visible && !conversationSwitching && !conversationLoadFailed && !readOnly ? workspaceBinding : null,
+    viewer, conversationId, messages, roles, readMessage, jump: onReviewMessage, busy: !!paging?.busy,
+    excluded: new Set([
+      ...reviewRequests.keys(), ...navigation.incoming.keys(),
+      ...plans.flatMap(p => p.reviewResultMessageId ?? []),
+      ...developmentRounds.flatMap(r => r.reviewResultMessageId ?? []),
+      ...pendingMessages.flatMap(m => m.savedId ?? []),
+    ]),
+  });
   const unread = useUnreadBoundary(readerScope,
     visible && !conversationSwitching && !navigation.seeking && !paging?.seeking ? unreadFrom : undefined,
     messageTotal ?? messages.length, messages, paging);
@@ -572,6 +588,7 @@ export function ChatTimeline({
           <span className="msg-action-label">流转</span>
         </button>
       )}
+      {marks.action(message)}
     </>;
   }
   const implementation = roles.find(r => r.id === pair?.implementationRoleId);
@@ -717,6 +734,7 @@ export function ChatTimeline({
               )}
             </div>
             <div className="masthead-right-col">
+              {marks.menu}
               {failures && unseenFailure?.isConnected && !conversationSwitching && (
                 <button type="button" className="proofing-toggle-chip pending-locate"
                   title="定位未确认的消息" onClick={() => {

@@ -201,7 +201,8 @@ function validateRecentRecordRequest(payload) {
 
 function validateRecentScope(payload, binding, field) {
   if (!payload || typeof payload.viewer !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(payload.viewer) ||
-      Object.keys(payload).some(k => !["workspaceRoot", "projectId", "viewer", field].includes(k))) {
+      Object.keys(payload).some(k => !["workspaceRoot", "projectId", "viewer", field].includes(k) &&
+        !(field === "ids" && k === "conversationId"))) {
     return { ok: false, code: "DESKTOP_INVALID_INPUT" };
   }
   const scope = validateDraftScope(payload, binding);
@@ -212,6 +213,11 @@ function validateRecentScope(payload, binding, field) {
 
 function validateMarksScope(payload, binding) {
   return validateRecentScope(payload, binding, "marks");
+}
+
+function validateMessageMarksScope(payload, binding) {
+  if (typeof payload?.conversationId !== "string") return { ok: false, code: "DESKTOP_INVALID_INPUT" };
+  return validateRecentScope(payload, binding, "ids");
 }
 
 function validateAwayScope(payload, binding) {
@@ -653,6 +659,7 @@ function startDesktopApp() {
       return request;
     });
     recentState("desktop:recent:marks", validateMarksScope, valid => stateStore.conversationMarks(valid));
+    recentState("desktop:recent:message-marks", validateMessageMarksScope, valid => stateStore.messageMarks(valid));
     recentState("desktop:recent:away", validateAwayScope, valid => stateStore.awaySummary(valid));
 
     handleGuarded("desktop:recent:resume", async () => {
@@ -809,6 +816,7 @@ module.exports = {
   validateDraftScope,
   validateRecentRecordRequest,
   validateMarksScope,
+  validateMessageMarksScope,
   validateAwayScope,
   watchCloseOptions,
   taskExitOptions,

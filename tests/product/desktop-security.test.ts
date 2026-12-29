@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -16,6 +17,7 @@ const {
   validateDraftWriteRequest,
   validateDraftScope,
   validateRecentRecordRequest,
+  validateMessageMarksScope,
 } = require("../../apps/desktop/main.cjs");
 const { DesktopServiceHost, verifyPackagedResources, sha256File } = require("../../apps/desktop/service-host.cjs");
 const { createBuildConfig, desktopIdentity } = require("../../apps/desktop/build-config.cjs");
@@ -25,6 +27,46 @@ const {
   validateCredentialSaveRequest,
   validateCredentialClearRequest,
 } = require("../../apps/desktop/credentials-store.cjs");
+
+test("desktop message marks store only ids, bind to the open project and survive a restart", () => {
+  const { DesktopStateStore } = require("../../apps/desktop/state-store.cjs");
+  const tmp = createTempTestDir("message-marks-");
+  try {
+    const store = new DesktopStateStore(tmp);
+    const root = path.join(tmp, "project");
+    fs.mkdirSync(root);
+    const scope = { workspaceRoot: root, projectId: "alpha", viewer: "owner", conversationId: "first" };
+    const binding = { ok: true, bound: true, root, projectId: "alpha", workspaceMode: "read-write" };
+    const ids = [randomUUID(), randomUUID()];
+    const valid = validateMessageMarksScope({ ...scope, ids }, binding);
+    assert.ok(valid.ok);
+    assert.equal(validateMessageMarksScope({ ...scope, body: "private" }, binding).ok, false);
+    for (const change of [{ conversationId: undefined }, { conversationId: "../" }, { viewer: "?" }]) {
+      assert.equal(validateMessageMarksScope({ ...scope, ...change }, binding).ok, false);
+    }
+    for (const change of [{ bound: false }, { root: tmp }, { projectId: "beta" }, { workspaceMode: "restored-read-only" }]) {
+      assert.equal(validateMessageMarksScope(scope, { ...binding, ...change }).ok, false);
+    }
+    assert.ok(store.messageMarks(valid).ok);
+    assert.ok(store.conversationMarks({ ...scope, marks: { pins: ["first"], seen: [["first", 3]] } }).ok);
+    for (const invalid of [[ids[0], ids[0]], ["private"], [null], Array.from({ length: 101 }, () => randomUUID())]) {
+      assert.equal(store.messageMarks({ ...scope, ids: invalid }).ok, false);
+    }
+    const saved = JSON.parse(fs.readFileSync(store.filePath, "utf8")).messageMarks;
+    assert.deepEqual(Object.values(saved), [ids]);
+    assert.match(Object.keys(saved)[0], /^[a-f0-9]{64}$/);
+    const reopened = new DesktopStateStore(tmp);
+    assert.deepEqual(reopened.messageMarks(scope).ids, ids);
+    for (const change of [{ viewer: "someone" }, { conversationId: "default" }, { projectId: "beta" }, { workspaceRoot: tmp }]) {
+      assert.deepEqual(reopened.messageMarks({ ...scope, ...change }).ids, []);
+    }
+    reopened.persistAtomic = () => ({ ok: false });
+    assert.equal(reopened.messageMarks({ ...scope, ids: [] }).ok, false);
+    assert.deepEqual(reopened.messageMarks(scope).ids, ids);
+    assert.ok(store.messageMarks({ ...scope, ids: [] }).ok);
+    assert.deepEqual(new DesktopStateStore(tmp).messageMarks(scope).ids, []);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
 
 test("daily preview has a separate desktop identity only when both preview flags are enabled", () => {
   const normal = desktopIdentity({});

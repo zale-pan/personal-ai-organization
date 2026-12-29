@@ -34,6 +34,174 @@ async function withWorkspace(page: Page, setup: (store: WorkspaceStore) => void,
   }
 }
 
+test("message marks isolate public questions, persist ids only, and preserve keyboard focus on narrow screens", async ({ page }, info) => {
+  await withWorkspace(page, store => {
+    store.addRole({ id: "reader", name: "明鉴", kind: "review", agentConfig: "none", backend: "none" });
+    store.createConversation({ title: "附录" });
+    store.renameConversation("default", "正文");
+    store.sendMessage({ author: "owner", body: "把书签放在哪里？" });
+    store.sendMessage({ author: "system", body: "记录" });
+    store.sendMessage({ author: "owner", body: "私密说明", audience: ["reader"] });
+    store.sendMessage({ author: "明鉴", roleId: "reader", body: "把书签放在**页边**，重读时直接跳回。\n~~~ts\ntype Sample = string;\n~~~" });
+  }, async () => {
+    const trigger = page.getByRole("button", { name: "已标记的消息", exact: true });
+    const panel = page.getByRole("dialog", { name: "已标记的消息" });
+    const field = page.getByTestId("message-body");
+    const rows = page.locator(".messages .proof-entry");
+    const marks = rows.getByRole("button", { name: "标记消息" });
+    await expect(trigger).toHaveCount(0);
+    await expect(marks).toHaveCount(2);
+    await expect(rows.filter({ hasText: "私密说明" }).locator(".msg-mark")).toHaveCount(0);
+    await marks.first().press("Enter");
+    await expect(trigger).toHaveText("1");
+    await marks.last().click();
+    await expect(trigger).toHaveText("2");
+    const stored = await page.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith("atelier:message-marks:")));
+    expect(stored).toHaveLength(1);
+    expect(JSON.parse(stored[0][1])).toEqual((await rows.filter({ has: page.locator(".msg-mark") })
+      .evaluateAll(items => items.map(el => el.getAttribute("data-entry-id")?.slice(4)))).reverse());
+    await page.reload();
+    await expect(trigger).toHaveText("2");
+    await field.fill("待补充");
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: info.outputPath("marks-wide.png") });
+    await page.setViewportSize({ width: 320, height: 690 });
+    await expect(trigger).toBeInViewport({ ratio: 1 });
+    await trigger.press("Enter");
+    await expect(panel.locator(".marks-link").first()).toBeFocused();
+    await expect(panel.locator(".marks-link").first()).toContainText("明鉴");
+    await expect(panel.locator(".marks-link").first()).toContainText("放在页边");
+    await expect(panel).not.toContainText("type Sample");
+    await expect(panel.locator(".role-identity")).toHaveCSS("color",
+      await rows.locator(".msg-agent-name.role-identity").first().evaluate(el => getComputedStyle(el).color));
+    await page.keyboard.press("ArrowDown");
+    await expect(panel.locator(".marks-link").last()).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(panel.locator(".marks-link").first()).toBeFocused();
+    await expect(panel.locator(".marks-link").last()).toContainText("把书签放在哪里？");
+    await expect(panel).not.toContainText("私密说明");
+    expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    await page.screenshot({ path: info.outputPath("marks-narrow.png") });
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(field).toHaveValue("待补充");
+    await page.setViewportSize({ width: 1366, height: 768 });
+    const nav = page.getByLabel("对话列表", { exact: true });
+    await nav.getByText("附录", { exact: true }).click();
+    await expect(page.locator(".masthead-title")).toHaveText("附录");
+    await expect(trigger).toHaveCount(0);
+    await nav.getByText("正文", { exact: true }).click();
+    await expect(trigger).toHaveText("2");
+    await trigger.click();
+    await panel.getByRole("button", { name: "取消标记" }).first().click();
+    await expect(panel.locator(".marks-link")).toBeFocused();
+    await expect(panel.locator(".marks-link")).toContainText("把书签放在哪里");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "应用设置" }).click();
+    await page.getByRole("switch", { name: "开发者模式" }).click();
+    await page.getByRole("tab", { name: "执行与诊断" }).click();
+    await page.getByLabel("viewer-nav").selectOption("reader");
+    await page.getByRole("button", { name: "关闭 (Esc)" }).click();
+    await expect(page.getByRole("button", { name: "返回我的视角" })).toBeVisible();
+    await expect(trigger).toHaveCount(0);
+    await expect(rows.locator(".msg-mark[aria-pressed=true]")).toHaveCount(0);
+  });
+});
+
+test("message marks preserve consecutive clicks during a slow write and roll back failed changes", async ({ page }) => {
+  await withWorkspace(page, store => {
+    for (const body of ["甲段", "乙段", "丙段"]) store.sendMessage({ author: "owner", body });
+  }, async () => {
+    const marks = page.locator(".messages .msg-mark");
+    const trigger = page.getByRole("button", { name: "已标记的消息" });
+    await expect(marks).toHaveCount(3);
+    await page.evaluate(() => {
+      const replies: Array<(ok: boolean) => void> = [];
+      const writes: string[][] = [];
+      Object.assign(window, {
+        desktopAPI: { recent: {
+          messageMarks: ({ ids }: { ids: string[] }) => {
+            writes.push(ids);
+            return new Promise(resolve => replies.push(ok => resolve({ ok })));
+          },
+        } },
+        markReply: (index: number, ok: boolean) => replies[index](ok),
+        markWrites: writes,
+      });
+    });
+    await marks.nth(0).click();
+    await marks.nth(1).click();
+    await expect(trigger).toHaveCount(0);
+    const [first, second] = await page.evaluate(() => Reflect.get(window, "markWrites"));
+    expect(second).toHaveLength(2);
+    expect(second[1]).toBe(first[0]);
+    await page.evaluate(() => {
+      Reflect.get(window, "markReply")(0, true);
+      Reflect.get(window, "markReply")(1, true);
+    });
+    await expect(trigger).toHaveText("2");
+    await marks.nth(2).click();
+    await page.evaluate(() => Reflect.get(window, "markReply")(2, false));
+    await expect(page.getByText("标记未保存，请重试。")).toBeInViewport();
+    await expect(trigger).toHaveText("2");
+    await expect(marks.nth(2)).toHaveAttribute("aria-pressed", "false");
+    await trigger.click();
+    const panel = page.getByRole("dialog", { name: "已标记的消息" });
+    await expect(panel.locator(".marks-link").first()).toContainText("乙段");
+    await expect(panel.locator(".marks-link").last()).toContainText("甲段");
+  });
+});
+
+test("message marks locate an older page by id, return to the reader and remove unavailable messages", async ({ page }, info) => {
+  await withWorkspace(page, store => {
+    store.sendMessage({ author: "owner", body: "长篇开头" });
+  }, async store => {
+    const trigger = page.getByRole("button", { name: "已标记的消息", exact: true });
+    const panel = page.getByRole("dialog", { name: "已标记的消息" });
+    const scroll = page.locator(".messages.stream-scroll");
+    const field = page.getByTestId("message-body");
+    await scroll.getByRole("button", { name: "标记消息" }).click();
+    await expect(trigger).toHaveText("1");
+    store.db.exec("BEGIN");
+    const insert = store.db.prepare("INSERT INTO messages(id,conversation_id,author,body,audience,created_at) VALUES (?, 'default','owner',?,'',?)");
+    for (let i = 0; i < 120; i++) insert.run("item-" + i, "章节 " + i, new Date(Date.now() + i + 1000).toISOString());
+    store.db.exec("COMMIT");
+    await page.reload();
+    const row = scroll.locator('[data-entry-id="msg:item-106"]');
+    await expect(row).toBeVisible();
+    await expect(scroll).not.toContainText("长篇开头");
+    await field.fill("继续编辑");
+    await row.evaluate(el => el.scrollIntoView({ block: "start" }));
+    await expect(page.locator(".new-msg-pill")).toBeVisible();
+    await trigger.click();
+    await panel.getByRole("button", { name: /长篇开头/ }).press("Enter");
+    await expect(scroll.getByText("长篇开头", { exact: true })).toBeInViewport();
+    const back = page.getByRole("button", { name: "返回原处", exact: true });
+    await page.setViewportSize({ width: 320, height: 690 });
+    await expect(back).toBeInViewport({ ratio: 1 });
+    await expect(trigger).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "会话流转", exact: true })).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath("marks-jump.png") });
+    await back.click();
+    await expect(row).toBeInViewport();
+    await expect(field).toHaveValue("继续编辑");
+    await page.route("**/messages?around=*", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.messages[0].audience = ["private"];
+      data.messages[0].body = "收回权限后不再可见";
+      await route.fulfill({ response, json: data });
+    });
+    await trigger.click();
+    await expect(panel.getByText(/暂时无法读取/)).toBeVisible();
+    await expect(panel).not.toContainText("收回权限");
+    await panel.getByRole("button", { name: "取消标记" }).click();
+    await expect(panel).toHaveCount(0);
+    await expect(trigger).toHaveCount(0);
+    await page.unrouteAll({ behavior: "wait" });
+  });
+});
+
 test("recent conversations uses only visible visits, keeps unread while browsing, and resets for another viewer", async ({ page }) => {
   let other = "";
   await withWorkspace(page, store => {

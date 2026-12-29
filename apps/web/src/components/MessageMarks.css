@@ -1,0 +1,88 @@
+.marks-trigger, .marks-list .marks-remove, .marks-list footer button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: none;
+  border-radius: var(--radius-ctrl);
+  background: transparent;
+  color: var(--ink-secondary);
+  font: 500 13px/1.4 var(--font-sans);
+  min-height: 30px;
+  padding-inline: 7px;
+  cursor: pointer;
+}
+.marks-trigger { flex: none; font-variant-numeric: tabular-nums; }
+.marks-trigger:hover, .marks-trigger[aria-expanded=true], .marks-list button:enabled:hover { background: var(--bg-pane-hover); color: var(--ink-primary); }
+.proof-entry .msg-action-bar.left .msg-mark { order: -1; }
+.proof-entry .msg-action-bar .msg-mark[aria-pressed=true], .marks-list .marks-remove { color: var(--seal-text); }
+/* A single ink mark stays visible when the rest of the toolbar recedes. */
+@media (hover: hover) and (pointer: fine) {
+  .proof-entry .message .msg-action-bar:has(.msg-mark[aria-pressed=true]) { opacity: 1; }
+  .proof-entry .message:not(:hover,:focus-within) .msg-action-bar:has(.msg-mark[aria-pressed=true]):not(.is-visible) > :not(.msg-mark) { opacity: 0; }
+}
+.marks-notice {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  max-width: 100%;
+  background: var(--paper-elevated);
+  border: 1px solid var(--rule-hair);
+  border-radius: var(--radius-ctrl);
+  padding: 8px 12px;
+  color: var(--err-ink);
+  z-index: 3;
+}
+.marks-list {
+  margin: min(15dvh, 136px) auto auto;
+  padding: 0;
+  width: min(486px, 100% - 24px);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--rule-hair);
+  box-shadow: var(--shadow-drawer);
+  background: var(--paper-elevated);
+  color: var(--ink-primary);
+  font: 400 14px/1.55 var(--font-sans);
+}
+.marks-list::backdrop { background: var(--bg-backdrop); }
+.marks-inner { display: flex; flex-direction: column; max-height: 80dvh; }
+.marks-list header, .marks-list footer { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; }
+.marks-list header { border-bottom: 1px solid var(--rule-hair); }
+.marks-list h2 { font: 600 15px/1.5 var(--font-sans); margin: 0; }
+.marks-list header span { margin: 0 auto 0 10px; font-size: 12px; color: var(--ink-secondary); }
+.marks-list ul { list-style: none; padding: 4px 10px; margin: 0; overflow: auto; overscroll-behavior: contain; }
+.marks-list li { display: flex; align-items: center; gap: 6px; padding: 4px 0; }
+.marks-list li + li { border-top: 1px solid var(--rule-hair); }
+.marks-list .marks-link {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+  padding: 7px;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  border: none;
+  border-radius: var(--radius-ctrl);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.marks-list .marks-link > span:first-child { font-size: 13px; color: var(--agent-tone, var(--ink-secondary)); font-weight: 600; }
+.marks-list .marks-link > span:last-child {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.marks-list p, .marks-list footer, .marks-list [aria-disabled=true] { font-size: 13px; color: var(--ink-secondary); }
+.marks-list p { color: var(--err-ink); margin: 8px 16px; }
+.marks-list footer { border-top: 1px solid var(--rule-hair); }
+.marks-list button:disabled { opacity: .55; cursor: default; }
+.marks-list button:focus-visible, .marks-trigger:focus-visible { outline: 2px solid var(--seal-line); outline-offset: -2px; }
+.marks-list .marks-link:focus { outline: none; background: var(--bg-pane-active); }
+@container chat (max-width: 580px) {
+  .marks-trigger { padding-inline: 4px; gap: 2px; }
+  .masthead-right-col:has(.marks-trigger) .conversation-handoff-btn { padding-inline: 6px; gap: 0; font-size: 0; }
+}

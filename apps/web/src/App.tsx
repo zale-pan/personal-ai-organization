@@ -3325,6 +3325,22 @@ export function App() {
     ? Math.max(0, syncedConversations.findIndex((c) => c.id === currentConversation.id))
     : 0;
   const folioNumber = `P.${String(activeConversationIndex + 1).padStart(2, "0")}`;
+  // Reading a bookmark or reusing a question must not move the timeline.
+  const readMessage = async (id: string, signal: AbortSignal) => {
+    const expected = state.workspaceBinding;
+    if (!expected || waitingForConversation || loadedViewer !== viewer || !currentConversationId || signal.aborted)
+      throw new Error("对话不可用。");
+    const params = new URLSearchParams({ around: id, limit: "1" });
+    if (viewer !== "owner") params.set("roleId", viewer);
+    const page = await api.fetchJson<{ workspaceBinding: WorkspaceBinding; conversationId: string; messages: Message[] }>(
+      `/api/conversations/${encodeURIComponent(currentConversationId)}/messages?${params}`, signal);
+    const message = page.messages[0];
+    if (signal.aborted || viewerRef.current !== viewer || activeConversationIdRef.current !== currentConversationId ||
+        page.conversationId !== currentConversationId || (message?.conversationId ?? "default") !== currentConversationId ||
+        [page.workspaceBinding, bindingRef.current].some(b => b?.root !== expected.root || bindingKey(b) !== bindingKey(expected)) ||
+        page.messages.length !== 1 || message?.id !== id) throw new Error("消息已不可用。");
+    return message;
+  };
   const readTaskMessages = async (taskId: string, signal: AbortSignal, before?: string, limit = 16, taskQuery?: string) => {
     const params = new URLSearchParams({ taskId, limit: String(limit) });
     if (before) params.set("before", before);
@@ -3659,6 +3675,8 @@ export function App() {
                 });
               }}/>}
             <ChatTimeline
+              readMessage={readMessage}
+              workspaceBinding={state.workspaceBinding}
               focusTaskId={focusTaskId}
               directTasks={directTasks}
               taskLabels={taskLabels}
