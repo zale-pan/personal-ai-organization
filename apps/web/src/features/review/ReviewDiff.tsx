@@ -5,6 +5,7 @@ import { criterionLabel, PreviousComment } from "./ReviewEvidence.tsx";
 import { useDiffFind } from "./useDiffFind.tsx";
 import { reviewRows } from "./splitRows.ts";
 import { locationLabel, SplitBlock } from "./SplitBlock.tsx";
+import { ReviewReadingLine } from "./ReviewReadingLine.tsx";
 import "./split.css";
 
 type Side = ReviewComment["side"];
@@ -33,8 +34,10 @@ function moveAnchor(event: KeyboardEvent<HTMLDivElement>) {
   }
 }
 
-function showChange(area: HTMLElement, index: number) {
-  area.querySelector<HTMLElement>('[data-diff-index="' + index + '"]')?.scrollIntoView({ block: "center", inline: "nearest" });
+function showChange(area: HTMLElement, index: number, focus = false) {
+  const row = area.querySelector<HTMLElement>('[data-diff-index="' + index + '"]');
+  row?.scrollIntoView({ block: "center", inline: "nearest" });
+  if (focus) row?.focus({ preventScroll: true });
 }
 
 function CommentEditor({ comment, lines, acceptance, disabled, onChange, onClose }: {
@@ -226,17 +229,37 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
   const firstLine = lines.find(line => line.oldLine != null || line.newLine != null);
   const available = !!firstLine && !file.binary && !file.unavailableReason;
   const find = useDiffFind(container, lines, available, wrap, layout.order);
-  const initial = (full ? lines[changes[change]] : undefined) ?? firstLine;
+  const initial = (full || cursor ? lines[changes[change]] : undefined) ?? firstLine;
+  const destination = cursor && !active ? changes[change] : undefined;
   const focusAnchor = layout.anchorBlock.has(active) ? active :
     initial?.oldLine != null ? "old" + initial.oldLine : "new" + initial?.newLine;
   const noteBlocks = new Set(Array.from(byAnchor.keys(), anchor => layout.anchorBlock.get(anchor)));
   const hitBlocks = new Set(Array.from(find.highlightedLines, index => layout.lineBlock.get(index)));
 
-  function moveChange(delta: number) {
+  function moveChange(delta: number, keyboard = false) {
     const next = (change + delta + changes.length) % changes.length;
     remember(next, "");
-    if (container.current) showChange(container.current, changes[next]);
+    if (container.current) showChange(container.current, changes[next], keyboard);
   }
+
+  useLayoutEffect(() => {
+    if (!available || !changes.length || choosing) return;
+    function navigate(event: globalThis.KeyboardEvent) {
+      if (event.key !== "F7" || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented ||
+          event.isComposing || event.keyCode === 229) return;
+      const target = event.target;
+      const area = container.current;
+      const page = area?.closest(".rv-page, .rv-revision");
+      const modal = document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]');
+      if (!area?.offsetWidth || !page || (modal && page !== modal) || !(target instanceof Element) ||
+          (target !== document.body && !page.contains(target)) ||
+          target.closest("input, textarea, select, [contenteditable], .rv-editor, .rv-find, .rollback-confirm")) return;
+      event.preventDefault();
+      moveChange(event.shiftKey ? -1 : 1, true);
+    }
+    document.addEventListener("keydown", navigate);
+    return () => document.removeEventListener("keydown", navigate);
+  });
 
   function inlineComment(side: Side, number?: number) {
     if (!number) return null;
@@ -269,11 +292,11 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
       <div className="rv-row rv-file-head">
         <code>{file.path}</code>
         {controls}
-        {full && available && changes.length > 0 && <div className="rv-changes" role="group" aria-label="文件内改动">
-          <button className="btn btn-ghost" type="button" aria-label="上一处改动" title="上一处改动"
+        {available && (full || changes.length > 1) && changes.length > 0 && <div className="rv-changes" role="group" aria-label="文件内改动">
+          <button className="btn btn-ghost" type="button" aria-label="上一处改动" title="上一处改动（Shift+F7）" aria-keyshortcuts="Shift+F7"
             onClick={() => moveChange(-1)}><ChevronDownIcon style={{ transform: "rotate(180deg)" }} /></button>
           <span aria-live="polite">{change + 1} / {changes.length}</span>
-          <button className="btn btn-ghost" type="button" aria-label="下一处改动" title="下一处改动"
+          <button className="btn btn-ghost" type="button" aria-label="下一处改动" title="下一处改动（F7）" aria-keyshortcuts="F7"
             onClick={() => moveChange(1)}><ChevronDownIcon /></button>
         </div>}
         {firstLine && <button type="button" className="btn btn-ghost" aria-pressed={wrap}
@@ -296,6 +319,7 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
           positions.set(positionKey, event.currentTarget.scrollTop);
           onProgress?.();
         }}>
+        <ReviewReadingLine area={container} split={split} wrap={wrap} />
         {file.unavailableReason ? <p className="rv-hint">{file.unavailableReason}</p>
           : file.binary ? <p className="rv-hint">二进制文件，无法预览文本差异。</p>
           : !firstLine ? <p className="rv-hint">没有可预览的文本行。</p> : (
@@ -325,6 +349,8 @@ export function ReviewDiff({ file, lines, comments, onComments, acceptance, enab
             }}>
             {layout.blocks.map((rows, index) => <SplitBlock key={index}
               rows={rows} lines={lines} split={split} locked={locked} enabled={enabled} limit={comments.length >= 50}
+              inline={layout.inline}
+              destination={destination !== undefined && layout.lineBlock.get(destination) === index ? destination : undefined}
               language={full ? file.path.split(".").at(-1) : undefined}
               focusAnchor={layout.anchorBlock.get(focusAnchor) === index ? focusAnchor : undefined}
               notes={noteBlocks.has(index) ? byAnchor : undefined}

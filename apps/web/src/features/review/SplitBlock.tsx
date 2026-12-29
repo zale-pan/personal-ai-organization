@@ -1,14 +1,40 @@
 import { Fragment, memo, type ReactNode } from "react";
 import type { ReviewComment, ReviewDiffLine } from "../../../../../packages/contracts/review.ts";
-import { SyntaxCode } from "../../components/SyntaxCode.tsx";
+import { SyntaxCode, syntaxParts } from "../../components/SyntaxCode.tsx";
 import type { ReviewRow } from "./splitRows.ts";
+import type { ChangeSpan } from "./inlineChanges.ts";
 
 type Side = ReviewComment["side"];
 export function locationLabel(side: Side, line: number) {
   return (side === "old" ? "原文件" : "新文件") + "第 " + line + " 行";
 }
 
-export const SplitBlock = memo(function SplitBlock({ rows, lines, split, enabled, locked, limit, focusAnchor,
+// Lex the original line once, then decorate ranges within each token. Lexing
+// the pieces separately would lose string and comment colour after every edit.
+function changedCode(text: string, edits: ChangeSpan[], language?: string) {
+  const parts = language ? syntaxParts(text, language) : [];
+  if (!parts.length) parts.push({ text });
+  let offset = 0, edit = 0;
+  return parts.map(({ text, kind }, index) => {
+    const end = offset + text.length;
+    const children: ReactNode[] = [];
+    let at = 0;
+    while (edit < edits.length && edits[edit].start < end) {
+      const { start, end: stop } = edits[edit];
+      const begin = Math.max(0, start - offset);
+      if (begin > at) children.push(text.slice(at, begin));
+      at = Math.min(end, stop) - offset;
+      children.push(<span className="rv-inline" key={edit}>{text.slice(begin, at)}</span>);
+      if (stop > end) break;
+      edit++;
+    }
+    if (at < text.length) children.push(text.slice(at));
+    offset = end;
+    return kind ? <span key={index} className={"syntax-" + kind}>{children}</span> : children;
+  });
+}
+
+export const SplitBlock = memo(function SplitBlock({ rows, lines, split, enabled, locked, limit, focusAnchor, inline, destination,
   notes, annotate, highlight, language }: {
   rows: ReviewRow[];
   lines: ReviewDiffLine[];
@@ -17,6 +43,8 @@ export const SplitBlock = memo(function SplitBlock({ rows, lines, split, enabled
   locked: boolean;
   limit: boolean;
   focusAnchor?: string;
+  inline: Map<number, ChangeSpan[]>;
+  destination?: number;
   notes?: Map<string, ReviewComment>;
   annotate?: (side: Side, number?: number) => ReactNode;
   highlight?: (index: number, text: string, mirror: boolean) => ReactNode;
@@ -40,13 +68,15 @@ export const SplitBlock = memo(function SplitBlock({ rows, lines, split, enabled
     const text = line.text.slice(1);
     const content = highlight ? highlight(index, text, side === "old" && line.kind === "context") : text;
     // Avoid tokenizing both copies of thousands of unchanged lines.
-    const color = language && typeof content === "string" && text.length < 1600 &&
-      (lines.length <= 1200 || line.kind !== "context");
-    return <div className={"rv-line rv-" + line.kind} tabIndex={-1} data-diff-index={index} data-side={side}>
+    const color = typeof content === "string" && text.length < 1600 &&
+      (lines.length <= 1200 || line.kind !== "context") ? language : undefined;
+    const edits = typeof content === "string" && inline.get(index);
+    return <div className={"rv-line rv-" + line.kind} tabIndex={-1} data-diff-index={index} data-side={side}
+      data-destination={destination === index || undefined}>
       {side !== "new" && gutter("old", line.oldLine)}
       {side !== "old" && gutter("new", line.newLine)}
       <span className="rv-sign" aria-hidden="true">{line.text[0]}</span>
-      <code>{color ? <SyntaxCode source={text} language={language} /> : content}</code>
+      <code>{edits ? changedCode(text, edits, color) : color ? <SyntaxCode source={text} language={color} /> : content}</code>
     </div>;
   }
 
